@@ -37,7 +37,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
     capabilities: () => ({ schema: 1, id: key.id, name: host.name ?? "test", platform: process.platform,
       workspaces: Object.keys(workspaces ?? {}),
       release: { name: `fabric_${"a".repeat(64)}`, publisher: key.id, version: "0.0.0", artifactManifest: "a".repeat(64) },
-      contracts: { "fabric.run": [1] }, backends: [...guestBackends,
+      backends: [...guestBackends,
         ...(workspaces ? [{ kind: "process", cost: "host-user", user: "fixture" }] : [])], unavailable: [],
       limits: { cores: config.maxCpus, capacitySlots: config.concurrency,
         maxGuestMemoryMiB: Math.min(config.maxMemoryMiB, budget), maxSeconds: config.maxSeconds },

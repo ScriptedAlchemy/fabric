@@ -16,18 +16,6 @@ const ready: ProviderView = {
   state: "ready",
   capabilities,
   offer: parsed(contract.parseOffer(offer)),
-  seenVia: "lan",
-};
-const codeUntrusted: ProviderView = {
-  state: "code-untrusted",
-  capabilities,
-  publisher: capabilities.release.publisher,
-};
-const incompatible: ProviderView = {
-  state: "incompatible",
-  capabilities,
-  capability: "fabric.run",
-  reason: { kind: "incompatible-contract", older: "ours", ours: [1], theirs: [2] },
 };
 
 function otherView(state: "ready" | "unreachable", workspaces: readonly string[]): ProviderView {
@@ -37,7 +25,6 @@ function otherView(state: "ready" | "unreachable", workspaces: readonly string[]
       state,
       capabilities: parsed(contract.parseProviderCapabilities({ ...providerCapabilities, id, workspaces })),
       offer: parsed(contract.parseOffer({ ...offer, provider: id })),
-      seenVia: "lan",
     };
   }
   return {
@@ -58,88 +45,16 @@ function cpuMs() {
   return (user + system) / 1000;
 }
 
-test("third review 1: placement authority belongs to the issued object, not its shape", () => {
-  const guest = parsed(contract.placeJob(parsed(contract.parseJob(guestJob)), provider));
-  const process = parsed(contract.placeJob(
-    parsed(contract.parseJob(processJob)),
-    provider,
-    contract.workspaceOwners([ready]),
-  ));
-  if (guest.isolation !== "guest" || process.isolation !== "process") assert.fail("Unexpected fixture isolation.");
-
-  const copies = [
-    { ...guest },
-    { ...guest, provider: otherProvider, where: { ...guest.where, id: otherProvider } },
-    { ...process, provider: otherProvider },
-    { ...process, where: { ...process.where, cwd: parsed(contract.parseWorkspacePath("/workspace/rspack/elsewhere")) } },
-  ];
-  assert.equal(contract.assertPlacedFor(guest, provider).ok, true);
-  assert.equal(contract.assertPlacedFor(process, provider).ok, true);
-  for (const copy of copies) {
-    const dispatch = copy.provider;
-    assert.equal(Reflect.apply(contract.assertPlacedFor, undefined, [copy, dispatch]).ok, false);
-  }
-
-  Reflect.set(guest, "provider", otherProvider);
-  assert.equal(contract.assertPlacedFor(guest, provider).ok, false);
-  Reflect.set(guest, "provider", provider);
-  Reflect.set(guest, "where", { kind: "any" });
-  assert.equal(contract.assertPlacedFor(guest, provider).ok, false);
-});
-
-test("third review 2: only resolved ownership evidence can authorize a process job", () => {
-  const job = parsed(contract.parseJob(processJob));
-  const handBuilt = new Map([["rspack", { ok: true, owner: otherProvider }]]);
-  const result = Reflect.apply(contract.placeJob, undefined, [job, otherProvider, handBuilt]);
-  assert.equal(result.ok, false);
-
-  const issued = contract.workspaceOwners([ready]);
-  assert.equal(contract.placeJob(job, provider, issued).ok, true);
-  assert.equal(Reflect.apply(contract.placeJob, undefined, [job, provider, new Map(issued)]).ok, false);
-});
-
-test("third review 2: a sole claimant must be ready for fabric.run", () => {
-  const job = parsed(contract.parseJob(processJob));
-  for (const view of [codeUntrusted, incompatible]) {
-    const result = contract.placeJob(job, provider, contract.workspaceOwners([view]));
-    assert.equal(result.ok, false);
-    if (!result.ok) {
-      assert.match(JSON.stringify(result.error), new RegExp(view.state));
-      assert.match(JSON.stringify(result.error), new RegExp(provider));
-    }
-  }
-});
-
 test("third review 2: last-seen claims from unreachable providers still count", () => {
-  const job = parsed(contract.parseJob(processJob));
-  const otherReady = otherView("ready", ["rspack"]);
-  const otherUnreachable = otherView("unreachable", ["rspack"]);
-  assert.equal(contract.placeJob(job, provider, contract.workspaceOwners([ready, otherReady])).ok, false);
-  const ambiguous = contract.placeJob(job, provider, contract.workspaceOwners([ready, otherUnreachable]));
-  assert.equal(ambiguous.ok, false);
-  if (!ambiguous.ok) assert.equal(ambiguous.error.kind, "ambiguous-owner");
+  assert.equal(contract.workspaceOwners([ready, otherView("ready", ["rspack"])]).get("rspack")?.ok, false);
+  const ambiguous = contract.workspaceOwners([ready, otherView("unreachable", ["rspack"])]).get("rspack");
+  assert.equal(ambiguous?.ok, false);
+  if (ambiguous?.ok === false) assert.equal(ambiguous.error.kind, "ambiguous-owner");
 
-  const unreachableOnly = contract.placeJob(job, provider, contract.workspaceOwners([otherUnreachable]));
-  assert.equal(unreachableOnly.ok, false);
-  if (!unreachableOnly.ok) assert.notEqual(unreachableOnly.error.kind, "no-owner");
-  assert.equal(contract.placeJob(
-    job,
-    provider,
-    contract.workspaceOwners([otherView("unreachable", [])]),
-  ).ok, false);
-});
-
-test("placement authority class: every retargeted or unissued look-alike is refused", () => {
-  const guest = parsed(contract.parseJob(guestJob));
-  const placed = parsed(contract.placeJob(guest, provider));
-  assert.equal(contract.assertPlacedFor(placed, provider).ok, true);
-  const forged = Object.create(Object.getPrototypeOf(placed)) as typeof placed;
-  Object.assign(forged, placed);
-  assert.equal(contract.assertPlacedFor(forged, provider).ok, false);
-
-  for (const requested of [provider, otherProvider]) {
-    assert.equal(Reflect.apply(contract.assertPlacedFor, undefined, [{ ...placed }, requested]).ok, false);
-  }
+  const unreachableOnly = contract.workspaceOwners([otherView("unreachable", ["rspack"])]).get("rspack");
+  assert.equal(unreachableOnly?.ok, false);
+  if (unreachableOnly?.ok === false) assert.equal(unreachableOnly.error.kind, "owner-unavailable");
+  assert.equal(contract.workspaceOwners([otherView("unreachable", [])]).has("rspack"), false);
 });
 
 test("third review 4: duplicate JSON members are refused before overwritten content disappears", () => {
@@ -489,7 +404,6 @@ test("dictionary safety class: missing prototype names remain absent", () => {
   const job = parsed(contract.parseJob({ ...guestJob, env: { PATH: "/bin" } }));
   assert.ok(job.env);
   assertPlainDictionary(job.env);
-  assertPlainDictionary(parsed(contract.parseProviderCapabilities(providerCapabilities)).contracts);
   assertPlainDictionary(parsed(contract.parseArtifactManifest(artifactManifest)).capabilities);
   const input = parsed(contract.parseCapabilityDescriptor(capabilityDescriptor)).verbs[0]!.input;
   if (input.type !== "object" || input.properties === undefined) assert.fail("Expected an object schema.");

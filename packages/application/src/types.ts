@@ -26,7 +26,7 @@ export interface ApplicationHost {
 export interface ApplicationModuleRequest {
   readonly capability: string;
   readonly release?: string;
-  readonly contracts?: readonly number[];
+  readonly contractVersion?: number;
 }
 
 export interface ApplicationModuleContext {
@@ -72,24 +72,15 @@ export type ApplicationPlacement =
   | { readonly near: string; readonly host?: never; readonly with?: never }
   | { readonly with: string | ApplicationServiceReference; readonly host?: never; readonly near?: never };
 
-interface ServiceBindings {
+/** A service started from a compiled contract, which names its capability id and version. */
+export interface ContractServiceDefinition<C extends ApplicationContract> {
   readonly name: string;
+  readonly contract: C;
   readonly placement?: ApplicationPlacement;
   readonly release?: string;
-  readonly contracts?: readonly number[];
   readonly configuration?: JsonValue;
   readonly resources?: Readonly<Record<string, string>>;
   readonly dependencies?: Readonly<Record<string, string | ApplicationServiceReference>>;
-}
-
-export interface ApplicationServiceDefinition extends ServiceBindings {
-  readonly capability: string;
-}
-
-/** A service started from a compiled contract. `capability` is the contract id when omitted. */
-export interface ContractServiceDefinition<C extends ApplicationContract> extends ServiceBindings {
-  readonly contract: C;
-  readonly capability?: string;
 }
 
 type ReservedHandleName = "invoke" | "close" | "detach" | "info" | "local" | "then";
@@ -122,9 +113,7 @@ export interface ApplicationFabric extends AsyncDisposable {
   listHosts(): readonly { readonly id: string; readonly kind: ApplicationHost["kind"]; readonly resources: readonly string[] }[];
   list(): readonly ApplicationServiceInfo[];
   create<C extends ApplicationContract>(definition: ContractServiceDefinition<C>, options?: ApplicationCallOptions): Promise<TypedServiceHandle<C>>;
-  create(definition: ApplicationServiceDefinition, options?: ApplicationCallOptions): Promise<ApplicationServiceHandle>;
   attach<C extends ApplicationContract>(reference: ApplicationServiceReference, contract: C): Promise<TypedServiceHandle<C>>;
-  attach(reference: ApplicationServiceReference): Promise<ApplicationServiceHandle>;
   close(name: string, options?: { readonly cascade?: boolean }): Promise<void>;
   /** Closes only services this coordinator created. Hosts remain owned by their caller. */
   dispose(): Promise<void>;

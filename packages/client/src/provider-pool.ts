@@ -407,10 +407,7 @@ export class EnrolledProviderPool {
           why: work.job.where.kind === "provider" && work.job.where.id !== view.capabilities.id
             ? "Job is pinned to another provider" : work.mountable && !work.mountable.has(view.capabilities.id)
               ? "May not mount the job's exports" : fit(work.job, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" }
-        : { provider: view.state === "unreachable" ? view.id : view.capabilities.id,
-          name: view.state === "unreachable" ? view.name : view.capabilities.name, state: view.state,
-          why: view.state === "unreachable" ? view.why : view.state === "incompatible"
-            ? `Incompatible ${view.capability} versions (${view.reason.theirs.join(", ")})` : "Provider code is untrusted" });
+        : { provider: view.id, name: view.name, state: view.state, why: view.why });
       const diagnostics: FleetDiagnostic[] = [...reason];
       if (probeFailure || !reason.length) diagnostics.push({ name: "fabric", state: "unreachable", why: probeFailure ?? "No eligible providers discovered" });
       results[work.index] = { index: work.index, outcome: { status: "queued", reason: diagnostics }, refusals: [...work.refusals.values()] };

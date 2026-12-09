@@ -145,7 +145,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
       capabilities: () => ({
         schema: 1, id: key.id, name, platform: process.platform, workspaces: ["work"],
         release: { name: `fabric_${hash}`, publisher: key.id, version: "0.0.0", artifactManifest: hash },
-        contracts: { "fabric.run": [1] }, backends: [guestBackend], unavailable: [],
+        backends: [guestBackend], unavailable: [],
         limits: { cores: 1, capacitySlots: slots, maxGuestMemoryMiB: 128, maxSeconds: 10 },
       }),
       offer: () => ({ provider: key.id, freeCores: slots, freeSlots, freeMemoryMiB: 128 * slots, freeGuestBudgetMiB: 128 * slots, at: Date.now() }),
@@ -171,7 +171,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     capabilities: () => ({
       schema: 1, id: seedKey.id, name: "seed", platform: process.platform, workspaces: ["work"],
       release: { name: `fabric_${hash}`, publisher: seedKey.id, version: "0.0.0", artifactManifest: hash },
-      contracts: { "fabric.run": [1] }, backends: [guestBackend], unavailable: [],
+      backends: [guestBackend], unavailable: [],
       limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },
     }),
     // The exporter has a grant but no room, so the jobs below run on the runner.
@@ -231,7 +231,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   await files.publish({ name: "fixtures", directory: root, mode: "ro", allow: [runner.key.id], ttlMs: 60_000 });
 
   const reader = membershipClient({ fabricName: "files", seed: seedAddress, access: authority.self }, direct);
-  const pool = new EnrolledProviderPool(new ProviderRegistry({ client: reader, selfId: seedKey.id }), reader, seedKey);
+  const pool = new EnrolledProviderPool(new ProviderRegistry({ client: reader }), reader, seedKey);
   const mounted = { isolation: "guest", command: "cat", args: ["/work/hello"], memoryMiB: 64, mounts: [{ export: "fixtures", at: "/work", mode: "ro" }] };
   const [served, refused, placed] = await pool.schedule([
     { ...mounted, where: { kind: "provider", id: runner.address.id } },

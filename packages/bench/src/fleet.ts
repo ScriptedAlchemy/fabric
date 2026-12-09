@@ -68,7 +68,7 @@ export async function runFleetBenchmark(pool: EnrolledProviderPool, rounds: numb
   await pool.registry.refresh();
   const members = pool.registry.list();
   const views: ReadyProviderView[] = members.map(view => {
-    if (view.state !== "ready") throw new Error(`Fleet benchmark needs every enrolled provider ready. ${view.state === "unreachable" ? view.name : view.capabilities.name} is ${view.state}.`);
+    if (view.state !== "ready") throw new Error(`Fleet benchmark needs every enrolled provider ready. ${view.name} is ${view.state}.`);
     if (!view.capabilities.backends.some(offered => offered.kind === backend) || view.capabilities.limits.maxGuestMemoryMiB < memoryMiB) {
       throw new Error(`${view.capabilities.name} needs a ${backendLabel(backend)} backend and ${memoryMiB} MiB per guest.`);
     }

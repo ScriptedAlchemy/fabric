@@ -125,7 +125,7 @@ export function remoteApplicationHost(
     async create(spec, options = {}) {
       const service = info(await request({ operation: "create", request: spec }, options.signal), spec.name);
       if (service.capability !== spec.capability || (spec.release !== undefined && spec.release !== service.release) ||
-        (spec.contracts !== undefined && !spec.contracts.includes(service.contractVersion))) {
+        (spec.contractVersion !== undefined && spec.contractVersion !== service.contractVersion)) {
         throw new Error("Application response does not match the requested capability, release, or contract");
       }
       return service;

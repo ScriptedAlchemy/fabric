@@ -9,14 +9,12 @@ import type { membershipClient } from "./discovery-enrollment.ts";
 
 type RegistryOptions = {
   client: ReturnType<typeof membershipClient>;
-  selfId?: ProviderId;
   onAddress?: (address: ProviderAddress) => void;
   localLinks?: readonly LinkInterface[];
 };
 
 export class ProviderRegistry {
   readonly #client: RegistryOptions["client"];
-  readonly #selfId: RegistryOptions["selfId"];
   readonly #onAddress: RegistryOptions["onAddress"];
   readonly #localLinks: RegistryOptions["localLinks"];
   readonly #views = new Map<ProviderId, ProviderView>();
@@ -27,9 +25,8 @@ export class ProviderRegistry {
   readonly #probing = new Map<ProviderId, Promise<void>>();
   #timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor({ client, selfId, onAddress, localLinks }: RegistryOptions) {
+  constructor({ client, onAddress, localLinks }: RegistryOptions) {
     this.#client = client;
-    this.#selfId = selfId;
     this.#onAddress = onAddress;
     this.#localLinks = localLinks;
   }
@@ -128,9 +125,7 @@ export class ProviderRegistry {
       if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
       this.#addresses.set(id, address);
       this.#lastSeen.set(id, Date.now());
-      this.#update(id, {
-        state: "ready", capabilities, offer, seenVia: id === this.#selfId ? "self" : "seed",
-      });
+      this.#update(id, { state: "ready", capabilities, offer });
     } catch (error) {
       this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable");
     }

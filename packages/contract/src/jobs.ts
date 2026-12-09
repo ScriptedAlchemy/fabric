@@ -699,7 +699,7 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
     if (!stateField.ok) return stateField;
     const state = literalAt(
       stateField.value,
-      ["code-untrusted", "incompatible", "unreachable"] as const,
+      ["unreachable"] as const,
       child(path, "state"),
     );
     if (!state.ok) return state;

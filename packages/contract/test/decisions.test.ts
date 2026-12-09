@@ -3,17 +3,15 @@ import test from "node:test";
 import {
   parseArtifactManifest,
   parseCapabilityDescriptor,
-  parseJob,
   parseOffer,
   parseProviderCapabilities,
   parseProviderId,
-  placeJob,
   releaseNameFor,
   validateAgainstSchema,
   workspaceOwners,
 } from "../src/index.ts";
 import type { ProviderId, ReadyProviderView } from "../src/index.ts";
-import { artifactManifest, capabilityDescriptor, guestJob, offer, processJob, providerCapabilities } from "./fixtures.ts";
+import { artifactManifest, capabilityDescriptor, offer, providerCapabilities } from "./fixtures.ts";
 
 function provider(id: string, workspaces: string[]): ReadyProviderView {
   const parsedId = parseProviderId(id);
@@ -25,7 +23,7 @@ function provider(id: string, workspaces: string[]): ReadyProviderView {
   const parsedOffer = parseOffer({ ...offer, provider: id });
   assert.equal(parsedOffer.ok, true);
   if (!parsedOffer.ok) throw new Error("Expected an offer.");
-  return { state: "ready", capabilities: capabilities.value, offer: parsedOffer.value, seenVia: "lan" };
+  return { state: "ready", capabilities: capabilities.value, offer: parsedOffer.value };
 }
 
 const alphaText = `SHA256:${"1".repeat(64)}`;
@@ -34,36 +32,6 @@ const parsedAlpha = parseProviderId(alphaText);
 assert.equal(parsedAlpha.ok, true);
 if (!parsedAlpha.ok) throw new Error("Expected alpha id.");
 const alpha: ProviderId = parsedAlpha.value;
-
-test("decision a: placeJob resolves one provider and refuses conflicting placement", () => {
-  const parsed = parseJob(guestJob);
-  assert.equal(parsed.ok, true);
-  if (!parsed.ok) return;
-  const placed = placeJob(parsed.value, alpha);
-  assert.equal(placed.ok, true);
-  if (!placed.ok) return;
-  assert.equal(placed.value.isolation, "guest");
-  if (placed.value.isolation !== "guest") return;
-  assert.deepEqual(placed.value.where, { kind: "provider", id: alpha });
-
-  const pinned = placeJob(placed.ok ? placed.value : parsed.value, alpha);
-  assert.equal(pinned.ok, true);
-  const parsedBeta = parseProviderId(betaText);
-  assert.equal(parsedBeta.ok, true);
-  if (parsedBeta.ok) {
-    const mismatch = placeJob(pinned.ok ? pinned.value : parsed.value, parsedBeta.value);
-    assert.equal(mismatch.ok, false);
-    if (!mismatch.ok) assert.equal(mismatch.error.kind, "provider-mismatch");
-  }
-
-  const process = parseJob(processJob);
-  assert.equal(process.ok, true);
-  if (process.ok) {
-    assert.equal(placeJob(process.value, alpha).ok, false);
-    const owners = workspaceOwners([provider(alphaText, ["rspack"])]);
-    assert.equal(placeJob(process.value, alpha, owners).ok, true);
-  }
-});
 
 test("decision b: workspaceOwners reports only the workspaces with conflicts", () => {
   const alphaView = provider(alphaText, ["shared", "alpha-only"]);
@@ -112,7 +80,7 @@ test("decision 6: validateAgainstSchema checks generic invoke input", () => {
   assert.equal(validateAgainstSchema({ type: "string", nullable: true }, null).ok, true);
 });
 
-test("published ownership entries cannot redirect placement", () => {
+test("published ownership entries are read-only", () => {
   const ready = provider(alphaText, ["rspack"]);
   const other = provider(betaText, ["rspack"]);
   const owners = workspaceOwners([ready]);
@@ -122,10 +90,7 @@ test("published ownership entries cannot redirect placement", () => {
   assert.equal(Reflect.set(entry, "owner", beta), false);
   for (const [, value] of owners) assert.equal(Reflect.set(value, "owner", beta), false);
   owners.forEach(value => assert.equal(Reflect.set(value, "owner", beta), false));
-  const job = parseJob(processJob);
-  assert.ok(job.ok);
-  assert.equal(placeJob(job.value, beta, owners).ok, false);
-  assert.equal(placeJob(job.value, alpha, owners).ok, true);
+  assert.deepEqual(owners.get("rspack"), { ok: true, owner: alpha });
 
   const refreshed = workspaceOwners([ready, {
     state: "unreachable", id: beta, name: "provider-b", lastSeen: 0, why: "offline", workspaces: other.capabilities.workspaces,
@@ -134,5 +99,4 @@ test("published ownership entries cannot redirect placement", () => {
   assert.ok(conflict?.ok === false && conflict.error.kind === "ambiguous-owner");
   assert.equal(Reflect.set(conflict.error.providers, "1", alpha), false);
   assert.deepEqual(conflict.error.providers, [alpha, beta]);
-  assert.equal(placeJob(job.value, alpha, refreshed).ok, false);
 });

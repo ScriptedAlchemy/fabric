@@ -79,7 +79,7 @@ try {
     { publisher, artifactManifest: sealedA.digest },
     { publisher, artifactManifest: sealedB.digest },
   ];
-  const policy = { contracts: { "fabric.run": [1, 2] }, unknownContracts: [1] };
+  const policy = { contracts: { "fabric.run": 1 } };
 
   const libraryCache = join(work, "library-cache");
   const library = fabricRemotes({ cache: libraryCache, pins, ...policy });

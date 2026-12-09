@@ -109,7 +109,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
-    ["schema", "id", "name", "platform", "release", "contracts", "backends", "unavailable", "limits", "workspaces"],
+    ["schema", "id", "name", "platform", "release", "backends", "unavailable", "limits", "workspaces"],
     path,
   );
   if (unexpected) return unexpected;
@@ -160,24 +160,6 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!artifactManifest.ok) return artifactManifest;
   if (releaseName.value !== `fabric_${artifactManifest.value}`) {
     return fail(child(releasePath, "name"), "invalid-value", "Release name must be derived from the artifact manifest digest.");
-  }
-
-  const contractsField = fieldAt(record.value, "contracts", path);
-  if (!contractsField.ok) return contractsField;
-  const contractsPath = child(path, "contracts");
-  const contractsRecord = recordAt(contractsField.value, contractsPath);
-  if (!contractsRecord.ok) return contractsRecord;
-  const contracts: [string, readonly number[]][] = [];
-  for (const capability of Object.keys(contractsRecord.value)) {
-    const capabilityPath = child(contractsPath, capability);
-    const id = textWithoutNulAt(capability, capabilityPath, true);
-    if (!id.ok) return id;
-    if (id.value.length > 128) {
-      return fail(capabilityPath, "invalid-value", "Capability ids must contain at most 128 characters.");
-    }
-    const parsed = parseContractVersionsAt(contractsRecord.value[capability], capabilityPath);
-    if (!parsed.ok) return parsed;
-    contracts.push([capability, parsed.value]);
   }
 
   const backendsField = fieldAt(record.value, "backends", path);
@@ -259,7 +241,6 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
       version: version.value,
       artifactManifest: artifactManifest.value,
     },
-    contracts: dictionary(contracts),
     backends,
     unavailable: unavailable.value,
     limits: {

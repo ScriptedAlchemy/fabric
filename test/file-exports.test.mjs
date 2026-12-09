@@ -40,7 +40,7 @@ async function openFabric(t) {
     capabilities: () => ({
       schema: 1, id: seedKey.id, name: "seed", platform: process.platform, workspaces: ["work"],
       release: { name: `fabric_${hash}`, publisher: seedKey.id, version: "0.0.0", artifactManifest: hash },
-      contracts: { "fabric.run": [1] }, backends: [{ kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false }],
+      backends: [{ kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
     offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, freeGuestBudgetMiB: 64, at: Date.now() }),

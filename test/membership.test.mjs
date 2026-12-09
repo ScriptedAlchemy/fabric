@@ -54,7 +54,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
-      contracts: { "fabric.run": [1] }, backends: [guestBackend, { kind: "process", cost: "host-user", user: "fixture" }],
+      backends: [guestBackend, { kind: "process", cost: "host-user", user: "fixture" }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
     }),
   });
@@ -355,7 +355,7 @@ test("a joined provider admits its own workspace commands without a local approv
 
 test("registry adds late peers and retains unreachable owners and conflicts", async t => {
   const { dir, seed, authority, reader, member } = await enrollment(t);
-  const registry = new ProviderRegistry({ client: reader, selfId: seed.address.id });
+  const registry = new ProviderRegistry({ client: reader });
   await registry.refresh();
   assert.deepEqual(registry.list().map(view => view.state), ["ready"]);
   const beta = await member("beta", ["guest-jobs"], { beta: dir });
@@ -395,7 +395,7 @@ test("a member that stopped answering delays a refresh once, then is probed with
     }
     return reader.grant(audience, scope, signal);
   } };
-  const registry = new ProviderRegistry({ client, selfId: seed.address.id });
+  const registry = new ProviderRegistry({ client });
   const state = id => registry.list().find(view => (view.state === "ready" ? view.capabilities.id : view.id) === id)?.state;
   await registry.refresh({ waitForUnreachable: false });
   assert.deepEqual([state(seed.address.id), state(beta.key.id)], ["ready", "ready"]);

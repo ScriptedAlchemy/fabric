@@ -43,7 +43,7 @@ async function adopted(t, { shared, cache } = {}) {
     cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
     t.after(() => rm(cache, { recursive: true, force: true }));
   }
-  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": [1] } });
+  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
   const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate], shared });
   const release = await gate.adopt(directory);
   const cached = (path) => join(release.directory, stampPath(path, release.digest));
@@ -144,7 +144,7 @@ test("two gates in one process share the release's container and both load it", 
   for (const label of ["first", "second"]) {
     const cache = await mkdtemp(join(tmpdir(), `fabric-gate-${label}-`));
     t.after(() => rm(cache, { recursive: true, force: true }));
-    const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": [1] } });
+    const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
     const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
     const release = await gate.adopt(directory);
     if (label === "first") {
@@ -195,7 +195,7 @@ test("a release built without shared modules still loads every chunk through the
   const { digest } = await buildRelease(directory, { label: "N", noShared: true });
   const cache = await mkdtemp(join(tmpdir(), "fabric-gate-cache-"));
   t.after(() => rm(cache, { recursive: true, force: true }));
-  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": [1] } });
+  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
   createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
   const release = await gate.adopt(directory);
   const job = await gate.submit({ capability: "fabric.run", verb: "run", input: { id: "x" } });

@@ -18,28 +18,6 @@ test("streaming responses expose a line reader over byte chunks", () => {
   assert.equal(typeof Reflect.get(contract, "readLines"), "function");
 });
 
-test("process placement requires ownership and binds the job to its provider", () => {
-  const job = parsed(contract.parseJob(processJob));
-  const capabilities = parsed(contract.parseProviderCapabilities(providerCapabilities));
-  const beta = parsed(contract.parseProviderId(`SHA256:${"d".repeat(64)}`));
-  const unreachable: ProviderView = {
-    state: "unreachable", id: beta, name: "beta", lastSeen: 0, why: "Disconnected",
-  };
-  const owner: ProviderView = {
-    state: "ready", capabilities, offer: parsed(contract.parseOffer(offer)), seenVia: "lan",
-  };
-  const owners = contract.workspaceOwners([owner, unreachable]);
-  assert.deepEqual(contract.placeJob(job, beta, owners), {
-    ok: false, error: { kind: "provider-mismatch", pinned: capabilities.id, requested: beta },
-  });
-  assert.deepEqual(contract.placeJob(job, capabilities.id, contract.workspaceOwners([unreachable])), {
-    ok: false, error: { kind: "no-owner", cwd: processJob.where.cwd, workspaces: [] },
-  });
-  const placed = contract.placeJob(job, capabilities.id, owners);
-  assert.equal(placed.ok, true);
-  assert.equal(placed.value.provider, capabilities.id);
-});
-
 test("outcomes accept 1 MiB of output per stream and report truncation", () => {
   const stdout = "x".repeat(1_048_576);
   const stderr = "\0".repeat(1_048_576);

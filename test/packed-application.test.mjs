@@ -19,6 +19,7 @@ async function installedApplicationSmoke() {
   const { createWorkerApplicationHost } = await import("@fabric/application/worker");
   const { createHttpApplicationHost, serveApplicationHost } = await import("@fabric/application/http");
   const { createDemoHost } = await import("./host.mjs");
+  const { Counter, Summary } = await import("./api.mjs");
   const config = JSON.parse(readFileSync(new URL("./config.json", import.meta.url), "utf8"));
   for (const name of ["application", "client", "contract"]) {
     assert.equal(fileURLToPath(import.meta.resolve(`@fabric/${name}`)), join(process.cwd(), "node_modules", "@fabric", name, "dist/src/index.js"));
@@ -43,31 +44,31 @@ async function installedApplicationSmoke() {
     const fabric = createApplicationFabric({ hosts: [local.host, worker, http] });
     cleanups.push(() => fabric.dispose());
 
-    const counter = await fabric.create({ name: "counter", capability: "demo.counter", placement: { host: "local" }, resources: { state: "state" } });
-    assert.equal(await counter.invoke("add", 2), 2);
-    assert.equal(await counter.invoke("add", 3), 5);
+    const counter = await fabric.create({ name: "counter", contract: Counter, placement: { host: "local" }, resources: { state: "state" } });
+    assert.equal(await counter.add(2), 2);
+    assert.equal(await counter.add(3), 5);
     assert.equal(counter.local.state, local.state);
-    const summary = await fabric.create({ name: "summary", capability: "demo.summary", placement: { with: "counter" }, dependencies: { counter: "counter" } });
+    const summary = await fabric.create({ name: "summary", contract: Summary, placement: { with: "counter" }, dependencies: { counter: "counter" } });
     assert.equal(summary.local.counter, counter.local);
-    assert.deepEqual({ ...await summary.invoke("read", null) }, { count: 5, release: "installed" });
+    assert.deepEqual({ ...await summary.read(null) }, { count: 5, release: "installed" });
     await assert.rejects(counter.close(), /required|dependent|in use/i);
 
-    const remoteCounter = await fabric.create({ name: "worker-counter", capability: "demo.counter", placement: { host: "worker" }, resources: { state: "state" } });
-    assert.equal(await remoteCounter.invoke("add", 7), 7);
-    const remoteSummary = await fabric.create({ name: "worker-summary", capability: "demo.summary", placement: { host: "local" }, dependencies: { counter: "worker-counter" } });
-    assert.deepEqual({ ...await remoteSummary.invoke("read", null) }, { count: 7, release: "installed" });
+    const remoteCounter = await fabric.create({ name: "worker-counter", contract: Counter, placement: { host: "worker" }, resources: { state: "state" } });
+    assert.equal(await remoteCounter.add(7), 7);
+    const remoteSummary = await fabric.create({ name: "worker-summary", contract: Summary, placement: { host: "local" }, dependencies: { counter: "worker-counter" } });
+    assert.deepEqual({ ...await remoteSummary.read(null) }, { count: 7, release: "installed" });
 
-    const served = await fabric.create({ name: "http-counter", capability: "demo.counter", placement: { host: "server" }, resources: { state: "state" } });
-    assert.equal(await served.invoke("add", 11), 11);
+    const served = await fabric.create({ name: "http-counter", contract: Counter, placement: { host: "server" }, resources: { state: "state" } });
+    assert.equal(await served.add(11), 11);
     const connection = await createHttpApplicationHost({ url: server.url, token, id: "server" });
     const observer = createApplicationFabric({ hosts: [connection] });
     cleanups.push(() => connection.dispose());
     cleanups.push(() => observer.dispose());
-    const attached = await observer.attach({ host: "server", name: "http-counter" });
-    assert.equal(await attached.invoke("read", null), 11);
+    const attached = await observer.attach({ host: "server", name: "http-counter" }, Counter);
+    assert.equal(await attached.read(null), 11);
     await observer.dispose();
     await connection.dispose();
-    assert.equal(await served.invoke("read", null), 11);
+    assert.equal(await served.read(null), 11);
 
     await fabric.dispose();
     assert.equal(local.state.closed, 1);
@@ -133,6 +134,7 @@ test("packed application packages run compiled local, worker and HTTP services w
   const release = await buildApplicationRelease(releaseDirectory, "installed");
   assert.deepEqual(release.manifest.kernels, []);
   cpSync(join(root, "demos/application/host.mjs"), join(directory, "host.mjs"));
+  cpSync(join(root, "demos/application/src/api.js"), join(directory, "api.mjs"));
   writeFileSync(join(directory, "config.json"), JSON.stringify({ release: releaseDirectory, pins: [{ publisher, artifactManifest: release.digest }] }));
   writeFileSync(join(directory, "consumer.mjs"), `await (${installedApplicationSmoke.toString()})();\n`);
   const result = spawnSync(process.execPath, [join(directory, "consumer.mjs")], {

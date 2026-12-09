@@ -169,7 +169,7 @@ test("a contract handle calls typed verbs and refuses a different opened descrip
     if (typeof invoke !== "function" || typeof close !== "function") throw new Error("abi");
     return {
       release: request.release ?? release,
-      contractVersion: request.contracts?.includes(2) ? 2 : 1,
+      contractVersion: request.contractVersion ?? 1,
       descriptor: Counter.descriptor,
       instance: counter,
       invoke: (verb, input, options) => invoke.call(counter, verb, input, options),
@@ -178,16 +178,14 @@ test("a contract handle calls typed verbs and refuses a different opened descrip
   };
   const { host, fabric } = hostFor(load, { state });
   try {
-    const plain = await fabric.create({ name: "plain", capability: "demo.counter", resources: { state: "state" } });
-    assert.equal(Object.hasOwn(plain, "add"), false);
-    assert.equal(await plain.invoke("add", 1), 1);
     const counter = await fabric.create({
       name: "counter", contract: Counter, placement: { near: "state" }, resources: { state: "state" },
     });
-    assert.equal(counter.local, opened[1]);
+    assert.equal(counter.local, opened[0]);
     assert.equal(Counter.accepts(counter.info.descriptor), true);
-    assert.equal(await counter.add(2), 3);
+    assert.equal(await counter.add(3), 3);
     assert.equal(await counter.read(null), 3);
+    assert.equal(await counter.invoke("add", 0), 3);
     await assert.rejects(Reflect.apply(counter.read, counter, [{}]), /null/);
     const summary = await fabric.create({
       name: "summary", contract: Summary, placement: { with: "counter" }, dependencies: { counter: "counter" },
@@ -197,9 +195,9 @@ test("a contract handle calls typed verbs and refuses a different opened descrip
     assert.deepEqual(await summary.read(null), { count: 3, release: "first" });
     const other = capability("demo.counter", 1, { add: unary(Int, Int, "Different."), read: unary(Null, Int, "Read the persistent counter") });
     await assert.rejects(fabric.attach({ host: "local", name: "counter" }, other), /does not match contract/);
+    await assert.rejects(Reflect.apply(fabric.create, fabric, [{ name: "plain" }]), /built with capability\(\)/);
+    await assert.rejects(Reflect.apply(fabric.attach, fabric, [{ host: "local", name: "counter" }]), /built with capability\(\)/);
     assert.equal(await counter.read(null), 3);
-    await assert.rejects(fabric.create({ name: "wrong-id", contract: Counter, capability: "demo.other" }), /does not match capability/);
-    await assert.rejects(fabric.create({ name: "wrong-version", contract: Counter, contracts: [2] }), /not among the requested versions/);
     assert.equal(state.closed, 0);
   } finally {
     await fabric.dispose();

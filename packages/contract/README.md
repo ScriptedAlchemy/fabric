@@ -84,7 +84,6 @@ parseProviderCapabilities({
   name: "provider-a",
   platform: "linux-arm64",
   release: { name: `fabric_${digest}`, publisher: provider, version: "1.0.0", artifactManifest: digest },
-  contracts: { "fabric.run": [1, 2] },
   backends: [],
   unavailable: [{ kind: "wasm", why: "No kernel is installed.", fix: "Install a release." }],
   limits: { cores: 20, capacitySlots: 4, maxGuestMemoryMiB: 8192, maxSeconds: 3600 },
@@ -141,15 +140,15 @@ captured.append("stderr", errorChunk);
 const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 ```
 
-### Streaming capability responses
+### Streaming job responses
 
-`CapabilityResponse.body` is an `AsyncIterable<Uint8Array>`. A client can read a response before it ends. The response's `lines()` method yields decoded lines. Use the exported `readLines(response.body)` helper to implement that method. Each frame is capped at `MAX_JSON_BYTES` UTF-8 bytes while chunks are read. An oversized frame throws instead of being buffered. CR is stripped only from a CRLF delimiter; a final bare CR is data.
+A job stream arrives as an `AsyncIterable<Uint8Array>`, and a client can read it before it ends. `readLines(body)` yields its decoded lines. Each frame is capped at `MAX_JSON_BYTES` UTF-8 bytes while chunks are read. An oversized frame throws instead of being buffered. CR is stripped only from a CRLF delimiter; a final bare CR is data.
 
 A job client must distinguish three stream endings. A received `done` outcome is `done`. A disconnect after a valid `accepted` event for the expected job and provider is `lost`. A disconnect before that acceptance is `unknown`. A malformed frame or acceptance for another job or provider is a protocol error, not `lost`.
 
 ### What the types enforce
 
-The job and outcome types reject the named legacy fields through variables as well as fresh literals. Every discriminated union closes its arms: a field named on one arm is forbidden on the others, so a variable with a literal discriminant and another arm's field is not assignable. `PlacedJob` classes have private identity, so a spread cannot satisfy the type, and dispatch also checks the issued object's private placement record. `GuestFilesystem` uses a brand so ordinary objects cannot satisfy it. `JsonSchema` is a discriminated union of the supported forms.
+Every discriminated union closes its arms: a field named on one arm is forbidden on the others, so a variable with a literal discriminant and another arm's field is not assignable. `GuestFilesystem` uses a brand so ordinary objects cannot satisfy it. `JsonSchema` is a discriminated union of the supported forms.
 
 TypeScript still permits an unknown extra field on an object that reaches a type through a variable. The types cannot reject every extra field. Parse external data at the boundary. The parser rejects every field outside the contract.
 
@@ -166,24 +165,9 @@ All other keywords are invalid. Descriptors contain at least one verb and betwee
 
 Use `validateAgainstSchema(schema, value)` before a generic `invoke` call. It revalidates the schema and returns a `ParseResult` with the first invalid path. Invalid schema objects and input values never cause this function to throw. The schema arms are mutually exclusive in the TypeScript types.
 
-## Placement and cancellation
+## Workspace ownership
 
-`placeJob(job, providerId)` binds a guest job to one provider. A job pinned to another provider returns a `provider-mismatch` refusal. Every `PlacedJob` carries the selected `provider`. `RunCapability.run` accepts only the resulting `PlacedJob`.
-
-Process placement requires `placeJob(job, providerId, workspaceOwners(views))`. It refuses a missing owner with `no-owner`, multiple owners with `ambiguous-owner`, a sole claimant that is not ready for `fabric.run` with `owner-unavailable`, and a different owner with `provider-mismatch`. Ownership evidence is an issued read-only object. A hand-built or copied map is not accepted.
-
-Every `RunCapability` implementation must call `assertPlacedFor(placed, providerId)` at dispatch. Placement authority lives in private module state keyed by the issued object. The assertion checks that identity and the current provider, isolation, and process working directory. Spreading or reconstructing a placed job loses its authority.
-
-Pass cancellation and event delivery in the second argument to `run`.
-
-```ts
-await run.run(placedJob, {
-  signal: abortController.signal,
-  onEvent: (event) => consume(event),
-});
-```
-
-The signal is not part of the serializable job. `workspaceOwners(views)` returns an owner for each unconflicted, ready workspace. Every seen provider declares ownership through ready, code-untrusted, and incompatible views. An unreachable view can carry its `lastSeen` workspace list in `workspaces`; those claims still count. A provider never seen has no claims. Multiple claimants are ambiguous even when only one is ready. Other workspaces remain usable.
+`workspaceOwners(views)` returns an owner for each unconflicted, ready workspace, `owner-unavailable` for a sole claimant that is not ready, and `ambiguous-owner` for several claimants. Every seen provider declares ownership through its view. An unreachable view can carry its `lastSeen` workspace list in `workspaces`; those claims still count. A provider never seen has no claims. Several claimants are ambiguous even when only one is ready. Other workspaces remain usable. The result and each of its entries are read-only.
 
 ## Release identity
 
@@ -191,18 +175,7 @@ The signal is not part of the serializable job. `workspaceOwners(views)` returns
 
 The manifest digest is the release identity because the manifest lists the digest of every file. `releaseNameFor(manifestDigest)` formats that identity as `fabric_<digest>`. A loader must refuse a known release name when the supplied manifest has a different digest.
 
-`FilesCapability.mount` returns an opaque `GuestFilesystem` handle. Only the guest package can create or consume that handle. The contract never constructs or inspects a `GuestFilesystem` handle.
-
-## Negotiation
-
-```ts
-import { negotiateContract } from "@fabric/contract";
-
-negotiateContract([1, 2, 4], [2, 3, 4]);
-// { ok: true, version: 4 }
-```
-
-An incompatibility reports whether `ours` or `theirs` has the older maximum contract version. Each list may contain at most 64 distinct positive safe integers. Invalid lists return a `ParseError`.
+`GuestFilesystem` is an opaque handle. Only the guest package can create or consume it. The contract never constructs or inspects a `GuestFilesystem` handle.
 
 ## Checks
 

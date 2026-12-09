@@ -299,7 +299,6 @@ async function launch({ command, args, home }: Launch) {
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform,
       release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
-      contracts: { "fabric.run": [1] },
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),
         ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
@@ -433,7 +432,7 @@ export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) 
   const local = declaredLinks(self);
   const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
   const identity = await providerIdentity(home);
-  return new EnrolledProviderPool(new ProviderRegistry({ client, selfId: enrollment.access.id, localLinks: local,
+  return new EnrolledProviderPool(new ProviderRegistry({ client, localLinks: local,
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { kind: "rocev2", probe }); } }),
   }), client, identity, self);
 }
@@ -445,7 +444,7 @@ export async function discoverMembership(home = fabricHome(), probe?: TransportP
   });
   const local = declaredLinks(self);
   const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
-  const registry = new ProviderRegistry({ client, selfId: enrollment.access.id, localLinks: local,
+  const registry = new ProviderRegistry({ client, localLinks: local,
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { probe }); } }),
   });
   await registry.refresh();

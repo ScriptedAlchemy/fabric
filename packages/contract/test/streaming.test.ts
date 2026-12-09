@@ -9,13 +9,11 @@ import {
   readLines,
 } from "../src/index.ts";
 import type {
-  CapabilityResponse,
   JobEvent,
   JobOutcome,
   ParseResult,
   ProviderId,
 } from "../src/index.ts";
-import { decodeJsonText } from "../src/validation.ts";
 import { doneOutcome, jobId, providerId } from "./fixtures.ts";
 
 function parsed<T>(result: ParseResult<T>): T {
@@ -23,31 +21,19 @@ function parsed<T>(result: ParseResult<T>): T {
   return result.value;
 }
 
-function response(frames: readonly (JobEvent | JobOutcome)[], broken = false): CapabilityResponse {
+function response(frames: readonly (JobEvent | JobOutcome)[], broken = false): AsyncIterable<Uint8Array> {
   const text = frames.map((frame) => `${JSON.stringify(frame)}\n`).join("");
   const bytes = new TextEncoder().encode(text);
-  const body = (async function* () {
+  return (async function* () {
     for (let offset = 0; offset < bytes.length; offset += 5) yield bytes.slice(offset, offset + 5);
     if (broken) throw new Error("Provider disconnected.");
   })();
-  return {
-    status: 200,
-    headers: { "content-type": "application/x-ndjson" },
-    body,
-    lines: () => readLines(body),
-    text: async () => text,
-    json: async () => {
-      const decoded = decodeJsonText(text);
-      if (!decoded.ok) throw new Error(decoded.error.message);
-      return decoded.value;
-    },
-  };
 }
 
-async function client(stream: CapabilityResponse): Promise<JobOutcome> {
+async function client(body: AsyncIterable<Uint8Array>): Promise<JobOutcome> {
   let acceptedProvider: ProviderId | undefined;
   try {
-    for await (const line of stream.lines()) {
+    for await (const line of readLines(body)) {
       const event = parseJobEventJson(line);
       if (event.ok) {
         const frame = event.value;
@@ -100,8 +86,7 @@ test("a malformed or mismatched acceptance is a protocol error, not a confirmed 
   const body = (async function* () {
     yield new TextEncoder().encode(`${JSON.stringify({ type: "accepted", provider: providerId })}\n`);
   })();
-  const malformed = { ...response([]), body, lines: () => readLines(body) };
-  const malformedResult = await client(malformed);
+  const malformedResult = await client(body);
   assert.equal(malformedResult.status, "unknown");
   assert.match(malformedResult.reason, /protocol error/i);
 

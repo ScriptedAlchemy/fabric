@@ -8,7 +8,6 @@ const gate = fabricRemotes({
   cache: config.cache,
   pins: config.pins,
   contracts: config.contracts,
-  unknownContracts: config.unknownContracts,
 });
 createInstance({ name: "fabric_consumer", remotes: [], plugins: [gate] });
 

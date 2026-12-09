@@ -9,27 +9,21 @@ import type {
   JobId,
   JobOutcome,
   JsonSchema,
-  NegotiationResult,
-  PlacementResult,
   Offer,
   ParseResult,
-  PlacedJob,
   ProcessJob,
   ProcessReceipt,
   ProviderCapabilities,
   ProviderId,
-  PublisherId,
   ProviderView,
   Receipt,
   Refusal,
-  RunCapability,
   Sha256,
   WasmBackend,
   WorkspacePath,
 } from "../src/index.ts";
 
 declare const provider: ProviderId;
-declare const publisher: PublisherId;
 declare const digest: Sha256;
 declare const jobId: JobId;
 declare const wasmBackend: WasmBackend;
@@ -40,28 +34,6 @@ declare const guest: GuestJob;
 declare const process: ProcessJob;
 declare const receipt: Receipt;
 declare const processReceipt: ProcessReceipt;
-declare const placed: PlacedJob;
-declare const run: RunCapability;
-
-const hosts = { ...guest, hosts: [provider] };
-// @ts-expect-error A job cannot name multiple hosts through a variable.
-const invalidHosts: Job = hosts;
-const ids = { ...guest, ids: [provider] };
-// @ts-expect-error A job cannot carry multiple provider ids through a variable.
-const invalidIds: Job = ids;
-const peers = { ...guest, peers: [provider] };
-// @ts-expect-error A job cannot name peers.
-const invalidPeers: Job = peers;
-const members = { ...guest, members: [provider] };
-// @ts-expect-error A job cannot name members.
-const invalidMembers: Job = members;
-const reserve = { ...guest, reserve: [provider] };
-// @ts-expect-error A job cannot reserve machines.
-const invalidReserve: Job = reserve;
-const providerWhere = { kind: "provider" as const, id: provider, ids: [provider] as const };
-const nestedIds = { ...guest, where: providerWhere };
-// @ts-expect-error A placement cannot name multiple providers.
-const invalidNestedIds: Job = nestedIds;
 
 const processMounts = { ...process, mounts: [] };
 // @ts-expect-error A process job cannot mount guest filesystems.
@@ -133,25 +105,14 @@ const parsedWithError = {
 };
 // @ts-expect-error A successful parse cannot also carry an error.
 const invalidParsed: ParseResult<number> = parsedWithError;
-const negotiatedWithError = {
-  ok: true as const,
-  version: 1,
-  error: { kind: "parse-error" as const, code: "invalid-value" as const, path: "$", message: "no" },
-};
-// @ts-expect-error A successful negotiation cannot also carry an error.
-const invalidNegotiation: NegotiationResult = negotiatedWithError;
-const readyWithPublisher = {
+const readyWithReason = {
   state: "ready" as const,
   capabilities: viewCapabilities,
   offer: viewOffer,
-  seenVia: "lan" as const,
-  publisher,
+  why: "Disconnected",
 };
-// @ts-expect-error A ready provider view cannot carry an untrusted publisher.
-const invalidView: ProviderView = readyWithPublisher;
-const placedWithError = { ok: true as const, value: placed, error: noOwnerWithProviders };
-// @ts-expect-error A successful placement cannot also carry a refusal.
-const invalidPlacement: PlacementResult = placedWithError;
+// @ts-expect-error A ready provider view cannot carry an unreachable reason.
+const invalidView: ProviderView = readyWithReason;
 const enumThroughVariable = { type: "string" as const, enum: ["one"] };
 // @ts-expect-error A schema cannot combine a scalar type with an enum through a variable.
 const mixedSchema: JsonSchema = enumThroughVariable;
@@ -162,16 +123,6 @@ const binaryJob: Job = binaryThroughVariable;
 const processWithPlacement = { ...processReceipt, placement: { onlineCpus: 1, cpuList: "0", memoryMiB: 1024 } };
 // @ts-expect-error A process receipt cannot have guest observations through a variable.
 const invalidReceipt: Receipt = processWithPlacement;
-
-// @ts-expect-error RunCapability accepts only provider-bound jobs.
-run.run(guest);
-const placedCopy = { ...placed };
-// @ts-expect-error A spread does not retain private placement authority.
-run.run(placedCopy);
-run.run(placed, { signal: new AbortController().signal, onEvent: () => {} });
-const withSignal = { ...guest, signal: new AbortController().signal };
-// @ts-expect-error Cancellation is per call, not serialisable job data.
-const invalidSignal: Job = withSignal;
 
 declare const manifest: ArtifactManifest;
 // @ts-expect-error Open dictionaries may not contain a requested key.
