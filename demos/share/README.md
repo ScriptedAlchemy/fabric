@@ -37,4 +37,4 @@ What the checks cover, and what they do not:
 fabric bench mount --across --rounds 3
 ```
 
-`--local-providers 2` runs both arms on this machine. That record says `local-socket`. It is not a hardware result. The number does not show concurrent writers, lock behaviour, many small files, or a large transfer.
+Without `--across`, `fabric bench mount` starts two loopback providers on this machine and runs both arms on them, the guest beside the export and the guest on the other provider. That record says `local-socket`. It is not a hardware result. Each round writes and reads 1 MiB through the mount over pinned TLS, and the exporting host checks the guest's digest. The number does not show concurrent writers, lock behaviour, many small files, or a large transfer.

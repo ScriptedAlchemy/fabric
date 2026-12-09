@@ -26,7 +26,6 @@
     "demo:shared-memory": "python3 demos/shared-memory/python_owner.py",
     "fabric:filesystem": "node scripts/fabric-filesystem.mjs",
     "test:services": "node demos/services/smoke.mjs",
-    "test:layouts": "node demos/fabric/local-guests.mjs",
     "test:consumer": "node demos/consumer/smoke.mjs dist && node scripts/release-smoke.mjs",
     "test:demos": "npm run test:hello && node demos/fleet/smoke.mjs && node demos/workspace/smoke.mjs && node demos/share/smoke.mjs && node demos/browser/smoke.mjs && npm run test:consumer && node demos/application/smoke.mjs",
     "demo:application": "npm start --workspace @fabric-demo/application",

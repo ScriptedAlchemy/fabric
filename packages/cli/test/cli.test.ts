@@ -32,7 +32,7 @@ test("the workspace bin uses the CLI bundle and help needs no guest or browser b
     assert.match(result.stdout, /fabric open/);
     assert.match(result.stdout, /fabric share DIR/);
     assert.match(result.stdout, /fabric bench local\|portable/);
-    assert.match(result.stdout, /fabric bench mount --across \[--local-providers N\]/);
+    assert.match(result.stdout, /fabric bench mount \[--across\]/);
     assert.match(result.stdout, /fabric up /);
     assert.match(result.stdout, /fabric service install/);
   }
@@ -66,7 +66,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
     [["shell", "--help"], []],
     [["bench"], [/^fabric bench exits 0/m]],
     [["bench", "--help"], [/^fabric bench fleet compares/m]],
-    [["bench", "mount", "--help"], [/fabric bench mount --across compares/]],
+    [["bench", "mount", "--help"], [/fabric bench mount compares/, /--across runs it on the enrolled providers/]],
     [["service", "--help"], [/^fabric service install records/m, /systemctl --user enable --now/, /launchctl bootstrap gui\//, /loginctl enable-linger/, /--invite-file/]],
     ...["up", "invite", "join", "ls", "approve", "revoke"].map(command => [[command, "--help"], []] as const),
   ] as const) {
@@ -90,8 +90,7 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   assert.equal(usage.status, 2);
   const flags = " [--rounds N] [--out DIR] [--json]";
   for (const form of [
-    "local|portable", "browser [--build-dir DIR]", "mount [--dist DIR]",
-    "mount --across [--local-providers N]", "fleet [--local-providers N] [--backend wasm|native-vm]",
+    "local|portable", "browser [--build-dir DIR]", "mount [--across]", "fleet [--local-providers N] [--backend wasm|native-vm]",
     "workspace (--workspace NAME ... | --local-providers N)",
   ]) {
     const line = `fabric bench ${form}${flags}`;
@@ -105,7 +104,7 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   assert.match(help.stdout, /fabric bench browser and fabric bench mount write a schema-2 record/);
   assert.match(help.stdout, /An installed CLI runs portable, fleet, and the Wasm arm of local/);
   assert.match(help.stdout, /The local native arm needs\s+a Linux image and, on macOS, a separately built helper/);
-  assert.match(help.stdout, /Browser and local mount find the checkout build or installed remote automatically/);
+  assert.match(help.stdout, /Browser and mount find the checkout build or installed remote automatically/);
   assert.match(help.stdout, /Use the checkout CLI for mount --across\. Workspace --local-providers needs checkout fixtures/);
   assert.match(help.stdout, /Workspace --workspace works from an installed CLI when each provider serves a checkout\s+with the benchmark fixtures and dependencies/);
   for (const args of [["local"], ["portable"], ["browser"], ["mount"], ["mount", "--across"], ["fleet"], ["workspace"]]) {

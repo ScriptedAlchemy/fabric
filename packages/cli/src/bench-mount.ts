@@ -8,22 +8,18 @@ import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { mainModule, resultsDir } from "./build-dir.ts";
 import { UsageError } from "./usage.ts";
 
-export async function mountAcrossCommand(args: string[], signal: AbortSignal) {
+/** Without --across, the exporter and the other provider are two loopback providers on this machine. */
+export async function mountBenchCommand(args: string[], signal: AbortSignal) {
   const { exitStatusFor, writeRecord } = await import(/* webpackIgnore: true */ "@fabric/bench");
   const { formatAcrossMountReport, runAcrossMountBenchmark } = await import(/* webpackIgnore: true */ "@fabric/bench/across");
   const { values } = parseArgs({ args, options: {
     across: { type: "boolean" }, rounds: { type: "string", default: "3" }, out: { type: "string" }, json: { type: "boolean" },
-    "local-providers": { type: "string" },
   } });
-  if (!values.across) throw new UsageError("Usage: fabric bench mount --across [--local-providers 2] [--rounds N] [--out DIR] [--json]");
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
-  if (values["local-providers"] !== undefined && values["local-providers"] !== "2") {
-    throw new UsageError("--local-providers must be 2 for the across mount benchmark.");
-  }
   const directory = values.out === undefined
     ? resultsDir : resolve(values.out);
-  await using fixture = values["local-providers"] === undefined ? undefined : await startLoopbackFleet(signal);
+  await using fixture = values.across ? undefined : await startLoopbackFleet(signal);
   if (fixture) await fixture.join("fleet-2");
   const home = fixture?.home;
   const root = await mkdtemp(join(tmpdir(), "fabric-mount-across-"));
@@ -54,7 +50,7 @@ export async function mountAcrossCommand(args: string[], signal: AbortSignal) {
       signal.removeEventListener("abort", abort);
     });
     const pool = await enrolledPool(home);
-    const method = `fabric bench mount --across${fixture ? " --local-providers 2" : ""} --rounds ${rounds}`;
+    const method = `fabric bench mount${fixture ? "" : " --across"} --rounds ${rounds}`;
     const record = await runAcrossMountBenchmark(pool, root, exporterId, rounds, method, signal);
     const path = await writeRecord(record, directory);
     if (values.json) {

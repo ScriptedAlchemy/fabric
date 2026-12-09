@@ -49,7 +49,7 @@ Not shipped, and how to get it today:
 
 To use them from an installed CLI, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` (for native helpers) and `FABRIC_NATIVE_IMAGE_DIR` to its `build/native-vm/arm64`. `fabric doctor` prints exactly this when the native VM is unavailable. The macOS path was run once from an installed CLI (`fabric run --preset local -- uname -sm` reported `native-vm` via `vz`); the Linux path was not run from an installed package.
 
-`fabric bench browser` and `fabric bench mount` find the installed remote and write their records to the working directory. The browser mode needs Playwright Chromium. `test/packed-cli.test.mjs` runs both modes in empty directories against the checkout and the packed CLI. Use `--build-dir` for browser or `--dist` for mount to select a different build.
+`fabric bench browser` and `fabric bench mount` find the installed remote and write their records to the working directory. The browser mode needs Playwright Chromium. The mount mode starts two loopback providers from the same CLI. `test/packed-cli.test.mjs` runs both modes in empty directories against the checkout and the packed CLI. Use `--build-dir` for browser, or `UNKERNEL_BUILD_DIR` for either mode, to select a different build.
 
 `fabric bench mount --across` and `fabric bench workspace --local-providers` need a checkout. The installed CLI can run `fabric bench fleet` and `fabric bench workspace --workspace` on enrolled providers. Each workspace owner needs the checkout's benchmark fixtures and dependencies.
 

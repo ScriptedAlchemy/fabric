@@ -3,63 +3,11 @@ import { stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseExportName } from "@fabric/contract";
-import type { Job, Mount } from "@fabric/contract";
 import { membershipBodyLimit, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
-import { openSharedFilesystem } from "@fabric/client/filesystem-client";
-import type { SharedFilesystemOptions } from "@fabric/client/filesystem-client";
 import type { ExportAudience } from "@fabric/provider/file-exports";
-import { serveFilesystemShare } from "@fabric/provider/filesystem-share";
-import type { ShareOptions } from "@fabric/provider/filesystem-share";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import type { KernelHandle } from "unkernel";
 import { shareUsage, UsageError } from "./usage.ts";
-export { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
-import { processMountRefusal } from "./mount-argument.ts";
-
-function parseShareInvocation(args: readonly string[]) {
-  const { positionals, values } = parseArgs({
-    args: [...args], allowPositionals: true, options: { as: { type: "string" } },
-  });
-  const [dir] = positionals;
-  if (!dir || positionals.length !== 1) throw new Error("Usage: fabric share DIR [--as NAME]");
-  const root = resolve(dir);
-  const name = parseExportName(values.as ?? basename(root));
-  if (!name.ok) throw new TypeError(`Invalid export name: ${name.error.message} Use --as NAME to choose one.`);
-  return { root, name: name.value };
-}
-
-export async function runShareCommand(args: readonly string[], options: ShareOptions, log = console.log) {
-  const { root, name } = parseShareInvocation(args);
-  const share = await serveFilesystemShare(root, name, options);
-  try {
-    log(`Exporting ${share.directory} as ${JSON.stringify(share.name)} at ${share.url}. Jobs need owner approval.`);
-    return share;
-  } catch (error) {
-    await share[Symbol.asyncDispose]();
-    throw error;
-  }
-}
-
-export async function mountJobShare(
-  job: Job, guest: Pick<KernelHandle, "mount">, mount: Mount, grant: unknown,
-  access: Omit<SharedFilesystemOptions, "export" | "mode">,
-) {
-  if (job.isolation === "process") {
-    throw new Error(processMountRefusal);
-  }
-  if (job.backend === "native-vm") throw new Error("Fabric shares require the Wasm guest backend");
-  if (!job.mounts?.some(item => item.at === mount.at && item.export === mount.export && item.mode === mount.mode)) {
-    throw new Error("The guest job did not request this mount");
-  }
-  const fs = openSharedFilesystem(grant, { ...access, export: mount.export, mode: mount.mode });
-  try {
-    return await guest.mount(mount.at, fs, { readOnly: mount.mode === "ro" });
-  } catch (error) {
-    await Promise.resolve(fs.close?.()).catch(() => {});
-    throw error;
-  }
-}
 
 const dayMs = 24 * 60 * 60 * 1000;
 
