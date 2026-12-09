@@ -1,0 +1,1012 @@
+{
+  "schema": 1,
+  "mode": "hardware",
+  "date": "2026-12-09",
+  "network": "RoCEv2 on the 10.203.12 direct cable between the Acer (node-gamma, 10.203.12.2) and node-beta (10.203.12.1)",
+  "scope": "Round trip of one small-class command from JavaScript on one host to a JavaScript handler on the other and back, through the peer-link addon alone. Compares the deployed engine at da9e18ee with versions that keep the Node loop from sleeping: while the requester's reply is due, and on the responder for a tail after each command. Shows median and tail latency and the responder process's CPU time. It does not measure an application call, pinned TLS, concurrent calls, or the effect of the spinning loop on other work sharing the host.",
+  "method": [
+    "Check getconf PAGESIZE is 4096, at least 20 GiB available memory and 50 GiB free disk on both hosts.",
+    "Build every variant from da9e18ee, differing only in the keep-awake change, and copy each to both hosts under fixed names.",
+    "For each arm, start the responder detached on one host, then run the requester on the other: 200 warm calls, then the counted calls one at a time with a 64-byte body, waiting the gap before each call. The responder replies with the request body from its JavaScript handler.",
+    "Alternate the deployed build with each variant in every round, both directions per round. The responder logs its process CPU time every second; the last value before it is stopped is recorded with the process's wall time since start.",
+    "First series: three rounds at a 2 ms gap of the deployed build, requester-only keep-awake, and both sides with a fixed 3 ms responder tail. Second: three rounds at 2 and 10 ms gaps with a fixed 5 ms tail, then one round with CPU time. Third: two rounds at 2 and 10 ms gaps of the adaptive tail that landed, with CPU time."
+  ],
+  "kernels": {
+    "host": "7.0.0-1027-nvidia on both hosts. The image under /boot is readable only by root, so its hash is not recorded. Every arm ran on that kernel. No guest kernel is involved."
+  },
+  "finding": "Keeping both loops awake took the median for calls 2 ms apart from 93 to 414 \u00b5s to 27 to 116 \u00b5s, and p99 from 506 to 1,935 \u00b5s to 149 to 491 \u00b5s. The responder side gives most of it: the requester alone saved little. A fixed 5 ms responder tail spent about half a core on calls 10 ms apart and saved nothing, because each tail ended before the next call. The tail that landed follows the average gap between commands and stops above 5 ms: at a 10 ms gap its responder CPU matched the deployed build, 293 to 510 ms against 309 to 471 ms over about 14 s. At a 2 ms gap it spent 1,802 to 2,385 ms of CPU in a run of about 4 s, of which about 2.5 s carried calls, where the deployed build spent 198 to 390 ms. That is most of one core while commands keep arriving less than 5 ms apart. The CPU figures are whole-process times including startup and the engine thread.",
+  "runs": [
+    {
+      "run": "watch-1",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.71,
+        "node-beta": 5.85
+      },
+      "medianUs": 93.3,
+      "p95Us": 419.5,
+      "p99Us": 917.1,
+      "requesterEngineThreadWakes": 1423
+    },
+    {
+      "run": "watch-1",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.71,
+        "node-beta": 7.27
+      },
+      "medianUs": 128.9,
+      "p95Us": 380.4,
+      "p99Us": 917.3,
+      "requesterEngineThreadWakes": 1452
+    },
+    {
+      "run": "hot1-1",
+      "build": "requester awake while its reply is due",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.33,
+        "node-beta": 6.62
+      },
+      "medianUs": 84.4,
+      "p95Us": 318.3,
+      "p99Us": 415.6,
+      "requesterEngineThreadWakes": 423
+    },
+    {
+      "run": "hot1-1",
+      "build": "requester awake while its reply is due",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.6,
+        "node-beta": 6.28
+      },
+      "medianUs": 95.9,
+      "p95Us": 278,
+      "p99Us": 454.1,
+      "requesterEngineThreadWakes": 398
+    },
+    {
+      "run": "hot2-1",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 0,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.98,
+        "node-beta": 6.0
+      },
+      "medianUs": 18.4,
+      "p95Us": 21.8,
+      "p99Us": 48.5,
+      "requesterEngineThreadWakes": 6
+    },
+    {
+      "run": "hot2-1",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.82,
+        "node-beta": 6.24
+      },
+      "medianUs": 27,
+      "p95Us": 123.7,
+      "p99Us": 207.4,
+      "requesterEngineThreadWakes": 64
+    },
+    {
+      "run": "hot2-1",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 0,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.85,
+        "node-beta": 6.25
+      },
+      "medianUs": 16.2,
+      "p95Us": 21.3,
+      "p99Us": 42.8,
+      "requesterEngineThreadWakes": 3
+    },
+    {
+      "run": "hot2-1",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.7,
+        "node-beta": 6.25
+      },
+      "medianUs": 29.8,
+      "p95Us": 126.8,
+      "p99Us": 200.9,
+      "requesterEngineThreadWakes": 285
+    },
+    {
+      "run": "watch-2",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.85,
+        "node-beta": 5.65
+      },
+      "medianUs": 128.8,
+      "p95Us": 420.1,
+      "p99Us": 903.3,
+      "requesterEngineThreadWakes": 1587
+    },
+    {
+      "run": "watch-2",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.67,
+        "node-beta": 6.6
+      },
+      "medianUs": 138,
+      "p95Us": 382.8,
+      "p99Us": 637.9,
+      "requesterEngineThreadWakes": 1342
+    },
+    {
+      "run": "hot1-2",
+      "build": "requester awake while its reply is due",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.38,
+        "node-beta": 5.87
+      },
+      "medianUs": 147.4,
+      "p95Us": 395.2,
+      "p99Us": 460.4,
+      "requesterEngineThreadWakes": 493
+    },
+    {
+      "run": "hot1-2",
+      "build": "requester awake while its reply is due",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.31,
+        "node-beta": 5.25
+      },
+      "medianUs": 102.5,
+      "p95Us": 266.3,
+      "p99Us": 375.3,
+      "requesterEngineThreadWakes": 229
+    },
+    {
+      "run": "hot2-2",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 0,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.1,
+        "node-beta": 4.83
+      },
+      "medianUs": 21.1,
+      "p95Us": 27.9,
+      "p99Us": 69.1,
+      "requesterEngineThreadWakes": 8
+    },
+    {
+      "run": "hot2-2",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.17,
+        "node-beta": 4.6
+      },
+      "medianUs": 45.8,
+      "p95Us": 126.5,
+      "p99Us": 180.8,
+      "requesterEngineThreadWakes": 49
+    },
+    {
+      "run": "hot2-2",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 0,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.22,
+        "node-beta": 4.17
+      },
+      "medianUs": 15.9,
+      "p95Us": 20.6,
+      "p99Us": 49.2,
+      "requesterEngineThreadWakes": 4
+    },
+    {
+      "run": "hot2-2",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.29,
+        "node-beta": 4.17
+      },
+      "medianUs": 30.4,
+      "p95Us": 144,
+      "p99Us": 168.3,
+      "requesterEngineThreadWakes": 177
+    },
+    {
+      "run": "watch-3",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.36,
+        "node-beta": 5.35
+      },
+      "medianUs": 210.1,
+      "p95Us": 416.6,
+      "p99Us": 507.2,
+      "requesterEngineThreadWakes": 1661
+    },
+    {
+      "run": "watch-3",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.2,
+        "node-beta": 4.75
+      },
+      "medianUs": 139.7,
+      "p95Us": 388.7,
+      "p99Us": 593.8,
+      "requesterEngineThreadWakes": 1222
+    },
+    {
+      "run": "hot1-3",
+      "build": "requester awake while its reply is due",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.31,
+        "node-beta": 4.36
+      },
+      "medianUs": 59.9,
+      "p95Us": 199.2,
+      "p99Us": 359.9,
+      "requesterEngineThreadWakes": 321
+    },
+    {
+      "run": "hot1-3",
+      "build": "requester awake while its reply is due",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.74,
+        "node-beta": 4.29
+      },
+      "medianUs": 102.7,
+      "p95Us": 307,
+      "p99Us": 940.3,
+      "requesterEngineThreadWakes": 304
+    },
+    {
+      "run": "hot2-3",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 0,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.79,
+        "node-beta": 3.94
+      },
+      "medianUs": 17.5,
+      "p95Us": 24.8,
+      "p99Us": 43.5,
+      "requesterEngineThreadWakes": 4
+    },
+    {
+      "run": "hot2-3",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.65,
+        "node-beta": 3.78
+      },
+      "medianUs": 33.4,
+      "p95Us": 157.1,
+      "p99Us": 317.5,
+      "requesterEngineThreadWakes": 72
+    },
+    {
+      "run": "hot2-3",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 0,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.94,
+        "node-beta": 3.68
+      },
+      "medianUs": 22,
+      "p95Us": 29.3,
+      "p99Us": 54.1,
+      "requesterEngineThreadWakes": 6
+    },
+    {
+      "run": "hot2-3",
+      "build": "both awake, responder fixed 3 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1500,
+      "loadAverage1m": {
+        "acer": 8.94,
+        "node-beta": 3.68
+      },
+      "medianUs": 27.7,
+      "p95Us": 118.5,
+      "p99Us": 149.1,
+      "requesterEngineThreadWakes": 135
+    },
+    {
+      "run": "watch-1",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 11.85,
+        "node-beta": 7.93
+      },
+      "medianUs": 163.7,
+      "p95Us": 453.2,
+      "p99Us": 761.9,
+      "requesterEngineThreadWakes": 1235
+    },
+    {
+      "run": "watch-1",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 11.57,
+        "node-beta": 7.24
+      },
+      "medianUs": 242.8,
+      "p95Us": 466.6,
+      "p99Us": 857.5,
+      "requesterEngineThreadWakes": 1401
+    },
+    {
+      "run": "watch-1",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 11.08,
+        "node-beta": 6.61
+      },
+      "medianUs": 128.3,
+      "p95Us": 336.8,
+      "p99Us": 774.6,
+      "requesterEngineThreadWakes": 1164
+    },
+    {
+      "run": "watch-1",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 10.53,
+        "node-beta": 6.59
+      },
+      "medianUs": 222.3,
+      "p95Us": 553.3,
+      "p99Us": 1342.1,
+      "requesterEngineThreadWakes": 1173
+    },
+    {
+      "run": "hot-1",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 9.47,
+        "node-beta": 10.48
+      },
+      "medianUs": 51.7,
+      "p95Us": 154.6,
+      "p99Us": 192.4,
+      "requesterEngineThreadWakes": 387
+    },
+    {
+      "run": "hot-1",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 8.99,
+        "node-beta": 9.51
+      },
+      "medianUs": 181.9,
+      "p95Us": 829.1,
+      "p99Us": 1402.8,
+      "requesterEngineThreadWakes": 237
+    },
+    {
+      "run": "hot-1",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 8.66,
+        "node-beta": 9.01
+      },
+      "medianUs": 33.6,
+      "p95Us": 113.1,
+      "p99Us": 246.3,
+      "requesterEngineThreadWakes": 257
+    },
+    {
+      "run": "hot-1",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 8.48,
+        "node-beta": 8.93
+      },
+      "medianUs": 250.4,
+      "p95Us": 405.7,
+      "p99Us": 516,
+      "requesterEngineThreadWakes": 161
+    },
+    {
+      "run": "watch-2",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 7.96,
+        "node-beta": 8.49
+      },
+      "medianUs": 117,
+      "p95Us": 849.2,
+      "p99Us": 1014.2,
+      "requesterEngineThreadWakes": 929
+    },
+    {
+      "run": "watch-2",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 7.83,
+        "node-beta": 9.5
+      },
+      "medianUs": 201.4,
+      "p95Us": 446.8,
+      "p99Us": 949.6,
+      "requesterEngineThreadWakes": 1125
+    },
+    {
+      "run": "watch-2",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 7.51,
+        "node-beta": 7.56
+      },
+      "medianUs": 115.2,
+      "p95Us": 310.5,
+      "p99Us": 506.6,
+      "requesterEngineThreadWakes": 990
+    },
+    {
+      "run": "watch-2",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 7.34,
+        "node-beta": 7.01
+      },
+      "medianUs": 283.6,
+      "p95Us": 529.9,
+      "p99Us": 946.5,
+      "requesterEngineThreadWakes": 1185
+    },
+    {
+      "run": "hot-2",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.8,
+        "node-beta": 6.9
+      },
+      "medianUs": 53.9,
+      "p95Us": 184.7,
+      "p99Us": 357.7,
+      "requesterEngineThreadWakes": 225
+    },
+    {
+      "run": "hot-2",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 7.18,
+        "node-beta": 6.52
+      },
+      "medianUs": 243.1,
+      "p95Us": 469.7,
+      "p99Us": 910.6,
+      "requesterEngineThreadWakes": 230
+    },
+    {
+      "run": "hot-2",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.73,
+        "node-beta": 5.72
+      },
+      "medianUs": 41,
+      "p95Us": 140.3,
+      "p99Us": 176.7,
+      "requesterEngineThreadWakes": 359
+    },
+    {
+      "run": "hot-2",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.59,
+        "node-beta": 5.69
+      },
+      "medianUs": 248.8,
+      "p95Us": 415.4,
+      "p99Us": 518.4,
+      "requesterEngineThreadWakes": 267
+    },
+    {
+      "run": "watch-3",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.54,
+        "node-beta": 4.88
+      },
+      "medianUs": 228.4,
+      "p95Us": 480.5,
+      "p99Us": 618.5,
+      "requesterEngineThreadWakes": 1089
+    },
+    {
+      "run": "watch-3",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.34,
+        "node-beta": 4.59
+      },
+      "medianUs": 259.1,
+      "p95Us": 479.4,
+      "p99Us": 985.5,
+      "requesterEngineThreadWakes": 1206
+    },
+    {
+      "run": "watch-3",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 5.99,
+        "node-beta": 3.9
+      },
+      "medianUs": 148.5,
+      "p95Us": 402.9,
+      "p99Us": 510.5,
+      "requesterEngineThreadWakes": 862
+    },
+    {
+      "run": "watch-3",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.23,
+        "node-beta": 3.92
+      },
+      "medianUs": 264.2,
+      "p95Us": 492,
+      "p99Us": 932.1,
+      "requesterEngineThreadWakes": 1187
+    },
+    {
+      "run": "hot-3",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.31,
+        "node-beta": 3.82
+      },
+      "medianUs": 58.6,
+      "p95Us": 169.5,
+      "p99Us": 315.6,
+      "requesterEngineThreadWakes": 248
+    },
+    {
+      "run": "hot-3",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.4,
+        "node-beta": 7.49
+      },
+      "medianUs": 187.6,
+      "p95Us": 348,
+      "p99Us": 897.4,
+      "requesterEngineThreadWakes": 219
+    },
+    {
+      "run": "hot-3",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.47,
+        "node-beta": 11.53
+      },
+      "medianUs": 38.7,
+      "p95Us": 136,
+      "p99Us": 205.9,
+      "requesterEngineThreadWakes": 276
+    },
+    {
+      "run": "hot-3",
+      "build": "both awake, responder fixed 5 ms tail",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.55,
+        "node-beta": 10.91
+      },
+      "medianUs": 256.2,
+      "p95Us": 417.1,
+      "p99Us": 503.8,
+      "requesterEngineThreadWakes": 277
+    },
+    {
+      "run": "watch-a1",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.11,
+        "node-beta": 5.74
+      },
+      "medianUs": 156.1,
+      "p95Us": 443.1,
+      "p99Us": 925.8,
+      "requesterEngineThreadWakes": 884,
+      "responderProcessCpuMs": 277,
+      "responderProcessWallMs": 4019
+    },
+    {
+      "run": "watch-a1",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.1,
+        "node-beta": 5.34
+      },
+      "medianUs": 262.1,
+      "p95Us": 503.5,
+      "p99Us": 975.1,
+      "requesterEngineThreadWakes": 960,
+      "responderProcessCpuMs": 404,
+      "responderProcessWallMs": 14022
+    },
+    {
+      "run": "watch-a1",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 5.9,
+        "node-beta": 4.68
+      },
+      "medianUs": 212.4,
+      "p95Us": 443.5,
+      "p99Us": 564.8,
+      "requesterEngineThreadWakes": 1067,
+      "responderProcessCpuMs": 306,
+      "responderProcessWallMs": 4021
+    },
+    {
+      "run": "watch-a1",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 5.68,
+        "node-beta": 4.55
+      },
+      "medianUs": 309.6,
+      "p95Us": 580.3,
+      "p99Us": 788.1,
+      "requesterEngineThreadWakes": 1335,
+      "responderProcessCpuMs": 450,
+      "responderProcessWallMs": 14030
+    },
+    {
+      "run": "hot-a1",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 5.21,
+        "node-beta": 4.19
+      },
+      "medianUs": 103.2,
+      "p95Us": 177.2,
+      "p99Us": 242.2,
+      "requesterEngineThreadWakes": 210,
+      "responderProcessCpuMs": 2385,
+      "responderProcessWallMs": 4018
+    },
+    {
+      "run": "hot-a1",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 5.1,
+        "node-beta": 5.65
+      },
+      "medianUs": 208.1,
+      "p95Us": 418.8,
+      "p99Us": 732.8,
+      "requesterEngineThreadWakes": 120,
+      "responderProcessCpuMs": 408,
+      "responderProcessWallMs": 14027
+    },
+    {
+      "run": "hot-a1",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 6.83,
+        "node-beta": 6.3
+      },
+      "medianUs": 115.6,
+      "p95Us": 229.3,
+      "p99Us": 491,
+      "requesterEngineThreadWakes": 293,
+      "responderProcessCpuMs": 2282,
+      "responderProcessWallMs": 4019
+    },
+    {
+      "run": "hot-a1",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 8.17,
+        "node-beta": 6.03
+      },
+      "medianUs": 235.9,
+      "p95Us": 396.9,
+      "p99Us": 619.7,
+      "requesterEngineThreadWakes": 138,
+      "responderProcessCpuMs": 510,
+      "responderProcessWallMs": 14029
+    },
+    {
+      "run": "watch-a2",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 11.95,
+        "node-beta": 10.49
+      },
+      "medianUs": 248.5,
+      "p95Us": 917.4,
+      "p99Us": 1560.1,
+      "requesterEngineThreadWakes": 1182,
+      "responderProcessCpuMs": 198,
+      "responderProcessWallMs": 4046
+    },
+    {
+      "run": "watch-a2",
+      "build": "da9e18ee",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 11.65,
+        "node-beta": 18.15
+      },
+      "medianUs": 332.3,
+      "p95Us": 1010.8,
+      "p99Us": 1859.6,
+      "requesterEngineThreadWakes": 1817,
+      "responderProcessCpuMs": 309,
+      "responderProcessWallMs": 14048
+    },
+    {
+      "run": "watch-a2",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 11.22,
+        "node-beta": 21.71
+      },
+      "medianUs": 413.5,
+      "p95Us": 1091.5,
+      "p99Us": 1934.9,
+      "requesterEngineThreadWakes": 1154,
+      "responderProcessCpuMs": 390,
+      "responderProcessWallMs": 5021
+    },
+    {
+      "run": "watch-a2",
+      "build": "da9e18ee",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 14.22,
+        "node-beta": 27.29
+      },
+      "medianUs": 458.3,
+      "p95Us": 902.5,
+      "p99Us": 1825.4,
+      "requesterEngineThreadWakes": 1118,
+      "responderProcessCpuMs": 471,
+      "responderProcessWallMs": 14032
+    },
+    {
+      "run": "hot-a2",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "acer-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 15.86,
+        "node-beta": 27.76
+      },
+      "medianUs": 76.9,
+      "p95Us": 164.7,
+      "p99Us": 468.4,
+      "requesterEngineThreadWakes": 230,
+      "responderProcessCpuMs": 2016,
+      "responderProcessWallMs": 4034
+    },
+    {
+      "run": "hot-a2",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "acer-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 16.39,
+        "node-beta": 26.94
+      },
+      "medianUs": 234.6,
+      "p95Us": 888.3,
+      "p99Us": 1777.1,
+      "requesterEngineThreadWakes": 214,
+      "responderProcessCpuMs": 293,
+      "responderProcessWallMs": 14044
+    },
+    {
+      "run": "hot-a2",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "gx10-requests",
+      "gapMs": 2,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 14.91,
+        "node-beta": 29.44
+      },
+      "medianUs": 58,
+      "p95Us": 159.8,
+      "p99Us": 276.9,
+      "requesterEngineThreadWakes": 251,
+      "responderProcessCpuMs": 1802,
+      "responderProcessWallMs": 4021
+    },
+    {
+      "run": "hot-a2",
+      "build": "both awake, responder tail 1.25 times the average command gap, none above 5 ms",
+      "direction": "gx10-requests",
+      "gapMs": 10,
+      "calls": 1000,
+      "loadAverage1m": {
+        "acer": 14.0,
+        "node-beta": 29.24
+      },
+      "medianUs": 203.2,
+      "p95Us": 382.2,
+      "p99Us": 679.6,
+      "requesterEngineThreadWakes": 302,
+      "responderProcessCpuMs": 437,
+      "responderProcessWallMs": 14025
+    }
+  ]
+}

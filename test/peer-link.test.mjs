@@ -180,12 +180,12 @@ test("the native build publishes a verified peer engine", {
     }
   });
 
-  await t.test("a small-class reply wakes the JavaScript thread without waiting for the engine thread", {
+  await t.test("a small-class reply reaches an awake JavaScript thread without waiting for the engine thread", {
     skip: !helper && "needs RDMA",
   }, async () => {
-    // Two waits per call when both threads sleep: the engine thread, then the JavaScript loop. On 2026-12-09 the
-    // cable median for calls 2 ms apart fell by about 38 µs with the Acer requesting once the loop watched the
-    // completion channel itself. The gaps below outlast the engine's 200 µs polling tail, so both threads sleep.
+    // A sleeping thread costs a wake on each crossing. On 2026-12-09 the loop watching the completion channel itself
+    // took about 38 µs off a spaced call with the Acer requesting, and keeping both loops awake took the median for
+    // calls 2 ms apart from about 130 µs to about 45 µs. Every gap below outlasts the engine's 200 µs polling tail.
     const [{ address }] = helper.interfaces;
     const key = Buffer.alloc(32, 0x77);
     const server = engine.start(address, address, 0, key);
@@ -197,20 +197,42 @@ test("the native build publishes a verified peer engine", {
       assert.equal(client.stats().watching, 1);
       server.onCommand((id, slot, _operation, _stream, _ticket, body) => server.replyCommand(id, slot, body, 0));
       const response = Buffer.alloc(64 * 1024);
-      for (let call = 0; call < 20; call++) {
-        await delay(5);
-        const body = Buffer.from(`call ${call}`);
-        const count = await client.command(peerOperation.application, 45, 0, body, response);
+      async function call(index) {
+        const body = Buffer.from(`call ${index}`);
+        const pending = client.command(peerOperation.application, 45, 0, body, response);
+        assert.equal(client.stats().hot, 1, "the requester loop stays awake while its reply is due");
+        const count = await pending;
         assert.deepEqual(response.subarray(0, count), body);
       }
+      // Commands 1 ms apart: the responder expects the next one and stays awake after a reply.
+      for (let index = 0; index < 20; index++) {
+        await delay(1);
+        await call(index);
+      }
+      const burst = server.stats().commandGapNs;
+      assert.ok(burst > 0 && burst < 5_000_000, `a responder that saw commands 1 ms apart expects the next one, gap ${burst} ns`);
+      while (server.stats().hot || client.stats().hot) await delay(1);
+      // Commands 20 ms apart: staying awake would save nothing, so the responder sleeps after each reply.
+      const asleep = [];
+      for (let index = 0; index < 8; index++) {
+        await delay(20);
+        await call(index);
+        // Both engines share this loop, so the reply can land before the responder's next idle phase. Two turns
+        // of the loop guarantee that phase has run and had the chance to let the loop sleep.
+        await setImmediate();
+        await setImmediate();
+        asleep.push(server.stats().hot);
+      }
+      assert.deepEqual(asleep.slice(-4), [0, 0, 0, 0], "a responder whose commands come further apart than its limit sleeps");
+      assert.ok(server.stats().commandGapNs >= 5_000_000);
       assert.ok(server.stats().directWakes + client.stats().directWakes > 0, "no completion reached JavaScript directly");
     } finally {
       client.stop();
       server.stop();
       await Promise.allSettled([client.closed, server.closed]);
     }
-    assert.equal((await client.closed).watching, 0);
-    assert.equal((await server.closed).watching, 0);
+    assert.deepEqual([(await client.closed).watching, (await client.closed).hot], [0, 0]);
+    assert.deepEqual([(await server.closed).watching, (await server.closed).hot], [0, 0]);
   });
 
   await t.test("the native path commands match the Node filesystem beneath the export root", {

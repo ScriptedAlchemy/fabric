@@ -62,6 +62,8 @@ struct session {
     napi_async_context async;
     struct completion_watch *watch;
     double direct_wakes;
+    uv_idle_t *hot;
+    uint64_t hot_until, last_command, command_gap;
     napi_threadsafe_function signal_js;
     napi_ref owner, command;
     napi_deferred ready, closed;
@@ -179,6 +181,8 @@ static napi_value statistics(napi_env env, struct engine *e)
     const struct session *s = (const void *)e;
     field(env, result, "watching", s->watch != NULL);
     field(env, result, "directWakes", s->direct_wakes);
+    field(env, result, "hot", s->hot && uv_is_active((uv_handle_t *)s->hot));
+    field(env, result, "commandGapNs", (double)s->command_gap);
     return result;
 }
 
@@ -207,6 +211,53 @@ static bool drain_requests(napi_env env, struct session *s, bool spin)
         }
     }
     return waiting;
+}
+
+// While a reply is due, and while the next command is expected soon, an active idle handle makes the loop poll with
+// a zero timeout. The thread then never sleeps, so the next completion costs no wake. Waking a sleeping thread took
+// 200 to 600 µs a crossing on the hosts on 2026-12-09, against about 20 µs between awake threads. The responder
+// stays awake for 1.25 times the average gap between commands, and not at all once that average passes
+// hot_limit_us: a fixed 5 ms tail spent half a core on calls 10 ms apart and saved nothing.
+enum { hot_limit_us = 5000 };
+
+static void command_arrived(struct session *s)
+{
+    uint64_t time = now();
+    if (s->last_command) {
+        uint64_t gap = time - s->last_command;
+        if (gap > 4 * hot_limit_us * 1000ull) gap = 4 * hot_limit_us * 1000ull;
+        s->command_gap = s->command_gap ? (3 * s->command_gap + gap) / 4 : gap;
+    }
+    s->last_command = time;
+    if (s->command_gap && s->command_gap < hot_limit_us * 1000ull) s->hot_until = time + s->command_gap * 5 / 4;
+}
+
+static bool hot_wanted(const struct session *s)
+{
+    if (now() < s->hot_until) return true;
+    for (unsigned lane = 0; lane < lane_count; lane++)
+        for (unsigned slot = 0; slot < lane_slots; slot++)
+            if (s->requests[lane][slot].promise) return true;
+    return false;
+}
+
+static void hot_tick(uv_idle_t *idle)
+{
+    struct session *s = idle->data;
+    bool want = hot_wanted(s);
+    if (!want) uv_idle_stop(idle);
+}
+
+static void hot_start(napi_env env, struct session *s)
+{
+    if (!s->hot) {
+        uv_loop_t *loop;
+        s->hot = calloc(1, sizeof(*s->hot));
+        if (!s->hot || napi_get_uv_event_loop(env, &loop) != napi_ok || uv_idle_init(loop, s->hot)) { free(s->hot); s->hot = NULL; return; }
+        s->hot->data = s;
+        uv_unref((uv_handle_t *)s->hot);
+    }
+    uv_idle_start(s->hot, hot_tick);
 }
 
 static void drain_commands(napi_env env, struct session *s)
@@ -242,6 +293,8 @@ static void drain_commands(napi_env env, struct session *s)
         napi_status copied = napi_create_buffer_copy(env, frame->length, frame + 1, NULL, &args[5]);
         work->handed = true;
         pthread_mutex_unlock(&e->lock);
+        command_arrived(s);
+        hot_start(env, s);
         if (copied != napi_ok || napi_call_function(env, self, handler, 6, args, &unused) != napi_ok) {
             link_stop(e);
             return;
@@ -269,6 +322,8 @@ static void drain_retirements(napi_env env, struct session *s)
 }
 
 static void signal_js(napi_env env, napi_value callback, void *context, void *data);
+
+static void free_handle(uv_handle_t *handle) { free(handle); }
 
 static void free_watch(uv_handle_t *handle)
 {
@@ -374,6 +429,7 @@ static void signal_js(napi_env env, napi_value callback, void *context, void *da
     bool closed = e->closed && s->closed;
     if (closed) {
         stop_watch(s);
+        if (s->hot) { uv_idle_stop(s->hot); uv_close((uv_handle_t *)s->hot, free_handle); s->hot = NULL; }
         napi_resolve_deferred(env, s->closed, statistics(env, e));
         s->closed = NULL;
     }
@@ -448,6 +504,7 @@ static napi_value submit(napi_env env, struct session *s, struct frame request, 
     bool completed = pending_slot->received || atomic_load(&e->stopping);
     pthread_mutex_unlock(&e->lock);
     if (completed) notify(e);
+    hot_start(env, s);
     return promise;
 }
 
