@@ -73,7 +73,7 @@ test("disconnect terminates the running job and its descendants before releasing
   const controller = new AbortController();
   const grandchild = `
     const { writeFileSync } = require("node:fs");
-    process.on("SIGTERM", () => writeFileSync("term", "received"));
+    process.on("SIGTERM", () => { writeFileSync("term", "received"); process.exit(0); });
     console.log("ready");
     setInterval(() => {}, 1000);
   `;
