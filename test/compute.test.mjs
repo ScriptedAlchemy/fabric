@@ -94,7 +94,7 @@ test("a job server requires enrolled membership, TLS and a provider identity", (
 
 test("an enrolled job server authenticates and streams a typed guest receipt on a peer session", { timeout: 10000 }, async t => {
   const provider = await providerFixture(t, { host: { name: "here", cores: 8, kernel: { cpuLimit: 2 } },
-    limits: { maxCpus: 8, heartbeatMs: 20 }, startGuest: async (_job, { onEvent }) => {
+    limits: { maxCpus: 8 }, startGuest: async (_job, { onEvent }) => {
       onEvent({ type: "booted" });
       await new Promise(resolve => setTimeout(resolve, 50));
       return {};

@@ -4,6 +4,8 @@ import type { PeerHeader, PeerOperation } from "@fabric/contract/peer";
 
 const credit = 32;
 const streamCredit = 8;
+/** A session in use that has heard nothing for this long is pinged; after three intervals it closes. */
+export const peerKeepaliveMs = 15_000;
 const empty = Buffer.alloc(0);
 const tag = Buffer.alloc(16);
 
@@ -47,6 +49,11 @@ export class PeerFrames {
   readonly #incoming = new Map<number, { count: number; lifetime: AbortController }>();
   readonly #outgoing = new Map<number, number>();
   readonly #idle = new Set<PromiseWithResolvers<void>>();
+  /** Calls whose callers gave up. Their replies still settle credit, but they do not keep the session in use. */
+  readonly #abandoned = new Set<bigint>();
+  readonly #keepalive: NodeJS.Timeout;
+  #heard = performance.now();
+  #pinging = false;
   #sent = 0n;
   #received = 0n;
   #activeFrames = 0;
@@ -55,7 +62,7 @@ export class PeerFrames {
   readonly #localHigh: boolean;
   #header: PeerHeader | undefined;
 
-  constructor(socket: Duplex, initiator: boolean, handler: Handler, activity = () => {}) {
+  constructor(socket: Duplex, initiator: boolean, handler: Handler, activity = () => {}, keepaliveMs = peerKeepaliveMs) {
     this.#socket = socket;
     this.#handler = handler;
     // An idle session does not keep its process running.
@@ -74,9 +81,21 @@ export class PeerFrames {
     socket.once("end", () => this.close(new Error("Peer ended the frame stream")));
     socket.once("close", () => this.close(new Error("Peer closed the frame stream")));
     hold(false);
+    let ping: number | undefined;
+    this.#keepalive = setInterval(() => {
+      if (this.idle) return;
+      const silent = performance.now() - this.#heard;
+      if (silent >= 3 * keepaliveMs) this.close(new Error(`Peer sent nothing for ${Math.round(silent / 1000)} s`));
+      else if (silent >= keepaliveMs && !this.#pinging) {
+        this.#pinging = true;
+        ping ??= this.newStream();
+        void this.exchange({ operation: peerOperation.echo, stream: ping }, this.signal)
+          .catch(() => {}).finally(() => { this.#pinging = false; });
+      }
+    }, keepaliveMs / 3).unref();
   }
 
-  get idle() { return this.#retained === 0 && this.#pending.size === 0 && this.#activeFrames === 0; }
+  get idle() { return this.#retained === 0 && this.#pending.size === this.#abandoned.size && this.#activeFrames === 0; }
 
   retain() {
     this.signal.throwIfAborted();
@@ -147,6 +166,8 @@ export class PeerFrames {
     const abort = () => {
       // Keep the charged slot until the peer replies or the socket closes.
       reply.reject(signal.reason);
+      this.#abandoned.add(sequence);
+      this.#activity();
       if (this.signal.aborted) return;
       const next = ++this.#sent;
       try { this.#write({ ...frame, sequence: next, request: next, operation: peerOperation.reset, length: 0 }, empty); }
@@ -170,6 +191,7 @@ export class PeerFrames {
           if (bytes === null) break;
           if (!Buffer.isBuffer(bytes)) throw new Error("Peer frame header is not binary");
           const frame = decodePeerHeader(bytes);
+          this.#heard = performance.now();
           if (frame.sequence !== ++this.#received || !frame.stream || frame.tag.some(value => value !== 0)) {
             throw new Error("Invalid peer TLS sequence, stream or tag");
           }
@@ -196,6 +218,7 @@ export class PeerFrames {
       throw new Error("Peer reply does not match its call");
     }
     this.#pending.delete(frame.request);
+    this.#abandoned.delete(frame.request);
     this.#activity();
     const count = this.#outgoing.get(frame.stream);
     if (count === 1) this.#outgoing.delete(frame.stream);
@@ -208,6 +231,11 @@ export class PeerFrames {
   #acceptCall(frame: PeerHeader, body: Buffer) {
     if ((frame.stream >= 0x80000000) === this.#localHigh || frame.sequence !== frame.request || frame.error) {
       throw new Error("Invalid remote peer stream operation");
+    }
+    if (frame.operation === peerOperation.echo) {
+      if (body.length) throw new Error("Peer echo carries a body");
+      this.#write({ ...frame, sequence: ++this.#sent, direction: 1, length: 0 }, empty);
+      return;
     }
     const current = this.#incoming.get(frame.stream);
     if (frame.operation === peerOperation.reset) {
@@ -239,10 +267,12 @@ export class PeerFrames {
   close(reason: unknown = new Error("Peer session closed")) {
     if (this.signal.aborted) return;
     this.#lifetime.abort(reason);
+    clearInterval(this.#keepalive);
     this.#socket.destroy();
     const error = new PeerDispatchError(reason);
     for (const pending of this.#pending.values()) pending.reply.reject(error);
     this.#pending.clear();
+    this.#abandoned.clear();
     this.#outgoing.clear();
     for (const waiting of this.#idle) waiting.reject(reason);
   }

@@ -5,7 +5,7 @@ import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -19,12 +19,20 @@ const token = "w".repeat(43);
 const otherProvider = `SHA256:${"b".repeat(64)}`;
 const timeout = 10_000;
 
+/** Yields until `ready()` holds, and stops when the test does. */
+async function until(t, ready) {
+  while (!ready()) {
+    t.signal.throwIfAborted();
+    await nextTurn();
+  }
+}
+
 function job(command, args = []) {
   return { isolation: "process", where: { kind: "workspace", cwd: "/workspace/project" }, command, args };
 }
 
 /** Serves peer sessions on `server` with `handle`, and returns a job client holding the same TLS identity. */
-async function listen(t, server, identity, handle, { idleMs } = {}) {
+async function listen(t, server, identity, handle) {
   const calls = [];
   const peers = new PeerSessions({ key: identity, localLinks: [], provider: identity.id, admit: async () => true,
     handle(session, frame, body, signal) {
@@ -34,7 +42,7 @@ async function listen(t, server, identity, handle, { idleMs } = {}) {
   server.on("upgrade", (request, socket, head) => { void peers.accept(request, socket, head); });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const jobs = new PeerJobClient({ key: identity, ...(idleMs && { idleMs }) });
+  const jobs = new PeerJobClient({ key: identity });
   t.after(async () => {
     jobs.close();
     peers.close();
@@ -71,7 +79,7 @@ async function workspace(t) {
 }
 
 /** A provider whose job calls `script` answers. */
-async function scripted(t, script, options) {
+async function scripted(t, script) {
   const { identity } = await identityIn(t);
   const server = createServer({ cert: identity.cert, key: identity.key, requestCert: true, rejectUnauthorized: false });
   const connection = await listen(t, server, identity, async (session, frame, body) => {
@@ -81,7 +89,7 @@ async function scripted(t, script, options) {
     const raw = body => session.frames.exchange({ operation: peerOperation.jobEvent, stream: session.frames.newStream(),
       handle: frame.stream, body }, session.frames.signal);
     return script({ start: start.value, send: records => raw(encodePeerJobRecords(records)), raw, session });
-  }, options);
+  });
   return { ...connection, identity };
 }
 
@@ -147,7 +155,7 @@ test("a workspace job cancelled before admission cancels its stream", { timeout 
   await submitted.promise;
   controller.abort(reason);
   await assert.rejects(running, error => error === reason);
-  for (let turn = 0; calls.length < 2; turn++) await nextTurn();
+  await until(t, () => calls.length >= 2);
   assert.deepEqual(calls, ["start", "cancel"]);
 });
 
@@ -237,7 +245,7 @@ test("cancellation releases a workspace whose submitter does not acknowledge its
   `]));
   await submitter.held;
   await submitter.cancel();
-  for (let turn = 0; server.active.size; turn++) await nextTurn();
+  await until(t, () => !server.active.size);
   assert.equal(await readFile(join(root, "stopped"), "utf8"), "yes");
   submitter.release();
   assert.equal((await submitter.finished).status, "killed");
@@ -257,7 +265,7 @@ for (const [name, script, status] of [
     assert.equal(outcome.status, status);
     assert.equal(outcome.provider, identity.id);
     if (name === "the reply is malformed") {
-      for (let turn = 0; calls.length < 2; turn++) await nextTurn();
+      await until(t, () => calls.length >= 2);
       assert.deepEqual(calls, ["start", "cancel"], "a job the reply may have admitted is cancelled");
     }
   });
@@ -273,50 +281,32 @@ test("a workspace job is lost when its records are malformed after admission", {
   assert.match(outcome.reason, /Invalid job records/);
 });
 
-test("a provider that never answers a submission loses it at the idle deadline, and its session closes", { timeout }, async t => {
-  let session;
-  const { run, calls, jobs } = await scripted(t, ({ session: accepted }) => {
-    session = accepted;
-    return new Promise(() => {});
-  }, { idleMs: 50 });
-  const outcome = await run(job("unused"));
-  assert.equal(outcome.status, "unknown");
-  assert.match(outcome.reason, /sent nothing/);
-  assert.deepEqual(jobs.sessions.stats(), [], "the client holds no session to the silent provider");
-  for (let turn = 0; !session.frames.signal.aborted; turn++) await nextTurn();
-  assert.deepEqual(calls, ["start"]);
-});
-
-test("a provider that goes quiet after admission loses the job, and its session closes", { timeout }, async t => {
-  let session;
-  const { run, jobs } = await scripted(t, ({ session: accepted }) => {
-    session = accepted;
+test("a submission the provider has not answered leaves other jobs on its session running", { timeout }, async t => {
+  const outcomes = new Map();
+  const { run } = await scripted(t, ({ start, send, session }) => {
+    if (start.job.command === "slow") return new Promise(() => {});
+    const outcome = parseJobOutcome({ ...doneOutcome, receipt: { ...processReceipt, job: start.id, cwd: "/workspace/project",
+      provider: { id: session.peer, name: "peer" } } }).value;
+    outcomes.set(start.job.command, () => send([{ kind: "outcome", outcome }]));
     return { body: encodePeerJobReply({ admitted: true }) };
-  }, { idleMs: 50 });
-  const outcome = await run(job("unused"));
-  assert.equal(outcome.status, "lost");
-  assert.match(outcome.reason, /sent nothing/);
-  assert.deepEqual(jobs.sessions.stats(), []);
-  for (let turn = 0; !session.frames.signal.aborted; turn++) await nextTurn();
+  });
+  const controller = new AbortController();
+  const slow = run(job("slow"), { signal: controller.signal });
+  const healthy = run(job("healthy"));
+  await until(t, () => outcomes.has("healthy"));
+  await outcomes.get("healthy")();
+  assert.equal((await healthy).status, "done");
+  controller.abort(new Error("done waiting"));
+  await assert.rejects(slow, /done waiting/);
 });
 
-test("the admission reply counts as hearing from the provider", { timeout }, async t => {
-  // Each step comes after 70% of the idle interval: late measured from the submission, on time measured from the reply.
-  const idleMs = 200;
-  const { run } = await scripted(t, async ({ start, send, session }) => {
-    await delay(idleMs * 0.7);
-    setTimeout(() => void send([{ kind: "outcome", outcome: parseJobOutcome({ ...doneOutcome, receipt: { ...processReceipt,
-      job: start.id, cwd: "/workspace/project", provider: { id: session.peer, name: "peer" } } }).value }]), idleMs * 0.7);
-    return { body: encodePeerJobReply({ admitted: true }) };
-  }, { idleMs });
-  assert.equal((await run(job("unused"))).status, "done");
-});
-
-test("records written before the admission reply reach the caller after it", { timeout }, async t => {
+test("records written before the admission reply reach the caller after it, and a cancel from them wins", { timeout }, async t => {
   const { jobs, target } = await scripted(t, ({ start, send, session }) => {
-    void send([{ kind: "event", event: { type: "accepted", job: start.id, provider: session.peer } }]);
+    const outcome = parseJobOutcome({ ...doneOutcome, receipt: { ...processReceipt, job: start.id, cwd: "/workspace/project",
+      provider: { id: session.peer, name: "peer" } } }).value;
+    void send([{ kind: "event", event: { type: "accepted", job: start.id, provider: session.peer } }, { kind: "outcome", outcome }]);
     return { body: encodePeerJobReply({ admitted: true }) };
-  }, { idleMs: 100 });
+  });
   const order = [];
   const controller = new AbortController();
   const result = await jobs.submit(target, { kind: "workspace", id: crypto.randomUUID(), grant: token, job: job("unused"), mountGrants: [] },

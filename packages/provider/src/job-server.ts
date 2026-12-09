@@ -82,7 +82,6 @@ export interface ProviderLimits {
   memoryFloorMiB?: number;
   concurrency: number;
   maxSeconds: number;
-  heartbeatMs?: number;
 }
 
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
@@ -234,9 +233,6 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
         if (job.aborted) done();
         void sending.then(done);
       });
-    },
-    heartbeat() {
-      if (!failed && !flushing) void call(new Uint8Array(0)).catch(error => { failed = true; lost(error); });
     },
     async finish(outcome: ContractOutcome) {
       if (failed) return;
@@ -540,7 +536,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
     sessionSignal.addEventListener("abort", disconnect, { once: true });
     const held = session.frames.retain();
     const sender = jobRecordSender(session, submitterStream, signal, disconnect);
-    const heartbeat = setInterval(() => sender.heartbeat(), config.heartbeatMs ?? 15_000);
     const started = Date.now();
     let outcome: ContractOutcome;
     try {
@@ -550,7 +545,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, al
       outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
-      clearInterval(heartbeat);
       release();
     }
     try { await sender.finish(outcome); }

@@ -44,11 +44,10 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 export class PeerJobClient {
   readonly sessions: PeerSessions;
   readonly #streams = new WeakMap<PeerSession, Map<number, (body: Buffer) => void>>();
-  readonly #idleMs: number;
 
-  constructor({ key, localLinks = [], idleMs = 45_000 }: { key: IdentityKey; localLinks?: readonly LinkInterface[]; idleMs?: number }) {
-    this.#idleMs = idleMs;
-    this.sessions = new PeerSessions({ key, localLinks, admit: async () => false,
+  /** `keepaliveMs` sets how soon a silent provider's session is pinged; three silent intervals close it. */
+  constructor({ key, localLinks = [], keepaliveMs }: { key: IdentityKey; localLinks?: readonly LinkInterface[]; keepaliveMs?: number }) {
+    this.sessions = new PeerSessions({ key, localLinks, admit: async () => false, ...(keepaliveMs && { keepaliveMs }),
       handle: async (session, frame, body) => {
         if (frame.operation !== peerOperation.jobEvent) throw new Error("Unexpected peer call to a job submitter");
         const deliver = this.#streams.get(session)?.get(frame.handle);
@@ -86,14 +85,6 @@ export class PeerJobClient {
     const stream = session.frames.newStream();
     const finished = Promise.withResolvers<JobOutcome>();
     finished.promise.catch(() => {});
-    let idle: NodeJS.Timeout | undefined;
-    // A provider that sends nothing, not even a heartbeat or an answer to the submission, is broken. Closing its
-    // session releases what this side holds there and stops its jobs.
-    const heard = () => {
-      clearTimeout(idle);
-      idle = setTimeout(() => session.frames.close(new Error(`Provider ${target.id} sent nothing for ${this.#idleMs / 1000} s`)),
-        this.#idleMs);
-    };
     const read = peerJobRecordReader();
     const deliver = (body: Buffer) => {
       const records = read(body);
@@ -109,12 +100,12 @@ export class PeerJobClient {
         }
       }
     };
-    // Records can be read before the admission reply's continuation runs; they wait for it.
+    // Records can be read before the admission reply's continuation runs; they wait for it. A provider sends
+    // them only after its reply, so a few at most can arrive first.
     let early: Buffer[] | undefined = [];
     streams.set(stream, body => {
-      heard();
-      if (early) early.push(body);
-      else deliver(body);
+      if (!early) deliver(body);
+      else if (early.push(body) > 8) session.frames.close(new Error("Provider sent job records without admitting the job"));
     });
     const closed = () => finished.reject(session.frames.signal.reason);
     session.frames.signal.addEventListener("abort", closed, { once: true });
@@ -129,16 +120,14 @@ export class PeerJobClient {
     };
     try {
       let reply: Buffer;
-      heard();
       try {
         reply = await session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.start, body }, signal);
       } catch (error) {
         // A job admitted after this call was abandoned still belongs to this stream until cancelled.
         stopJob();
         if (signal.aborted) throw signal.reason;
-        return { lost: `The submission got no answer: ${message(session.frames.signal.reason ?? error)}`, admitted: false };
+        return { lost: `The submission got no answer: ${message(error)}`, admitted: false };
       }
-      heard();
       const parsed = parsePeerJobReply(reply);
       if (!parsed.ok) {
         stopJob();
@@ -146,11 +135,12 @@ export class PeerJobClient {
       }
       if ("refused" in parsed.value) return { refused: parsed.value.refused };
       onAdmitted();
+      // A cancel from an observer of a held record must win over an outcome held behind it.
+      signal.addEventListener("abort", cancel, { once: true });
+      if (signal.aborted) cancel();
       const waiting = early;
       early = undefined;
       for (const body of waiting) deliver(body);
-      signal.addEventListener("abort", cancel, { once: true });
-      if (signal.aborted) cancel();
       try { return { outcome: await finished.promise }; }
       catch (error) {
         if (signal.aborted) return { cancelled: true };
@@ -161,7 +151,6 @@ export class PeerJobClient {
     } finally {
       signal.removeEventListener("abort", cancel);
       session.frames.signal.removeEventListener("abort", closed);
-      clearTimeout(idle);
       streams.delete(stream);
       held();
     }

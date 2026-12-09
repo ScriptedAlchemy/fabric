@@ -161,11 +161,12 @@ export class PeerSessions {
   readonly #provider: ProviderId | undefined;
   readonly #sessions = new Set<PeerSession>();
   readonly #lifetime = new AbortController();
+  readonly #keepaliveMs: number | undefined;
   #pendingAdmissions = 0;
 
   constructor(options: { key: IdentityKey; localLinks: readonly LinkInterface[]; handle: PeerHandler;
     admit: (peer: ProviderId, signal: AbortSignal) => Promise<boolean>; native?: NativePeer; probe?: TransportProbe;
-    provider?: ProviderId }) {
+    provider?: ProviderId; keepaliveMs?: number }) {
     this.#key = options.key;
     this.#links = options.localLinks;
     this.#handle = options.handle;
@@ -173,6 +174,7 @@ export class PeerSessions {
     this.#native = options.native;
     this.#probe = options.probe;
     this.#provider = options.provider;
+    this.#keepaliveMs = options.keepaliveMs;
   }
 
   #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean, native?: PeerEngine): PeerSession {
@@ -197,7 +199,7 @@ export class PeerSessions {
         return Promise.reject(new Error("Peer command arrived outside the small lane"));
       }
       return this.#handle(session, frame, body, signal);
-    }, idleChanged);
+    }, idleChanged, this.#keepaliveMs);
     const commands = peerCommands(frames, native, (frame, body, signal) => this.#handle(session, frame, body, signal));
     const session: PeerSession = { peer, incarnation, frames, link, ...commands, admissions: new LeaseAdmissions(), ...(native && { native }) };
     this.#sessions.add(session);
