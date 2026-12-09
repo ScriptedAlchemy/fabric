@@ -3,19 +3,19 @@
 // and check that both guests load their assets from the remote origin.
 //   npm run test:consumer
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { launchChromium } from "../../scripts/chromium.mjs";
+import { launchChromium } from "./chromium.mjs";
 import { createRsbuild, loadConfig } from "@rsbuild/core";
 import { serve } from "@fabric/provider/serve";
 
 const build = process.env.UNKERNEL_BUILD_DIR ?? process.argv[2];
 if (!build) throw new Error("Usage: npm test -- /path/to/fabric/build");
+const exec = promisify(execFile);
 const cwd = import.meta.dirname;
-const rsbuild = fileURLToPath(new URL("bin/rsbuild.js", import.meta.resolve("@rsbuild/core/package.json")));
 const fetched = new Set();
 const out = await mkdtemp(join(cwd, ".consumer-smoke-"));
 let remote, browser, site;
@@ -23,9 +23,12 @@ try {
   remote = await serve(build, { onAsset: path => fetched.add(path) });
   process.env.UNKERNEL_REMOTE_ORIGIN = remote.origin;
   process.env.CONSUMER_DIST = out;
-  execFileSync(process.execPath, [rsbuild, "build"], { cwd, stdio: "inherit" });
+  const [code, signal] = await once(spawn("npm", ["run", "build"], { cwd, stdio: "inherit" }), "exit");
+  assert.equal(code, 0, `consumer build exited with ${signal ?? code}`);
+  assert.ok(fetched.has("/web/@mf-types.zip"), "the browser consumer fetched the generated types");
+  await access(join(cwd, "@mf-types/unkernel_remote/filesystem.d.ts"));
 
-  const { stdout } = await promisify(execFile)(process.execPath, [join(out, "node/index.js")], { cwd: out });
+  const { stdout } = await exec(process.execPath, [join(out, "node/index.js")], { cwd: out });
   const node = JSON.parse(stdout);
   assert.equal(node.here.exitCode, 0);
   assert.equal(node.here.stdout, "aarch64\n2\n");
@@ -60,7 +63,7 @@ try {
   }
   console.log(`Remote origin served: ${[...fetched].sort().join(", ")}`);
 
-  const runtime = await promisify(execFile)(process.execPath, [join(cwd, "node.mjs"), `${remote.origin}/node/mf-manifest.json`], { cwd: out });
+  const runtime = await exec(process.execPath, [join(cwd, "node.mjs"), `${remote.origin}/node/mf-manifest.json`], { cwd: out });
   const { exitCode, stdout: linux } = JSON.parse(runtime.stdout);
   assert.equal(exitCode, 0);
   assert.equal(linux, "aarch64\n2\n");

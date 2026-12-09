@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { launchChromium } from "./chromium.mjs";
+import { launchChromium } from "../demos/consumer/chromium.mjs";
 
 const allowedSkips = new Set([
   "needs Chromium",
@@ -52,7 +52,6 @@ function cleanBuild() {
     .filter(entry => entry.isDirectory() && existsSync(join(root, "packages", entry.name, "package.json")));
   for (const { name } of workspaces) rmSync(join(root, "packages", name, "dist"), { recursive: true, force: true });
   rmSync(join(root, "dist"), { recursive: true, force: true });
-  rmSync(join(root, "node_modules/.cache/fabric-rstest.tsbuildinfo"), { force: true });
   return [npm, "run", "build"];
 }
 

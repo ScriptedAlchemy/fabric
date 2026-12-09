@@ -18,7 +18,7 @@ const dist = process.env.CONSUMER_DIST ?? join(here, "dist");
 // cross-origin isolated page.
 const isolation = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
 
-const consumer = (environment, target, options) => pluginModuleFederation({ name: "fabric_consumer", dts: false, ...options },
+const consumer = (environment, target, options) => pluginModuleFederation({ name: "fabric_consumer", ...options },
   { environment, target });
 
 export default defineConfig({
@@ -29,12 +29,16 @@ export default defineConfig({
       source: { entry: { index: "./src/index.js" } },
       html: { title: "Fabric consumer" },
       output: { target: "web", distPath: { root: join(dist, "web") } },
-      plugins: [consumer("web", "web", { remotes: { unkernel_remote: `unkernel_remote@${origin}/web/mf-manifest.json` } })],
+      plugins: [consumer("web", "web", {
+        remotes: { unkernel_remote: `unkernel_remote@${origin}/web/mf-manifest.json` },
+        dts: { generateTypes: false, consumeTypes: { typesOnBuild: true } },
+      })],
     },
     node: {
       source: { entry: { index: "./src/node.js" } },
       output: { target: "node", module: false, distPath: { root: join(dist, "node") } },
       plugins: [consumer("node", "node", {
+        dts: false,
         remotes: { unkernel_remote: `unkernel_remote@${origin}/node/mf-manifest.json` },
         runtimePlugins: [fileURLToPath(import.meta.resolve("@fabric/client/node-remotes"))],
       })],

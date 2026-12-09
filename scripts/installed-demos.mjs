@@ -10,7 +10,7 @@ import { packPackages, root, selectedPackages } from "./pack.mjs";
 const demoFiles = {
   hello: ["README.md"],
   application: ["README.md", "host.mjs", "release.mjs", "rsbuild.config.mjs", "smoke.mjs", "src", "tsconfig.json", "typecheck.ts"],
-  consumer: ["README.md", "node.mjs", "rsbuild.config.mjs", "smoke.mjs", "src"],
+  consumer: ["README.md", "chromium.mjs", "node.mjs", "rsbuild.config.mjs", "smoke.mjs", "src", "tsconfig.json"],
 };
 
 export function verifyInstalledDemos(tarballs, manager = "npm") {

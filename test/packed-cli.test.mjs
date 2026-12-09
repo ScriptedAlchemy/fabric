@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { launchChromium } from "../scripts/chromium.mjs";
+import { launchChromium } from "../demos/consumer/chromium.mjs";
 import { packPackages, root } from "../scripts/pack.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 

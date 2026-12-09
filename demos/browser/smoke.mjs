@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { launchChromium } from "../../scripts/chromium.mjs";
+import { launchChromium } from "../consumer/chromium.mjs";
 import { startBrowserUi } from "@fabric/cli/open";
 import { mainModule } from "../../packages/cli/src/build-dir.ts";
 import { localMembership } from "../../packages/cli/src/local-membership.ts";

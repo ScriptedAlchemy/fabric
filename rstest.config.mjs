@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { federation } from "@module-federation/rstest";
 import { defineConfig } from "@rstest/core";
-import { launchChromium } from "./scripts/chromium.mjs";
+import { launchChromium } from "./demos/consumer/chromium.mjs";
 
 const require = createRequire(import.meta.url);
 const executablePath = process.env.CHROMIUM_EXECUTABLE;

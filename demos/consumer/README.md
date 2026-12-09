@@ -23,6 +23,9 @@ Open the web preview URL printed by Rsbuild. Both targets should report
 `aarch64` and two online CPUs. The preview sets the cross-origin isolation
 headers that Chromium needs for shared guest memory.
 
+Rsbuild downloads the web remote's generated declarations into `@mf-types/`.
+The build then runs TypeScript on the browser entry with those declarations.
+
 For an automated check, install Chromium with
 `npm exec -- playwright install chromium` and run
 `npm test -- /absolute/path/to/fabric-build`. The directory must hold the

@@ -57,6 +57,8 @@ The package also exports `EnrolledProviderPool` for fleet jobs, `createWorkspace
 
 A host with its own Module Federation runtime adds Fabric as a remote. [`demos/consumer/node.mjs`](demos/consumer/node.mjs) uses the standard runtime with `nodeRemotes()` and a manifest on disk or over HTTP. `npm run test:consumer` builds a consumer against a remote on another origin and runs it in Node and Chromium.
 
+For a static import such as `import { run } from "unkernel_remote/machine"`, use the declarations that ship alongside the remote manifest. On a web host, set `dts: { generateTypes: false, consumeTypes: { typesOnBuild: true } }` in the Module Federation plugin. Map `"unkernel_remote/*"` to `["./@mf-types/unkernel_remote/*"]` in your TypeScript `paths`. Install the same `unkernel` SDK version as the remote and run `tsc --noEmit` after the host build. A Node host using Rsbuild's Node preset can extract `node/@mf-types.zip` into `@mf-types/unkernel_remote/` before type-checking. Its declarations also reference `@fabric/contract`, `@module-federation/runtime` and Node types. [Typed consumer example](demos/consumer/README.md)
+
 To run code from another machine's release, add `fabricRemotes({ cache, pins })`. It runs a release only when the sha256 of its artifact manifest matches a pin you supply and every file matches that manifest. The Federation tests in `npm test` seal two Node remotes and run `uname -sm` in a Linux guest through `fabric.run`. The consumer adopts the second release mid-run and calls a capability it had never seen. A pinned release runs with the full authority of the process. [What pinning checks and what it does not](packages/client/README.md#verified-releases)
 
 ### Build from source
