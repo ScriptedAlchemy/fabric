@@ -1,6 +1,6 @@
 // Build native artifacts after Rsbuild and record their digests for this platform.
 // The local macOS backend uses unkernel-vz.
-//   node scripts/build-native.mjs [dist directory]
+//   node scripts/build-native.mjs [dist directory] [--when-built]
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,12 +8,17 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dist = resolve(process.argv[2] ?? process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist"));
+const dist = resolve(process.argv.slice(2).find(argument => !argument.startsWith("--")) ?? process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist"));
 const key = `${process.platform}-${process.arch}`;
 const nodeHeaders = resolve(dirname(process.execPath), "../include/node");
 const out = join(dist, "node/native", key);
 const manifestPath = join(dist, "node/native/manifest.json");
-if (!existsSync(join(dist, "node/mf-manifest.json"))) throw new Error(`Build the federation remote into ${dist} first`);
+// `npm test` passes --when-built, so a clone with no federation build still runs its source tests.
+const whenBuilt = process.argv.includes("--when-built");
+if (!existsSync(join(dist, "node/mf-manifest.json"))) {
+  if (whenBuilt) process.exit(0);
+  throw new Error(`Build the federation remote into ${dist} first`);
+}
 mkdirSync(out, { recursive: true });
 
 // The helper needs the verbs and connection-manager development files. For OpenSSL it needs only the runtime

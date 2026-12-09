@@ -19,3 +19,13 @@ test("test:demos runs all demo smokes that need only the build", () => {
   assert.deepEqual([...commands.matchAll(/\bdemos\/[^\s]+\/smoke(?:\.test)?\.mjs\b/g)].map(([file]) => file).sort(), smokes);
   assert.match(scripts["test:services"], /demos\/services\/smoke\.mjs/);
 });
+
+test("npm test rebuilds what its tests run before it runs them", () => {
+  // Three times on 2026-12-08 a test ran a build older than its source: a CLI bundle that still required a deleted
+  // header, a packed package missing a new module, and the macOS VM helper after its source had changed.
+  const pretest = (scripts.pretest ?? "").replace(/\bnpm run ([\w:-]+)/g, (_, name) => scripts[name] ?? "");
+  assert.match(pretest, /\brslib build\b(?! --lib)/, "pretest builds every package and the CLI bundle");
+  assert.match(pretest, /npm rebuild --workspace @fabric\/cli/, "pretest links the CLI bin");
+  assert.match(pretest, /scripts\/build-native\.mjs --when-built/, "pretest rebuilds native helpers when the checkout has a federation build");
+});
+
