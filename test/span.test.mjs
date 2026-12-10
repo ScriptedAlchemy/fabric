@@ -99,9 +99,11 @@ for (const backend of ["wasm", "native-vm"]) {
         assert.deepEqual(one.stdout.trimEnd().split("\n"), expected, one.stderr);
         const two = await span(["fleet-1", "fleet-2"], `${probe}; FABRIC_SPAN=remote /bin/sh -c '${probe}'`);
         assert.deepEqual(two.stdout.trimEnd().split("\n"), [...expected, ...expected], two.stderr);
-        const shared = await span(["fleet-1", "fleet-2"], "echo from-origin > /tmp/a; echo var > /var/tmp/c; " +
-          "FABRIC_SPAN=remote /bin/sh -c 'cat /tmp/a /var/tmp/c; echo from-remote > /tmp/b'; cat /tmp/b");
-        assert.equal(shared.stdout, "from-origin\nvar\nfrom-remote\n", shared.stderr);
+        // /tmp, /var/tmp and the home directory are one directory each, written on either member and read on the other.
+        const shared = await span(["fleet-1", "fleet-2"], "echo from-origin > /tmp/a; echo var > /var/tmp/c; echo home > ~/.span-a; " +
+          "FABRIC_SPAN=remote /bin/sh -c 'cat /tmp/a /var/tmp/c ~/.span-a; echo from-remote > /tmp/b; echo remote-home > ~/.span-b'; " +
+          "cat /tmp/b ~/.span-b");
+        assert.equal(shared.stdout, "from-origin\nvar\nhome\nfrom-remote\nremote-home\n", shared.stderr);
         assert.equal(/^\[fleet-2\] fabric-span: member=fleet-2 spawned=(\d+)/m.exec(shared.stderr)?.[1], "1", shared.stderr);
         // /tmp lives in its own export for the run, so the user's export holds only what the commands wrote there.
         assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "note", "span"]);

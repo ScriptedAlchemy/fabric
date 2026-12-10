@@ -23,7 +23,8 @@ type Backend = NonNullable<GuestJob["backend"]>;
 type Fleet = Awaited<ReturnType<typeof prepareFleetGuest>>;
 
 const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-// Every member mounts the span's shared directory here, and the agent binds its tmp and var-tmp over /tmp and /var/tmp.
+// Every member mounts the span's shared directory here, and the agent binds its tmp, var-tmp and home over /tmp,
+// /var/tmp and the user's home directory.
 const sharedDir = "/run/fabric-span/shared";
 // The agent is written while the root is still writable, at a path no user program is pointed at. It then makes the
 // root read-only before it starts anything.
@@ -97,8 +98,8 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 
 /**
  * Start one member guest job per provider. The members stay booted for every command until the span closes. The
- * span's /tmp and /var/tmp are in a fresh directory that home's provider exports to the members until the span closes,
- * so they are never left in a user's export.
+ * span's /tmp, /var/tmp and home directory are in a fresh directory that home's provider exports to the members until
+ * the span closes, so they are never left in a user's export.
  */
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
@@ -110,7 +111,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     await rm(tmp, { recursive: true, force: true });
   };
   try {
-    for (const dir of ["tmp", "var-tmp"]) {
+    for (const dir of ["tmp", "var-tmp", "home"]) {
       await mkdir(join(tmp, dir));
       await chmod(join(tmp, dir), 0o1777);
     }

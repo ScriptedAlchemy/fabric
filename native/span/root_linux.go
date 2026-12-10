@@ -1,30 +1,47 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"os/user"
 	"path"
+	"path/filepath"
 	"syscall"
 )
-
-// sharedDirs are the directories of a span's shared storage that a member binds over its own.
-var sharedDirs = [][2]string{{"tmp", "/tmp"}, {"var-tmp", "/var/tmp"}}
 
 // sealedDirs become read-only where they are mounts of their own. /dev keeps its device nodes usable, and
 // /dev/shm is refused because a shared mapping cannot reach another member's kernel.
 var sealedDirs = []string{"/", "/run", "/dev", "/dev/shm"}
 
-// sealRoot gives a member the file tree a span promises. /tmp and /var/tmp become directories of the span's shared
-// storage, and every other writable mount becomes read-only, so a write the other members could not see fails with
-// EROFS instead of diverging. The stub's mount point and /var/tmp are made first, while the root can still take them.
+// sharedDirs are where programs write by convention: each is a directory of the span's shared storage, named by its
+// first element, bound over the path in its second. The home directory is the member user's, from /etc/passwd.
+func sharedDirs() [][2]string {
+	dirs := [][2]string{{"tmp", "/tmp"}, {"var-tmp", "/var/tmp"}}
+	if u, err := user.Current(); err == nil && u.HomeDir != "" && u.HomeDir != "/" {
+		dirs = append(dirs, [2]string{"home", u.HomeDir})
+	}
+	return dirs
+}
+
+// sealRoot gives a member the file tree a span promises. The places programs write by convention become directories
+// of the span's shared storage, each starting with what the root holds there, and every other writable mount becomes
+// read-only, so a write the other members could not see fails with EROFS instead of diverging. The stub's mount point
+// and any missing shared directory are made first, while the root can still take them.
 func sealRoot(shared string) error {
 	if shared != "" {
-		for _, dir := range sharedDirs {
-			if err := os.MkdirAll(dir[1], 0o1777); err != nil {
+		for _, dir := range sharedDirs() {
+			source := path.Join(shared, dir[0])
+			if err := os.MkdirAll(dir[1], 0o755); err != nil {
 				return err
 			}
-			if err := syscall.Mount(path.Join(shared, dir[0]), dir[1], "", syscall.MS_BIND, ""); err != nil {
-				return fmt.Errorf("bind %s over %s: %w", path.Join(shared, dir[0]), dir[1], err)
+			if err := seed(dir[1], source); err != nil {
+				return fmt.Errorf("copy %s to the span's %s: %w", dir[1], dir[0], err)
+			}
+			if err := syscall.Mount(source, dir[1], "", syscall.MS_BIND, ""); err != nil {
+				return fmt.Errorf("bind %s over %s: %w", source, dir[1], err)
 			}
 		}
 	}
@@ -40,6 +57,65 @@ func sealRoot(shared string) error {
 		}
 	}
 	return nil
+}
+
+// seed copies what src holds into dst, leaving anything dst already has. Every member seeds from the same root
+// before its hello, so it does not matter which member copies a file, and the root command starts after all of them.
+func seed(src, dst string) error {
+	return filepath.WalkDir(src, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, name)
+		target := filepath.Join(dst, rel)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case entry.IsDir():
+			if rel != "." && mountPoint(name) {
+				return fs.SkipDir
+			}
+			if err := os.Mkdir(target, info.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			return os.Chmod(target, info.Mode().Perm()|info.Mode()&(fs.ModeSticky|fs.ModeSetgid))
+		case entry.Type()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(name)
+			if err != nil {
+				return err
+			}
+			if err := os.Symlink(link, target); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+		case entry.Type().IsRegular():
+			return copyNew(name, target, info.Mode().Perm())
+		}
+		return nil
+	})
+}
+
+// copyNew copies a regular file to a name that does not exist yet.
+func copyNew(src, dst string, mode fs.FileMode) error {
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		out.Close()
+		return err
+	}
+	defer in.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // mountPoint reports whether dir exists on another file system than its parent.
