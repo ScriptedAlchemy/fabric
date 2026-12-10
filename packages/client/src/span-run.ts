@@ -12,7 +12,9 @@ export interface SpanRunOptions {
   cwd?: string;
   /**
    * Called with each chunk of stdout. The command's writes wait while the returned promise is pending, as on a full
-   * pipe. With a callback the stream is not collected.
+   * pipe, and run waits for it. An abort does not wait, and the callback gets nothing after it. close does not wait
+   * for it. A callback that throws kills the command, and run rejects with its error. With a callback the stream is
+   * not collected.
    */
   onStdout?: (chunk: Uint8Array) => void | Promise<void>;
   onStderr?: (chunk: Uint8Array) => void | Promise<void>;

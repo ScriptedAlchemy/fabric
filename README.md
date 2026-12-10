@@ -270,7 +270,9 @@ an image or root, and mounts. It resolves once every member has booted. `run` ta
 record for the root and for each process started on another member that had exited when the command ended.
 A process still running then appears only in the report `close` returns. Collected output keeps the first
 1,048,576 characters of each stream, and `truncated` says when it was cut. A callback's promise holds the
-command's writes until it settles. Commands run one at a time, because a process placed on another member
+command's writes and `run` until it settles. An abort or `close` does not wait for it: an aborted command's
+remaining output is discarded and its callback is not called again. A callback that throws kills its command,
+and `run` rejects with its error. Commands run one at a time, because a process placed on another member
 does not name the command it came from. A command ends when its process has exited and nothing holds its output
 open. A process it leaves running with its output elsewhere keeps running into later commands. Aborting `run`
 kills the command's process group, the processes it placed on other members and their stubs, and `run` rejects once

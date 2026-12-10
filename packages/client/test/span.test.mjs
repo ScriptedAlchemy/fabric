@@ -682,3 +682,69 @@ test("a settled command's process list stays as it was when the command settled"
   assert.deepEqual(result.processes.map(record => record.id), [root.id]);
   assert.deepEqual((await span.close()).records.map(record => record.id), [root.id, "left"]);
 });
+
+async function sent(member) {
+  await new Promise(setImmediate);
+  const frames = [];
+  while (member.pending) frames.push(await member.next());
+  return frames;
+}
+
+test("an aborted command does not wait for its pending output callback, and the next command and close go on", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const abort = new AbortController();
+  let called = 0;
+  let settled = false;
+  const first = span.run(command, { signal: abort.signal, output: () => { called++; return new Promise(() => {}); } });
+  first.catch(() => {}).finally(() => { settled = true; });
+  const second = span.run({ ...command, argv: ["/bin/true"] });
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  const chunk = Buffer.alloc(spanDataBytes, 65).toString("base64");
+  for (let sent = 0; sent < spanWindowBytes; sent += spanDataBytes) await alpha.emit({ t: "out", id: root.id, fd: 1, data: chunk });
+  abort.abort(new Error("stop"));
+  // The guest's writer waits for credit before it can reach end of file, so the hub returns what it holds.
+  assert.deepEqual(await sent(alpha), [{ t: "signal", id: root.id, signal: 9 }, { t: "credit", id: root.id, fd: 1, bytes: spanWindowBytes }]);
+  await alpha.emit({ t: "out", id: root.id, fd: 2, data: chunk });
+  assert.deepEqual(await sent(alpha), [{ t: "credit", id: root.id, fd: 2, bytes: spanDataBytes }]);
+  await alpha.exit(root.id, { signal: 9 });
+  await new Promise(setImmediate);
+  assert.equal(settled, true, "the run settles with the callback still pending");
+  await assert.rejects(first, /stop/);
+  assert.equal(called, 1, "the callback gets nothing after the abort");
+  const next = await alpha.next();
+  assert.deepEqual(next.argv, ["/bin/true"]);
+  await alpha.next();
+  await alpha.exit(next.id, { status: 0 });
+  assert.deepEqual((await second).exit, { status: 0 });
+  assert.equal((await span.close()).error, undefined);
+});
+
+test("close does not wait for an output callback, and a callback that fails rejects only its own run", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const failed = span.run(command, { output: () => Promise.reject(new Error("callback broke")) });
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
+  // A failed callback kills its command as an abort does. The span stays up for the next one.
+  assert.deepEqual(await sent(alpha), [{ t: "signal", id: root.id, signal: 9 }, { t: "credit", id: root.id, fd: 1, bytes: 1 }]);
+  await alpha.exit(root.id, { signal: 9 });
+  await assert.rejects(failed, /callback broke/);
+
+  const release = Promise.withResolvers();
+  const held = span.run(command, { output: () => release.promise });
+  const next = await alpha.next();
+  await alpha.next();
+  await alpha.emit({ t: "out", id: next.id, fd: 1, data: "YQ==" });
+  await alpha.exit(next.id, { status: 0 });
+  const report = await span.close();
+  assert.equal(report.error, undefined, "close reports the members with the callback still pending");
+  release.reject(new Error("late"));
+  await assert.rejects(held, /late/);
+});

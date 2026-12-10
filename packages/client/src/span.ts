@@ -148,6 +148,11 @@ export interface SpanRunIo {
    */
   signal?: AbortSignal;
   input?: (signal: AbortSignal) => AsyncIterable<Uint8Array>;
+  /**
+   * Takes each chunk of output. The command's writes wait while its promise is pending, and run() waits for it. An
+   * abort does not: the rest of the output is discarded and the callback is not called again. close() does not wait
+   * for it either. A callback that throws kills the command as an abort does, and run() rejects with its error.
+   */
   output?: (fd: 1 | 2, bytes: Buffer) => boolean | void | Promise<boolean | void>;
   listenForSignals?: (send: (signal: number) => boolean) => () => void;
 }
@@ -243,17 +248,15 @@ export function startSpan(options: SpanOptions): Span {
 
   function writeRootOutput(root: Root, process: Process, fd: 1 | 2, data: string, size: number) {
     root.output[fd] = root.output[fd].then(async () => {
-      if (signal.aborted || process.closed[fd]) return;
+      if (signal.aborted || process.closed[fd] || root.killed) return;
       const open = await root.io.output?.(fd, Buffer.from(data, "base64"));
-      if (process.state === "exited" || phase !== "running") return;
+      // A killed command's credit went back when it was killed.
+      if (root.killed || process.state === "exited" || phase !== "running") return;
       if (open === false) {
         process.closed[fd] = true;
         relay(origin, { t: "closed", id: root.id, fd });
-      } else {
-        grant(process, fd, size);
-        relay(origin, { t: "credit", id: root.id, fd, bytes: size });
-      }
-    }).catch(error => fail(origin, message(error)));
+      } else returnCredit(root, process, fd, size);
+    }).catch(error => kill(root, error));
   }
 
   function end(id: string, process: Process, exit: SpanStatus) {
@@ -279,6 +282,18 @@ export function startSpan(options: SpanOptions): Span {
     root.stopped.resolve();
     if (phase !== "running") return;
     for (const id of root.running) relay(processes.get(id)!.target, { t: "signal", id, signal: 9 });
+    // Output still to come is discarded. The guest's writer must not wait for credit a pending callback holds.
+    const process = processes.get(root.id);
+    if (process?.state !== "running") return;
+    for (const fd of [1, 2] as const) {
+      const held = spanWindowBytes - process.available[fd];
+      if (held && !process.closed[fd]) returnCredit(root, process, fd, held);
+    }
+  }
+
+  function returnCredit(root: Root, process: Process, fd: 1 | 2, bytes: number) {
+    grant(process, fd, bytes);
+    relay(origin, { t: "credit", id: root.id, fd, bytes });
   }
 
   function drain() {
@@ -411,7 +426,8 @@ export function startSpan(options: SpanOptions): Span {
       if (size === 0 || phase === "draining") return;
       consume(process, frame.fd, size);
       if (process.closed[frame.fd]) return;
-      if (root) writeRootOutput(root, process, frame.fd, frame.data, size);
+      if (root?.killed) returnCredit(root, process, frame.fd, size);
+      else if (root) writeRootOutput(root, process, frame.fd, frame.data, size);
       else relay(process.origin, frame);
       return;
     }

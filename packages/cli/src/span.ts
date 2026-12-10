@@ -186,8 +186,10 @@ export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, provider
   request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, processLabel, ...io }: FleetSpanIo): Promise<SpanResult & { cleanup?: string }> {
   const span = await openFleetSpan(fleet, binaries, providers, origin, request, options,
     { signal, ...(diagnostic && { diagnostic }), ...(processLabel && { processLabel }) });
-  const [{ exit }, report] = await Promise.all([span.run(rootCommand(request), io), span.close()]);
-  return { exit, ...report };
+  const [ran, report] = await Promise.allSettled([span.run(rootCommand(request), io), span.close()]);
+  if (ran.status === "rejected") throw ran.reason;
+  if (report.status === "rejected") throw report.reason;
+  return { exit: ran.value.exit, ...report.value };
 }
 
 export async function spanCommand(args: string[], help: () => void) {
