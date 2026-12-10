@@ -22,6 +22,7 @@ type route interface{ deliver(Frame) }
 type member struct {
 	name  string
 	cpus  int
+	user  account // the root command's user
 	toHub *outbox[Frame]
 
 	mu       sync.Mutex
@@ -59,13 +60,19 @@ func runMember(args []string) int {
 	name := flags.String("name", "", "member name")
 	cpus := flags.Int("cpus", runtime.NumCPU(), "vCPUs this member offers")
 	shared := flags.String("shared", "", "the span's shared directory: bind its tmp, var-tmp and home over /tmp, /var/tmp and the home directory, then make every other writable mount read-only")
+	userSpec := flags.String("user", "", "run the root command as NAME, UID, NAME:GID or UID:GID from the root's /etc/passwd")
 	flags.Parse(args)
 	if *name == "" || *cpus < 1 {
-		fmt.Fprintln(os.Stderr, "usage: fabric-span member --name NAME [--cpus N] [--shared DIR]")
+		fmt.Fprintln(os.Stderr, "usage: fabric-span member --name NAME [--cpus N] [--shared DIR] [--user USER]")
+		return 2
+	}
+	user, err := lookupUser(*userSpec)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)
 		return 2
 	}
 	if *shared != "" {
-		if err := sealRoot(*shared); err != nil {
+		if err := sealRoot(*shared, user.home); err != nil {
 			fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)
 			return 2
 		}
@@ -78,13 +85,13 @@ func runMember(args []string) int {
 	// A member may itself start with these ignored, as a shell's background job does. Handling them here
 	// gives every process it starts the default action, as a new job has.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
-	m := &member{name: *name, cpus: *cpus, toHub: newOutbox[Frame](), routes: map[string]route{},
+	m := &member{name: *name, cpus: *cpus, user: user, toHub: newOutbox[Frame](), routes: map[string]route{},
 		procs: map[*proc]struct{}{}, tally: tally{decisions: map[Reason]int{}}}
 	written := make(chan error, 1)
 	go func() { written <- frameWriter(m.toHub, os.Stdout) }()
 	kernel, arch := uname()
 	m.toHub.push(Hello{Member: m.name, CPUs: m.cpus, Kernel: kernel, Arch: arch})
-	err := frameReader(os.Stdin, m.handle)
+	err = frameReader(os.Stdin, m.handle)
 	m.stop()
 	m.toHub.close()
 	<-written
@@ -114,7 +121,7 @@ func (m *member) handle(f Frame) {
 		m.mu.Unlock()
 	case Spawn:
 		if v.Supervise {
-			m.startSupervised(rootSpawn(v, os.Environ()))
+			m.startSupervised(rootSpawn(v, m.ownEnv()))
 		} else {
 			m.startPlain(v)
 		}
@@ -132,6 +139,19 @@ func (m *member) handle(f Frame) {
 
 // rootSpawn resolves the root command's environment and directory: its env entries are overrides applied in order
 // over the agent's own environment, and an empty cwd is the agent's own working directory.
+// ownEnv is the environment the root command's overrides apply over: the member's own, with HOME the root
+// command user's.
+func (m *member) ownEnv() []string {
+	env := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "HOME=") })
+	if m.user.cred != nil {
+		return append(env, "HOME="+m.user.home)
+	}
+	if home, ok := os.LookupEnv("HOME"); ok {
+		return append(env, "HOME="+home)
+	}
+	return env
+}
+
 func rootSpawn(s Spawn, own []string) Spawn {
 	env := append([]string(nil), own...)
 	for _, entry := range s.Env {
@@ -305,8 +325,11 @@ func (m *member) startPlain(s Spawn) {
 	if s.hasCredentials() {
 		process, err = startAs(file, s, fds.child[:])
 	} else {
-		process, err = os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:],
-			Sys: &syscall.SysProcAttr{Setpgid: true}})
+		sys := &syscall.SysProcAttr{Setpgid: true}
+		if s.Supervise {
+			sys.Credential = m.user.cred
+		}
+		process, err = os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:], Sys: sys})
 	}
 	if err != nil {
 		fds.closeAll()

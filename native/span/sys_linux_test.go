@@ -57,17 +57,18 @@ func TestDrainedPipeIsAnEmptyPipeWithoutWriters(t *testing.T) {
 
 func TestMentionsDevShmLooksAtPathArgvAndEnvironment(t *testing.T) {
 	for _, c := range []struct {
-		file      string
+		cwd, file string
 		argv, env []string
 		mentioned bool
 	}{
-		{"/bin/cat", []string{"cat", "/dev/shm/x"}, nil, true},
-		{"/dev/shm/tool", []string{"tool"}, nil, true},
-		{"/usr/bin/make", []string{"make"}, []string{"TMPDIR=/dev/shm"}, true},
-		{"/bin/cat", []string{"cat", "/tmp/x"}, []string{"TMPDIR=/tmp"}, false},
+		{"/work", "/bin/cat", []string{"cat", "/dev/shm/x"}, nil, true},
+		{"/work", "/dev/shm/tool", []string{"tool"}, nil, true},
+		{"/work", "/usr/bin/make", []string{"make"}, []string{"TMPDIR=/dev/shm"}, true},
+		{"/dev/shm", "/bin/sh", []string{"sh", "-c", "echo marker > result"}, nil, true},
+		{"/work", "/bin/cat", []string{"cat", "/tmp/x"}, []string{"TMPDIR=/tmp"}, false},
 	} {
-		if got := mentionsDevShm(c.file, c.argv, c.env); got != c.mentioned {
-			t.Errorf("mentionsDevShm(%q, %q, %q) = %v", c.file, c.argv, c.env, got)
+		if got := mentionsDevShm(c.cwd, c.file, c.argv, c.env); got != c.mentioned {
+			t.Errorf("mentionsDevShm(%q, %q, %q, %q) = %v", c.cwd, c.file, c.argv, c.env, got)
 		}
 	}
 }

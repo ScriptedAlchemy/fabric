@@ -250,7 +250,7 @@ func (m *member) startSupervised(sp Spawn) {
 		}
 	}
 	process, err := os.StartProcess(self, []string{"fabric-span", "__launch"}, &os.ProcAttr{Dir: sp.Cwd,
-		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true}})
+		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true, Credential: m.user.cred}})
 	if err == nil {
 		sup.launchers[process.Pid] = true
 	}
@@ -458,7 +458,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 		return local(ReasonNotText)
 	}
 	// /dev/shm is private to each member, so a process told to use something there must run where it was made.
-	if mentionsDevShm(file, argv, env) {
+	if mentionsDevShm(cwd, file, argv, env) {
 		return local(ReasonDevShm)
 	}
 	creds, err := callerCredentials(tid)
@@ -510,8 +510,8 @@ func (s *supervisor) stdioPipe(tid int) bool {
 	return false
 }
 
-func mentionsDevShm(file string, argv, env []string) bool {
-	return slices.ContainsFunc(append(append([]string{file}, argv...), env...), func(v string) bool {
+func mentionsDevShm(cwd, file string, argv, env []string) bool {
+	return slices.ContainsFunc(append(append([]string{cwd, file}, argv...), env...), func(v string) bool {
 		return strings.Contains(v, "/dev/shm")
 	})
 }
