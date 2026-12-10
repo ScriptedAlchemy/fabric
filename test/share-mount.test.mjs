@@ -325,6 +325,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   assert.equal(local.outcome.exitCode, 0, local.outcome.stderr);
   assert.match(local.outcome.stdout, digest);
   assert.equal(local.provider.id, exporter);
+  assert.deepEqual(local.outcome.receipt.transfers.map(transfer => transfer.kind), ["job"]);
 
   const run = await membership.call("a", "run", "--preset", "fleet", "--mount", "fixtures:/work:ro", "--", "sha256sum", "/work/hello");
   assert.match(run.stdout, digest, run.stderr);
@@ -359,7 +360,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
       assert.equal(job.outcome.status, "done", JSON.stringify(job));
       assert.equal(job.outcome.exitCode, 0, job.outcome.stderr);
       assert.equal(job.outcome.receipt.backend.kind, "native-vm");
-      assert.deepEqual(job.outcome.receipt.transfers.map(transfer => transfer.kind), ["job", "mount"]);
+      assert.deepEqual(job.outcome.receipt.transfers.map(transfer => transfer.kind), index === 0 ? ["job"] : ["job", "mount"]);
       assert.deepEqual(job.outcome.stdout.trim().split("\n").map(line => line.split(" ")[0]),
         [hash(payload(48)), hash(payload(index === 0 ? 66 : 65))]);
     }
@@ -381,7 +382,9 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
       "/bin/sh", "-ec", "tool; /bin/busybox sha256sum /work/export/hello");
     assert.equal(rooted.stdout.split("\n")[0], "tool ran", rooted.stderr);
     assert.match(rooted.stdout, /2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  \/work\/export\/hello/);
-    assert.deepEqual(receipt(rooted.stderr).transfers.map(transfer => transfer.kind), ["job", "root", "mount"]);
+    const rootedReceipt = receipt(rooted.stderr);
+    assert.deepEqual(rootedReceipt.transfers.map(transfer => transfer.kind), rootedReceipt.provider.id === exporter
+      ? ["job", "root"] : ["job", "root", "mount"]);
 
     const descriptors = process.platform === "linux" ? `/proc/${membership.pid("a")}/fd` : undefined;
     const countOpenFiles = async () => {

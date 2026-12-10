@@ -28,6 +28,7 @@ import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollm
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { openPeerMount } from "@fabric/client/peer-mount";
+import { filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerHandler } from "@fabric/peer";
 import { publishPeerReleases } from "@fabric/provider/peer-releases";
@@ -377,6 +378,15 @@ async function launch({ command, args, home }: Launch) {
       const openMount: OpenJobMount = async (mount, signal) => {
         const grant = parseMountGrant(mount.grant);
         if (!grant.ok) throw new Error(grant.error.message);
+        if (grant.value.exporter === id) {
+          const local = await files.openLocal(grant.value, signal);
+          const fs = filesystemFromOperations((op, args, transfer) => local.execute({
+            op, args: transfer instanceof Uint8Array
+              ? [...args, Buffer.from(transfer.buffer, transfer.byteOffset, transfer.byteLength)]
+              : args,
+          }), signal);
+          return { ...fs, close: local.close, transfer: () => undefined };
+        }
         const current = authority ? [address, ...authority.providers()] : await client?.providers(signal).catch(() => []) ?? [];
         const url = new URL(grant.value.url).origin;
         const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };

@@ -10,7 +10,7 @@ import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
-import type { MembershipLease } from "@fabric/peer/lease";
+import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
 import { membershipWire } from "@fabric/contract/membership";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
@@ -150,23 +150,25 @@ export function createFileExports(options: {
   const holders = new Map<ExportName, ServerResponse>();
   const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
   const leases = new MembershipLeases(options.liveMembers);
-  type Binding = {
+  type MountScope = {
     readonly scope: string;
     readonly stop: AbortController;
     readonly pending: Set<Promise<unknown>>;
+    export?: LiveExport;
+    lease?: MembershipLease;
+    closing?: Promise<void>;
+  };
+  type Binding = MountScope & {
     readonly pages: Map<number, Uint8Array>;
     readonly owner: State;
     readonly endStream: () => void;
     endNative?: () => Promise<void>;
-    export?: LiveExport;
     access?: FilesystemAccess;
     admit?: () => void;
-    lease?: MembershipLease;
-    closing?: Promise<void>;
   };
   type State = { lastStream: number; handle: number; ticket: number; pageCount: number; mounts: Map<number, Binding> };
   const sessions = new WeakMap<PeerSession, State>();
-  const bindings = new Set<Binding>();
+  const bindings = new Set<MountScope | Binding>();
   let closing = false;
 
   function peer({ socket }: IncomingMessage) {
@@ -183,26 +185,25 @@ export function createFileExports(options: {
     for (const [scope, grant] of grants) if (grant.expiresAt <= now) grants.delete(scope);
   }
 
-  function release(binding: Binding, reason?: unknown) {
+  function release(binding: MountScope | Binding, reason?: unknown) {
     return binding.closing ??= Promise.resolve().then(async () => {
       binding.stop.abort(reason);
       binding.lease?.close();
-      binding.owner.pageCount -= binding.pages.size;
-      binding.pages.clear();
+      const remote = "owner" in binding ? binding : undefined;
+      if (remote) {
+        remote.owner.pageCount -= remote.pages.size;
+        remote.pages.clear();
+      }
       await Promise.allSettled(binding.pending);
-      try { await Promise.all([binding.export?.closeScope(binding.scope), binding.endNative?.()]); }
+      try { await Promise.all([binding.export?.closeScope(binding.scope), remote?.endNative?.()]); }
       finally {
-        binding.endStream();
+        remote?.endStream();
         bindings.delete(binding);
       }
     });
   }
 
-  async function bind(session: PeerSession, stream: number, body: Buffer, state: State, binding: Binding) {
-    const decoded = decodeJsonText(body.toString());
-    const asked = decoded.ok ? parseMountGrant(decoded.value) : decoded;
-    if (!asked.ok) throw filesystemAccessError(400, "Invalid mount grant");
-    const grant = asked.value;
+  async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void) {
     const key = hash(grant.token);
     const issued = grants.get(key);
     const entry = published.get(grant.export);
@@ -211,22 +212,18 @@ export function createFileExports(options: {
         grant.exporter !== options.exporter || grant.url !== entry.url || issued.expiresAt !== grant.expiresAt) {
       throw filesystemAccessError(403, "Invalid grant for this export and job");
     }
-    if (issued.audience !== session.peer) throw filesystemAccessError(403, "wrong recipient");
+    if (issued.audience !== recipient) throw filesystemAccessError(403, "wrong recipient");
     if (issued.expiresAt <= Date.now()) throw filesystemAccessError(403, "expired grant");
-    const native = session.native;
-    let mounted = false;
-    const lease = await leases.bind(session.peer, issued.expiresAt, binding.stop.signal, deadline => {
-      if (mounted) native?.renewMount(stream, deadline);
-    }).catch(error => {
+    const lease = await leases.bind(recipient, issued.expiresAt, binding.stop.signal, renew).catch(error => {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
     binding.lease = lease;
-    const check = (admit = false) => {
+    const check = (admissions?: LeaseAdmissions) => {
       if (closing || published.get(grant.export) !== entry || grants.get(key) !== issued) {
         throw filesystemAccessError(403, "Mount grant is no longer current");
       }
       try {
-        if (admit) lease.admit(session.admissions);
+        if (admissions) lease.admit(admissions);
         else lease.check();
       } catch (error) {
         throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount lease ended");
@@ -234,13 +231,26 @@ export function createFileExports(options: {
     };
     check();
     binding.export = entry;
-    binding.admit = () => check(true);
     lease.signal.addEventListener("abort", () => { void release(binding, lease.signal.reason); }, { once: true });
+    const access = { scope: binding.scope, mode: issued.mode, expiresAt: issued.expiresAt, check: () => check() };
+    return { entry, lease, check, access };
+  }
+
+  async function bind(session: PeerSession, stream: number, body: Buffer, state: State, binding: Binding) {
+    const decoded = decodeJsonText(body.toString());
+    const asked = decoded.ok ? parseMountGrant(decoded.value) : decoded;
+    if (!asked.ok) throw filesystemAccessError(400, "Invalid mount grant");
+    const native = session.native;
+    let mounted = false;
+    const { entry, lease, check, access } = await authorize(binding, asked.value, session.peer, deadline => {
+      if (mounted) native?.renewMount(stream, deadline);
+    });
+    binding.admit = () => check(session.admissions);
     if (native) {
       const { descriptor, path } = await entry.openRoot();
       try {
         check();
-        native.bindMount(stream, descriptor.fd, path, issued.mode === "rw", lease.deadline);
+        native.bindMount(stream, descriptor.fd, path, access.mode === "rw", lease.deadline);
         mounted = true;
         binding.endNative = () => native.retireMount(stream);
       } catch (error) {
@@ -249,7 +259,7 @@ export function createFileExports(options: {
         throw error;
       } finally { await descriptor.close(); }
     }
-    binding.access = { scope: binding.scope, mode: issued.mode, expiresAt: issued.expiresAt, check,
+    binding.access = { ...access,
       nextHandle() {
         if (state.handle >= 0xffffffff) throw new Error("Peer exhausted its file handles");
         return ++state.handle;
@@ -403,6 +413,39 @@ export function createFileExports(options: {
 
   return {
     handlePeer,
+    async openLocal(grant: MountGrant, signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (closing) throw filesystemAccessError(403, "The file exports are shutting down");
+      const binding: MountScope = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set() };
+      bindings.add(binding);
+      const abort = () => { void release(binding, signal.reason); };
+      signal.addEventListener("abort", abort, { once: true });
+      const opening = authorize(binding, grant, options.exporter, () => {});
+      binding.pending.add(opening);
+      try {
+        const { entry, access } = await opening;
+        signal.throwIfAborted();
+        return {
+          async execute(command: unknown) {
+            if (binding.closing) throw filesystemAccessError(403, "Mount is closed");
+            const pending = entry.execute(command, access);
+            binding.pending.add(pending);
+            try { return await pending; }
+            finally { binding.pending.delete(pending); }
+          },
+          close() {
+            signal.removeEventListener("abort", abort);
+            return release(binding);
+          },
+        };
+      } catch (error) {
+        signal.removeEventListener("abort", abort);
+        void release(binding, error);
+        throw error;
+      } finally {
+        binding.pending.delete(opening);
+      }
+    },
     list() {
       return [...published.values()].map(entry => ({ name: entry.name, mode: entry.mode, allow: entry.allow }));
     },

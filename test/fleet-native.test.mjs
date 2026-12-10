@@ -246,7 +246,7 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   const mountedReceipt = receipt(mounted.stderr);
   assert.equal(mountedReceipt.backend.kind, "native-vm");
   assert.equal(mountedReceipt.fallback, undefined);
-  assert.deepEqual(mountedReceipt.transfers.map(transfer => transfer.kind), ["job", "mount"]);
+  assert.deepEqual(mountedReceipt.transfers.map(transfer => transfer.kind), ["job"]);
 
   // Cancelling a native job stops its VM and frees the provider's slot.
   const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "sleep", "60"], {

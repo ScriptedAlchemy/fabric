@@ -91,8 +91,9 @@ export async function runAcrossMountBenchmark(pool: EnrolledProviderPool, direct
           throw new Error(`The mount job did not run on the requested provider ${job.provider}`);
         }
         if (result.truncated.stdout) throw new Error("The mount job stdout was truncated");
-        if (!result.receipt.transfers.some(transfer => transfer.kind === "mount" && transfer.at === "/work")) {
-          throw new Error("The guest receipt has no transfer for /work");
+        const mountTransfers = result.receipt.transfers.filter(transfer => transfer.kind === "mount" && transfer.at === "/work");
+        if (mountTransfers.length !== (id === exporterId ? 0 : 1)) {
+          throw new Error("Unexpected transfer count for /work");
         }
         const hostDigest = hash(await readFile(output));
         const guestDigest = result.stdout.trim().split(/\r?\n/).at(-1);

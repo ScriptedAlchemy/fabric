@@ -212,7 +212,8 @@ test("every command in README.md's Ways to drive it section runs as written", { 
   assert.equal(mount.stdout, `${digest}\n`);
   const mountReceipt = runReceipt(mount.stderr);
   assert.equal(mountReceipt.backend.kind, fleetReceipt.backend.kind);
-  assert.equal(mountReceipt.transfers.find(transfer => transfer.kind === "mount")?.at, "/work");
+  const mountTransfers = mountReceipt.transfers.filter(transfer => transfer.kind === "mount");
+  assert.deepEqual(mountTransfers.map(transfer => transfer.at), members.get(mountReceipt.provider.id) === "alpha" ? [] : ["/work"]);
   quoted(digest);
   assert.equal(seen.get("unshare").stdout, 'Stopped exporting "fixtures".\n');
   // fabric unshare ends the foreground fabric share, which exits 0.

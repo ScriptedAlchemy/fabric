@@ -21,7 +21,9 @@ function completed(provider, truncated = false) {
     receipt: {
       kind: "guest", job: randomUUID(), provider, backend,
       timings: { queuedMs: 0, bootMs: 1, execMs: 1, stopMs: 1 },
-      transfers: [{ kind: "mount", at: "/work", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] }],
+      transfers: provider.id === providers[0].capabilities.id ? [] : [
+        { kind: "mount", at: "/work", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] },
+      ],
       decided: { provider: "pinned", backend: "pinned" },
       placement: { onlineCpus: 1, cpuList: "0", memoryMiB: 128 },
     },
