@@ -184,6 +184,10 @@ if [ -n "$EXEC" ]; then
   chmod +x bare/xyz pathbin/xyz
   hub bare --cpus 5,1 -- /bin/sh -c "cd $DIR/bare && PATH=$DIR/pathbin:/bin $EXEC bare xyz"
   expect bare '[ "$(cat bare.out)" = ran-cwd-xyz ] && [ "$(tally bare b spawned)" = 1 ]' "$(cat bare.out)"
+  # A stub whose stdin is non-blocking and idle waits for input instead of spinning a CPU.
+  hub nonblock --cpus 5,1 -- /bin/sh -c '(/bin/sleep 8) | '"$EXEC"' nonblock /bin/sleep 4 & p=$!; /bin/sleep 3; set -- $(cut -d" " -f14,15 /proc/$p/stat); echo "exe=$(readlink /proc/$p/exe) ticks=$(($1 + $2))"; wait'
+  ticks=$(sed -n 's/.*ticks=//p' nonblock.out)
+  expect nonblock 'grep -q "exe=/.s " nonblock.out && [ "${ticks:-999}" -lt 30 ]' "$(cat nonblock.out) over 3s"
   for mode in badflag execcheck eagain e2big e2big2; do
     hub "exec-$mode" --cpus 5,1 -- /bin/sh -c "$EXEC $mode"
     expect "exec-$mode" 'grep -q "buf-after=\"/bin/true\"" exec-$mode.out && [ "$(tally exec-$mode a outstanding)" = 0 ]' \

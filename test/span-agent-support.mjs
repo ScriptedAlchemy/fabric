@@ -12,7 +12,7 @@ export const spanBuildUnavailable = buildUnavailable();
 export const spanCases = ["fanout-one", "fanout-two", "burst", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "flood-stdin", "flood-stdout", "epipe-ignored", "epipe-default", "nested", "netns", "fd3", "spawn-loop"];
 
 const spawnCallerCases = ["caller-posix", "caller-clone", "caller-literal"];
-const execCallerCases = ["creds", "bare", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
+const execCallerCases = ["creds", "bare", "nonblock", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
 
 /**
  * Build fabric-span, the proof script and, when the host can link static ARM64 programs, the spawn and exec callers

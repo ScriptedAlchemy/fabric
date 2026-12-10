@@ -104,7 +104,12 @@ func forwardStdin(to *outbox[Frame], id string, allow *allowance) {
 		}
 		buf := make([]byte, n)
 		n, err := syscall.Read(0, buf)
-		if err == syscall.EINTR || err == syscall.EAGAIN {
+		if err == syscall.EINTR {
+			continue
+		}
+		if err == syscall.EAGAIN {
+			// fd 0 is non-blocking, as an event loop that shared it may have left it: wait until it has input.
+			pollIn(0)
 			continue
 		}
 		if n <= 0 || err != nil {
