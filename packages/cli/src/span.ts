@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
@@ -23,8 +23,8 @@ type Backend = NonNullable<GuestJob["backend"]>;
 type Fleet = Awaited<ReturnType<typeof prepareFleetGuest>>;
 
 const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-// Every member mounts the span's shared /tmp here, and the agent binds it over /tmp.
-const sharedTmp = "/run/fabric-span/tmp";
+// Every member mounts the span's shared directory here, and the agent binds its tmp and var-tmp over /tmp and /var/tmp.
+const sharedDir = "/run/fabric-span/shared";
 // The agent is written while the root is still writable, at a path no user program is pointed at. It then makes the
 // root read-only before it starts anything.
 const bootstrap = `saved_path=$PATH
@@ -38,7 +38,7 @@ test "$(wc -c < "$agent")" -eq "$bytes"
 chmod 700 "$agent"
 export PATH="$saved_path"
 unset PWD OLDPWD SHLVL _
-exec "$agent" member --name "$2" --read-only-root --tmp ${sharedTmp}`;
+exec "$agent" member --name "$2" --read-only-root --shared ${sharedDir}`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
   if (value === "wasm" || value === "native-vm" || value === undefined) return value;
@@ -97,8 +97,8 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 
 /**
  * Start one member guest job per provider. The members stay booted for every command until the span closes. The
- * span's /tmp is a fresh directory that home's provider exports to the members until the span closes, so it is never
- * left in a user's export.
+ * span's /tmp and /var/tmp are in a fresh directory that home's provider exports to the members until the span closes,
+ * so they are never left in a user's export.
  */
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
@@ -110,12 +110,15 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     await rm(tmp, { recursive: true, force: true });
   };
   try {
-    await chmod(tmp, 0o1777);
+    for (const dir of ["tmp", "var-tmp"]) {
+      await mkdir(join(tmp, dir));
+      await chmod(join(tmp, dir), 0o1777);
+    }
     const name = parseExportName(`span-tmp-${randomBytes(6).toString("hex")}`);
     if (!name.ok) throw new Error("The span's /tmp export name is invalid.");
     exported = (await publishExport(home, { name: name.value, directory: tmp, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs })).response;
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name.value, at: sharedTmp, mode: "rw" }], deadlineMs, backend }, io);
+      { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend }, io);
     return { ...span, close: () => span.close().finally(release) };
   } catch (error) {
     await release();

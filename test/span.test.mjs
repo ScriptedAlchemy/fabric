@@ -88,19 +88,21 @@ for (const backend of ["wasm", "native-vm"]) {
       for (const name of outputs) assert.equal(await readFile(join(root, "span", name), "utf8"), `${digest}  /work/input\n`);
       t.diagnostic(`root exit ${code}; ${workers.length} remote process records; ${outputs.length} verified outputs`);
 
-      await t.test("a span's root is read-only on every member and its /tmp is one directory", async () => {
+      await t.test("a span member writes only to storage every member shares", async () => {
         const span = (providers, script) => fleet.run(["span", ...providers.flatMap(name => ["--provider", name]), "--origin", "fleet-1",
           "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--", "/bin/sh", "-c", script]).catch(error => error);
-        const write = '{ echo x > /span-root-probe; } 2>&1 || true';
-        const one = await span(["fleet-1"], write);
-        assert.match(one.stdout, /Read-only file system/, one.stderr);
-        const two = await span(["fleet-1", "fleet-2"], `${write}; FABRIC_SPAN=remote /bin/sh -c '${write}'`);
-        assert.equal(two.stdout.match(/Read-only file system/g)?.length, 2, two.stderr);
-        const shared = await span(["fleet-1", "fleet-2"],
-          "echo from-origin > /tmp/a; FABRIC_SPAN=remote /bin/sh -c 'cat /tmp/a; echo from-remote > /tmp/b'; cat /tmp/b");
-        assert.equal(shared.stdout, "from-origin\nfrom-remote\n", shared.stderr);
-        const records = shared.stderr.match(/^\[fleet-2\] fabric-span: member=fleet-2 spawned=(\d+)/m);
-        assert.equal(records?.[1], "1", shared.stderr);
+        // Every other place a process could write is private to its member, so a write there fails loudly.
+        const refused = ["/", "/etc", "/run", "/dev", "/dev/shm"];
+        const probe = `for d in ${refused.join(" ")}; do if e=$( { : > $d/span-probe; } 2>&1 ); then echo "$d writable"; else echo "$d \${e##*: }"; fi; done; echo x > /dev/null && echo devices-usable`;
+        const expected = refused.map(dir => `${dir} Read-only file system`).concat("devices-usable");
+        const one = await span(["fleet-1"], probe);
+        assert.deepEqual(one.stdout.trimEnd().split("\n"), expected, one.stderr);
+        const two = await span(["fleet-1", "fleet-2"], `${probe}; FABRIC_SPAN=remote /bin/sh -c '${probe}'`);
+        assert.deepEqual(two.stdout.trimEnd().split("\n"), [...expected, ...expected], two.stderr);
+        const shared = await span(["fleet-1", "fleet-2"], "echo from-origin > /tmp/a; echo var > /var/tmp/c; " +
+          "FABRIC_SPAN=remote /bin/sh -c 'cat /tmp/a /var/tmp/c; echo from-remote > /tmp/b'; cat /tmp/b");
+        assert.equal(shared.stdout, "from-origin\nvar\nfrom-remote\n", shared.stderr);
+        assert.equal(/^\[fleet-2\] fabric-span: member=fleet-2 spawned=(\d+)/m.exec(shared.stderr)?.[1], "1", shared.stderr);
         // /tmp lives in its own export for the run, so the user's export holds only what the commands wrote there.
         assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "note", "span"]);
       });

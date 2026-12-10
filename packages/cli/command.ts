@@ -68,10 +68,11 @@ stopped after one hour.
 --deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
 fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
-Every member receives the same mounts. Each member's root is read-only, so a write outside a mount fails with
-"Read-only file system" instead of reaching one member only. /tmp is one directory for every member, removed when
-the span ends. Mount a read-write export where the command writes anything it keeps, such as a build's output.
-A FIFO cannot be created on the span's mounts or /tmp: mkfifo there fails, as a FIFO cannot reach another member.
+Every member receives the same mounts. /tmp and /var/tmp are shared by every member and removed when the span ends.
+Everything else a member could write, the root, /run, /dev and /dev/shm, is read-only, so a write outside a mount
+fails with "Read-only file system" instead of reaching one member only, and shm_open fails the same way. Mount a
+read-write export where the command writes anything it keeps, such as a build's output. A FIFO cannot be created
+on span storage, and a shared writable mapping is not coherent between processes on different members.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
