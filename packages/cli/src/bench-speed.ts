@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { writeRecord } from "@fabric/bench";
+import { networkFor, writeRecord } from "@fabric/bench";
 import { guestBackendKinds } from "@fabric/bench/fleet";
 import { bytesPerMiB, defaultSpeedMiB, formatSpeedReport, isSpeedRow, maximumSpeedMiB } from "@fabric/bench/speed";
 import type { SpeedHost, SpeedRecord, SpeedRow } from "@fabric/bench/speed";
@@ -178,8 +178,7 @@ async function speedRecord(home: string | undefined, sizeMiB: number, command: s
     return ceiling ? withCeiling(row, rows, ceiling.id) : row;
   });
   signal.throwIfAborted();
-  const distinct = new Set(providers.map(provider => provider.identity.id)).size;
-  const network = providers.length === 1 ? "none" : distinct === providers.length ? "hardware" : "local-socket";
+  const network = networkFor([first, ...rest]);
   return {
     schema: 2, mode: "speed", startedAt, sizeMiB, network, providers: [first, ...rest], hosts: [...hosts.values()], kernels: [...kernels].sort(), measurements,
     scope: "Bounded host, link, enrolled Fabric and guest measurements on the available fleet. Rates use binary MiB.",

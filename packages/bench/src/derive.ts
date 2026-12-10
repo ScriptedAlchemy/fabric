@@ -20,7 +20,7 @@ export function armOrder<Arm extends string>(arms: NonEmpty<Arm>, round: number)
 
 export function networkFor(providers: NonEmpty<Provider>, sameHostNetwork: "none" | "local-socket" = "local-socket"): Network {
   if (providers.length === 1) return "none";
-  return new Set(providers.map(provider => provider.identity.id)).size === providers.length ? "hardware" : sameHostNetwork;
+  return new Set(providers.map(provider => provider.identity.id)).size > 1 ? "hardware" : sameHostNetwork;
 }
 
 export function kernelsFor(runs: readonly Run[]): string[] {

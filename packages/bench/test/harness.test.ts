@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { formatReport, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
+import { formatReport, networkFor, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
 import { portableBenchmark } from "../src/local.ts";
 import { browserProvider } from "../src/browser.ts";
 import { readLocalMachineIdentity } from "../src/machine-identity.ts";
@@ -243,7 +243,11 @@ test("network follows machine identity and report states where numbers ran", asy
   const mixed = await runBenchmark(bench, {
     ...adapter, async listProviders() { return [provider, otherHost, { ...provider, name: "socket" }]; },
   }, 1);
-  assert.equal(mixed.network, "local-socket");
+  assert.equal(mixed.network, "hardware");
+  assert.doesNotMatch(formatReport(mixed), /LOCAL-SOCKET MEASUREMENT/);
+  assert.deepEqual(validateRecord(mixed), []);
+  assert.match(validateRecord({ ...mixed, network: "local-socket" }).join("\n"), /provider identities/);
+  assert.equal(networkFor([provider, otherHost, { ...provider, name: "socket" }], "none"), "hardware");
 });
 
 test("validates independent defects in the record", async () => {
