@@ -115,6 +115,25 @@ expect ps '[ "$names" = " sleep:/bin/sleep 1000 sleep:/bin/sleep 1000" ]' "stubs
 expect sigint '[ "$(count_sleeps)" = 0 ] && [ "$(cat sigint.rc)" = 130 ] && ! grep -q after sigint.out && [ "$(tally sigint b spawned)" = 2 ]' \
   "status=$(cat sigint.rc) sleeps-left=$(count_sleeps)"
 
+# Flood: a remote process that does not read its input, and one whose output is not read. Each member and stub holds
+# about one credit window, 1 MiB, of the stream, where without flow control they grew by about 50 MB a second.
+rss() { grep VmRSS "/proc/$1/status" 2>/dev/null | tr -s ' ' | cut -d' ' -f2; }
+memberpid() { grep -l "member.--name.$1" /proc/[0-9]*/cmdline 2>/dev/null | head -1 | cut -d/ -f3; }
+flood() {
+  "$SPAN" hub-local -- /bin/sh -c "$2" < /dev/null > "$1.out" 2> "$1.err" &
+  h=$!
+  sleep 3
+  peak=0
+  for p in $(memberpid a) $(memberpid b) $(for e in /proc/[0-9]*/exe; do [ "$(readlink "$e" 2>/dev/null)" = /.s ] && { e=${e%/exe}; echo "${e#/proc/}"; }; done); do
+    r=$(rss "$p")
+    [ "${r:-0}" -gt "$peak" ] && peak=$r
+  done
+  wait $h
+  expect "$1" '[ "$peak" -gt 0 ] && [ "$peak" -lt 49152 ]' "largest-rss=${peak}kB after 3s"
+}
+flood flood-stdin '/bin/cat /dev/zero | FABRIC_SPAN=remote /bin/sleep 5'
+flood flood-stdout 'FABRIC_SPAN=remote /bin/cat /dev/zero | /bin/sleep 5'
+
 hub spawn-loop -- /bin/sh -c "FABRIC_SPAN=local $SPAN spawn-loop 1000 /bin/true"
 expect spawn-loop '[ "$(cat spawn-loop.out)" = "spawn-loop ok 1000" ] && [ "$(tally spawn-loop b spawned)" = 1000 ]' \
   "$(cat spawn-loop.out) remote=$(tally spawn-loop b spawned)"

@@ -37,12 +37,13 @@ func runStub() int {
 	var self Spawn
 	ended := make(chan Exit, 1)
 	brokenPipe := false
+	stdin := newAllowance()
 	err = frameReader(conn, func(f Frame) {
 		switch v := f.(type) {
 		case Spawn:
 			self = v
 			os.WriteFile("/proc/self/comm", []byte(truncate(path.Base(v.Path), 15)), 0)
-			go forwardStdin(toSupervisor, v.ID)
+			go forwardStdin(toSupervisor, v.ID, stdin)
 			go func() {
 				for sig := range signals {
 					n := int(sig.(syscall.Signal))
@@ -62,6 +63,12 @@ func runStub() int {
 				brokenPipe = true
 				toSupervisor.push(Signal{ID: v.ID, Signal: int(syscall.SIGPIPE)})
 			}
+			// The bytes have left: the other member may send as many more.
+			if len(v.Data) > 0 {
+				toSupervisor.push(Credit{ID: v.ID, FD: v.FD, Bytes: int64(len(v.Data))})
+			}
+		case Credit:
+			stdin.grant(v.Bytes)
 		case Exit:
 			select {
 			case ended <- v:
@@ -88,9 +95,14 @@ func truncate(s string, n int) string {
 	return s
 }
 
-func forwardStdin(to *outbox[Frame], id string) {
-	buf := make([]byte, 32<<10)
+// forwardStdin sends fd 0 as in frames, reading only as much as the process's member has granted.
+func forwardStdin(to *outbox[Frame], id string, allow *allowance) {
 	for {
+		n := allow.wait(32 << 10)
+		if n == 0 {
+			return
+		}
+		buf := make([]byte, n)
 		n, err := syscall.Read(0, buf)
 		if err == syscall.EINTR || err == syscall.EAGAIN {
 			continue
@@ -99,7 +111,8 @@ func forwardStdin(to *outbox[Frame], id string) {
 			to.push(InEnd{ID: id})
 			return
 		}
-		to.push(In{ID: id, Data: append([]byte(nil), buf[:n]...)})
+		allow.spend(n)
+		to.push(In{ID: id, Data: buf[:n]})
 	}
 }
 

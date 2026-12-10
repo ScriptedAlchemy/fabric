@@ -43,7 +43,17 @@ func runHubLocal(args []string) int {
 	var mu sync.Mutex
 	owner := map[string]*hubMember{} // id of a redirected process -> the member that runs it
 	rootExit := make(chan Exit, 1)
+	rootStdin := newAllowance()
 	members := make([]*hubMember, *count)
+	// toOwner passes a frame from the origin to the member that runs its process.
+	toOwner := func(f Frame) {
+		mu.Lock()
+		target := owner[frameID(f)]
+		mu.Unlock()
+		if target != nil {
+			target.to.push(f)
+		}
+	}
 	var reading sync.WaitGroup
 	for i := range members {
 		name := string(rune('a' + i))
@@ -79,13 +89,17 @@ func runHubLocal(args []string) int {
 					owner[v.ID] = members[1]
 					mu.Unlock()
 					members[1].to.push(v)
-				case In, InEnd, Signal:
-					mu.Lock()
-					target := owner[frameID(f)]
-					mu.Unlock()
-					if target != nil {
-						target.to.push(f)
+				case Credit:
+					switch {
+					case v.ID == "root":
+						rootStdin.grant(v.Bytes)
+					case hm == members[0]:
+						toOwner(f)
+					default:
+						members[0].to.push(f)
 					}
+				case In, InEnd, Signal:
+					toOwner(f)
 				case Out:
 					if v.ID == "root" {
 						out := os.Stdout
@@ -93,6 +107,9 @@ func runHubLocal(args []string) int {
 							out = os.Stderr
 						}
 						out.Write(v.Data)
+						if len(v.Data) > 0 {
+							hm.to.push(Credit{ID: "root", FD: v.FD, Bytes: int64(len(v.Data))})
+						}
 						return
 					}
 					members[0].to.push(f)
@@ -137,7 +154,7 @@ func runHubLocal(args []string) int {
 			origin.to.push(Signal{ID: "root", Signal: int(sig.(syscall.Signal))})
 		}
 	}()
-	go forwardStdin(origin.to, "root")
+	go forwardStdin(origin.to, "root", rootStdin)
 
 	e := <-rootExit
 	for _, hm := range members {

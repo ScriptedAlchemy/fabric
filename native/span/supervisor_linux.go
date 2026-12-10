@@ -595,7 +595,7 @@ type stubLink struct {
 
 func (l *stubLink) deliver(f Frame) {
 	switch f.(type) {
-	case Out, Stats:
+	case Out, Stats, Credit:
 		l.toStub.push(f)
 	case Exit:
 		m := l.s.m
@@ -647,6 +647,8 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 			m.toHub.push(InEnd{ID: link.id})
 		case Signal:
 			m.toHub.push(Signal{ID: link.id, Signal: v.Signal})
+		case Credit:
+			m.toHub.push(Credit{ID: link.id, FD: v.FD, Bytes: v.Bytes})
 		}
 	})
 	if err != nil {

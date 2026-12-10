@@ -111,7 +111,7 @@ func (m *member) handle(f Frame) {
 		} else {
 			m.startPlain(v)
 		}
-	case In, InEnd, Signal, Out, Exit, Stats:
+	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
 		r := m.routes[frameID(f)]
 		m.mu.Unlock()
@@ -155,6 +155,10 @@ func frameID(f Frame) string {
 		return v.ID
 	case Stats:
 		return v.ID
+	case Credit:
+		return v.ID
+	case Closed:
+		return v.ID
 	}
 	return ""
 }
@@ -164,6 +168,9 @@ func (m *member) stop() {
 	m.mu.Lock()
 	for p := range m.procs {
 		syscall.Kill(-p.pid, syscall.SIGKILL)
+		// No receiver will grant more, so output still in the pipes is dropped.
+		p.out[1].close()
+		p.out[2].close()
 	}
 	m.mu.Unlock()
 	m.running.Wait()
@@ -177,7 +184,8 @@ type proc struct {
 	m     *member
 	id    string
 	pid   int
-	stdin *outbox[[]byte]
+	stdin *outbox[[]byte] // holds at most the credit this member granted for fd 0
+	out   [3]*allowance   // what this member may still send of fds 1 and 2
 }
 
 func (p *proc) deliver(f Frame) {
@@ -188,6 +196,10 @@ func (p *proc) deliver(f Frame) {
 		p.stdin.close()
 	case Signal:
 		syscall.Kill(-p.pid, syscall.Signal(v.Signal))
+	case Credit:
+		if v.FD != 0 {
+			p.out[v.FD].grant(v.Bytes)
+		}
 	}
 }
 
@@ -284,7 +296,7 @@ func (m *member) run(id string, process *os.Process, fds *pipes) {
 	for _, f := range fds.child {
 		f.Close()
 	}
-	p := &proc{m: m, id: id, pid: process.Pid, stdin: newOutbox[[]byte]()}
+	p := &proc{m: m, id: id, pid: process.Pid, stdin: newOutbox[[]byte](), out: [3]*allowance{nil, newAllowance(), newAllowance()}}
 	m.mu.Lock()
 	m.routes[id] = p
 	m.procs[p] = struct{}{}
@@ -299,6 +311,10 @@ func (m *member) run(id string, process *os.Process, fds *pipes) {
 					_, err := stdin.Write(b)
 					failed = err != nil
 				}
+				// Bytes a process that closed its stdin will never read are dropped, and granted again all the same.
+				if len(b) > 0 {
+					m.toHub.push(Credit{ID: id, FD: 0, Bytes: int64(len(b))})
+				}
 			}
 			return nil
 		})
@@ -309,7 +325,7 @@ func (m *member) run(id string, process *os.Process, fds *pipes) {
 		outputs.Add(1)
 		go func() {
 			defer outputs.Done()
-			pump(fds.parent[fd], func(b []byte) { m.toHub.push(Out{ID: id, FD: fd, Data: b}) })
+			pump(fds.parent[fd], p.out[fd], func(b []byte) { m.toHub.push(Out{ID: id, FD: fd, Data: b}) })
 		}()
 	}
 	go func() {
@@ -342,13 +358,19 @@ func exitFrame(id string, ws syscall.WaitStatus) Exit {
 	return Exit{ID: id, Status: &status}
 }
 
-// pump reads r until end of file and hands each chunk to emit.
-func pump(r io.ReadCloser, emit func([]byte)) {
+// pump reads r until end of file and hands each chunk to emit. It reads only what allow lets it send, so a writer
+// whose receiver is slow blocks as it would on a full pipe.
+func pump(r io.ReadCloser, allow *allowance, emit func([]byte)) {
 	defer r.Close()
 	for {
-		buf := make([]byte, 32<<10)
+		n := allow.wait(32 << 10)
+		if n == 0 {
+			return
+		}
+		buf := make([]byte, n)
 		n, err := r.Read(buf)
 		if n > 0 {
+			allow.spend(n)
 			emit(buf[:n])
 		}
 		if err != nil {

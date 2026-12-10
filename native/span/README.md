@@ -22,6 +22,10 @@ The stub is this binary started as `/.s`. It asks the supervisor over the abstra
 
 One JSON object per line on the member's stdin and stdout. The frames are in `frame.go` and follow the shared brief and its 2026-12-09 addendum: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit`, `stats`, `credit` and `closed`. Bytes travel as base64. A frame is at most 4 MiB including its newline, and `in` and `out` carry at most 64 KiB of raw data. A redirected `spawn` may carry the caller's `uid`, `gid`, `groups`, `umask` and `rlimits`. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket.
 
+## Flow control
+
+Each stream of a process, fd 0 toward it and fds 1 and 2 from it, has an allowance that starts at 1 MiB. Its sender reads from the process, or from the stub's own fd 0, only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream.
+
 ## Placement rule
 
 An exec stays local when any of these hold:
@@ -56,5 +60,4 @@ The rule does not read `procs_running`. It counts each runnable task, so a job's
 - It reports a remote process's exit once its stdout and stderr reach end of file. A background descendant that keeps them open delays the exit.
 - A remote process starts with default signal dispositions. The stub does not forward a signal that its own process started with ignored.
 - `/proc/PID/exe` of a stub names `/.s`.
-- There is no flow control. Frames queue in memory.
 - The supervisor needs root in the guest to mount `/.s`. Without it every exec runs locally.
