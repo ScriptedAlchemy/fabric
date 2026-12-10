@@ -35,10 +35,12 @@ async function twoGuests(onTestFinished, cache) {
   return { root, writer: await guest(), reader: await guest() };
 }
 
-test.skipIf(Boolean(kernelMissing))("Wasm guests with uncached mounts see each other's finished changes at their next command", skipReason(kernelMissing), async ({ onTestFinished }) => {
-  const guests = await twoGuests(onTestFinished, "none");
-  const cells = await runMatrix(guests);
-  assert.deepEqual(cells.filter(cell => !cell.ok), [], matrixTable(cells));
+test.skipIf(Boolean(kernelMissing))("Wasm guests with uncached mounts see each other's finished changes and programs at their next command", skipReason(kernelMissing), async ({ onTestFinished }) => {
+  const { root, writer, reader } = await twoGuests(onTestFinished, "none");
+  for (const [first, second] of [[writer, reader], [reader, writer]]) {
+    const cells = await runMatrix({ root, writer: first, reader: second });
+    assert.deepEqual(cells.filter(cell => !cell.ok), [], matrixTable(cells));
+  }
 });
 
 test.skipIf(Boolean(kernelMissing))("a timed cache reads a file another guest grew in full once it sees the new size", skipReason(kernelMissing), async ({ onTestFinished }) => {

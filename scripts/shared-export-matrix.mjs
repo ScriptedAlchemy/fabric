@@ -5,7 +5,8 @@
 //
 // Each row changes the export from the writer guest. The reader warms every name it will look at,
 // positive and negative, and their pages, before the change. Its next command after the writer's
-// command returned is compared with the host's view of the directory. Exit 1 if any cell differs.
+// command returned is compared with the host's view of the directory. The writer's command must exit 0.
+// Exit 1 if any cell differs.
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -25,8 +26,12 @@ export const rows = [
   // Another reader process keeps the file open across the change.
   { row: "held-grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f", hold: "f" },
   { row: "held-rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f", hold: "f" },
+  { row: "mode", setup: { f: "x" }, names: ["f"], op: "chmod 755 f" },
+  // The reader runs the program the writer just wrote and closed.
+  { row: "exec", setup: {}, names: ["x"], op: "printf '#!/bin/sh\\necho ran\\n' > x && chmod 755 x", run: { name: "x", prints: "ran" } },
+  { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", hold: "f" },
 ];
-export const columns = ["stat", "read", "list"];
+export const columns = ["op", "stat", "read", "list", "run"];
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex").slice(0, 12);
 
@@ -41,41 +46,44 @@ async function place(dir, tree) {
 }
 
 // One line per cell. A directory's read cell is its listing.
-function observe(at, row, names) {
+function observe(at, row, names, run) {
   const dir = `${at}/${row}`;
-  return names.map(name => `p=${dir}/${name}; if s=$(stat -c '%F %s' $p 2>/dev/null); then case "$s" in `
+  return names.map(name => `p=${dir}/${name}; if s=$(stat -c '%F %s %a' $p 2>/dev/null); then case "$s" in `
     + `directory*) echo "stat ${name} dir"; echo "read ${name} $(ls -a1 $p | tr '\\n' ' ')";; `
     + `*) echo "stat ${name} $s"; echo "read ${name} $(cat $p | sha256sum | cut -c1-12)";; esac; `
     + `else echo "stat ${name} ENOENT"; echo "read ${name} ENOENT"; fi`)
-    .concat(`echo "list $(ls -a1 ${dir} | tr '\\n' ' ')"`).join("; ");
+    .concat(`echo "list $(ls -a1 ${dir} | tr '\\n' ' ')"`)
+    .concat(run ? [`echo "run $(cd ${dir} && ./${run.name} 2>&1 || echo failed $?)"`] : []).join("; ");
 }
 
-async function hostView(root, row, names) {
+async function hostView(root, row, names, run) {
   const dir = join(root, row), lines = [];
   const listing = async path => [".", "..", ...(await readdir(path)).sort()].join(" ");
   for (const name of names) {
     const info = await stat(join(dir, name)).catch(() => undefined);
     if (!info) lines.push(`stat ${name} ENOENT`, `read ${name} ENOENT`);
     else if (info.isDirectory()) lines.push(`stat ${name} dir`, `read ${name} ${await listing(join(dir, name))}`);
-    else lines.push(`stat ${name} regular file ${info.size}`, `read ${name} ${digest(await readFile(join(dir, name)))}`);
+    else lines.push(`stat ${name} regular file ${info.size} ${(info.mode & 0o777).toString(8)}`, `read ${name} ${digest(await readFile(join(dir, name)))}`);
   }
   lines.push(`list ${await listing(dir)}`);
+  if (run) lines.push(`run ${run.prints}`);
   return lines;
 }
 
 /** `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. */
 export async function runMatrix({ root, writer, reader, at = "/work" }) {
   const cells = [];
-  for (const { row, setup, names, op, hold } of rows) {
+  for (const { row, setup, names, op, hold, run } of rows) {
     await rm(join(root, row), { recursive: true, force: true });
     await mkdir(join(root, row));
     await place(join(root, row), setup);
     const holder = hold && (await reader(`sleep 3600 < ${at}/${row}/${hold} > /dev/null 2>&1 & echo $!`)).trim();
-    await reader(observe(at, row, names));
-    await writer(`cd ${at}/${row} && ${op}`);
-    const got = (await reader(observe(at, row, names))).trimEnd().split("\n").map(line => line.trimEnd());
+    await reader(observe(at, row, names, run));
+    const status = (await writer(`cd ${at}/${row} && ${op}; echo "op $?"`)).trimEnd().split("\n").at(-1);
+    cells.push({ row, column: "op", ok: status === "op 0", got: status, want: "op 0" });
+    const got = (await reader(observe(at, row, names, run))).trimEnd().split("\n").map(line => line.trimEnd());
     if (holder) await reader(`kill ${holder}`);
-    const want = await hostView(root, row, names);
+    const want = await hostView(root, row, names, run);
     want.forEach((line, index) => cells.push({ row, column: line.split(" ")[0], ok: got[index] === line, got: got[index], want: line }));
   }
   return cells;
@@ -83,8 +91,10 @@ export async function runMatrix({ root, writer, reader, at = "/work" }) {
 
 export function matrixTable(cells) {
   return [`| row | ${columns.join(" | ")} |`, `|---|${columns.map(() => "---").join("|")}|`,
-    ...rows.map(({ row }) => `| ${row} | ${columns.map(column =>
-      cells.filter(cell => cell.row === row && cell.column === column).every(cell => cell.ok) ? "ok" : "stale").join(" | ")} |`),
+    ...rows.map(({ row }) => `| ${row} | ${columns.map(column => {
+      const found = cells.filter(cell => cell.row === row && cell.column === column);
+      return found.length === 0 ? "-" : found.every(cell => cell.ok) ? "ok" : column === "op" ? "failed" : "stale";
+    }).join(" | ")} |`),
   ].join("\n");
 }
 
@@ -113,7 +123,7 @@ async function wasmGuests(root, cache) {
     close: async () => { await Promise.all(guests.map(vm => vm.stop())); storage.close(); } };
 }
 
-async function nativeGuests(root) {
+export async function nativeGuests(root) {
   const { runNativeJob } = await import("../packages/guest/src/native-job.ts");
   const { nodeFs } = await import("../packages/guest/src/filesystem.ts");
   const guests = [];
