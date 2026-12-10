@@ -526,7 +526,8 @@ export function startSpan(options: SpanOptions): Span {
       root.input.abort();
       pending.delete(root);
       if (active === root) active = undefined;
-      done.resolve();
+      // A command aborted while queued hands on its turn only when the command before it has ended.
+      void previous.then(done.resolve);
       if (closing && !pending.size) drain();
     }
   }

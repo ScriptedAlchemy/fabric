@@ -598,3 +598,28 @@ test("a command the agent would refuse is rejected by its own run, and the span 
   assert.equal((await ran).exitCode, 0);
   assert.equal((await span.close()).error, undefined);
 });
+
+test("aborting a queued command does not let a later command start beside the running one", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const first = span.run(command);
+  const abort = new AbortController();
+  const second = span.run(command, { signal: abort.signal });
+  const third = span.run({ ...command, argv: ["/bin/true"] });
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  abort.abort(new Error("dropped"));
+  await assert.rejects(second, /dropped/);
+  await new Promise(setImmediate);
+  assert.equal(alpha.pending, 0, "the third command waits for the first");
+  await alpha.exit(root.id, { status: 0 });
+  await first;
+  const next = await alpha.next();
+  assert.deepEqual(next.argv, ["/bin/true"]);
+  await alpha.next();
+  await alpha.exit(next.id, { status: 0 });
+  assert.deepEqual((await third).exit, { status: 0 });
+  await span.close();
+});
