@@ -101,6 +101,7 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   let signalRoot;
   let unlistened = false;
   const { members, result } = scripted(t, { alpha: 1, beta: 2, gamma: 1 }, {
+    processLabel: env => env.find(entry => entry.startsWith("BENCH_JOB="))?.slice("BENCH_JOB=".length),
     async *input() {
       pulls++;
       yield input;
@@ -132,8 +133,9 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
   assert.equal(pulls, 2);
 
-  await alpha.emit(spawn("first"));
-  assert.deepEqual(await beta.next(), spawn("first"));
+  const first = { ...spawn("first"), env: ["PATH=/bin", "BENCH_JOB=build", "OTHER=private"] };
+  await alpha.emit(first);
+  assert.deepEqual(await beta.next(), first);
   await alpha.emit(spawn("second"));
   assert.deepEqual(await beta.next(), spawn("second"));
   await alpha.emit(spawn("third"));
@@ -175,6 +177,7 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   assert.deepEqual(done.members.map(member => [member.provider.name, member.onlineCpus, member.processes, member.cpuMs]),
     [["alpha", 1, 1, 6.25], ["beta", 2, 2, 12.5], ["gamma", 1, 2, 12.5]]);
   assert.equal(unlistened, true);
+  assert.deepEqual(done.records.filter(record => record.label).map(({ id, label }) => [id, label]), [["first", "build"]]);
   assert.ok(done.records.every(record => record.start <= record.end && record.maxRssKiB === stats.maxRssKiB));
   assert.deepEqual([alpha.endCount, beta.endCount, gamma.endCount], [1, 1, 1]);
 });

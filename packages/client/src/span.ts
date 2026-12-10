@@ -15,6 +15,7 @@ export interface SpanProcessRecord {
   member: string;
   provider: SpanProvider;
   argv0: string;
+  label?: string;
   start: number;
   end: number;
   userMs: number | null;
@@ -82,6 +83,7 @@ interface Process {
   origin: Member;
   target: Member;
   argv0: string;
+  label?: string;
   start: number;
   state: "running" | "exited";
   available: [number, number, number];
@@ -118,6 +120,8 @@ export interface SpanOptions {
   signal: AbortSignal;
   startupMs: number;
   diagnostic?: (provider: SpanProvider, bytes: Buffer) => void | Promise<void>;
+  /** Names a placed process for the record, from the environment its exec carried. */
+  processLabel?: (env: readonly string[]) => string | undefined;
 }
 
 export interface SpanMember extends Omit<SpanHello, "t"> {
@@ -206,7 +210,8 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function start(frame: SpanSpawn, from: Member, target: Member, root: Root | undefined) {
-    processes.set(frame.id, { origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running",
+    const label = options.processLabel?.(frame.env);
+    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running",
       available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
     return send(target, frame);
@@ -241,7 +246,7 @@ export function startSpan(options: SpanOptions): Span {
     process.state = "exited";
     process.target.outstanding--;
     const record = { id, member: process.target.hello?.member ?? process.target.provider.name, provider: process.target.provider,
-      argv0: process.argv0, start: process.start, end: now(), userMs: process.usage?.userMs ?? null,
+      argv0: process.argv0, ...(process.label !== undefined && { label: process.label }), start: process.start, end: now(), userMs: process.usage?.userMs ?? null,
       systemMs: process.usage?.systemMs ?? null, maxRssKiB: process.usage?.maxRssKiB ?? null, exit };
     records.push(record);
     process.root?.records.push(record);

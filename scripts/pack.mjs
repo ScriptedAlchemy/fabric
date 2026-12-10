@@ -113,7 +113,7 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
   const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {
     requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
-    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/manifest.json"]) requireFile(join(buildDir, file), "Run npm run build first.");
+    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/linux-arm64/mix-work", "span/manifest.json"]) requireFile(join(buildDir, file), "Run npm run build first.");
   }
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));

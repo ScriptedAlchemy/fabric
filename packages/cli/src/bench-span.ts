@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { SpanBenchAttempt } from "@fabric/bench/span";
+import type { SpanBenchAttempt, SpanBenchmarkRecord, SpanBenchOptionsBase, SpanBenchRun } from "@fabric/bench/span";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { resultsDir } from "./build-dir.ts";
+import { captureOutput } from "@fabric/contract";
+import type { ScheduledJob } from "@fabric/client/provider-pool";
+import { buildDir, resultsDir } from "./build-dir.ts";
 import { describe, prepareFleetGuest } from "./fleet.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
@@ -15,116 +18,190 @@ import { prepareSpanMembers, runFleetSpan, selectSpanProviders, spanBackend } fr
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
-  const { formatSpanReport, parseSpanManifest, prepareSpanHashes, runSpanBenchmark, spanMount, spanOutputPath, writeSpanRecord } =
+  const { formatSpanReport, openSpanRecord, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan } =
     await import(/* webpackIgnore: true */ "@fabric/bench/span");
   const delimiter = args.indexOf("--");
   const command = delimiter < 0 ? [] : args.slice(delimiter + 1);
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter),
-    options: { ...guestOptions, cpus: { type: "string", default: "5" }, "memory-mib": { type: "string", default: "256" },
-      rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
-      workload: { type: "string", default: "hash" }, "job-mib": { type: "string", default: "64" },
-      "output-dir": { type: "string" }, manifest: { type: "string" },
+    options: { ...guestOptions, cpus: { type: "string", default: "5" }, "memory-mib": { type: "string" },
+      timeout: { type: "string" }, rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
+      workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
+      "output-dir": { type: "string" }, manifest: { type: "string" }, "wait-while": { type: "string" },
+      "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" }, "batch-rounds": { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
   const mode = values.workload;
-  if (mode !== "hash" && mode !== "command") throw new UsageError("--workload must be hash or command.");
-  const backend = spanBackend(values.backend) ?? (mode === "hash" ? "wasm" : "native-vm");
+  if (mode !== "hash" && mode !== "command" && mode !== "mix") throw new UsageError("--workload must be mix, hash or command.");
+  const tier = values.tier ?? (mode === "mix" ? "real" : "base");
+  if (tier !== "base" && tier !== "real") throw new UsageError("--tier must be base or real.");
+  if (values.tier && mode !== "mix") throw new UsageError("--tier requires --workload mix.");
+  const backend = spanBackend(values.backend) ?? (mode === "command" || tier === "real" ? "native-vm" : "wasm");
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
+  const maxRuns = values["max-runs"] === undefined ? undefined : Number(values["max-runs"]);
+  if (maxRuns !== undefined && (!/^\d+$/.test(values["max-runs"]!) || maxRuns < 1)) throw new UsageError("--max-runs must be a positive integer");
+  const batchRounds = values["batch-rounds"] === undefined ? undefined : Number(values["batch-rounds"]);
+  if (batchRounds !== undefined && (!/^\d+$/.test(values["batch-rounds"]!) || batchRounds < 1 || batchRounds > rounds)) {
+    throw new UsageError("--batch-rounds must be a positive integer no larger than --rounds");
+  }
+  if (batchRounds !== undefined && values.workload !== "mix") throw new UsageError("--batch-rounds requires --workload mix.");
   const jobMiB = Number(values["job-mib"]);
   if (!/^\d+$/.test(values["job-mib"]) || jobMiB < 1 || jobMiB > 4096) throw new UsageError("--job-mib must be an integer from 1 to 4096");
   const count = values["local-providers"];
-  if (count !== undefined && count !== "2") throw new UsageError("--local-providers needs two providers.");
-  if (values.provider && values.provider.length !== 2) throw new UsageError("Pass --provider twice, or use the two ready providers with the most cores.");
+  const validCount = (n: number) => n === 2 || mode === "mix" && n === 3;
+  if (count !== undefined && (!/^[23]$/.test(count) || !validCount(Number(count)))) {
+    throw new UsageError("--local-providers needs two providers, or three for mix.");
+  }
+  if (values.provider && !validCount(values.provider.length)) {
+    throw new UsageError("Pass --provider twice, or three times for mix.");
+  }
+  const members = values.provider?.length ?? Number(count ?? 2);
+  if (count !== undefined && members !== Number(count)) throw new UsageError("Select all of the loopback providers.");
   if (mode === "command" && (!values.image || !values.manifest || !values["output-dir"] || !command[0] || backend !== "native-vm")) {
     throw new UsageError("The command workload needs native-vm, --image, --manifest, --output-dir and a command after --.");
   }
   if (mode === "hash" && (values.image || values.root || values.manifest || values["output-dir"] || command.length)) {
     throw new UsageError("The hash workload uses the base guest userland and its own command and manifest.");
   }
-  const requested = parseGuestArguments(values, "fleet", mode === "hash" ? ["/bin/sh"] : command);
+  if (mode === "mix") {
+    if (command.length || values.manifest || values["output-dir"]) throw new UsageError("The mix workload has its own commands and expected files.");
+    if (tier === "base" && (values.image || values.root)) throw new UsageError("The base mix uses the guest's BusyBox userland.");
+    if (tier === "real" && (backend !== "native-vm" || !values.image && !values.root)) {
+      throw new UsageError("The real mix needs native-vm and the span mix tools image through --image or --root.");
+    }
+  }
+  const requested = parseGuestArguments({ ...values, "memory-mib": values["memory-mib"] ?? (tier === "real" ? "4096" : "256") }, "fleet", mode === "command" ? command : ["/bin/sh"]);
   if (requested.mounts.some(mount => mount.at === spanMount)) throw new UsageError(`The benchmark reserves the guest mount path ${spanMount}.`);
   const output = values["output-dir"] && spanOutputPath(values["output-dir"]);
+  const holdFile = values["wait-while"] && resolve(values["wait-while"]);
   const manifest = values.manifest && parseSpanManifest(await readFile(values.manifest, "utf8"));
   const { request, image, container } = await resolveGuestRequest(requested.request, requested.image, signal);
   await using fixture = count === undefined ? undefined : await startLoopbackFleet(signal);
-  if (fixture) await fixture.join("fleet-2");
+  if (fixture) for (let i = 2; i <= members; i++) await fixture.join(`fleet-${i}`);
   const home = fixture?.home ?? fabricHome();
   const directory = values.out === undefined ? resultsDir : resolve(values.out);
   const cpus = requested.request.size.cpus!;
   const localRoot = await mkdtemp(join(tmpdir(), "fabric-span-bench-"));
+  let opened: Awaited<ReturnType<typeof openSpanRecord>> | undefined;
   try {
-    const work = output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB);
+    const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;
+    const work = mix ?? (output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB));
     const run = async (archive: string | undefined) => {
       const fleet = await prepareFleetGuest(archive, { home, signal });
       let selected = await selectSpanProviders(fleet, values.provider);
       if (!values.provider) selected = selected.filter(({ capabilities }) => capabilities.backends.some(offer => offer.kind === backend))
-        .sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name)).slice(0, 2);
-      const [first, second] = selected;
-      if (!first || !second) throw new Error(`The span benchmark needs two ready ${backend} providers.`);
-      if (first.capabilities.limits.cores < 2 * cpus || second.capabilities.limits.cores < cpus) {
-        throw new Error(`The span benchmark needs ${2 * cpus} cores on the first provider and ${cpus} on the second.`);
+        .sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name)).slice(0, members);
+      const [first, second, ...others] = selected;
+      if (!first || !second || selected.length !== members) throw new Error(`The span benchmark needs ${members} ready ${backend} providers.`);
+      const originCpus = members * cpus;
+      if (first.capabilities.limits.cores < originCpus || selected.slice(1).some(p => p.capabilities.limits.cores < cpus)) {
+        throw new Error(`The span benchmark needs ${originCpus} cores on the first provider and ${cpus} on each other provider.`);
       }
-      const providers = [first, second].map(({ capabilities: { id, name } }) => ({ id, name }));
-      const a = providers[0]!, b = providers[1]!;
+      const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
+      const providers = [provider(first), provider(second), ...others.map(provider)] as const;
+      const plan = spanPlan({ workload: mode, ...(mode === "mix" && { tier }), backend, cpus, providers: providers.map(p => p.name), rounds,
+        ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup: !values["no-warmup"] });
+      opened = await openSpanRecord(directory, plan);
+      if (opened.complete) return undefined;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
       const { sampleFleetHost } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
-      const sample = () => Promise.all([fleet.pool.sampleHost(a.id), fleet.pool.sampleHost(b.id), sampleFleetHost()] as const);
-      const [hostA, hostB, clientHost] = await sample();
+      const sample = () => Promise.all([sampleFleetHost(), ...providers.map(p => fleet.pool.sampleHost(p.id))]);
+      const [clientHost, ...physical] = await sample();
+      if (!clientHost) throw new Error("Missing client host identity.");
       const name = `span-bench-${randomUUID()}`;
-      const { response, published } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: [a.id, b.id], ttlMs: 3_600_000 });
+      const { response, published } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: providers.map(p => p.id), ttlMs: tier === "real" ? 21_600_000 : 3_600_000 });
       try {
         const mounts = [...requested.mounts, parseMountArgument(`${name}:${spanMount}`)];
         const { deadlineMs } = requested;
-        return await runSpanBenchmark({ rounds, cpus, root: localRoot, backend, providers: [a, b],
-          physicalHosts: [hostA.identity, hostB.identity], workload: mode, work, signal,
+        const guestFor = ({ cpus, command, env, memoryMiB }: SpanBenchRun) =>
+          ({ ...request, command, size: { ...request.size, cpus, ...(memoryMiB !== undefined && { memoryMiB: Math.min(memoryMiB, request.size.memoryMiB ?? memoryMiB) }) }, env: { ...request.env, ...env }, ...(archive && { root: archive }) });
+
+        function ordinary(job: ScheduledJob, timings: { submitted: number; accepted?: number; booted?: number }): SpanBenchAttempt {
+          const { outcome, provider } = job;
+          if ((outcome.status !== "done" && outcome.status !== "killed") || outcome.receipt.kind !== "guest" || !provider) {
+            return { exit: { error: describe(job) }, records: [], members: [], agentDiagnostics: [], ...(provider && { provider }) };
+          }
+          const { receipt } = outcome;
+          const { submitted, accepted, booted } = timings;
+          const start = booted === undefined ? undefined : performance.timeOrigin + booted;
+          return { exit: outcome.status === "done" ? { status: outcome.exitCode } : { error: describe(job) }, records: [], agentDiagnostics: [],
+            provider, stderr: outcome.stderr, ...(start !== undefined && { work: { start, end: start + receipt.timings.execMs } }),
+            members: [{ provider, onlineCpus: receipt.placement.onlineCpus, backend: receipt.backend, processes: 1, cpuMs: null,
+              transfers: receipt.transfers, timings: {
+                ...(accepted !== undefined && { admissionMs: accepted - submitted }),
+                ...(booted !== undefined && { bootedMs: booted - submitted }), guest: receipt.timings,
+              } }],
+          };
+        }
+
+        const common: SpanBenchOptionsBase = {
+          rounds, cpus, root: localRoot, backend, providers, physicalHosts: physical.map(p => p.identity), signal,
           exporter: { providerId: published.exporter, host: clientHost.identity }, clientHost: clientHost.identity,
           method: ["fabric", "bench", "span", ...args].map(value => value.replaceAll("'", "'\\''")).map(value => /[^\w./=-]/.test(value) ? `'${value}'` : value).join(" "),
+          ...(holdFile && { async waitForTurn() {
+            while (await access(holdFile).then(() => true, (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return false;
+              throw error;
+            })) await setTimeout(5_000, undefined, { signal });
+          } }),
           async sampleLoad() {
             const observed = await sample();
             return [...new Map(observed.map(({ identity: { id }, loadAverage }) => [id, { hostId: id, loadAverage }])).values()];
           },
-          async run({ providers, cpus, command, env, supervise }): Promise<SpanBenchAttempt> {
-            const guest = { ...request, command, size: { ...request.size, cpus }, env: { ...request.env, ...env }, ...(archive && { root: archive }) };
-            const origin = providers[0]!;
+          async run({ providers: targets, cpus, command, env, supervise }) {
+            const guest = guestFor({ cpus, command, env });
+            const origin = targets[0]!;
             if (supervise) {
               const diagnostics = new Map<string, Buffer[]>();
-              const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest, { mounts, backend, deadlineMs }, {
-                signal, diagnostic(provider, bytes) {
+              const output = captureOutput();
+              const result = await runFleetSpan(fleet, binaries, targets, origin.id, guest, { mounts, backend, deadlineMs }, {
+                signal, ...(mix && {
+                  processLabel: mixProcessLabel,
+                  output(fd, bytes) { if (fd === 2) output.append("stderr", bytes); },
+                }),
+                diagnostic(provider, bytes) {
                   if (!diagnostics.has(provider.id)) diagnostics.set(provider.id, []);
                   diagnostics.get(provider.id)!.push(bytes);
                   process.stderr.write(`[${provider.name}] ${bytes.toString()}`);
                 },
               });
               const root = result.records.find(({ provider }) => provider.id === origin.id);
-              const agentDiagnostics = providers.flatMap(provider => Buffer.concat(diagnostics.get(provider.id) ?? []).toString().split("\n")
+              const agentDiagnostics = targets.flatMap(provider => Buffer.concat(diagnostics.get(provider.id) ?? []).toString().split("\n")
                 .filter(line => line.startsWith("fabric-span: member=")).map(text => ({ provider, text })));
-              return { ...result, agentDiagnostics, ...(root && { work: { start: root.start, end: root.end } }) };
+              return { ...result, agentDiagnostics, stderr: output.finish().stderr, ...(root && { work: { start: root.start, end: root.end } }) };
             }
-            const submitted = performance.now();
-            let accepted: number | undefined, booted: number | undefined;
+            const timings: { submitted: number; accepted?: number; booted?: number } = { submitted: performance.now() };
             const job = await fleet.schedule(guest, { signal, provider: origin.id, backend, mounts, deadlineMs,
               onEvent(event) {
-                if (event.type === "accepted") accepted = performance.now();
-                if (event.type === "booted") booted = performance.now();
+                if (event.type === "accepted") timings.accepted = performance.now();
+                if (event.type === "booted") timings.booted = performance.now();
               },
             });
-            const { outcome } = job;
-            if ((outcome.status !== "done" && outcome.status !== "killed") || outcome.receipt.kind !== "guest") {
-              return { exit: { error: describe(job) }, records: [], members: [], agentDiagnostics: [] };
-            }
-            const { receipt } = outcome;
-            const start = booted === undefined ? undefined : performance.timeOrigin + booted;
-            return { exit: outcome.status === "done" ? { status: outcome.exitCode } : { error: describe(job) }, records: [], agentDiagnostics: [],
-              ...(start !== undefined && { work: { start, end: start + receipt.timings.execMs } }),
-              members: [{ provider: origin, onlineCpus: receipt.placement.onlineCpus, backend: receipt.backend, processes: 1, cpuMs: null,
-                transfers: receipt.transfers, timings: {
-                  ...(accepted !== undefined && { admissionMs: accepted - submitted }),
-                  ...(booted !== undefined && { bootedMs: booted - submitted }), guest: receipt.timings,
-                } }],
-            };
+            return ordinary(job, timings);
+          },
+        };
+        const progress = { warmup: !values["no-warmup"], ...(batchRounds !== undefined && { batchRounds }), ...(opened.previous && { previous: opened.previous }), ...(maxRuns !== undefined && { maxRuns }),
+          ...(values.only !== undefined && { only: values.only.split(",") }),
+          async onRun(record: SpanBenchmarkRecord) {
+            const path = await opened!.write(record);
+            console.error(`Run ${record.runs.length + record.warmup.length + (record.mix?.alone.length ?? 0)} written to ${path}, ${record.remaining} remain`);
+          } };
+        if (mode !== "mix") return await runSpanBenchmark({ ...common, ...progress, workload: mode, work });
+        if (!mix) throw new Error("The span mix fixtures were not prepared.");
+        return await runSpanBenchmark({ ...common, ...progress, workload: "mix", work: mix,
+          async runBatch(requests) {
+            const submitted = performance.now();
+            const timings = requests.map((): { submitted: number; accepted?: number; booted?: number } => ({ submitted }));
+            const results = await fleet.scheduleMany(requests.map(guestFor), { signal, backend, mounts, deadlineMs,
+              providers: new Set(providers.map(p => p.id)), onEvent(index, event) {
+                const item = timings[index]!;
+                if (event.type === "accepted") item.accepted = performance.now();
+                if (event.type === "booted") item.booted = performance.now();
+              },
+            });
+            return results.map(job => ordinary(job, timings[job.index]!));
           },
         });
       } finally {
@@ -132,7 +209,11 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       }
     };
     const record = image && container ? await container.withImageArchive(image, signal, run) : await run(request.root);
-    const path = await writeSpanRecord(record, directory);
+    if (!record) {
+      console.log(`${opened!.path()} already holds every planned run. Use another --out directory for a new series.`);
+      return 0;
+    }
+    const path = await opened!.write(record);
     if (values.json) {
       console.log(JSON.stringify(record, null, 2));
       console.error(`Record written to ${path}`);
@@ -140,7 +221,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       console.log(formatSpanReport(record));
       console.log(`Record written to ${path}`);
     }
-    return record.summary.some(item => item.errors) || record.warmup.some(run => run.errors.length) ? 1 : 0;
+    return [...record.warmup, ...record.runs, ...record.mix?.alone ?? []].some(run => run.errors.length) ? 1 : 0;
   } finally {
     await rm(localRoot, { recursive: true, force: true });
   }

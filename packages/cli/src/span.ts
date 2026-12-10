@@ -75,7 +75,7 @@ export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyP
 
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
-type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic"> & SpanRunIo;
+type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic" | "processLabel"> & SpanRunIo;
 type FleetSpanOptions = { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined };
 
 /** The root command of a span: the request's own command, with its environment and directory applied over the member's. */
@@ -87,7 +87,7 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 /** Start one member guest job per provider. The members stay booted for every command until the span closes. */
 export function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend }: FleetSpanOptions,
-  io: Pick<SpanOptions, "signal" | "diagnostic">): Span {
+  io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
   return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
     async submit(provider, member) {
@@ -113,8 +113,9 @@ export function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: Sp
 
 /** Run the request's command on a span opened for it, and close the span when the command exits. */
 export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, ...io }: FleetSpanIo): Promise<SpanResult> {
-  const span = openFleetSpan(fleet, binaries, providers, origin, request, options, { signal, ...(diagnostic && { diagnostic }) });
+  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, processLabel, ...io }: FleetSpanIo): Promise<SpanResult> {
+  const span = openFleetSpan(fleet, binaries, providers, origin, request, options,
+    { signal, ...(diagnostic && { diagnostic }), ...(processLabel && { processLabel }) });
   const [{ exit }, report] = await Promise.all([span.run(rootCommand(request), io), span.close()]);
   return { exit, ...report };
 }
