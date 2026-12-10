@@ -453,10 +453,6 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
-	// The kernel resolves a relative path against the caller's cwd. The other member must not search PATH for it.
-	if !path.IsAbs(program) {
-		program = path.Join(cwd, program)
-	}
 	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
 		return local(ReasonNotText)
 	}

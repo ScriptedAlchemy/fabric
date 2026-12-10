@@ -279,10 +279,15 @@ func (m *member) startPlain(s Spawn) {
 	m.mu.Lock()
 	m.tally.spawned++
 	m.mu.Unlock()
-	file, err := spawnExecutable(s)
-	if err != nil {
-		m.toHub.push(exitError(s.ID, &os.PathError{Op: "exec", Path: s.Path, Err: err}))
-		return
+	// Only the root command's path is searched on PATH. A redirected exec's path is the caller's, which the kernel
+	// resolves against the cwd, and an interpreter gets it unchanged as the script's name.
+	file := s.Path
+	if s.Supervise {
+		var err error
+		if file, err = spawnExecutable(s); err != nil {
+			m.toHub.push(exitError(s.ID, &os.PathError{Op: "exec", Path: s.Path, Err: err}))
+			return
+		}
 	}
 	fds, err := newPipes()
 	if err != nil {

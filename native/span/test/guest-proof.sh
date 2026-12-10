@@ -165,6 +165,12 @@ left=$(sleep30 | wc -l)
 kill $(sleep30) 2> /dev/null
 expect stophang '[ "$left" = 1 ] && grep -q "\"t\":\"exit\",\"id\":\"root\"" stophang.out' "descendant-alive-at-member-exit=$left"
 
+# A script run by a relative path sees that path as $0 on the other member too.
+printf '#!/bin/sh\necho "0=$0 args=$*"\n' > s.sh
+chmod +x s.sh
+hub script -- /bin/sh -c 'FABRIC_SPAN=remote ./s.sh a "b c"'
+expect script '[ "$(cat script.out)" = "0=./s.sh args=a b c" ] && [ "$(tally script b spawned)" = 1 ]' "$(cat script.out)"
+
 # A span started inside a span runs its commands here and leaves the outer one placing processes.
 hub nested -- /bin/sh -c "FABRIC_SPAN=local $SPAN hub-local --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
 expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"
