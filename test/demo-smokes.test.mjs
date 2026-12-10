@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { gateEnvironment, gateSkips } from "../scripts/gate.mjs";
+import { gateEnvironment, gateFailureReport, gateSkips } from "../scripts/gate.mjs";
 
 const demos = new URL("../demos/", import.meta.url);
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -78,5 +78,15 @@ test("a gate step finds the host's browsers, and a Chromium skip fails where Chr
   const output = "﹣ one # needs Chromium\n﹣ two # needs KVM";
   assert.deepEqual(gateSkips(output, { chromium: false }).map(skip => skip.allowed), [true, true]);
   assert.deepEqual(gateSkips(output, { chromium: true }).map(skip => skip.allowed), [false, true]);
+});
+
+test("a failed gate step names the failed tests, however far above the end they are", () => {
+  const passing = Array.from({ length: 300 }, (_, i) => ` ✓ later file ${i}`);
+  const output = ["✔ an early test", "✖ the test that failed (12ms)", "  ✖ its subtest (3ms)", ...passing, "✖ failing tests:", "✖ the test that failed (12ms)"].join("\n");
+  const report = gateFailureReport(output).split("\n");
+  assert.deepEqual(report.slice(0, 5), ["Failed tests:", "✖ the test that failed (12ms)", "✖ its subtest (3ms)", "✖ failing tests:", ""]);
+  assert.equal(report.length, 5 + 100);
+  // A step that failed without a failed test line, such as a build, still shows where it stopped.
+  assert.deepEqual(gateFailureReport("compiling\nerror: no such file").split("\n"), ["compiling", "error: no such file"]);
 });
 

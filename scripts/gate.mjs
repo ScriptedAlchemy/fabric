@@ -37,6 +37,17 @@ export function gateAllowsSkip(reason, { chromium }) {
   return allowedSkips.has(reason) && !(chromium && reason === "needs Chromium");
 }
 
+/**
+ * What the gate prints for a failed step: every line that reports a failed test, then the end of the output. `npm test`
+ * runs the node tests and then Rstest, so a failure in the first half is thousands of lines above the end, and a gate
+ * that printed only the end once failed without naming the test.
+ */
+export function gateFailureReport(output, tail = 100) {
+  const lines = stripVTControlCharacters(output).trimEnd().split("\n");
+  const failed = [...new Set(lines.filter(line => /^\s*(?:✖|✗|×|not ok\b)/u.test(line)).map(line => line.trim()))];
+  return [...(failed.length ? ["Failed tests:", ...failed, ""] : []), ...lines.slice(-tail)].join("\n");
+}
+
 export function gateSkips(output, capabilities = { chromium: false }) {
   return [...stripVTControlCharacters(output).matchAll(/^\s*﹣ [^\r\n]+/gm)].map(([line]) => {
     const marker = line.lastIndexOf(" # ");
@@ -111,7 +122,7 @@ async function main() {
       console.log(`${name} ${passed ? "PASS" : "FAIL"} ${elapsed}s ${detail}`);
       if (!passed) {
         process.exitCode = 1;
-        if (output) console.error(output.trimEnd().split("\n").slice(-100).join("\n"));
+        if (output) console.error(gateFailureReport(output));
         if (name === "build") break;
       }
     }
