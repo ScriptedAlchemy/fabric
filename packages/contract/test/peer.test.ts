@@ -6,7 +6,7 @@ import {
   decodePeerHeader, decodePeerJobRecords, decodePeerPath, decodePeerPathAttributes, encodePeerHeader, encodePeerJobRecords,
   encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
   encodePeerJobInput, encodePeerJobInputReply, parsePeerJobInput, parsePeerJobInputReply, peerBulkBytes, peerJobControl,
-  peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation,
+  peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation, parsePeerFilesystemReply,
 } from "../src/peer.ts";
 import { doneOutcome, guestJob, providerId } from "./fixtures.ts";
 import { decodeJsonText } from "../src/validation.ts";
@@ -123,4 +123,21 @@ test("an outcome larger than one frame spans several job calls and is read whole
   assert.deepEqual(read(bodies.at(-1)!), { ok: true, value: [{ kind: "outcome", outcome: outcome.value }] });
   assert.equal(decodePeerJobRecords(bodies.at(-1)!).ok, false, "the last piece alone is not an outcome");
   assert.equal(decodePeerJobRecords(Uint8Array.of(5, 0, 0, 0, 0)).ok, false, "an empty leading piece is refused");
+});
+
+
+test("filesystem replies accept ordinary wide directories within their byte budget", () => {
+  const entries = Array.from({ length: 2000 }, (_, index) => ({ name: `file-${index}`, type: "file", ino: index + 1, dev: 1 }));
+  const text = JSON.stringify({ result: entries });
+  const bytes = Buffer.from(text);
+  assert.ok(bytes.byteLength < peerBulkBytes);
+  assert.equal(decodeJsonText(text).ok, false, "control documents retain their existing node limit");
+  const decoded = parsePeerFilesystemReply(bytes);
+  assert.ok(decoded.ok);
+  assert.deepEqual(decoded.value.result, entries);
+  for (const invalid of ['{"result":0,"result":1}', '{"result":9007199254740993}', '[]']) {
+    assert.equal(parsePeerFilesystemReply(Buffer.from(invalid)).ok, false);
+  }
+  assert.equal(parsePeerFilesystemReply(Buffer.from([0xff])).ok, false);
+  assert.equal(parsePeerFilesystemReply(Buffer.from("\uFEFF{\"result\":null}")).ok, false);
 });

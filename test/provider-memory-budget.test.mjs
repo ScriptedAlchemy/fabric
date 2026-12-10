@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { parseOffer } from "@fabric/contract";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
+import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { providerFixture, events, wasmBackend } from "./provider-fixture.mjs";
 
 async function released(server, expected = 768) {
@@ -298,4 +300,31 @@ test("native and Wasm guest jobs share one budget while workspace jobs remain in
   assert.equal((await wasmDone).at(-1).status, "done");
   assert.deepEqual(received, ["native-vm", "wasm"]);
   assert.equal(provider.server.reservedMemoryMiB(), 0);
+});
+
+
+test("a constrained provider bases its default floor on the same memory limit as its budget", async t => {
+  t.mock.method(os, "totalmem", () => 128 * 2 ** 30);
+  t.mock.method(process, "constrainedMemory", () => 4 * 2 ** 30);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const budget = providerMemoryBudget();
+  assert.equal(budget, 3686);
+  const provider = await providerFixture(t, {
+    limits: { memoryBudgetMiB: budget }, readAvailableMemoryMiB: () => 4096,
+  });
+  assert.equal(defaultMemoryFloorMiB(), 1024);
+  assert.equal(provider.server.freeGuestBudgetMiB(), budget);
+  assert.equal((await provider.view()).offer.freeMemoryMiB, 3072);
+  const admitted = await provider.submit({ memoryMiB: 256 });
+  assert.equal(admitted.status, 200);
+  assert.equal((await events(admitted)).at(-1).status, "done");
+
+  const overridden = await providerFixture(t, {
+    limits: { memoryBudgetMiB: budget, memoryFloorMiB: 4096 }, readAvailableMemoryMiB: () => 4096,
+  });
+  assert.equal((await overridden.view()).offer.freeMemoryMiB, 0);
+  const refused = await overridden.submit({ memoryMiB: 256 });
+  assert.equal(refused.status, 429);
+  assert.match(refused.refusal.message, /4096 MiB floor/);
 });

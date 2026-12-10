@@ -23,6 +23,9 @@ export class ProviderRegistry {
   readonly #events = new EventEmitter();
   readonly #refreshing = new Map<"all" | "reachable", Promise<void>>();
   readonly #probing = new Map<ProviderId, Promise<void>>();
+  readonly #members = new Map<ProviderId, symbol>();
+  #membershipRequest = 0;
+  #membershipApplied = 0;
   #timer: ReturnType<typeof setInterval> | undefined;
 
   constructor({ client, onAddress, localLinks }: RegistryOptions) {
@@ -83,17 +86,27 @@ export class ProviderRegistry {
   }
 
   async #refresh(waitForUnreachable: boolean) {
+    const request = ++this.#membershipRequest;
     let providers: readonly ProviderAddress[];
     try { providers = await this.#client.providers(); }
     catch (error) {
+      if (request < this.#membershipApplied) return;
+      this.#membershipApplied = request;
       if (!this.#views.size) throw error;
       for (const id of this.#views.keys()) this.#unreachable(id, "Enrollment authority unavailable");
       return;
     }
+    if (request < this.#membershipApplied) return;
+    this.#membershipApplied = request;
     const active = new Set(providers.map(provider => provider.id));
-    for (const id of this.#views.keys()) {
-      if (!active.has(id)) this.#unreachable(id, "Provider is no longer enrolled");
+    for (const id of this.#members.keys()) {
+      if (active.has(id)) continue;
+      this.#members.delete(id);
+      this.#probing.delete(id);
+      this.#addresses.delete(id);
+      this.#unreachable(id, "Provider is no longer enrolled", false);
     }
+    for (const id of active) if (!this.#members.has(id)) this.#members.set(id, Symbol());
     await Promise.all(providers.flatMap(address => {
       this.#onAddress?.(address);
       const waited = waitForUnreachable || this.#views.get(address.id)?.state !== "unreachable";
@@ -107,13 +120,15 @@ export class ProviderRegistry {
     const { id } = address;
     let probing = this.#probing.get(id);
     if (!probing) {
-      probing = this.#view(address).finally(() => { this.#probing.delete(id); });
+      probing = this.#view(address, this.#members.get(id)!).finally(() => {
+        if (this.#probing.get(id) === probing) this.#probing.delete(id);
+      });
       this.#probing.set(id, probing);
     }
     return probing;
   }
 
-  async #view(address: ProviderAddress) {
+  async #view(address: ProviderAddress, member: symbol) {
     const { id } = address;
     try {
       const token = await this.#client.grant(id, "discovery");
@@ -123,21 +138,23 @@ export class ProviderRegistry {
       });
       const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
       if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
+      if (this.#members.get(id) !== member) return;
       this.#addresses.set(id, address);
       this.#lastSeen.set(id, Date.now());
       this.#update(id, { state: "ready", capabilities, offer });
     } catch (error) {
+      if (this.#members.get(id) !== member) return;
       this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable");
     }
   }
 
-  #unreachable(id: ProviderId, why: string) {
+  #unreachable(id: ProviderId, why: string, retainWorkspaces = true) {
     const previous = this.#views.get(id);
     const name = previous?.state === "ready" ? previous.capabilities.name : previous?.name ?? id;
     const workspaces = previous?.state === "ready" ? previous.capabilities.workspaces : previous?.workspaces;
     this.#update(id, {
       state: "unreachable", id, name, why, lastSeen: this.#lastSeen.get(id) ?? 0,
-      ...(workspaces && { workspaces }),
+      ...(retainWorkspaces && workspaces && { workspaces }),
     });
   }
 

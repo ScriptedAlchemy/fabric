@@ -77,7 +77,8 @@ export async function runInWorkspace(job: ProcessJob, { cwd, signal, env, output
   let escalation: ReturnType<typeof setTimeout> | undefined;
   let requestedStop = false;
   const cancel = () => {
-    requestedStop = signalGroup(child, "SIGTERM") && child.exitCode === null && child.signalCode === null;
+    // Descendants can keep the output pipes open after the original process exits.
+    requestedStop = signalGroup(child, "SIGTERM");
     escalation = setTimeout(() => signalGroup(child, "SIGKILL"), terminationGraceMs);
     escalation.unref();
   };
