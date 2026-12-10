@@ -13,8 +13,7 @@ import (
 )
 
 // sealedDirs become read-only where they are mounts of their own. /dev keeps its device nodes usable. /dev/shm,
-// its own mount, stays a private tmpfs: a shared mapping cannot reach another member's kernel, and the processes
-// that use it are one fork family, which a span never splits. An exec told about /dev/shm stays where it was made.
+// its own mount, stays a private tmpfs, because a shared mapping cannot reach another member's kernel.
 var sealedDirs = []string{"/", "/run", "/dev"}
 
 // sharedDirs are where programs write by convention: each is a directory of the span's shared storage, named by its
