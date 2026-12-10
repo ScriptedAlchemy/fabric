@@ -65,10 +65,16 @@ echo started; wait`], { signal: abort.signal, onStdout(bytes) {
 ( while [ ! -e /tmp/stop-loop ]; do i=$((\${i:-0} + 1)); echo "$i" > /tmp/loop-count; FABRIC_SPAN=remote /bin/true; done; echo done > /tmp/loop-done ) < /dev/null > /dev/null 2>&1 &
 echo one`]);
       assert.deepEqual([first.exitCode, first.stdout], [0, "one\n"]);
-      const second = await span.run("/bin/sh", ["-c", "a=$(cat /tmp/loop-count); while [ \"$(cat /tmp/loop-count)\" = \"$a\" ]; do :; done; echo two"]);
+      // The second command keeps its own execs local and waits for the loop to place at least one more /bin/true.
+      const second = await span.run("/bin/sh", ["-c", `
+a=; while [ -z "$a" ]; do a=$(cat /tmp/loop-count 2>/dev/null); done
+while n=$(cat /tmp/loop-count 2>/dev/null); [ -z "$n" ] || [ "$n" -lt $((a + 2)) ]; do :; done
+echo two`], { env: { FABRIC_SPAN: "local" } });
       assert.deepEqual([second.exitCode, second.stdout, second.stderr], [0, "two\n", ""]);
-      // The hub cannot tell which command a placed exec came from, so the loop's placements while the second command ran are in its records.
-      t.diagnostic(`second command records: ${second.processes.map(record => `${record.argv0}@${record.provider.name}`).join(" ")}`);
+      // A placed exec does not name the command it came from, so the loop's placements while the second command ran are in its records.
+      const placements = second.processes.map(record => `${record.argv0}@${record.provider.name}`);
+      assert.equal(placements.at(-1), "/bin/sh@fleet-1");
+      assert.ok(placements.length > 1 && placements.slice(0, -1).every(placement => placement === "/bin/true@fleet-2"), placements.join(" "));
       const third = await span.run("/bin/sh", ["-c", "touch /tmp/stop-loop; while [ ! -e /tmp/loop-done ]; do :; done; cat /tmp/loop-done"]);
       assert.equal(third.stdout, "done\n");
     });
