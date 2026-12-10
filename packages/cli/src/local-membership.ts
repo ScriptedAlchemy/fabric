@@ -11,11 +11,11 @@ import { mainModule as main } from "./build-dir.ts";
 const execute = promisify(execFile);
 type Claims = Readonly<Record<string, string>>;
 
-export function localMembership(root: string) {
+export function localMembership(root: string, signal?: AbortSignal) {
   const providers = new Map<string, { child: ChildProcess; closed: Promise<unknown> }>();
   const home = (name: string) => join(root, `member-${name}`);
   const env = (name: string) => ({ ...process.env, FABRIC_HOME: home(name) });
-  const call = (name: string, ...args: string[]) => execute(process.execPath, [main, ...args], { env: env(name), timeout: 15_000 });
+  const call = (name: string, ...args: string[]) => execute(process.execPath, [main, ...args], { env: env(name), signal });
   const shell = (name: string, args: string[] = [], options: SpawnOptions = {}) =>
     spawn(process.execPath, [main, "shell", ...args], { stdio: "pipe", ...options, env: env(name) });
 
@@ -33,7 +33,7 @@ export function localMembership(root: string) {
     const ready = new AbortController();
     try {
       const [line] = await Promise.race([
-        once(lines, "line", { signal: AbortSignal.any([ready.signal, AbortSignal.timeout(15_000)]) }) as Promise<[string]>,
+        once(lines, "line", { signal: signal ? AbortSignal.any([ready.signal, signal]) : ready.signal }) as Promise<[string]>,
         closed.then(() => { throw new Error(`Provider ${name} stopped during startup. ${diagnostic.trim()}`); }),
       ]);
       const match = / (SHA256:[a-f0-9]{64}) at https:\/\/127\.0\.0\.1:\d+$/.exec(line);

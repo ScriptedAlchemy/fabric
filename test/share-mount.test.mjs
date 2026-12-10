@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
@@ -254,19 +255,18 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.deepEqual(runs, ["cat", "cat"]);
 });
 
-test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { timeout: 90_000, skip: unixSocketUnavailable || needsFederationBuild }, async t => {
+test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {
   const stage = await mkdtemp(join(tmpdir(), "fabric-share-cli-"));
   const shared = join(stage, "shared");
   const work = join(stage, "work");
   await mkdir(shared);
   await mkdir(work);
   await writeFile(join(shared, "hello"), "hello");
-  const membership = localMembership(stage);
-  const share = [];
+  const membership = localMembership(stage, t.signal);
+  let share;
   t.after(async () => {
-    for (const child of share) {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-    }
+    share?.child.kill("SIGTERM");
+    await share?.closed.catch(() => {});
     await membership.close();
     await rm(stage, { recursive: true, force: true });
   });
@@ -287,21 +287,26 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   const child = spawn(process.execPath, [bin, "share", shared, "--as", "fixtures", "--allow", other, "--mode", "rw", "--ttl", "10m"], {
     env: { ...process.env, FABRIC_HOME: membership.home("a") }, stdio: ["ignore", "pipe", "pipe"],
   });
-  share.push(child);
-  let output = "";
-  const ready = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`fabric share did not publish. ${output}`)), 15_000);
-    child.stdout.setEncoding("utf8").on("data", chunk => {
-      output += chunk;
-      if (output.includes("Mount grants are issued to")) {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    child.once("exit", code => reject(new Error(`fabric share exited ${code}. ${output}`)));
-  });
-  await ready;
-  assert.match(output, new RegExp(`Mount grants are issued to ${exporter}, ${other}\\.`));
+  const closed = once(child, "close");
+  void closed.catch(() => {});
+  share = { child, closed };
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const lines = createInterface({ input: child.stdout });
+  const publication = (async () => {
+    for await (const line of lines) if (line.startsWith("Mount grants are issued to ")) return line;
+  })();
+  try {
+    const output = await Promise.race([publication, closed.then(() => undefined)]);
+    if (!output) {
+      const [code, signal] = await closed;
+      throw new Error(`fabric share closed with ${code ?? signal}. ${stderr}`);
+    }
+    assert.match(output, new RegExp(`Mount grants are issued to ${exporter}, ${other}\\.`));
+  } finally {
+    lines.close();
+    child.stdout.resume();
+  }
   const digest = /^2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\s+\/work\/hello$/m;
   const jobs = join(stage, "jobs");
   const line = (id, script) => JSON.stringify({

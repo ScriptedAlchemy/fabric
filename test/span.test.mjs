@@ -60,8 +60,10 @@ for (const backend of ["wasm", "native-vm"]) {
         assert.equal(member.onlineCpus, 1);
         assert.equal(member.backend.kind, backend);
         assert.ok(member.processes >= 1, "each member ran at least one recorded process");
-        assert.ok(member.transfers.some(transfer => transfer.kind === "mount" && transfer.at === "/work"));
       }
+      // The exporter's own member reaches the export in process, so only the other member records a mount transfer.
+      assert.equal(receipt.members.filter(member =>
+        member.transfers.some(transfer => transfer.kind === "mount" && transfer.at === "/work")).length, 1);
       const records = (await readFile(record, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line));
       assert.equal(records.length, receipt.members.reduce((total, member) => total + member.processes, 0));
       const workers = records.filter(entry => entry.provider.name === "fleet-2" && entry.argv0 === "/bin/sha256sum");
