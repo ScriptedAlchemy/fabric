@@ -55,7 +55,7 @@ for (const backend of ["wasm", "native-vm"]) {
       const record = join(fleet.directory, "span.jsonl");
       const child = spawn(process.execPath, [bin, "span", "--origin", "fleet-1", "--backend", backend, "--cpus", "1",
         "--memory-mib", "256", "--mount", "span-proof:/work", "--env", "OUT=span",
-        "--env", "FABRIC_SPAN=remote", "--record", record, "--",
+        "--env", "FABRIC_SPAN=remote", "--stdin", "--record", record, "--",
         "sh", "-ec", script], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
       const closed = once(child, "close");
       child.stdin.end("stdin reached the origin\n");

@@ -105,7 +105,7 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
-      record: { type: "string" }, help: { type: "boolean", short: "h" },
+      stdin: { type: "boolean" }, record: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) { help(); return 0; }
@@ -150,7 +150,7 @@ export async function spanCommand(args: string[], help: () => void) {
       const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
       return runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB }, ...(archive && { root: archive }) },
         { mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
-          signal, input: stopInput => addAbortSignal(stopInput, process.stdin),
+          signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
           output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
           diagnostic: (provider, bytes) => stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])),
           listenForSignals(listener) { send = listener; return () => { send = undefined; }; },

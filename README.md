@@ -235,7 +235,7 @@ A Wasm guest outside a span caches names, attributes and pages of a mount for up
 Native span members use ARM64 guests. Images need a POSIX shell, the bootstrap utilities and a writable `/tmp`.
 Remote placement needs the guest agent to run as root.
 
-The CLI forwards stdin and writes a receipt to stderr. Pass `--record FILE` for JSON Lines with
+Use `--stdin` to forward input. The CLI writes a receipt to stderr. Pass `--record FILE` for JSON Lines with
 the root and remotely started processes. The receipt includes observed vCPUs, process counts,
 CPU milliseconds and mount transfers. If a member dies, the command fails and the other guests
 are cancelled.

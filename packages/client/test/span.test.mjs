@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runSpan } from "@fabric/client/span";
-import { parseSpanFrame } from "@fabric/contract/span";
+import { parseSpanFrame, spanDataBytes, spanFrameBytes, spanWindowBytes } from "@fabric/contract/span";
 
 const agent = Buffer.of(127, 69, 76, 70, 0, 255);
 const command = { path: "/bin/sh", argv: ["/bin/sh", "-ec", "exit 7"], env: ["PATH=/bin"], cwd: "/" };
@@ -160,7 +160,8 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
     { t: "exit", id: root.id, status: 7 },
   ].map(frame => JSON.stringify(frame) + "\n").join("")));
   await outputEntered.promise;
-  assert.deepEqual([alpha.endCount, beta.endCount, gamma.endCount], [0, 0, 0]);
+  await Promise.all([alpha.stopped, beta.stopped, gamma.stopped]);
+  assert.equal(await Promise.race([result, Promise.resolve("output pending")]), "output pending");
   outputRelease.resolve();
   await emit;
   const done = await result;
@@ -170,6 +171,91 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   assert.equal(unlistened, true);
   assert.ok(done.records.every(record => record.start <= record.end && record.maxRssKiB === stats.maxRssKiB));
   assert.deepEqual([alpha.endCount, beta.endCount, gamma.endCount], [1, 1, 1]);
+});
+
+test("a fast remote writer waits for the stub to return credit after delivery", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  const task = { ...spawn("fast"), uid: 0, gid: 42, groups: [42], umask: 0o027,
+    rlimits: [{ resource: 7, soft: 256, hard: null }] };
+  await alpha.emit(task);
+  assert.deepEqual(await beta.next(), task);
+  const output = { t: "out", id: task.id, fd: 1, data: Buffer.alloc(spanDataBytes, 73).toString("base64") };
+  let bytes = 0;
+  for (let window = 0; window < 3; window++) {
+    for (let sent = 0; sent < spanWindowBytes; sent += spanDataBytes) {
+      await beta.emit(output);
+      assert.deepEqual(await alpha.next(), output);
+      bytes += Buffer.from(output.data, "base64").length;
+    }
+    assert.equal(beta.pending, 0, "accepting a frame at the hub grants no credit to the target");
+    const credit = { t: "credit", id: task.id, fd: 1, bytes: spanWindowBytes };
+    await alpha.emit(credit);
+    assert.deepEqual(await beta.next(), credit);
+  }
+  assert.equal(bytes, 3 * spanWindowBytes);
+  t.diagnostic(`stub delivered ${bytes} bytes through a ${spanWindowBytes}-byte window`);
+  for (const frame of [{ t: "in", id: task.id, data: "YQ==" }, { t: "credit", id: task.id, fd: 0, bytes: 1 },
+    { t: "closed", id: task.id, fd: 1 }]) {
+    const [from, to] = frame.fd === 0 ? [beta, alpha] : [alpha, beta];
+    await from.emit(frame);
+    assert.deepEqual(await to.next(), frame);
+  }
+  await beta.exit(task.id, { signal: 13 });
+  await beta.emit({ t: "credit", id: task.id, fd: 0, bytes: 1 });
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+});
+
+test("an unread stdin pipe accepts one window and resumes only when fd 0 gets credit", async t => {
+  let pulled = 0;
+  const { members, result } = scripted(t, { alpha: 1 }, {
+    async *input() {
+      while (true) { pulled++; yield Buffer.alloc(spanDataBytes); }
+    },
+  });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  for (let sent = 0; sent < spanWindowBytes; sent += spanDataBytes) {
+    const input = await alpha.next();
+    assert.equal(input.t, "in");
+    assert.equal(Buffer.from(input.data, "base64").length, spanDataBytes);
+  }
+  await new Promise(setImmediate);
+  assert.equal(pulled, spanWindowBytes / spanDataBytes);
+  assert.equal(alpha.pending, 0);
+  await alpha.emit({ t: "credit", id: root.id, fd: 0, bytes: 1024 });
+  assert.equal(Buffer.from((await alpha.next()).data, "base64").length, 1024);
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  t.diagnostic(`unread stdin stopped at ${spanWindowBytes} bytes until a 1024-byte grant`);
+});
+
+test("a blocked root output grants no credit and does not stop signals from reaching the origin", async t => {
+  const written = Promise.withResolvers();
+  let signalRoot;
+  const { members, result } = scripted(t, { alpha: 1 }, {
+    output: () => written.promise,
+    listenForSignals(send) { signalRoot = send; return () => {}; },
+  });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
+  signalRoot(2);
+  assert.deepEqual(await alpha.next(), { t: "signal", id: root.id, signal: 2 });
+  written.resolve();
+  assert.deepEqual(await alpha.next(), { t: "credit", id: root.id, fd: 1, bytes: 1 });
+  await alpha.exit(root.id, { signal: 2 });
+  assert.deepEqual((await result).exit, { signal: 2 });
 });
 
 test("a lost span member fails every outstanding process on it and cancels the run", async t => {
@@ -196,6 +282,10 @@ test("a lost span member fails every outstanding process on it and cancels the r
 test("span fails when a member sends a malformed frame or exits before the root", async t => {
   for (const [breakMember, expected] of [
     [member => member.raw(Buffer.from('{"t":"out","id":"missing","fd":3,"data":"YQ=="}\n')), /Invalid span frame/],
+    [async member => {
+      const fragment = Buffer.alloc(spanFrameBytes / 4, 65);
+      for (let at = 0; at < spanFrameBytes; at += fragment.length) await member.raw(fragment);
+    }, /Span frame exceeds 4194304 bytes/],
     [member => member.finish(), /guest job ended before the root process exited/],
   ]) {
     const { members, result } = scripted(t, { alpha: 1, beta: 1 });

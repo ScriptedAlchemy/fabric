@@ -34,7 +34,7 @@ The report gives the reason for a skip.`;
 
 const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
-  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--mount EXPORT:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--mount EXPORT:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -68,7 +68,7 @@ stopped after one hour.
 --deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
 fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
-Every member receives the same mounts. --record writes the process records as JSON Lines.
+Every member receives the same mounts. --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.

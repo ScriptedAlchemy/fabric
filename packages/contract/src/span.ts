@@ -16,7 +16,22 @@ export interface SpanSpawn {
   env: string[];
   cwd: string;
   supervise?: true;
+  uid?: number;
+  gid?: number;
+  groups?: number[];
+  umask?: number;
+  rlimits?: SpanRlimit[];
 }
+
+interface SpanRlimit {
+  resource: number;
+  soft: number | null;
+  hard: number | null;
+}
+
+export const spanWindowBytes = 1024 * 1024;
+export const spanFrameBytes = 4 * 1024 * 1024;
+export const spanDataBytes = 64 * 1024;
 
 export type SpanStatus = { status: number } | { signal: number } | { error: string };
 
@@ -31,6 +46,8 @@ export type SpanFrame = SpanHello | SpanSpawn
   | { t: "in"; id: string; data: string }
   | { t: "in-end"; id: string }
   | { t: "out"; id: string; fd: 1 | 2; data: string }
+  | { t: "credit"; id: string; fd: 0 | 1 | 2; bytes: number }
+  | { t: "closed"; id: string; fd: 1 | 2 }
   | { t: "signal"; id: string; signal: number }
   | ({ t: "exit"; id: string } & SpanStatus)
   | ({ t: "stats"; id: string } & SpanUsage);
@@ -41,8 +58,25 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 const integer = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 const measurement = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
-const base64 = (value: unknown): value is string =>
-  typeof value === "string" && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
+export function spanDataSize(data: string): number {
+  return data.length * 3 / 4 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
+
+const base64 = (value: unknown): value is string => typeof value === "string" && value.length <= Math.ceil(spanDataBytes / 3) * 4 &&
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value) && spanDataSize(value) <= spanDataBytes;
+const linuxId = (value: unknown): value is number => integer(value, 0, 0xffffffff);
+const groupsArray = (value: unknown): value is number[] => Array.isArray(value) && value.length <= 64 && value.every(linuxId);
+const limit = (value: unknown): value is number | null => value === null || integer(value, 0);
+
+function rlimit(value: unknown): value is SpanRlimit {
+  const parsed = recordAt(value, "$");
+  if (!parsed.ok) return false;
+  const { resource, soft, hard } = parsed.value;
+  return Object.keys(parsed.value).length === 3 && integer(resource, 0, 15) && limit(soft) && limit(hard);
+}
+
+const limitsArray = (value: unknown): value is SpanRlimit[] => Array.isArray(value) && value.length <= 16 && value.every(rlimit) &&
+  new Set(value.map(({ resource }) => resource)).size === value.length;
 
 function frame(value: unknown): SpanFrame | undefined {
   const parsed = recordAt(value, "$");
@@ -67,10 +101,16 @@ function frame(value: unknown): SpanFrame | undefined {
   if (!nonempty(id)) return;
   switch (t) {
     case "spawn": {
-      const path = record.path, argv = record.argv, env = record.env, cwd = record.cwd, supervise = record.supervise;
-      if (only("id", "path", "argv", "env", "cwd", "supervise") && nonempty(path) &&
+      const { path, argv, env, cwd, supervise, uid, gid, groups, umask, rlimits } = record;
+      if (only("id", "path", "argv", "env", "cwd", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
           strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && cwd.startsWith("/") &&
-          (supervise === undefined || supervise === true)) return { t, id, path, argv, env, cwd, ...(supervise && { supervise }) };
+          (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
+          (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
+          (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {
+        return { t, id, path, argv, env, cwd, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
+          ...(gid !== undefined && { gid }), ...(groups !== undefined && { groups }), ...(umask !== undefined && { umask }),
+          ...(rlimits !== undefined && { rlimits }) };
+      }
       return;
     }
     case "in": {
@@ -82,6 +122,16 @@ function frame(value: unknown): SpanFrame | undefined {
     case "out": {
       const fd = record.fd, data = record.data;
       if (only("id", "fd", "data") && (fd === 1 || fd === 2) && base64(data)) return { t, id, fd, data };
+      return;
+    }
+    case "credit": {
+      const { fd, bytes } = record;
+      if (only("id", "fd", "bytes") && (fd === 0 || fd === 1 || fd === 2) && integer(bytes, 1, 0x7fffffff)) return { t, id, fd, bytes };
+      return;
+    }
+    case "closed": {
+      const { fd } = record;
+      if (only("id", "fd") && (fd === 1 || fd === 2)) return { t, id, fd };
       return;
     }
     case "signal": {
@@ -106,6 +156,7 @@ function frame(value: unknown): SpanFrame | undefined {
 }
 
 export function parseSpanFrame(line: Uint8Array): SpanFrame {
+  if (line.byteLength >= spanFrameBytes) throw new TypeError("Span frame exceeds 4194304 bytes including newline");
   const decoded = decodeJsonText(new TextDecoder("utf-8", { fatal: true }).decode(line));
   if (!decoded.ok) throw new TypeError(decoded.error.message);
   const parsed = frame(decoded.value);
