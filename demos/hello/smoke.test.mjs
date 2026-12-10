@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
 import { parseReceiptJson } from "@fabric/contract";
+import { nativeImageDir } from "../../packages/cli/src/build-dir.ts";
 import { federationDirectory, needsFederationBuild } from "../../test/built-checkout.mjs";
 
 function call(args, env = {}) {
@@ -45,8 +46,7 @@ function receipt(report, expectedBackend) {
   assert.equal(result.timings.queuedMs, 0);
   assert.ok(result.timings.bootMs > 0);
   if (result.backend.kind === "native-vm") {
-    const arch = process.arch === "x64" ? "x86_64" : process.arch;
-    const manifest = join(process.env.FABRIC_NATIVE_IMAGE_DIR ?? `build/native-vm/${arch}`, "manifest.json");
+    const manifest = join(nativeImageDir, "manifest.json");
     assert.equal(result.backend.cost, "native");
     assert.equal(result.backend.nativeLinuxImage, sha256(readFileSync(manifest)));
   } else {

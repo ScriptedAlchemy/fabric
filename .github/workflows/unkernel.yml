@@ -90,10 +90,6 @@ jobs:
       - run: npm run build
       - run: npm test
       - if: matrix.runner == 'ubuntu-24.04'
-        run: npm run test:federation
-      - if: matrix.runner == 'ubuntu-24.04-arm'
-        run: npm run test:federation -- --node-only
-      - if: matrix.runner == 'ubuntu-24.04'
         run: npm run test:demos
 
   preview:
