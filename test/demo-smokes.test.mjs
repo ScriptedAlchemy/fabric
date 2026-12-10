@@ -7,6 +7,13 @@ const demos = new URL("../demos/", import.meta.url);
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const archiveSmoke = "demos/services/smoke.mjs";
 
+test("the smoke workflow invokes package scripts that exist", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  for (const [, name] of workflow.matchAll(/\bnpm run ([\w:-]+)/g)) {
+    assert.ok(Object.hasOwn(scripts, name), `the workflow invokes missing npm script ${name}`);
+  }
+});
+
 test("test:demos runs all demo smokes that need only the build", () => {
   const smokes = readdirSync(demos, { withFileTypes: true })
     .filter(entry => entry.isDirectory())

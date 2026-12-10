@@ -74,10 +74,12 @@ async function fleetChecks(browser) {
     await command.fill("uname -sm");
     await run.click();
     assert.match(await finish(), /^Command exited with code 0 on (alpha|beta) \((?:native-vm|wasm)\)\.$/);
-    assert.equal(await read("stdout"), "Linux aarch64\n");
     const fleetReceipt = JSON.parse(await read("receipt"));
     assert.equal(fleetReceipt.kind, "guest");
     assert.ok([alpha, beta].includes(fleetReceipt.provider.id), JSON.stringify(fleetReceipt));
+    // Both providers are on this host; native guests use its architecture, while Wasm guests use ARM64.
+    const architecture = fleetReceipt.backend.kind === "native-vm" && process.arch === "x64" ? "x86_64" : "aarch64";
+    assert.equal(await read("stdout"), `Linux ${architecture}\n`);
     console.log(`Fleet job from the page: ${(await read("stdout")).trim()} on ${fleetReceipt.provider.name} (${fleetReceipt.backend.kind})`);
 
     await where.selectOption("/workspace/beta");

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { serve } from "@fabric/provider/serve";
 import { buildDir } from "../../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
@@ -14,7 +15,7 @@ await fleet.join("fleet-2");
 const fetched = new Set();
 const remote = await serve(buildDir, { onAsset: path => fetched.add(path) });
 try {
-  const { stdout, stderr } = await exec(process.execPath, [new URL("span.mjs", import.meta.url).pathname, `${remote.origin}/node/mf-manifest.json`], {
+  const { stdout, stderr } = await exec(process.execPath, [fileURLToPath(new URL("span.mjs", import.meta.url)), `${remote.origin}/node/mf-manifest.json`], {
     env: { ...process.env, FABRIC_HOME: fleet.home, PROVIDERS: "fleet-1,fleet-2" }, signal, maxBuffer: 16 * 1024 * 1024,
   });
   process.stdout.write(stdout);
