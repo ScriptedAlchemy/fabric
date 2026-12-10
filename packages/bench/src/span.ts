@@ -16,8 +16,8 @@ import type { HostLoad, MachineIdentity } from "./types.ts";
 export { mixJobs, mixProcessLabel, prepareSpanMix, spanMount } from "./span-mix.ts";
 export type { MixTier } from "./span-mix.ts";
 
-const classicArms = ["one", "double", "span"] as const;
-const mixArms = ["one", "wide", "span", "batch"] as const;
+const classicArms = ["one", "wide", "span"] as const;
+const mixArms = [...classicArms, "batch"] as const;
 type Arm = typeof classicArms[number] | typeof mixArms[number];
 type Phase = Arm | "alone";
 type Backend = "wasm" | "native-vm";
@@ -317,7 +317,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       } else if (solo) {
         attempts = await Promise.allSettled([run([origin], cpus, mixJobCommand(solo))]);
       } else {
-        const count = arm === "double" || arm === "wide" ? cpus * providers.length : cpus;
+        const count = arm === "wide" ? cpus * providers.length : cpus;
         attempts = await Promise.allSettled([run(supervise ? [...providers] : [origin], count)]);
       }
       signal.throwIfAborted();
@@ -420,10 +420,9 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const scope = `One ${backend} guest per span member on ${distinct} physical host${distinct === 1 ? "" : "s"}. The ${workload} workload writes and verifies ${work.expected.size} files through a shared Fabric export.`;
     const armMeasurements = {
       one: `The provider measures command execution in one ordinary ${cpus}-vCPU fleet guest on ${providers[0].name}.`,
-      double: `The provider measures command execution in one ordinary ${cpus * 2}-vCPU fleet guest on ${providers[0].name}.`,
+      wide: `The provider measures command execution in one ordinary ${cpus * providers.length}-vCPU fleet guest on ${origin.name}.`,
       span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and stream relay through ${providers.slice(1).map(p => p.name).join(", ")}.`,
       ...(workload === "mix" && {
-        wide: `The provider measures command execution with ${cpus * providers.length} vCPUs on ${origin.name}.`,
         batch: "One fleet scheduler submission runs the independent jobs in separate guests. Work covers their observed boot and execution intervals. Wall time includes submission, boot and queueing.",
       }),
     };

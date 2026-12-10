@@ -54,8 +54,8 @@ test("span benchmark rotates arms, verifies actual files and records every attem
           processes: 1, timings: { admissionMs: 1000 } })) };
     },
   });
-  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "double", "span"]);
-  assert.deepEqual(record.runs.map(run => run.arm), ["double", "span", "one", "span", "one", "double"]);
+  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "wide", "span"]);
+  assert.deepEqual(record.runs.map(run => run.arm), ["wide", "span", "one", "span", "one", "wide"]);
   assert.equal(outputPaths.size, 9);
   assert.deepEqual(record.kernels, ["a".repeat(64)]);
   assert.deepEqual(calls.slice(0, 3), [
@@ -71,7 +71,7 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   assert.deepEqual(one.loadAfter.map(load => load.hostId), ["A", "B", "C"]);
   assert.deepEqual(record.exporter, { providerId: "exporter", host: host("C") });
   assert.match(record.armMeasurements.one, /ordinary 5-vCPU fleet guest/);
-  assert.match(record.armMeasurements.double, /ordinary 10-vCPU fleet guest/);
+  assert.match(record.armMeasurements.wide, /ordinary 10-vCPU fleet guest/);
   assert.match(record.armMeasurements.span, /supervised root/);
   const validSpan = record.runs.find(run => run.arm === "span" && !run.errors.length);
   assert.deepEqual(validSpan.memberReceipts.map(({ provider, processes }) => [provider.name, processes]), [["alpha", 1], ["beta", 1]]);
@@ -257,12 +257,12 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   assert.equal(arms.length, 6, "no run was measured twice");
   assert.deepEqual(first.record.runs.map(run => `${run.round} ${run.arm}`), ["1 span", "2 span", "1 one"], "--only takes its arms first, in its order");
   assert.deepEqual(second.record.runs.map(run => `${run.round} ${run.arm}`),
-    ["1 span", "2 span", "1 one", "1 double", "2 one", "2 double"]);
+    ["1 span", "2 span", "1 one", "1 wide", "2 one", "2 wide"]);
   assert.equal(second.record.startedAt, first.record.startedAt);
   assert.deepEqual([second.record.complete, second.record.remaining], [true, 0]);
   assert.match(second.record.method[1], /^No warm-up/);
   assert.equal((await findSpanRecord(out, plan)).complete, true);
-  await assert.rejects(session(1, ["wide"]), /Unknown arm wide\. This benchmark has one, double, span\./);
+  await assert.rejects(session(1, ["batch"]), /Unknown arm batch\. This benchmark has one, wide, span\./);
   assert.equal(await findSpanRecord(out, { ...plan, rounds: 3 }), undefined, "another plan starts its own record");
   assert.deepEqual((await readdir(out)).filter(name => name.endsWith(".json")).length, 1);
 });
