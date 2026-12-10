@@ -36,7 +36,7 @@ mkdir -p /run/fabric-span
 agent=/run/fabric-span/agent
 head -c "$bytes" > "$agent"
 test "$(wc -c < "$agent")" -eq "$bytes"
-chmod 700 "$agent"
+chmod 755 "$agent"
 export PATH="$saved_path"
 unset PWD OLDPWD SHLVL _
 exec "$agent" member --name "$2" --shared ${sharedDir} \${3:+--user "$3"}`;
