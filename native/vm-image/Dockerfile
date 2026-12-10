@@ -85,7 +85,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo '  "format": 1,'; \
       echo "  \"architecture\": \"$TARGETARCH\","; \
       echo "  \"pageSize\": $page_size,"; \
-      echo '  "agentProtocol": 3,'; \
+      echo '  "agentProtocol": 4,'; \
       echo "  \"kernel\": \"$kernel\","; \
       echo '  "initramfs": "initramfs.cpio.gz",'; \
       echo '  "files": {'; \

@@ -140,7 +140,12 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-const nativeJobProtocol = 3;
+export const nativeJobProtocol = 4;
+/**
+ * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
+ * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
+ */
+const vzHelperLayout = 3;
 const maxFrame = 1 << 20;
 const defaultOutputLimit = 8 << 20;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -199,7 +204,7 @@ export async function probeNativeJob({
       if (!support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
-      if (support.nativeJobProtocol !== nativeJobProtocol) throw new Error("Unsupported native job helper protocol");
+      if (support.nativeJobProtocol !== vzHelperLayout) throw new Error("Unsupported native job helper protocol");
     } else if (process.platform === "linux" && ["arm64", "amd64"].includes(architecture)) {
       hypervisor = "kvm";
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
@@ -279,7 +284,6 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
   return Buffer.from(JSON.stringify({
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
     env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined || onStdin !== undefined, mounts,
-    ...(onStdin && { stdinAck: true }),
     ...(root && { root: { serial: rootSerial } }),
   }));
 }
@@ -364,15 +368,6 @@ export async function* frames(stream: AsyncIterable<unknown>): AsyncGenerator<[k
 const sendFrame = (stream: Writable, data: Buffer) => new Promise<void>((resolve, reject) => {
   stream.write(data, error => error ? reject(error) : resolve());
 });
-
-async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
-  const send = (data: Buffer) => sendFrame(stream, data);
-  await send(frame("J", payload));
-  if (input === undefined) return;
-  const data = Buffer.from(input);
-  for (let offset = 0; offset < data.length; offset += 32768) await send(frame("I", data.subarray(offset, offset + 32768)));
-  await send(frame("E"));
-}
 
 function nativeStdin(stream: Writable) {
   let pending: PromiseWithResolvers<void> | undefined;
@@ -494,7 +489,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   // stdio is configured with pipes for the control FD and, on VZ, for its separate response FD.
   const writer = child.stdio[3] as Duplex;
   const reader = vz ? child.stdio[4] as Duplex : writer;
-  const stdin = onStdin && nativeStdin(writer);
+  const stdin = onStdin || input !== undefined ? nativeStdin(writer) : undefined;
   writer.on("error", error => { if (!sending) stop(error); });
   const closeMounts = exports.map(({ fs, path, readOnly }, index) =>
     serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly,
@@ -517,12 +512,13 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         emit("booted", { bootMs });
         emit("exec", { command, args });
         sending = true;
-        if (stdin) await sendJob(writer, payload);
-        else sendJob(writer, payload, input).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
+        sendFrame(writer, frame("J", payload)).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
       } else if (!hello) throw new Error("Expected native VM readiness frame");
       else if (kind === "S") {
         emit("started", started = startedFrame(data));
-        if (stdin) onStdin?.(stdin.writer);
+        if (onStdin && stdin) onStdin(stdin.writer);
+        // A command may read only part of one-shot input and exit; the rest is refused and dropped.
+        else if (stdin && input !== undefined) void stdin.writer.write(Buffer.from(input)).then(() => stdin.writer.end()).catch(() => {});
       } else if (kind === "A" && stdin) stdin.acknowledge(data);
       else if (kind === "F") {
         const error = json(data);

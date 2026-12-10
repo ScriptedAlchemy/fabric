@@ -8,7 +8,7 @@
 //	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
 //	               F failure before the command ran (JSON)
 //	host to guest: J job (JSON), I stdin bytes, E end of stdin
-//	guest to host: A acknowledges a streaming stdin frame, 1 on success or 0 on close
+//	guest to host: A acknowledges an I or E frame, 1 on success or 0 on close
 package main
 
 import (
@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	protocol    = 3
+	protocol    = 4
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -52,14 +52,13 @@ type rootSpec struct {
 
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
-	Argv     [][]byte  `json:"argv"`
-	Env      [][]byte  `json:"env"`
-	Cwd      []byte    `json:"cwd"`
-	Stdin    bool      `json:"stdin"`
-	StdinAck bool      `json:"stdinAck"`
-	User     string    `json:"user"`
-	Mounts   []mount   `json:"mounts"`
-	Root     *rootSpec `json:"root"`
+	Argv   [][]byte  `json:"argv"`
+	Env    [][]byte  `json:"env"`
+	Cwd    []byte    `json:"cwd"`
+	Stdin  bool      `json:"stdin"`
+	User   string    `json:"user"`
+	Mounts []mount   `json:"mounts"`
+	Root   *rootSpec `json:"root"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -619,15 +618,13 @@ func run(control *port, work job) {
 		command.Stdin = stdinReader
 		defer stdinReader.Close()
 		defer stdin.Close()
-		if work.StdinAck {
-			size, _, errno := syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_GETPIPE_SZ, 0)
-			if errno == 0 && size > 64<<10 {
-				_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_SETPIPE_SZ, 64<<10)
-			}
-			if errno != 0 {
-				fail("stdin", errno)
-				return
-			}
+		size, _, errno := syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_GETPIPE_SZ, 0)
+		if errno == 0 && size > 64<<10 {
+			_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_SETPIPE_SZ, 64<<10)
+		}
+		if errno != 0 {
+			fail("stdin", errno)
+			return
 		}
 	}
 	begun := time.Now()
@@ -673,25 +670,16 @@ func run(control *port, work job) {
 			case 'I':
 				_, err = stdin.Write(payload)
 			case 'E':
-				if work.StdinAck {
-					control.endStdin(stdin)
-				} else {
-					stdin.Close()
-				}
+				control.endStdin(stdin)
 				return
 			default:
 				return
 			}
-			if work.StdinAck {
-				accepted := byte(1)
-				if err != nil {
-					accepted = 0
-				}
-				if control.send('A', []byte{accepted}) != nil {
-					return
-				}
-			}
+			accepted := byte(1)
 			if err != nil {
+				accepted = 0
+			}
+			if control.send('A', []byte{accepted}) != nil || err != nil {
 				return
 			}
 		}

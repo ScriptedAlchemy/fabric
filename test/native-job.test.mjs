@@ -319,6 +319,9 @@ vm("native VM streams three MiB of deterministic binary input and output without
   const empty = await runNativeJob("sh", ["-c", "cat | wc -c"], { input: new Uint8Array() });
   assert.equal(empty.exitCode, 0, empty.stderr.toString());
   assert.equal(empty.stdout.toString().trim(), "0");
+  const prefix = await runNativeJob("head", ["-c", "1"], { input: data });
+  assert.equal(prefix.exitCode, 0, prefix.stderr.toString());
+  assert.deepEqual(prefix.stdout, data.subarray(0, 1));
 });
 
 vm("native VM preserves arguments, environment, working directory and signal status", async () => {
