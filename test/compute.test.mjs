@@ -186,6 +186,31 @@ test("provider deadline returns a terminal outcome after releasing its CPU and R
   assert.equal((await events(await provider.submit())).at(-1).status, "done");
 });
 
+// The provider queued a stopped job's outcome behind an output record its submitter had not acknowledged, so a live
+// submitter whose output callback was still running never received the outcome.
+test("a job stopped at its deadline reaches a submitter still holding its output", { timeout: 20_000 }, async t => {
+  const provider = await providerFixture(t, { limits: { maxSeconds: 60 }, startGuest: async (_job, { signal, onEvent }) => {
+    await onEvent({ type: "output", stream: "stdout", data: Buffer.from("first") });
+    await onEvent({ type: "output", stream: "stderr", data: Buffer.from("second") });
+    await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const holding = Promise.withResolvers();
+  const ended = provider.client().submit(provider.address, { kind: "guest", id: randomUUID(), grant: provider.token, mountGrants: [],
+    job: { isolation: "guest", where: { kind: "any" }, command: "work", cpus: 1, memoryMiB: 512 } }, { signal: t.signal, onEvent(event) {
+    if (event.type !== "output") return;
+    holding.resolve();
+    return new Promise(() => {});
+  } });
+  await holding.promise;
+  t.mock.timers.tick(60_000);
+  const { outcome } = await ended;
+  assert.equal(outcome?.status, "lost");
+  assert.match(outcome.reason, /Job exceeded 60 s/);
+  assert.match(outcome.reason, /had not taken 5 bytes of stdout and 6 bytes of stderr/);
+  assert.equal(provider.server.active.size, 0);
+});
+
 test("kernel CPU limits come from the bundle, and Linux CPU lists are counted", async () => {
   const { countCpuList, kernelCpuLimit, parseGuestProbe } = await import("@fabric/guest/kernel-info");
   const stock = new Uint8Array(await readFile(require.resolve("unkernel/unkernel.wasm")));

@@ -435,6 +435,24 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
   );
   if (!backendDecision.ok) return backendDecision;
 
+  let undelivered: { stdout: number; stderr: number } | undefined;
+  if (Object.hasOwn(record, "undelivered")) {
+    const undeliveredPath = child(path, "undelivered");
+    const undeliveredRecord = recordAt(record.undelivered, undeliveredPath);
+    if (!undeliveredRecord.ok) return undeliveredRecord;
+    const unexpectedUndelivered = onlyFields(undeliveredRecord.value, ["stdout", "stderr"], undeliveredPath);
+    if (unexpectedUndelivered) return unexpectedUndelivered;
+    const bytes: Record<string, number> = {};
+    for (const key of ["stdout", "stderr"] as const) {
+      const field = fieldAt(undeliveredRecord.value, key, undeliveredPath);
+      if (!field.ok) return field;
+      const count = numberAt(field.value, child(undeliveredPath, key), { integer: true, minimum: 0 });
+      if (!count.ok) return count;
+      bytes[key] = count.value;
+    }
+    undelivered = { stdout: bytes.stdout!, stderr: bytes.stderr! };
+  }
+
   return ok({
     job: job.value,
     provider: { id: id.value, name: name.value },
@@ -446,6 +464,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
       stopMs: timingValues.stopMs!,
     },
     decided: { provider: providerDecision.value, backend: backendDecision.value },
+    ...(undelivered && { undelivered }),
   });
 }
 
@@ -462,7 +481,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   if (!kindField.ok) return kindField;
   const kind = literalAt(kindField.value, ["guest", "process"] as const, child(path, "kind"));
   if (!kind.ok) return kind;
-  const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers"] as const;
+  const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers", "undelivered"] as const;
   const unexpected = onlyFields(
     record.value,
     kind.value === "guest" ? [...commonFields, "placement", "fallback", "root"] : [...commonFields, "cwd"],
