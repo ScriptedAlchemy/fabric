@@ -6,7 +6,7 @@
  * The host side is js/core/9p.ts (the SDK's vm.mount() and
  * createKernel({ mounts }) run kw9p through kwtty).
  *
- *   kw9p NAME MOUNTPOINT [ro]
+ *   kw9p NAME MOUNTPOINT [ro] [nocache]
  *
  * Creates MOUNTPOINT (and its parents) if missing, refuses one that is
  * already a mount point (EBUSY), connects to the host (CID 2, port 564) and
@@ -17,7 +17,10 @@
  *
  * metatimeout (kernel patch "9p: add metatimeout") lets the guest reuse
  * names and attributes it has looked up for 1 s before it asks the host
- * again; writes still go to the host at each write(2). The kernel's 9p
+ * again; writes still go to the host at each write(2). With nocache the
+ * mount uses cache=none instead: every lookup, stat and read asks the
+ * host, so a change another client of the same files finished shows at
+ * once, as on a native guest's cache=none mount. The kernel's 9p
  * client holds its own references to the socket, so kw9p exits after the
  * mount; unmounting closes the connection. Exit 0, or 1 with
  * "kw9p: <what>: <error> (errno N)" on stderr (the SDK maps N), 2 for bad
@@ -34,7 +37,9 @@
 
 #define KW9P_PORT 564
 /* Maximum message size of Linux's fd transport, including P9_IOHDRSZ. */
-#define KW9P_OPTIONS "cache=readahead,metatimeout=1000,noxattr,access=client,msize=1048576"
+#define KW9P_OPTIONS "noxattr,access=client,msize=1048576"
+#define KW9P_CACHE "cache=readahead,metatimeout=1000"
+#define KW9P_NOCACHE "cache=none"
 
 static int fail(const char *what, const char *arg)
 {
@@ -72,21 +77,29 @@ static int mkdirs(char *path)
 int main(int argc, char **argv)
 {
 	struct sockaddr_vm a = { .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_HOST, .svm_port = KW9P_PORT };
-	const char *name, *dir;
+	const char *name, *dir, *cache = KW9P_CACHE;
 	char data[256], source[128], path[4096];
 	unsigned long flags = 0;
 	struct stat st, pst;
 	int s;
 
-	if (argc < 3 || argc > 4 || (argc == 4 && strcmp(argv[3], "ro")) || !*argv[1] ||
-	    strchr(argv[1], ',') || strlen(argv[1]) > 64 || argv[2][0] != '/' || strlen(argv[2]) >= sizeof(path) - 4) {
-		fprintf(stderr, "usage: kwbox 9p NAME MOUNTPOINT [ro]\n");
+	int i, usage = argc < 3 || argc > 5 || !*argv[1] || strchr(argv[1], ',') || strlen(argv[1]) > 64 ||
+		    argv[2][0] != '/' || strlen(argv[2]) >= sizeof(path) - 4;
+
+	for (i = 3; !usage && i < argc; i++) {
+		if (!strcmp(argv[i], "ro") && !(flags & MS_RDONLY))
+			flags |= MS_RDONLY;
+		else if (!strcmp(argv[i], "nocache") && cache != KW9P_NOCACHE)
+			cache = KW9P_NOCACHE;
+		else
+			usage = 1;
+	}
+	if (usage) {
+		fprintf(stderr, "usage: kwbox 9p NAME MOUNTPOINT [ro] [nocache]\n");
 		return 2;
 	}
 	name = argv[1];
 	dir = argv[2];
-	if (argc == 4)
-		flags |= MS_RDONLY;
 
 	strcpy(path, dir);
 	if (mkdirs(path))
@@ -104,7 +117,7 @@ int main(int argc, char **argv)
 		return fail("socket", NULL);
 	if (connect(s, (struct sockaddr *)&a, sizeof(a)))
 		return fail("connect to the host's 9p server", NULL);
-	snprintf(data, sizeof(data), "trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,aname=%s," KW9P_OPTIONS, s, s, name);
+	snprintf(data, sizeof(data), "trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,aname=%s,%s," KW9P_OPTIONS, s, s, name, cache);
 	snprintf(source, sizeof(source), "kw9p:%s", name);
 	if (mount(source, dir, "9p", flags, data))
 		return fail("mount", name);

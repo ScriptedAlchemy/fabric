@@ -12,11 +12,14 @@
 //   const m = await vm.mount("/work", nodeFs("."), { readOnly: true });
 //   await m.unmount();
 //
-// Every mount uses the 9p client's cache=readahead with metatimeout=1000
-// (kw9p's fixed options): the guest reuses names and attributes it has
-// looked up for up to 1 s, then asks the host again, so a host change shows
-// within 1 s; each guest write(2) reaches the host before it returns, and
-// nothing waits in the guest to be written back (.agents/js.md has numbers).
+// A mount uses the 9p client's cache=readahead with metatimeout=1000 (kw9p's
+// options): the guest reuses names and attributes it has looked up for up
+// to 1 s, then asks the host again, so a host change shows within 1 s; each
+// guest write(2) reaches the host before it returns, and nothing waits in
+// the guest to be written back (.agents/js.md has numbers). With
+// { cache: "none" } the guest asks the host at every lookup, stat and read,
+// so a change another client finished shows at once, at the cost of a
+// round trip each.
 //
 // Snapshots (inline mode): a mount survives a restore with its open files.
 // At the snapshot point each 9p session is quiet (every guest task is
@@ -47,6 +50,8 @@ export interface MountOptions {
 	timeout?: number;
 	/** How long a handler may take before the guest's request fails with ETIMEDOUT (and a log line), in ms; 0 for never. Default 30000. */
 	requestTimeout?: number;
+	/** "timed": reuse names, attributes and pages for up to 1 s. "none": ask the host every time, so changes made by another client show at once. Default "timed". */
+	cache?: "timed" | "none";
 }
 
 export interface MountSpec extends MountOptions {
@@ -129,7 +134,7 @@ export function snapshotMountMismatch(saved: MountsSnapshot | undefined, given: 
 
 const BOOT_TIMEOUT_MS = 120000;
 const DEFAULT_TIMEOUT_MS = 30000;
-const SPEC_KEYS = new Set(["fs", "readOnly", "timeout", "requestTimeout"]);
+const SPEC_KEYS = new Set(["fs", "readOnly", "timeout", "requestTimeout", "cache"]);
 
 const isFs = (v: unknown): v is Fs => !!v && typeof v === "object" && typeof (v as Fs).getattr === "function";
 
@@ -341,6 +346,7 @@ export class MountTable {
 		if (this.#down) throw new MountError("ECONNABORTED", "the kernel exited");
 		const p = normalizeMountPath(path);
 		const fs = toFs(src);
+		if (opts.cache !== undefined && opts.cache !== "timed" && opts.cache !== "none") throw new MountError("EINVAL", `cache ${JSON.stringify(opts.cache)}: "timed" or "none"`);
 		if (this.#mounts.has(p)) throw new MountError("EBUSY", `${p}: already mounted by this SDK`);
 		if (!this.#server) {
 			try {
@@ -360,7 +366,7 @@ export class MountTable {
 		const timeout = opts.timeout ?? DEFAULT_TIMEOUT_MS;
 		let r: ExecResult<string>;
 		try {
-			r = await guestRun(vsock, KWBOX, ["9p", exp.name, p, ...(opts.readOnly ? ["ro"] : [])], timeout);
+			r = await guestRun(vsock, KWBOX, ["9p", exp.name, p, ...(opts.readOnly ? ["ro"] : []), ...(opts.cache === "none" ? ["nocache"] : [])], timeout);
 		} catch (e) {
 			const code = e instanceof PtyError ? e.code : "";
 			const msg = (e as Error)?.message ?? String(e);
