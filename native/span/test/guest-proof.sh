@@ -160,8 +160,9 @@ expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 
 # A member stops when its hub goes, even while a descendant in its own session holds the root's output.
 ( printf '%s\n' '{"t":"capacity","remote":0}' '{"t":"spawn","id":"root","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started"],"env":[],"cwd":"","supervise":true}'
   /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
-left=$(pgrep -f "^/bin/sleep 30" | wc -l)
-pkill -f "^/bin/sleep 30"
+sleep30() { for f in /proc/[0-9]*/cmdline; do [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 30 " ] && { f=${f%/cmdline}; echo "${f#/proc/}"; }; done; }
+left=$(sleep30 | wc -l)
+kill $(sleep30) 2> /dev/null
 expect stophang '[ "$left" = 1 ] && grep -q "\"t\":\"exit\",\"id\":\"root\"" stophang.out' "descendant-alive-at-member-exit=$left"
 
 # A span started inside a span runs its commands here and leaves the outer one placing processes.
