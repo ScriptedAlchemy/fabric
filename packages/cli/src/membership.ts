@@ -49,6 +49,7 @@ import { nativePeer } from "./peer.ts";
 import { providerFlagOptions } from "./provider-options.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
+type OpenJobMount = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => ReturnType<typeof openPeerMount>;
 
 async function defaultRouteSource(): Promise<string | undefined> {
   const socket = createSocket("udp4");
@@ -130,28 +131,42 @@ async function storedEnrollment(path: string) {
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
-async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecutionContext, maxSeconds: number): Promise<GuestExecutionResult> {
-  const env = job.env;
-  const result = await nativeGuest([job.command, ...job.args], {
-    cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
-    onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
-    // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
-    onStdout: data => { void onEvent({ type: "output", stream: "stdout", data }); },
-    onStderr: data => { void onEvent({ type: "output", stream: "stderr", data }); },
-    ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
-    ...(job.root && { root: job.root }),
-    ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
-  });
-  const image = parseSha256(result.backend.nativeLinuxImage);
-  if (!image.ok) throw new Error(`Invalid native image digest. ${image.error.message}`);
-  const { observed, timings: { bootMs, execMs, stopMs } } = result;
-  return {
-    exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
-    backend: { ...result.backend, nativeLinuxImage: image.value },
-    placement: { mode: "local", guest: { onlineCpus: observed.onlineCpus, online: observed.online,
-      ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },
-    timing: { bootMs, execMs, stopMs },
-  };
+async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecutionContext, maxSeconds: number,
+  openMount: OpenJobMount): Promise<GuestExecutionResult> {
+  const mounts = [];
+  try {
+    for (const mount of job.mounts ?? []) {
+      const { close, transfer, ...fs } = await openMount(mount, signal);
+      mounts.push({ fs, close, transfer, at: mount.at, readOnly: mount.mode === "ro" });
+    }
+    const env = job.env;
+    const result = await nativeGuest([job.command, ...job.args], {
+      cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
+      exportMounts: mounts.map(({ fs, at, readOnly }) => ({ fs, guest: at, readOnly })),
+      onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
+      // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
+      onStdout: data => { void onEvent({ type: "output", stream: "stdout", data }); },
+      onStderr: data => { void onEvent({ type: "output", stream: "stderr", data }); },
+      ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
+      ...(job.root && { root: job.root }),
+      ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
+    });
+    const image = parseSha256(result.backend.nativeLinuxImage);
+    if (!image.ok) throw new Error(`Invalid native image digest. ${image.error.message}`);
+    const { observed, timings: { bootMs, execMs, stopMs } } = result;
+    return {
+      transfers: mounts.flatMap(({ at, transfer }) => transfer(at) ?? []),
+      exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
+      backend: { ...result.backend, nativeLinuxImage: image.value },
+      placement: { mode: "local", guest: { onlineCpus: observed.onlineCpus, online: observed.online,
+        ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },
+      timing: { bootMs, execMs, stopMs },
+    };
+  } finally {
+    const cleanup = await Promise.allSettled(mounts.map(({ close }) => close()));
+    const failed = cleanup.find(item => item.status === "rejected");
+    if (failed && !signal.aborted) throw failed.reason;
+  }
 }
 
 async function launch({ command, args, home }: Launch) {
@@ -357,26 +372,25 @@ async function launch({ command, args, home }: Launch) {
     const guestBackends = verifiedCapabilities.backends.flatMap(backend => backend.kind === "process" ? [] : [backend]);
     const wasmBackend = guestBackends.find(backend => backend.kind === "wasm");
     if (!wasmBackend) throw new Error("The enrolled provider needs its Wasm backend");
-    // The provider rule: native-vm when this host's probe passed and the job needs nothing only Wasm does, else Wasm.
-    // Admission already refused a job pinned to a backend this provider lacks or that native-vm cannot run.
     const startGuest = async (job: GuestExecutionJob, context: GuestExecutionContext): Promise<GuestExecutionResult> => {
+      const openMount: OpenJobMount = async (mount, signal) => {
+        const grant = parseMountGrant(mount.grant);
+        if (!grant.ok) throw new Error(grant.error.message);
+        const current = authority ? [address, ...authority.providers()] : await client?.providers(signal).catch(() => []) ?? [];
+        const url = new URL(grant.value.url).origin;
+        const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };
+        return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id }, signal);
+      };
       let why = nativeVmUnsupported(job) ?? (native.available ? undefined : native.reason);
       if (job.backend !== "wasm" && why === undefined) {
-        try { return await nativeJob(job, context, maxSeconds); }
+        try { return await nativeJob(job, context, maxSeconds, openMount); }
         catch (error) {
           if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm" || job.backend === "native-vm" || wasmUnsupported(job)) throw error;
           why = error.reason;
         }
       }
       const result = job.mounts?.length
-        ? await runMountedGuest(machine, kernel, async (mount, signal) => {
-          const grant = parseMountGrant(mount.grant);
-          if (!grant.ok) throw new Error(grant.error.message);
-          const current = authority ? [address, ...authority.providers()] : await client?.providers(signal).catch(() => []) ?? [];
-          const url = new URL(grant.value.url).origin;
-          const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };
-          return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id }, signal);
-        }, job, context)
+        ? await runMountedGuest(machine, kernel, openMount, job, context)
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,

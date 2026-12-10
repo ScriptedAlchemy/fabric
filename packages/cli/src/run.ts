@@ -56,16 +56,12 @@ function parseRunArgs(args: string[]) {
     }
   }
   if (localMounts.length && preset !== "local") {
-    throw new UsageError("A live local directory mount needs --preset local. For a fleet native VM, include the files in --image or --root. For a fleet Wasm job, mount a Fabric export by name.");
+    throw new UsageError("A live local directory mount needs --preset local. Fleet jobs mount Fabric exports by name.");
   }
   const { root, image, cwd, user } = flags;
   if (image !== undefined && (!image || /[\s\0]/.test(image))) throw new UsageError("--image needs a Docker image reference.");
   if (root !== undefined && image !== undefined) throw new UsageError("Choose either --image or --root.");
   if (root !== undefined || image !== undefined) {
-    if (mounts.length) {
-      if (root !== undefined) throw new UsageError("--root and --mount cannot be combined. A root runs in a native-vm guest, which mounts no Fabric export. Put the files in the root archive.");
-      throw new UsageError("--image and a Fabric export mount cannot be combined. Use a directory path with --preset local or include the files in the image.");
-    }
     if (preset === "portable") throw new UsageError(`The portable preset runs a wasm guest, which cannot start from ${image === undefined ? "a root archive" : "a Docker image"}. Use the local or fleet preset.`);
   }
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);

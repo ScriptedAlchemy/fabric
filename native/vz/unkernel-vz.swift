@@ -10,7 +10,7 @@ func fail(_ message: String, _ status: Int32 = 1) -> Never {
 struct Probe: Encodable {
     let supported = VZVirtualMachine.isSupported
     let architecture = "arm64"
-    let nativeJobProtocol = 2
+    let nativeJobProtocol = 3
     let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
     let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
     let minMemoryBytes = VZVirtualMachineConfiguration.minimumAllowedMemorySize
@@ -18,7 +18,7 @@ struct Probe: Encodable {
 }
 
 func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineConfiguration {
-    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares"]
+    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares", "--exports"]
     var options: [String: String] = [:]
     var pairs = args.makeIterator()
     while let option = pairs.next() {
@@ -66,6 +66,16 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
             fileHandleForReading: FileHandle(fileDescriptor: 3, closeOnDealloc: true),
             fileHandleForWriting: FileHandle(fileDescriptor: 4, closeOnDealloc: true))
         device.ports[1] = control
+        if let exports = options["--exports"] {
+            let names = try JSONDecoder().decode([String].self, from: Data(exports.utf8))
+            for (index, name) in names.enumerated() {
+                let handle = FileHandle(fileDescriptor: Int32(index + 5), closeOnDealloc: true)
+                let port = VZVirtioConsolePortConfiguration()
+                port.name = name
+                port.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: handle, fileHandleForWriting: handle)
+                device.ports[index + 2] = port
+            }
+        }
         config.consoleDevices = [device]
         if let shares = options["--shares"] {
             struct Share: Decodable { let host: String; let tag: String; let readOnly: Bool }

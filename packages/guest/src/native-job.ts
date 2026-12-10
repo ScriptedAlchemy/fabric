@@ -8,9 +8,11 @@ import { pathToFileURL } from "node:url";
 import { debuglog, promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
+import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import { nativeImageDirectory } from "./native-image.ts";
+import { serveNativeMount } from "./native-mount.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
@@ -87,12 +89,11 @@ interface TransportMount {
   readOnly: boolean;
 }
 
-interface JobMount {
+type JobMount = {
   tag: string;
   path: string;
   readOnly: boolean;
-  type: "virtiofs" | "9p";
-}
+} & ({ type: "virtiofs" | "9p" } | { type: "export"; msize: number });
 
 export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   cpus?: number;
@@ -102,6 +103,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   bootTimeoutMs?: number;
   maxOutputBytes?: number;
   mounts?: readonly Mount[];
+  exportMounts?: readonly { fs: Fs; guest: string; readOnly?: boolean }[];
   disks?: readonly Disk[];
   onStdout?: (data: Buffer) => void;
   onStderr?: (data: Buffer) => void;
@@ -134,6 +136,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
+const nativeJobProtocol = 3;
 const maxFrame = 1 << 20;
 const defaultOutputLimit = 8 << 20;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -191,7 +194,7 @@ export async function probeNativeJob({
       if (!isRecord(support) || !support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
-      if (support.nativeJobProtocol !== 2) throw new Error("The signed helper predates job disks");
+      if (support.nativeJobProtocol !== nativeJobProtocol) throw new Error("Unsupported native job helper protocol");
     } else if (process.platform === "linux" && ["arm64", "amd64"].includes(architecture)) {
       hypervisor = "kvm";
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
@@ -212,7 +215,7 @@ export async function probeNativeJob({
     const manifest = json(bytes);
     if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
     const kernel = architecture === "arm64" ? "Image" : "bzImage";
-    if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== 2) {
+    if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== nativeJobProtocol) {
       throw new Error("Unexpected native image kernel, initramfs or agent protocol");
     }
     const { pageSize } = manifest;
@@ -275,15 +278,21 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
   }));
 }
 
-export async function validateMounts(mounts: readonly Mount[]) {
-  const paths = new Set<string>();
-  return Promise.all(mounts.map(async ({ host, guest, readOnly = false }, index) => {
+function mountPaths(paths = new Set<string>()) {
+  return (guest: string, readOnly: boolean) => {
     if (typeof guest !== "string" || !guest.startsWith("/") || guest.includes("\0") ||
         guest.slice(1).split("/").some(part => !part || part === "." || part === "..") || paths.has(guest)) {
       throw new TypeError(`Invalid or duplicated guest mount path ${guest}`);
     }
     paths.add(guest);
     if (typeof readOnly !== "boolean") throw new TypeError("readOnly must be a boolean");
+  };
+}
+
+export async function validateMounts(mounts: readonly Mount[]) {
+  const checkPath = mountPaths();
+  return Promise.all(mounts.map(async ({ host, guest, readOnly = false }, index) => {
+    checkPath(guest, readOnly);
     host = resolve(host);
     if (!(await stat(host)).isDirectory()) throw new TypeError(`${host} is not a directory`);
     return { host, path: guest, tag: `fabric${index}`, readOnly };
@@ -305,7 +314,7 @@ export async function validateDisks(disks: readonly Disk[]): Promise<Disk[]> {
   }));
 }
 
-export function qemuJobArguments(arch: string, image: LocalImage, mounts: readonly TransportMount[] = []) {
+export function qemuJobArguments(arch: string, image: LocalImage, mounts: readonly TransportMount[] = [], ports: readonly string[] = []) {
   const args = qemuArguments(arch, image);
   args.push("-chardev", "socket,id=control,fd=3", "-device", "virtserialport,chardev=control,name=fabric.control",
     "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
@@ -313,6 +322,11 @@ export function qemuJobArguments(arch: string, image: LocalImage, mounts: readon
   for (const { tag, host, readOnly } of mounts) {
     args.push("-fsdev", `local,id=${tag},path=${host.replaceAll(",", ",,")},security_model=none${readOnly ? ",readonly=on" : ""}`,
       "-device", `virtio-9p-pci,fsdev=${tag},mount_tag=${tag}`);
+  }
+  if (ports.length) args.push("-device", `virtio-serial-pci,id=exports,max_ports=${ports.length + 1}`);
+  for (const [index, name] of ports.entries()) {
+    args.push("-chardev", `socket,id=${name},fd=${index + 4}`,
+      "-device", `virtserialport,bus=exports.0,chardev=${name},name=${name},nr=${index + 1}`);
   }
   return args;
 }
@@ -362,6 +376,12 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
   signal?.throwIfAborted();
   const mounts = await validateMounts(options.mounts ?? []);
+  const checkMountPath = mountPaths(new Set(mounts.map(({ path }) => path)));
+  const exports = (options.exportMounts ?? []).map(({ fs, guest, readOnly = false }, index) => {
+    checkMountPath(guest, readOnly);
+    return { fs, path: guest, tag: `fabric.export${index}`, readOnly };
+  });
+  const ports = exports.map(({ tag }) => tag);
   const disks = await validateDisks([
     ...(options.root ? [{ host: options.root.image, serial: rootSerial, readOnly: true }] : []), ...options.disks ?? []]);
   jobPayload(command, args, options);
@@ -369,26 +389,30 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
   const { executable, hypervisor, imageDir, kernel, imageDigest } = probe;
   const vz = hypervisor === "vz";
+  // VZ resets the auxiliary serial stream when a 9p frame reaches 64 KiB.
+  const msize = vz ? (64 << 10) - 1 : 1 << 20;
   const image = { kernel: join(imageDir, kernel), initrd: join(imageDir, "initramfs.cpio.gz"),
     // On x86-64, skipping the PS/2 controller probe and PCI buses past 0 saves about 250 ms of KVM boot.
     append: process.arch === "x64" ? "console=hvc0 panic=1 i8042.noaux i8042.nokbd pci=lastbus=0" : "console=hvc0 panic=1",
     cpus, memoryMiB, disks };
-  const payload = jobPayload(command, args, options, mounts.map(({ tag, path, readOnly }) => ({
-    tag, path, readOnly, type: vz ? "virtiofs" : "9p",
-  })));
+  const payload = jobPayload(command, args, options, [
+    ...mounts.map(({ tag, path, readOnly }) => ({ tag, path, readOnly, type: vz ? "virtiofs" as const : "9p" as const })),
+    ...exports.map(({ tag, path, readOnly }) => ({ tag, path, readOnly, type: "export" as const, msize })),
+  ]);
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
   const vmArgs = vz
     ? ["boot", "--job", "1", "--kernel", image.kernel, "--initrd", image.initrd, "--append", image.append,
       "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--shares", JSON.stringify(mounts),
-      "--disks", JSON.stringify(disks)]
+      "--disks", JSON.stringify(disks), "--exports", JSON.stringify(ports)]
     : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
-      "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts)];
+      "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts, ports)];
   signal?.throwIfAborted();
   const emit = (type: string, fields: Record<string, unknown> = {}) => { try { onEvent?.({ type, ...fields }); } catch {} };
   emit("boot", { cpus, memoryMiB });
   const start = performance.now();
-  const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio: vz
-    ? ["pipe", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"] });
+  const exportFd = vz ? 5 : 4;
+  const stdio = Array<"pipe">(exportFd + exports.length).fill("pipe");
+  const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio });
   let bootStage = "starting VM process";
   const bootProgress = (phase: string) => {
     bootStage = phase;
@@ -427,6 +451,8 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   const writer = child.stdio[3] as Duplex;
   const reader = vz ? child.stdio[4] as Duplex : writer;
   writer.on("error", error => { if (!sending) stop(error); });
+  const closeMounts = exports.map(({ fs, readOnly }, index) =>
+    serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly, debugBoot));
   const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout },
     "2": { chunks: [], size: 0, truncated: false, callback: onStderr } };
   let stopStarted;
@@ -435,7 +461,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
       if (kind === "H" && !hello) {
         bootProgress("agent hello received");
         const readiness = json(data);
-        if (readiness.protocol !== 2) throw new Error("Unsupported native job protocol");
+        if (readiness.protocol !== nativeJobProtocol) throw new Error("Unsupported native job protocol");
         if (typeof readiness.kernel !== "string" || typeof readiness.arch !== "string") throw new TypeError("Invalid native job readiness");
         hello = { kernel: readiness.kernel, arch: readiness.arch };
         bootMs = performance.now() - start;
@@ -472,6 +498,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     emit("stop");
     stop();
     await closed;
+    for (const close of closeMounts) close();
     signal?.removeEventListener("abort", abort);
   }
   signal?.throwIfAborted();

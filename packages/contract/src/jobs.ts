@@ -322,8 +322,8 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
   }
   if (Object.hasOwn(record, "root")) {
     const rootPath = child(path, "root");
-    if (where.kind === "here" || job.backend === "wasm" || job.mounts?.length) {
-      return fail(rootPath, "invalid-value", "A fleet root needs native-vm fleet placement without mounts.");
+    if (where.kind === "here" || job.backend === "wasm") {
+      return fail(rootPath, "invalid-value", "A fleet root needs native-vm fleet placement.");
     }
     const root = guestRootAt(record.root, rootPath);
     if (!root.ok) return root;

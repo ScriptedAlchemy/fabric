@@ -66,5 +66,6 @@ export function localMembership(root: string) {
     providers.clear();
   }
 
-  return { home, call, shell, up: (name: string, claims: Claims) => start(name, ["up"], claims), join: joinMember, close };
+  return { home, call, shell, up: (name: string, claims: Claims) => start(name, ["up"], claims), join: joinMember,
+    pid: (name: string) => providers.get(name)?.child.pid, close };
 }

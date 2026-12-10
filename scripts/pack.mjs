@@ -124,6 +124,13 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
       const stage = join(staging, name);
       copyCompiled(join(directory, "src"), compiledDir, join(stage, "dist/src"));
       const extra = [];
+      if (name === "guest") {
+        const bundle = "dist/vendor/9p.mjs";
+        requireFile(join(directory, bundle), "Run npm run build first.");
+        mkdirSync(join(stage, "dist/vendor"), { recursive: true });
+        cpSync(join(directory, bundle), join(stage, bundle));
+        extra.push(bundle);
+      }
       if (name === "cli") {
         mkdirSync(join(stage, "dist/cli"), { recursive: true });
         cpSync(join(directory, cliBundle), join(stage, cliBundle));

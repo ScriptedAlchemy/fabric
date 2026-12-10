@@ -225,7 +225,9 @@ test("a guest above the wasm limit is placed only where a native VM can run it",
   assert.equal(placeFleetJob(job, [view([wasm, native])]).memoryMiB, 32_768);
   assert.equal(placeFleetJob(job, [view([wasm])]), undefined);
   assert.equal(placeFleetJob({ ...job, backend: "wasm" }, [view([wasm, native])]), undefined);
-  assert.equal(placeFleetJob({ ...job, mounts: [{ export: "x", path: "/x", mode: "ro" }] }, [view([wasm, native])]), undefined);
+  const mounted = { ...job, mounts: [{ export: "x", at: "/x", mode: "ro" }] };
+  assert.equal(placeFleetJob(mounted, [view([wasm, native])]).memoryMiB, 32_768);
+  assert.equal(placeFleetJob(mounted, [view([wasm])]), undefined);
   assert.equal(placeFleetJob({ ...job, memoryMiB: 2048, backend: "wasm" }, [view([wasm, native])]).memoryMiB, 2048);
 });
 

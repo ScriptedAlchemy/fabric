@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,7 @@ import (
 )
 
 const (
-	protocol    = 2
+	protocol    = 3
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -40,6 +41,7 @@ type mount struct {
 	Type     string `json:"type"`
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"readOnly"`
+	Msize    int    `json:"msize"`
 }
 
 // rootSpec names the disk that holds the job's root filesystem.
@@ -149,23 +151,19 @@ func (p *port) sendJSON(kind byte, value any) {
 	}
 }
 
-func openControl() (*port, error) {
+func openPort(portName string, flags int) (int, error) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		names, _ := filepath.Glob("/sys/class/virtio-ports/*/name")
 		for _, name := range names {
 			text, err := os.ReadFile(name)
-			if err != nil || strings.TrimSpace(string(text)) != controlName {
+			if err != nil || strings.TrimSpace(string(text)) != portName {
 				continue
 			}
-			fd, err := syscall.Open("/dev/"+filepath.Base(filepath.Dir(name)), syscall.O_RDWR|syscall.O_CLOEXEC, 0)
-			if err != nil {
-				return nil, err
-			}
-			return &port{fd: fd}, nil
+			return syscall.Open("/dev/"+filepath.Base(filepath.Dir(name)), syscall.O_RDWR|syscall.O_CLOEXEC|flags, 0)
 		}
 		if time.Now().After(deadline) {
-			return nil, errors.New("no virtio port named " + controlName)
+			return -1, errors.New("no virtio port named " + portName)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -355,32 +353,74 @@ func errorCode(err error) string {
 	return ""
 }
 
-func attach(mounts []mount) (int, error) {
-	for index, entry := range mounts {
-		data := ""
-		switch entry.Type {
-		case "virtiofs":
-		case "9p":
-			data = "trans=virtio,version=9p2000.L,msize=1048576"
-		default:
-			return index, fmt.Errorf("unknown mount type %q", entry.Type)
+// The 9p fd transport uses kernel_read and kernel_write. The virtio port
+// supports userspace I/O, so a socketpair bridges it to the kernel client.
+func mountExport(entry mount, flags uintptr) (func(), error) {
+	fd, err := openPort(entry.Tag, syscall.O_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	device := os.NewFile(uintptr(fd), entry.Tag)
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
+	if err != nil {
+		device.Close()
+		return nil, err
+	}
+	defer syscall.Close(pair[0])
+	bridge := os.NewFile(uintptr(pair[1]), "socketpair")
+	closeBridge := sync.OnceFunc(func() {
+		bridge.Close()
+		device.Close()
+	})
+	copyStream := func(dst, src *os.File) {
+		defer closeBridge()
+		n, err := io.Copy(dst, src)
+		if err != nil && !errors.Is(err, os.ErrClosed) {
+			logf("export %s stream %s to %s after %d bytes: %v", entry.Tag, src.Name(), dst.Name(), n, err)
 		}
+	}
+	go copyStream(bridge, device)
+	go copyStream(device, bridge)
+	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=%d,aname=fs1,cache=none,noxattr,access=client", pair[0], pair[0], entry.Msize)
+	if err := syscall.Mount(entry.Tag, entry.Path, "9p", flags, data); err != nil {
+		closeBridge()
+		return nil, err
+	}
+	return closeBridge, nil
+}
+
+func attach(mounts []mount) ([]func(), error) {
+	attached := make([]func(), 0, len(mounts))
+	for _, entry := range mounts {
 		if err := os.MkdirAll(entry.Path, 0755); err != nil {
-			return index, err
+			return attached, err
 		}
 		var flags uintptr
 		if entry.ReadOnly {
 			flags = syscall.MS_RDONLY
 		}
-		if err := syscall.Mount(entry.Tag, entry.Path, entry.Type, flags, data); err != nil {
-			return index, fmt.Errorf("mount %s at %s: %w", entry.Type, entry.Path, err)
+		var closeBridge func()
+		var err error
+		switch entry.Type {
+		case "virtiofs":
+			err = syscall.Mount(entry.Tag, entry.Path, "virtiofs", flags, "")
+		case "9p":
+			err = syscall.Mount(entry.Tag, entry.Path, "9p", flags, "trans=virtio,version=9p2000.L,msize=1048576")
+		case "export":
+			closeBridge, err = mountExport(entry, flags)
+		default:
+			return attached, fmt.Errorf("unknown mount type %q", entry.Type)
 		}
+		if err != nil {
+			return attached, fmt.Errorf("mount %s at %s: %w", entry.Type, entry.Path, err)
+		}
+		attached = append(attached, closeBridge)
 	}
-	return len(mounts), nil
+	return attached, nil
 }
 
 // detach flushes the job's writes to the host before the exit is reported.
-func detach(mounts []mount) {
+func detach(mounts []mount, bridges []func()) {
 	if len(mounts) == 0 {
 		return
 	}
@@ -397,6 +437,9 @@ func detach(mounts []mount) {
 			logf("unmount %s: %v", mounts[i].Path, err)
 			_ = syscall.Unmount(mounts[i].Path, syscall.MNT_DETACH)
 			syscall.Sync()
+		}
+		if bridges[i] != nil {
+			bridges[i]()
 		}
 	}
 }
@@ -501,7 +544,7 @@ func run(control *port, work job) {
 		rootMs = &elapsed
 	}
 	attached, err := attach(work.Mounts)
-	release := sync.OnceFunc(func() { detach(work.Mounts[:attached]) })
+	release := sync.OnceFunc(func() { detach(work.Mounts[:len(attached)], attached) })
 	defer release()
 	if err != nil {
 		release()
@@ -639,11 +682,12 @@ func main() {
 		}
 	}()
 	setupSystem()
-	control, err := openControl()
+	controlFD, err := openPort(controlName, 0)
 	if err != nil {
 		logf("control channel: %v", err)
 		return
 	}
+	control := &port{fd: controlFD}
 	control.sendJSON('H', map[string]any{"protocol": protocol, "kernel": kernelRelease(), "arch": runtime.GOARCH, "uptimeMs": uptimeMs()})
 	kind, payload, err := control.receive()
 	if err != nil || kind != 'J' {

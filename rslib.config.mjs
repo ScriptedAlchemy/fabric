@@ -13,11 +13,20 @@ export default defineConfig({
     format: "esm",
     bundle: false,
     autoExtension: false,
-    source: { entry: { index: [`./packages/${name}/src/**/*.ts`, `!./packages/${name}/src/**/*.d.ts`] } },
+    source: {
+      entry: { index: [`./packages/${name}/src/**/*.ts`, `!./packages/${name}/src/**/*.d.ts`] },
+      // Standalone guests load outside the Federation container.
+      ...(name === "guest" && { define: { __webpack_require__: "undefined", __webpack_public_path__: "undefined" } }),
+    },
     outBase: `packages/${name}/src`,
     tools: { rspack: preserveRuntimeUrls },
     output: { cleanDistPath: false, distPath: { root: `packages/${name}/dist/src` } },
   })).concat({
+    id: "native-9p",
+    format: "esm",
+    source: { entry: { "9p": "./packages/guest/vendor/9p.mjs" } },
+    output: { target: "node", filename: { js: "[name].mjs" }, distPath: { root: "packages/guest/dist/vendor" } },
+  }, {
     id: "command",
     source: { entry: { main: "./packages/cli/command.ts" } },
     format: "esm",

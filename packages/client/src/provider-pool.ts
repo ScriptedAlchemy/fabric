@@ -116,7 +116,7 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (
     }
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
-  if (memoryMiB > wasmGuestMaximumMiB && (job.backend === "wasm" || job.mounts?.length || !backends.some(backend => backend.kind === "native-vm"))) {
+  if (memoryMiB > wasmGuestMaximumMiB && (job.backend === "wasm" || !backends.some(backend => backend.kind === "native-vm"))) {
     return { why: `Would run this job in a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB` };
   }
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };

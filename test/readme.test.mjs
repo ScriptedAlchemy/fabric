@@ -202,10 +202,9 @@ test("every command in README.md's Ways to drive it section runs as written", { 
   const mount = seen.get("mount");
   assert.equal(mount.stdout, `${digest}\n`);
   const mountReceipt = runReceipt(mount.stderr);
-  assert.equal(mountReceipt.backend.kind, "wasm");
-  assert.deepEqual(mountReceipt.fallback, { from: "native-vm", why: "A native-vm guest cannot mount a Fabric export yet" });
+  assert.equal(mountReceipt.backend.kind, fleetReceipt.backend.kind);
+  assert.equal(mountReceipt.transfers.find(transfer => transfer.kind === "mount")?.at, "/work");
   quoted(digest);
-  quoted(`"fallback":{"from":"native-vm","why":"${mountReceipt.fallback.why}"}`);
   assert.equal(seen.get("unshare").stdout, 'Stopped exporting "fixtures".\n');
   // fabric unshare ends the foreground fabric share, which exits 0.
   assert.equal(await seen.get("share").exited, 0, seen.get("share").output());

@@ -126,7 +126,7 @@ The first local run builds a read-only disk image under `FABRIC_HOME/roots`. Lat
 
 `--image` and `--root` need a native VM on Linux KVM or Apple Virtualization. Use `--root` when Docker is unavailable. Locally, replacing a prepared archive builds a new image and removes the old one. To drop local cached images, delete `FABRIC_HOME/roots`. [How the root image is built](#native-linux-images-and-jobs)
 
-Add `--preset fleet` to run on an enrolled native provider. Include project files in the image or archive for fleet native runs. A bare mount source such as `fixtures:/work` still means a Fabric export for a fleet Wasm job. With `--image`, the submitting machine exports the image through Docker. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
+Add `--preset fleet` to run on an enrolled native provider. A bare mount source such as `fixtures:/work` mounts a Fabric export in a native or Wasm fleet guest. With `--image`, the submitting machine exports the image through Docker. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
 
 When both hosts have the [Linux ARM64 RoCEv2 helper](RELEASING.md#what-runs-from-an-installed-package), Fabric uses up to two shared RoCE links for the transfer. A local cached image from a compatible builder goes as a ready-to-boot disk and the receipt reports `buildMs: 0`. An archive goes as a tar that the provider verifies against its SHA-256 and builds inside a VM. Without an available RoCE path, the client streams the archive over pinned TLS.
 
@@ -273,7 +273,7 @@ The share command in terminal 4 prints the exporter's ID and the IDs that `--all
 Mount grants are issued to SHA256:0648007f…83b9, SHA256:6e0d7cbc…248b. Each job gets its own grant, valid for that job only.
 ```
 
-The first run prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin` from a guest on whichever provider fleet placement chose. Its receipt names that provider and says `"fallback":{"from":"native-vm","why":"A native-vm guest cannot mount a Fabric export yet"}`. After `fabric unshare`, the `fabric share` process exits and the second run is refused:
+The first run prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin` from a guest on whichever provider fleet placement chose. Its receipt names the provider, the guest backend and the mount transfer. After `fabric unshare`, the `fabric share` process exits and the second run is refused:
 
 ```text
 fabric: refused · mount-denied · unknown export fixtures

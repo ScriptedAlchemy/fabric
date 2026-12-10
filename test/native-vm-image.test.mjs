@@ -47,9 +47,15 @@ test("the built arm64-64k image declares its architecture and guest page size", 
     t.skip("arm64-64k image has not been built");
   });
   if (manifest === undefined) return;
-  const { architecture, pageSize } = JSON.parse(manifest);
+  const { agentProtocol, architecture, pageSize } = JSON.parse(manifest);
   assert.equal(architecture, "arm64");
   assert.equal(pageSize, 65536);
+  assert.equal(agentProtocol, 3);
+  const kernel = await readFile(new URL("../build/native-vm/arm64-64k/Image", import.meta.url));
+  const start = kernel.indexOf("IKCFG_ST");
+  const end = kernel.indexOf("IKCFG_ED", start + 8);
+  assert.ok(start >= 0 && end > start, "embedded kernel config");
+  assert.match(gunzipSync(kernel.subarray(start + 8, end)).toString(), /^CONFIG_NET_9P_FD=y$/m);
 });
 
 test("the initramfs supplies PID 1's console and fallback device before devtmpfs", async t => {

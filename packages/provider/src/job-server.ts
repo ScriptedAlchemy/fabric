@@ -247,8 +247,7 @@ const failure = (status: number, name: string, message: string) => new RequestEr
 const nativeVmMinimumMiB = 128;
 
 /** Why a guest job needs the Wasm guest even where native-vm is ready, or undefined. Decided before the job starts. */
-export function nativeVmUnsupported(job: { readonly mounts?: readonly unknown[] | undefined; readonly memoryMiB?: number | undefined }) {
-  if (job.mounts?.length) return "A native-vm guest cannot mount a Fabric export yet";
+export function nativeVmUnsupported(job: { readonly memoryMiB?: number | undefined }) {
   if (job.memoryMiB !== undefined && job.memoryMiB < nativeVmMinimumMiB) {
     return `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${job.memoryMiB} MiB`;
   }

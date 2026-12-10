@@ -91,6 +91,10 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(library.status, 0, library.stderr);
   assert.equal(library.stdout, "0 Linux aarch64\n");
 
+  execFileSync(process.execPath, ["--input-type=module", "--eval",
+    'import { runNativeJob } from "@fabric/guest/native-job"; if (typeof runNativeJob !== "function") process.exit(1);',
+  ], { cwd: directory, env });
+
   // fabric bench portable writes its record to the working directory of an installed CLI.
   const bench = call("bench", "portable", "--rounds", "1");
   assert.equal(bench.status, 0, bench.stderr + bench.stdout);

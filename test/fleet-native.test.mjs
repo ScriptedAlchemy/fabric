@@ -227,7 +227,6 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.equal(refused.outcome.status, "queued");
   assert.match(refused.outcome.reason[0].why, /wasm guest, which takes at most 2048 MiB/);
 
-  // A mounted Fabric export needs the Wasm guest.
   const shared = await temporary(t, "fabric-native-share-");
   await writeFile(join(shared, "hello"), "hello");
   const share = spawn(process.execPath, [bin, "share", shared, "--as", "fixtures", "--mode", "ro"], {
@@ -244,9 +243,10 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   });
   const mounted = await fabric.run(["run", "--preset", "fleet", "--mount", "fixtures:/work:ro", "--", "cat", "/work/hello"]);
   assert.equal(mounted.stdout, "hello");
-  const fellBack = receipt(mounted.stderr);
-  assert.equal(fellBack.backend.kind, "wasm");
-  assert.deepEqual(fellBack.fallback, { from: "native-vm", why: "A native-vm guest cannot mount a Fabric export yet" });
+  const mountedReceipt = receipt(mounted.stderr);
+  assert.equal(mountedReceipt.backend.kind, "native-vm");
+  assert.equal(mountedReceipt.fallback, undefined);
+  assert.deepEqual(mountedReceipt.transfers.map(transfer => transfer.kind), ["job", "mount"]);
 
   // Cancelling a native job stops its VM and frees the provider's slot.
   const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "sleep", "60"], {

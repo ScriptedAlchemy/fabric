@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { PeerSessions } from "@fabric/peer";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
@@ -20,8 +22,10 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
+import { enrolledPool } from "../packages/cli/src/membership.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 
 const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
 
@@ -301,7 +305,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   const digest = /^2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\s+\/work\/hello$/m;
   const jobs = join(stage, "jobs");
   const line = (id, script) => JSON.stringify({
-    command: "/bin/sh", args: ["-ec", script], memoryMiB: 128, where: { kind: "provider", id },
+    command: "/bin/sh", args: ["-ec", script], backend: "wasm", memoryMiB: 128, where: { kind: "provider", id },
     mounts: [{ export: "fixtures", at: "/work", mode: "rw" }],
   });
   await writeFile(jobs, `${line(other, "sha256sum /work/hello && printf guest > /work/from-guest")}\n${line(exporter, "sha256sum /work/hello")}\n`);
@@ -309,6 +313,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   const [job, local] = batch.stdout.trim().split("\n").map(row => JSON.parse(row));
   assert.equal(job.outcome.status, "done", batch.stdout);
   assert.equal(job.outcome.exitCode, 0, job.outcome.stderr);
+  assert.equal(job.outcome.receipt.backend.kind, "wasm");
   assert.match(job.outcome.stdout, digest);
   assert.equal(job.provider.id, other);
   assert.deepEqual(job.outcome.receipt.transfers, [
@@ -325,8 +330,86 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   assert.match(run.stdout, digest, run.stderr);
   const mountedReceipt = receipt(run.stderr);
   assert.ok([exporter, other].includes(mountedReceipt.provider.id), run.stderr);
-  assert.equal(mountedReceipt.backend.kind, "wasm");
-  assert.deepEqual(mountedReceipt.fallback, { from: "native-vm", why: "A native-vm guest cannot mount a Fabric export yet" });
+  assert.equal(mountedReceipt.backend.kind, native.available ? "native-vm" : "wasm");
+  assert.equal(mountedReceipt.fallback?.why, native.available ? undefined : native.reason);
+
+  await t.test("two native guests reopen each other's completed writes, enforce read-only access and release cancelled mounts", {
+    skip: native.available ? false : native.reason,
+  }, async t => {
+    const pool = await enrolledPool(membership.home("a"));
+    const size = 3 * 1024 * 1024;
+    const payload = byte => Buffer.alloc(size, byte);
+    const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+    const file = join(shared, "coherence");
+    await writeFile(file, payload(48));
+    const nativeJob = (id, script, mode = "rw") => ({
+      isolation: "guest", command: "/bin/sh", args: ["-ec", script], backend: "native-vm", memoryMiB: 512,
+      where: { kind: "provider", id }, mounts: [{ export: "fixtures", at: "/work", mode }],
+    });
+    const msize = native.hypervisor === "vz" ? 65_535 : 1_048_576;
+    const prepare = `grep -q ' /work 9p .*msize=${msize},' /proc/mounts; sha256sum /work/coherence;
+      wait_for() { while [ ! -e "/work/$1" ]; do sleep .01; done; }`;
+    const write = (byte, marker) => `dd if=/dev/zero bs=1M count=3 2>/dev/null | tr '\\000' '${byte}' > /work/coherence; touch /work/${marker}`;
+    const coherent = await pool.schedule([
+      nativeJob(exporter, `${prepare}; wait_for b-ready; ${write("A", "a-wrote")}; wait_for b-wrote; sha256sum /work/coherence`),
+      nativeJob(other, `${prepare}; touch /work/b-ready; wait_for a-wrote; sha256sum /work/coherence; ${write("B", "b-wrote")}`),
+    ], { signal: t.signal });
+    for (const [index, job] of coherent.entries()) {
+      assert.equal(job.provider?.id, [exporter, other][index], JSON.stringify(job));
+      assert.equal(job.outcome.status, "done", JSON.stringify(job));
+      assert.equal(job.outcome.exitCode, 0, job.outcome.stderr);
+      assert.equal(job.outcome.receipt.backend.kind, "native-vm");
+      assert.deepEqual(job.outcome.receipt.transfers.map(transfer => transfer.kind), ["job", "mount"]);
+      assert.deepEqual(job.outcome.stdout.trim().split("\n").map(line => line.split(" ")[0]),
+        [hash(payload(48)), hash(payload(index === 0 ? 66 : 65))]);
+    }
+    assert.equal(hash(await readFile(file)), hash(payload(66)));
+
+    const readJob = nativeJob(other, "cmp /work/coherence /again/coherence; printf bad > /work/coherence", "ro");
+    readJob.mounts.push({ export: "fixtures", at: "/again", mode: "ro" });
+    const [readOnly] = await pool.schedule([readJob], { signal: t.signal });
+    assert.equal(readOnly.outcome.status, "done", JSON.stringify(readOnly));
+    assert.notEqual(readOnly.outcome.exitCode, 0);
+    assert.match(readOnly.outcome.stderr, /read-only file system/i);
+    assert.deepEqual(readOnly.outcome.receipt.transfers.flatMap(transfer => transfer.at ?? []), ["/work", "/again"]);
+    assert.equal(hash(await readFile(file)), hash(payload(66)));
+
+    const archive = join(stage, "root.tar");
+    const initramfs = gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz")));
+    await writeFile(archive, busyboxRoot(cpioFile(initramfs, "bin/busybox")));
+    const rooted = await membership.call("a", "run", "--preset", "fleet", "--root", archive, "--mount", "fixtures:/work/export:ro", "--",
+      "/bin/sh", "-ec", "tool; /bin/busybox sha256sum /work/export/hello");
+    assert.equal(rooted.stdout.split("\n")[0], "tool ran", rooted.stderr);
+    assert.match(rooted.stdout, /2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  \/work\/export\/hello/);
+    assert.deepEqual(receipt(rooted.stderr).transfers.map(transfer => transfer.kind), ["job", "root", "mount"]);
+
+    const descriptors = process.platform === "linux" ? `/proc/${membership.pid("a")}/fd` : undefined;
+    const countOpenFiles = async () => {
+      const paths = await Promise.all((await readdir(descriptors)).map(fd => readlink(join(descriptors, fd)).catch(() => undefined)));
+      return paths.filter(path => path === file).length;
+    };
+    const abort = new AbortController();
+    const opened = Promise.withResolvers();
+    const reason = new Error("cancel mounted native job");
+    const pending = pool.schedule([nativeJob(other, "exec 9</work/coherence; echo held; exec sleep 60")], {
+      signal: AbortSignal.any([t.signal, abort.signal]),
+      onEvent(_index, event) { if (event.type === "output" && event.stream === "stdout") opened.resolve(); },
+    });
+    try {
+      await Promise.race([opened.promise, pending.then(result => assert.fail(JSON.stringify(result)))]);
+      if (descriptors) assert.equal(await countOpenFiles(), 1);
+    } finally {
+      abort.abort(reason);
+      await assert.rejects(pending, error => error === reason);
+    }
+    for (;;) {
+      await pool.registry.refresh();
+      const runner = pool.registry.list().find(view => view.capabilities?.id === other);
+      if (runner.offer.freeSlots === runner.capabilities.limits.capacitySlots) break;
+      await delay(25, undefined, { signal: t.signal });
+    }
+    if (descriptors) assert.equal(await countOpenFiles(), 0);
+  });
 });
 
 test("a process job and a workspace shell refuse a mount before any provider runs it", async () => {
