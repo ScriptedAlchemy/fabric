@@ -819,3 +819,32 @@ test("a span keeps no command's input, callbacks or output once the command has 
   assert.deepEqual([queryObjects(Payload, { format: "count" }), queryObjects(Listener, { format: "count" })], [0, 0]);
   assert.equal((await span.close()).records.length, 3);
 });
+
+test("collected output keeps a leading byte order mark and cuts at the cap on a whole character", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const marked = runOnSpan(span, "/bin/true");
+  let root = await alpha.next();
+  await alpha.next();
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: Buffer.from("\uFEFFA").toString("base64") });
+  await alpha.next();
+  await alpha.exit(root.id, { status: 0 });
+  assert.equal((await marked).stdout, "\uFEFFA");
+
+  const cut = runOnSpan(span, "/bin/true");
+  root = await alpha.next();
+  await alpha.next();
+  const bytes = Buffer.concat([Buffer.alloc(1_048_575, 120), Buffer.from("\u{1F600}")]);
+  for (let at = 0; at < bytes.length; at += spanDataBytes) {
+    await alpha.emit({ t: "out", id: root.id, fd: 1, data: bytes.subarray(at, at + spanDataBytes).toString("base64") });
+    await alpha.next();
+  }
+  await alpha.exit(root.id, { status: 0 });
+  const result = await cut;
+  assert.equal(result.stdout.length, 1_048_575);
+  assert.equal(result.stdout.isWellFormed(), true);
+  assert.deepEqual(result.truncated, { stdout: true, stderr: false });
+  await span.close();
+});

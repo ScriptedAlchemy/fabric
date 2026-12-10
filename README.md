@@ -270,7 +270,8 @@ an image or root, and mounts. It resolves once every member has booted. `run` ta
 when the command ends, even while it waits for its next chunk. It returns the exit code or signal, the output and a
 record for the root and for each process started on another member that had exited when the command ended.
 A process still running then appears only in the report `close` returns. Collected output keeps the first
-1,048,576 characters of each stream, and `truncated` says when it was cut. A callback's promise holds the
+1,048,576 characters of each stream, or one fewer rather than half a character, and `truncated` says when it was
+cut. It keeps a leading byte order mark. A callback's promise holds the
 command's writes and `run` until it settles. An abort or `close` does not wait for it: an aborted command's
 remaining output is discarded and its callback is not called again. A callback that throws kills its command,
 and `run` rejects with its error. Commands run one at a time, because a process placed on another member

@@ -42,22 +42,27 @@ export interface SpanCommandResult {
 }
 
 function collector() {
-  const decoder = new TextDecoder();
+  // The text keeps a leading byte order mark, as the bytes the program wrote do.
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let text = "";
   let truncated = false;
+  const cut = () => {
+    if (text.length <= spanOutputCap) return;
+    // A cut between the halves of a surrogate pair would leave half a character.
+    const end = /[\uD800-\uDBFF]/.test(text[spanOutputCap - 1]!) ? spanOutputCap - 1 : spanOutputCap;
+    text = text.slice(0, end);
+    truncated = true;
+  };
   return {
     add(bytes: Uint8Array) {
       if (truncated) return;
       text += decoder.decode(bytes, { stream: true });
-      if (text.length > spanOutputCap) {
-        text = text.slice(0, spanOutputCap);
-        truncated = true;
-      }
+      cut();
     },
     finish() {
       if (!truncated) {
         text += decoder.decode();
-        if (text.length > spanOutputCap) [text, truncated] = [text.slice(0, spanOutputCap), true];
+        cut();
       }
       return { text, truncated };
     },
