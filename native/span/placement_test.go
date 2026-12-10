@@ -16,7 +16,8 @@ func TestPlace(t *testing.T) {
 	}{
 		{"busy origin with a free remote slot", busy, Decision{Remote, ReasonBusy}},
 		{"free vCPU", with(func(f *ExecFacts) { f.Running = 1 }), Decision{Local, ReasonFreeCPU}},
-		{"remote slots taken", with(func(f *ExecFacts) { f.Outstanding = 3 }), Decision{Local, ReasonNoRemoteSlot}},
+		{"other members as loaded per vCPU", with(func(f *ExecFacts) { f.Outstanding = 3 }), Decision{Local, ReasonLessLoaded}},
+		{"other members over their vCPUs but lighter than the origin", with(func(f *ExecFacts) { f.Outstanding = 4; f.Running = 3 }), Decision{Remote, ReasonBusy}},
 		{"no capacity frame yet", with(func(f *ExecFacts) { f.RemoteCapacity = 0 }), Decision{Local, ReasonNoRemoteSlot}},
 		{"stdin is a terminal", with(func(f *ExecFacts) { f.StdinTTY = true }), Decision{Local, ReasonTTY}},
 		{"inherited pipe above fd 2", with(func(f *ExecFacts) { f.InheritsPipeOrSocket = true }), Decision{Local, ReasonInheritedPipe}},
@@ -25,6 +26,7 @@ func TestPlace(t *testing.T) {
 		{"FABRIC_SPAN=local", with(func(f *ExecFacts) { f.Preference = PreferLocal }), Decision{Local, ReasonOptOut}},
 		{"FABRIC_SPAN=remote with a free vCPU", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Running = 0 }), Decision{Remote, ReasonOptIn}},
 		{"FABRIC_SPAN=remote without a slot", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.RemoteCapacity = 0 }), Decision{Local, ReasonNoRemoteSlot}},
+		{"FABRIC_SPAN=remote past the other members' vCPUs", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Outstanding = 9 }), Decision{Remote, ReasonOptIn}},
 		{"FABRIC_SPAN=remote with a terminal", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.StdinTTY = true }), Decision{Local, ReasonTTY}},
 		{"supervisor fact wins over opt-in", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Blocked = ReasonNotRunnable }), Decision{Local, ReasonNotRunnable}},
 	}
@@ -32,6 +34,22 @@ func TestPlace(t *testing.T) {
 		if got := Place(c.facts); got != c.want {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+// A burst of 80 CPU-bound jobs on two members of five vCPUs each splits evenly. On 2026-12-09 the rule that capped
+// redirected processes at the other member's vCPUs kept 74 of 80 on the origin.
+func TestPlaceSplitsABurst(t *testing.T) {
+	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: 5}
+	for i := 0; i < 80; i++ {
+		if Place(f).Where == Remote {
+			f.Outstanding++
+		} else {
+			f.Running++
+		}
+	}
+	if f.Running != 40 || f.Outstanding != 40 {
+		t.Errorf("got %d local and %d remote, want 40 and 40", f.Running, f.Outstanding)
 	}
 }
 

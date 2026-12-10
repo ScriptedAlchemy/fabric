@@ -193,16 +193,13 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     if (frame.t === "hello" || frame.t === "capacity" || phase === "starting") throw new Error(`unexpected ${frame.t}`);
     if (frame.t === "spawn") {
       if (member !== origin || frame.supervise || phase !== "running" || processes.has(frame.id)) throw new Error("unexpected spawn");
+      // The member with the most free vCPUs takes the process. A burst may take a member past its vCPUs; its kernel shares them.
       let target: Member | undefined;
-      let capacity = 0;
+      const free = (peer: Member) => peer.hello!.cpus - peer.outstanding;
       for (const peer of members.values()) {
-        const free = peer.hello!.cpus - peer.outstanding;
-        if (peer !== origin && free > capacity) {
-          target = peer;
-          capacity = free;
-        }
+        if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
       }
-      if (!target) throw new Error("spawn exceeded the announced remote capacity");
+      if (!target) throw new Error("spawn without another member");
       await start(frame, member, target).catch(error => fail(target, message(error)));
       return;
     }

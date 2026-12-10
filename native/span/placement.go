@@ -26,7 +26,8 @@ const (
 	ReasonShortPath     Reason = "short-path"
 	ReasonOptOut        Reason = "opt-out"
 	ReasonFreeCPU       Reason = "free-cpu"
-	ReasonNoRemoteSlot  Reason = "no-remote-slot"
+	ReasonNoRemoteSlot  Reason = "no-remote-slot" // no other member has announced capacity
+	ReasonLessLoaded    Reason = "less-loaded"    // the origin has fewer runnable processes per vCPU than the other members
 	ReasonBusy          Reason = "busy"
 	ReasonOptIn         Reason = "opt-in"
 )
@@ -50,7 +51,7 @@ type ExecFacts struct {
 	CPUs                 int // vCPUs the origin member offers
 	Running              int // procs_running, not counting the supervisor
 	Outstanding          int // redirected processes that have not exited
-	RemoteCapacity       int // process slots on other members, from the last capacity frame
+	RemoteCapacity       int // vCPUs on other members, from the last capacity frame
 }
 
 type Decision struct {
@@ -74,10 +75,13 @@ func Place(f ExecFacts) Decision {
 		return local(ReasonOptOut)
 	case f.Preference != PreferRemote && f.Running < f.CPUs:
 		return local(ReasonFreeCPU)
-	case f.Outstanding >= f.RemoteCapacity:
+	case f.RemoteCapacity <= 0:
 		return local(ReasonNoRemoteSlot)
 	case f.Preference == PreferRemote:
 		return Decision{Remote, ReasonOptIn}
+	case f.Outstanding*f.CPUs >= f.Running*f.RemoteCapacity:
+		// Outstanding/RemoteCapacity >= Running/CPUs. A burst larger than every vCPU splits in proportion to them.
+		return local(ReasonLessLoaded)
 	}
 	return Decision{Remote, ReasonBusy}
 }

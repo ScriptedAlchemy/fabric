@@ -33,7 +33,7 @@ An exec stays local when any of these hold:
 - the path is shorter than `/.s`;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
 
-Otherwise it stays local while `procs_running` in `/proc/stat`, less the supervisor, is below the member's vCPUs. It goes remote while fewer redirected processes are outstanding than the last `capacity` frame allows. `FABRIC_SPAN=remote` skips the vCPU check, which the tests use to place a process remotely.
+Otherwise it stays local while `procs_running` in `/proc/stat`, less the supervisor, is below the member's vCPUs. Once the origin is busy, the exec goes to whichever side has fewer processes per vCPU: redirected processes outstanding over the vCPUs in the last `capacity` frame, against the origin's runnable processes over its own vCPUs. A tie stays local. A burst larger than every vCPU therefore splits in proportion to them. `FABRIC_SPAN=remote` skips both checks, which the tests use to place a process remotely.
 
 `/proc/self/exe` is sent as the caller's own executable, because BusyBox runs its applets that way. Any other path under `/proc` stays local.
 
