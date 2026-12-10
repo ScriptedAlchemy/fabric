@@ -182,12 +182,13 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
         const roots = attempts.map(attempt => attempt.status === "fulfilled" ? attempt.value.exit : { error: String(attempt.reason) });
         const errors = roots.flatMap(exit => spanExitCode(exit) === 0 ? [] : ["error" in exit ? exit.error : `Guest exit ${spanExitCode(exit)}`]);
         const members = results.flatMap(result => result.members);
+        const records = results.flatMap(result => result.records);
         for (const { warning } of members) if (warning) errors.push(warning);
         const workIntervals = results.flatMap(result => result.work && result.work.end >= result.work.start ? [result.work] : []);
         const workMs = workIntervals.length === attempts.length
           ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
         if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
-        if (arm === "span" && !members.some(member => member.provider.id === providers[1].id && member.processes > 0)) {
+        if (arm === "span" && !records.some(record => record.provider.id === providers[1].id && !("error" in record.exit))) {
           errors.push(`No process ran on ${providers[1].name}`);
         }
         for (const member of members) {
@@ -196,7 +197,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
         }
         const proof = await verify(output, work.expected);
         runs.push({ round, arm, wallMs, workMs, workIntervals, roots, exitCode: roots.map(spanExitCode).find(code => code !== 0) ?? 0,
-          records: results.flatMap(result => result.records), memberReceipts: members,
+          records, memberReceipts: members,
           agentDiagnostics: results.flatMap(result => result.agentDiagnostics),
           hashes: proof.hashes, errors: [...errors, ...proof.errors], loadBefore, loadAfter });
       } finally {

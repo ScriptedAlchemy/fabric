@@ -50,11 +50,12 @@ test("span benchmark rotates arms, splits work, verifies actual files and record
         await writeFile(join(output, name), data);
       }
       if (supervise) spanAttempts++;
-      return { exit: { status: 0 }, records: supervise ? members.map(provider => ({ provider, id: provider.id, userMs: 1 })) : [],
+      return { exit: { status: 0 }, records: supervise ? members.map(provider => ({ provider, id: provider.id, userMs: 1,
+        exit: spanAttempts === 3 && provider.id === "b" ? { error: "could not start" } : { status: 0 } })) : [],
         work: { start: shard ? 15 : 10, end: shard ? 20 : supervise ? 12 : 14 },
         agentDiagnostics: supervise ? [{ provider: members[0], text: "fabric-span: member=alpha exec-local=2 exec-remote=1" }] : [],
         members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, cpuMs: 1,
-          processes: spanAttempts === 3 && supervise && provider.id === "b" ? 0 : 1, timings: { admissionMs: 1000 } })) };
+          processes: 1, timings: { admissionMs: 1000 } })) };
     },
   });
   assert.deepEqual(record.warmup.map(run => run.arm), ["one", "double", "span", "split"]);
@@ -85,6 +86,7 @@ test("span benchmark rotates arms, splits work, verifies actual files and record
   assert.match(validSpan.agentDiagnostics[0].text, /exec-local=2/);
   const invalidSpan = record.runs.find(run => run.arm === "span" && run.errors.length);
   assert.deepEqual(invalidSpan.errors, ["No process ran on beta"]);
+  assert.equal(invalidSpan.memberReceipts[1].processes, 1, "a refused dispatch does not prove placement");
   assert.equal(invalidSpan.hashes.length, 2);
   assert.deepEqual(record.summary.map(({ files, errors }) => [files, errors]), [[4, 0], [0, 2], [2, 1], [4, 0]]);
   assert.equal(record.summary[1].medianMs, null);
