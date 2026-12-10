@@ -100,7 +100,7 @@ func wireLimit(n uint64) (*uint64, error) {
 
 // startAs starts file for a spawn that carries credentials through the __start role, which applies them and execs it.
 // An exec that fails is returned as the error os.StartProcess would give.
-func startAs(file string, s Spawn, files []*os.File) (*os.Process, error) {
+func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr) (*os.Process, error) {
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func startAs(file string, s Spawn, files []*os.File) (*os.Process, error) {
 	defer ours.Close()
 	self, _ := os.Executable()
 	process, err := os.StartProcess(self, []string{"fabric-span", "__start"}, &os.ProcAttr{Dir: s.Cwd, Env: s.Env,
-		Files: append(files, theirs), Sys: &syscall.SysProcAttr{Setpgid: true}})
+		Files: append(files, theirs), Sys: sys})
 	theirs.Close()
 	if err != nil {
 		return nil, err

@@ -127,6 +127,28 @@ expect ps '[ "$names" = " sleep:/bin/sleep 1000 sleep:/bin/sleep 1000" ]' "stubs
 expect sigint '[ "$(count_sleeps)" = 0 ] && [ "$(cat sigint.rc)" = 130 ] && ! grep -q after sigint.out && [ "$(tally sigint b spawned)" = 2 ]' \
   "status=$(cat sigint.rc) sleeps-left=$(count_sleeps)"
 
+# Aborting a command ends everything it started on both members: a process that left its session holding the root's
+# stdout here, one that left its session holding a placed process's stdout on the other member, and a placed pipeline.
+count_aborted() {
+  n=0
+  for f in /proc/[0-9]*/cmdline; do
+    case "$(tr '\0' ' ' < "$f" 2>/dev/null)" in "/bin/sleep 1001 "|"/bin/sleep 1002 "|"/bin/sleep 1003 ") n=$((n + 1)) ;; esac
+  done
+  echo $n
+}
+"$PROOF" hub-local --agent "$SPAN" -- /bin/sh -c "
+FABRIC_SPAN=local setsid /bin/sh -c 'exec /bin/sleep 1001' &
+FABRIC_SPAN=remote /bin/sh -c 'setsid /bin/sh -c \"exec /bin/sleep 1002\" & wait' &
+FABRIC_SPAN=remote /bin/sh -c '/bin/cat /dev/zero | /bin/sleep 1003' &
+wait" < /dev/null > abort.out 2> abort.err &
+hub_pid=$!
+while [ "$(count_aborted)" -lt 3 ]; do sleep 0.05; done
+kill -USR1 $hub_pid
+wait $hub_pid
+echo $? > abort.rc
+expect abort '[ "$(cat abort.rc)" = 137 ] && [ "$(count_aborted)" = 0 ] && [ "$(tally abort b spawned)" = 2 ]' \
+  "status=$(cat abort.rc) left=$(count_aborted)"
+
 # Flood: a remote process that does not read its input, and one whose output is not read. Each member and stub holds
 # about one credit window, 1 MiB, of the stream, where without flow control they grew by about 50 MB a second.
 rss() { grep VmRSS "/proc/$1/status" 2>/dev/null | tr -s ' ' | cut -d' ' -f2; }
@@ -169,13 +191,13 @@ cp /bin/busybox tb.bin
 hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & /bin/sleep 1; FABRIC_SPAN=remote $DIR/tb.bin true; echo rc=\$?; kill \$! 2> /dev/null"
 expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 1 ]' "$(tr '\n' ' ' < etxtbsy.out)"
 
-# A member stops when its hub goes, even while a descendant in its own session holds the root's output.
+# A member stops when its hub goes, and ends a descendant in its own session that holds the root's output.
 ( printf '%s\n' '{"t":"capacity","remote":0}' '{"t":"spawn","id":"root","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started"],"env":[],"cwd":"","supervise":true}'
   /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
 sleep30() { for f in /proc/[0-9]*/cmdline; do [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 30 " ] && { f=${f%/cmdline}; echo "${f#/proc/}"; }; done; }
 left=$(sleep30 | wc -l)
 kill $(sleep30) 2> /dev/null
-expect stophang '[ "$left" = 1 ] && grep -q "\"t\":\"exit\",\"id\":\"root\"" stophang.out' "descendant-alive-at-member-exit=$left"
+expect stophang '[ "$left" = 0 ] && grep -q "\"t\":\"exit\",\"id\":\"root\"" stophang.out' "descendant-alive-at-member-exit=$left"
 
 # A script run by a relative path sees that path as $0 on the other member too.
 printf '#!/bin/sh\necho "0=$0 args=$*"\n' > s.sh

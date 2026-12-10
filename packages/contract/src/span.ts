@@ -8,9 +8,14 @@ export interface SpanHello {
   arch: string;
 }
 
+/**
+ * A process to start. The root command carries `supervise` and no `root`. Every other spawn names in `root` the id of
+ * the root command it descends from, so the hub credits it to that command and ends it with that command.
+ */
 export interface SpanSpawn {
   t: "spawn";
   id: string;
+  root?: string;
   path: string;
   argv: string[];
   env: string[];
@@ -101,13 +106,14 @@ function frame(value: unknown): SpanFrame | undefined {
   if (!nonempty(id)) return;
   switch (t) {
     case "spawn": {
-      const { path, argv, env, cwd, supervise, uid, gid, groups, umask, rlimits } = record;
-      if (only("id", "path", "argv", "env", "cwd", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
+      const { root, path, argv, env, cwd, supervise, uid, gid, groups, umask, rlimits } = record;
+      if (only("id", "root", "path", "argv", "env", "cwd", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
+          (supervise === true ? root === undefined : nonempty(root)) &&
           strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && (cwd.startsWith("/") || (supervise === true && cwd === "")) &&
           (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
           (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
           (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {
-        return { t, id, path, argv, env, cwd, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
+        return { t, id, ...(nonempty(root) && { root }), path, argv, env, cwd, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
           ...(gid !== undefined && { gid }), ...(groups !== undefined && { groups }), ...(umask !== undefined && { umask }),
           ...(rlimits !== undefined && { rlimits }) };
       }

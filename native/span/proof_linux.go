@@ -30,7 +30,8 @@ type hubMember struct {
 }
 
 // runHubLocal is a test-only hub: it starts members of the agent at --agent in this guest connected by pipes, runs the
-// root command on the first with supervise, relays frames between them and prints the root's output.
+// root command on the first with supervise, relays frames between them and prints the root's output. SIGUSR1 aborts
+// the command.
 func runHubLocal(args []string) int {
 	flags := flag.NewFlagSet("hub-local", flag.ExitOnError)
 	agent := flags.String("agent", "", "the fabric-span binary the members run")
@@ -90,6 +91,10 @@ func runHubLocal(args []string) int {
 				case Hello:
 					hm.hello <- v
 				case Spawn:
+					if v.Root != "root" {
+						fmt.Fprintf(os.Stderr, "fabric-span: hub-local: spawn %s names root %q\n", v.ID, v.Root)
+						os.Exit(2)
+					}
 					if len(members) < 2 || hm != members[0] {
 						msg := "no member to place it on"
 						hm.to.push(Exit{ID: v.ID, Error: &msg})
@@ -172,6 +177,23 @@ func runHubLocal(args []string) int {
 		}
 	}()
 	go forwardStdin(origin.to, "root", rootStdin)
+	// SIGUSR1 aborts the command as the client's hub does: SIGKILL to the root and to every process it placed, and
+	// to the root's id on the other member for what its placed processes left behind.
+	abort := make(chan os.Signal, 1)
+	signal.Notify(abort, syscall.SIGUSR1)
+	go func() {
+		for range abort {
+			origin.to.push(Signal{ID: "root", Signal: int(syscall.SIGKILL)})
+			mu.Lock()
+			for id, hm := range owner {
+				hm.to.push(Signal{ID: id, Signal: int(syscall.SIGKILL)})
+			}
+			mu.Unlock()
+			for _, hm := range members[1:] {
+				hm.to.push(Signal{ID: "root", Signal: int(syscall.SIGKILL)})
+			}
+		}
+	}()
 
 	e := <-rootExit
 	for _, hm := range members {

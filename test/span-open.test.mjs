@@ -33,16 +33,19 @@ for (const backend of ["wasm", "native-vm"]) {
     assert.deepEqual(placed.stdout.trim().split("\n").sort(), ["1", "2", "3", "4", "5", "6"]);
     assert.deepEqual(placed.processes.filter(record => record.provider.name === "fleet-2").map(record => record.argv0), Array(6).fill("/bin/echo"));
 
-    await t.test("an aborted command leaves nothing in its process group or on the other member", async () => {
+    await t.test("an aborted command leaves nothing on either member, a process that left its session included", async () => {
       const abort = new AbortController();
       let seen = "";
+      // Two processes leave their session on the origin, one of them holding the command's stdout, and one on the
+      // other member holding a placed process's stdout.
       const started = span.run("/bin/sh", ["-c", `
-rm -f /tmp/setsid-up
+rm -f /tmp/setsid-up /tmp/setsid-held
 FABRIC_SPAN=remote /bin/sh -c 'echo up; exec /bin/sleep 1000' &
-FABRIC_SPAN=remote /bin/sh -c 'echo up; exec /bin/sleep 1000' &
+FABRIC_SPAN=remote /bin/sh -c 'setsid /bin/sh -c "echo up; exec /bin/sleep 1000" & wait' &
 FABRIC_SPAN=local /bin/sh -c 'echo up; exec /bin/sleep 1000' &
-setsid /bin/sh -c 'touch /tmp/setsid-up; exec /bin/sleep 1000' < /dev/null > /dev/null 2>&1 &
-while [ ! -e /tmp/setsid-up ]; do :; done
+FABRIC_SPAN=local setsid /bin/sh -c 'touch /tmp/setsid-up; exec /bin/sleep 1000' < /dev/null > /dev/null 2>&1 &
+FABRIC_SPAN=local setsid /bin/sh -c 'touch /tmp/setsid-held; exec /bin/sleep 1000' &
+while [ ! -e /tmp/setsid-up ] || [ ! -e /tmp/setsid-held ]; do :; done
 echo started; wait`], { signal: abort.signal, onStdout(bytes) {
         seen += bytes.toString();
         // Every process is running once the three placed shells and the root have printed.
@@ -53,11 +56,9 @@ echo started; wait`], { signal: abort.signal, onStdout(bytes) {
       let remote = await probe("fleet-2");
       for (let attempt = 0; remote && attempt < 100; attempt++) remote = await probe("fleet-2");
       assert.equal(remote, 0, "no placed process survives on fleet-2");
-      // A process that left the command's process group is out of reach of its kill.
       let origin = await probe("fleet-1");
-      for (let attempt = 0; origin > 1 && attempt < 100; attempt++) origin = await probe("fleet-1");
-      assert.equal(origin, 1, "only the process started with setsid survives on the origin");
-      // It is left running: the span still closes, and its guest ends with it.
+      for (let attempt = 0; origin && attempt < 100; attempt++) origin = await probe("fleet-1");
+      assert.equal(origin, 0, "no process of the command survives on the origin");
     });
 
     await t.test("a background process keeps running into the next command, which gets only its own output", async () => {

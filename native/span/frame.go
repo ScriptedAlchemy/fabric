@@ -23,9 +23,11 @@ type Capacity struct {
 }
 
 // Spawn starts a process. For the root command, marked by Supervise, Env lists overrides of the member's own
-// environment and an empty Cwd is the member's own directory. Otherwise Env and Cwd are exact.
+// environment and an empty Cwd is the member's own directory. Otherwise Env and Cwd are exact, and Root is the id of
+// the root command the process descends from.
 type Spawn struct {
 	ID        string   `json:"id"`
+	Root      string   `json:"root,omitempty"`
 	Path      string   `json:"path"`
 	Argv      []string `json:"argv"`
 	Env       []string `json:"env"`
@@ -144,7 +146,7 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 var shapes = map[string]shape{
 	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, decodeInto[Hello]},
 	"capacity": {[]string{"remote"}, nil, decodeInto[Capacity]},
-	"spawn":    {[]string{"id", "path", "argv", "env", "cwd"}, []string{"supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
+	"spawn":    {[]string{"id", "path", "argv", "env", "cwd"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
 	"in":       {[]string{"id", "data"}, nil, decodeInto[In]},
 	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
 	"out":      {[]string{"id", "fd", "data"}, nil, decodeInto[Out]},
@@ -233,6 +235,10 @@ func validate(f Frame) error {
 		// Only the root command may leave its directory to the member: an empty cwd is the member's own.
 		if v.Path == "" || (v.Cwd == "" && !v.Supervise) || (v.Cwd != "" && !strings.HasPrefix(v.Cwd, "/")) {
 			return fmt.Errorf("empty path, or a cwd that is not absolute")
+		}
+		// A root command has no root; every other process names the one it descends from.
+		if v.Supervise == (v.Root != "") {
+			return fmt.Errorf("root must be set exactly when supervise is not")
 		}
 		if v.Groups != nil && len(*v.Groups) > 64 {
 			return fmt.Errorf("%d supplementary groups, more than 64", len(*v.Groups))
