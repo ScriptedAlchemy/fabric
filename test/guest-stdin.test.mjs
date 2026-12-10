@@ -11,7 +11,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
-import { discoverMembership } from "../packages/cli/src/membership.ts";
+import { discoverMembership } from "../packages/cli/src/enrollment.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 

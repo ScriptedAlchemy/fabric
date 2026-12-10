@@ -13,7 +13,7 @@ import { PeerSessions } from "@fabric/peer";
 import { peerTimingBytes } from "@fabric/peer/native";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { nodeAssetBase } from "../../packages/cli/src/build-dir.ts";
-import { discoverMembership } from "../../packages/cli/src/membership.ts";
+import { discoverMembership } from "../../packages/cli/src/enrollment.ts";
 import { nativePeer } from "../../packages/cli/src/peer.ts";
 import { engine, floorMiB, mib, requirePageSize, resources, schedstat, snapshot } from "./common.mjs";
 

@@ -2,7 +2,7 @@ import type { FleetBackend } from "@fabric/bench/fleet";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
-import { enrolledPool } from "./membership.ts";
+import { enrolledPool } from "./enrollment.ts";
 import { resultsDir } from "./build-dir.ts";
 import { UsageError } from "./usage.ts";
 

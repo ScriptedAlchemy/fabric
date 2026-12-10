@@ -14,7 +14,7 @@ import { placeFleetJob } from "@fabric/client/provider-pool";
 import { inspectRootArchive } from "@fabric/guest/root-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
-import { discoverMembership, enrolledPool } from "../packages/cli/src/membership.ts";
+import { discoverMembership, enrolledPool } from "../packages/cli/src/enrollment.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";

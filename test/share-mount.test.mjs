@@ -22,7 +22,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
-import { enrolledPool } from "../packages/cli/src/membership.ts";
+import { enrolledPool } from "../packages/cli/src/enrollment.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";

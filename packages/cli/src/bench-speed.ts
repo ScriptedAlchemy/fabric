@@ -11,7 +11,7 @@ import { parseSha256 } from "@fabric/contract";
 import { isRecord } from "@fabric/contract/wire";
 import { checkoutRoot, resultsDir } from "./build-dir.ts";
 import { localMembership } from "./local-membership.ts";
-import { enrolledPool } from "./membership.ts";
+import { enrolledPool } from "./enrollment.ts";
 import { enrolledWorkspaces } from "./shell.ts";
 import { resourceRefusal, unmeasured } from "./speed-host.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";

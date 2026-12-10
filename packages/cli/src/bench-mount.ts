@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { enrolledPool } from "./membership.ts";
+import { enrolledPool } from "./enrollment.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { mainModule, resultsDir } from "./build-dir.ts";
 import { UsageError } from "./usage.ts";

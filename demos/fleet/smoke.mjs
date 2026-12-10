@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseJobOutcome } from "@fabric/contract";
 import { checkNative } from "../../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
-import { enrolledPool } from "../../packages/cli/src/membership.ts";
+import { enrolledPool } from "../../packages/cli/src/enrollment.ts";
 
 const signal = AbortSignal.timeout(60_000);
 // Every loopback provider shares this host, so each applies the same native-vm rule.

@@ -18,7 +18,7 @@ import { rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { inspectRootArchive } from "@fabric/guest/root-image";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { nodeAssetBase, nativeImageDir } from "./build-dir.ts";
-import { discoverMembership } from "./membership.ts";
+import { discoverMembership } from "./enrollment.ts";
 
 const exec = promisify(execFile);
 

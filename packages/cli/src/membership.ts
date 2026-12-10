@@ -20,13 +20,12 @@ import { FabricUnavailableError } from "@fabric/guest/errors";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
-import { httpRequest, membershipReply, MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
+import { MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
 import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesIpv4Subnet, transportProbeBudgetMs } from "@fabric/contract/transports";
-import type { LinkInterface, MeasuredTransport, TransportProbe } from "@fabric/contract/transports";
-import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
+import type { LinkInterface, MeasuredTransport } from "@fabric/contract/transports";
+import { announceProvider } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
-import { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
@@ -48,6 +47,7 @@ import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { providerFlagOptions } from "./provider-options.ts";
+import { discoverMembership, localControl, locator } from "./enrollment.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 type OpenJobMount = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => ReturnType<typeof openPeerMount>;
@@ -114,13 +114,6 @@ function mounts(values: string[] = []) {
 }
 
 const onLoopback = (url: string) => new URL(url).hostname === "127.0.0.1";
-function locator(network?: string) {
-  return async (seed: ProviderAddress) => {
-    const candidates = await browseProviders(network);
-    return candidates.find(candidate => candidate.id === seed.id && candidate.url !== seed.url) ?? seed;
-  };
-}
-
 async function storedEnrollment(path: string) {
   try { return membershipWire.enrollment(await privateRead(path)); }
   catch (error) {
@@ -495,40 +488,6 @@ async function launch({ command, args, home }: Launch) {
     process.removeListener("SIGTERM", shutdown);
     await close();
   }
-}
-
-function localControl<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
-  return httpRequest({ socketPath: join(home, "control.sock"), method, path,
-    signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-    .then(response => membershipReply(response, decode, membershipBodyLimit));
-}
-
-export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) {
-  const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
-    if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
-    throw error;
-  });
-  const local = declaredLinks(self);
-  const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
-  const identity = await providerIdentity(home);
-  if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
-  return new EnrolledProviderPool(new ProviderRegistry({ client, localLinks: local,
-    ...(probe && { onAddress: peer => { void selectTransports(local, peer, { kind: "rocev2", probe }); } }),
-  }), client, identity, self);
-}
-
-export async function discoverMembership(home = fabricHome(), probe?: TransportProbe) {
-  const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
-    if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
-    throw error;
-  });
-  const local = declaredLinks(self);
-  const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
-  const registry = new ProviderRegistry({ client, localLinks: local,
-    ...(probe && { onAddress: peer => { void selectTransports(local, peer, { probe }); } }),
-  });
-  await registry.refresh();
-  return { registry, client, enrollment, self };
 }
 
 /** The rows fabric ls prints. */

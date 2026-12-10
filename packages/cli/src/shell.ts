@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import type { ProcessReceipt, ProviderId } from "@fabric/contract";
 import { providerIdentity } from "@fabric/provider/provider-identity";
-import { discoverMembership } from "./membership.ts";
+import { discoverMembership } from "./enrollment.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { reportDescriptor, shellUsage, UsageError } from "./usage.ts";
 

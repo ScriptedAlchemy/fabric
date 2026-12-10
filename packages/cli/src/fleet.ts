@@ -12,7 +12,7 @@ import type { GuestJob, JobEvent, Mount, ProviderId } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
-import { enrolledPool } from "./membership.ts";
+import { enrolledPool } from "./enrollment.ts";
 import type { ContainerImageReceipt } from "./container-image.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
 import { processMountRefusal } from "./mount-argument.ts";
