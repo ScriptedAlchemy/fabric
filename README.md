@@ -314,7 +314,16 @@ job's solo time and, for each arm, its median time, slowdown with range, the
 members it ran on and its failures, with the probe's median p50, p95 and p99.
 The record is rewritten as each run ends. Running the
 same command with the same `--out` directory continues that record with the runs
-it lacks, and does nothing once it holds them all. `--max-runs N` stops after N
+it lacks, and does nothing once it holds them all. Completed series keep a failing
+exit status if any measured, warm-up or solo run failed. Resume identity includes
+the resolved command, expected outputs, fixture inputs, memory and other guest
+settings, immutable root/image identities, ordered provider and physical-host
+identities, and the runner, agent, release and kernel fingerprints. A changed input
+starts a separate record. Older records without these fingerprints remain readable
+as saved results but are not resumed. Additional live `--mount` exports start a new
+series on every invocation because their contents have no immutable snapshot.
+Fresh loopback-provider fixtures also start a new series with their new provider IDs.
+`--max-runs N` stops after N
 runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-ups.
 `--only one,span` measures only the missing runs of those arms, in that order; `alone`
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.

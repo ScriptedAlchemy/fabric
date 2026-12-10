@@ -7,9 +7,20 @@ import { join } from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
-import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, runSpanBenchmark, spanMount, writeSpanRecord } from "@fabric/bench/span";
+import { fingerprintDirectory } from "../src/fingerprint.ts";
+import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanExitStatusFor, spanMount, spanPlan, writeSpanRecord } from "@fabric/bench/span";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
+
+const hostIdentity = id => ({ id, hardwareModel: "fixture", cores: 10, platform: "linux", architecture: "arm64" });
+const executionFor = (providers, backend = "wasm") => ({
+  memoryMiB: 256, deadlineMs: 60_000, env: {}, mounts: [], agentSha256: digest("agent"), runnerSha256: digest("runner"),
+  providers: providers.map(({ id }) => ({ id, release: digest("release"),
+    backend: backend === "wasm" ? { kind: "wasm", cost: "emulated", jit: true, wasmKernel: "a".repeat(64) }
+      : { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) },
+    limits: { cores: 10, capacitySlots: 10, maxGuestMemoryMiB: 4096, maxSeconds: 120 },
+  })),
+});
 
 test("span benchmark rotates arms, verifies actual files and records every attempt", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-bench-"));
@@ -30,6 +41,7 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   const host = id => ({ id, hardwareModel: "fixture", cores: 10, platform: "linux", architecture: "arm64" });
   const record = await runSpanBenchmark({
     root, providers, rounds: 2, cpus: 5, backend: "wasm", workload: "command",
+    execution: executionFor(providers),
     work: { expected, command: ["/bin/build"], output: "output" }, method: "fabric bench span --rounds 2",
     physicalHosts: [host("A"), host("B")], exporter: { providerId: "exporter", host: host("C") }, clientHost: host("C"),
     sampleLoad: async () => ["A", "B", "C"].map(hostId => ({ hostId, loadAverage: [1, 2, 3] })),
@@ -91,9 +103,13 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   assert.ok(saved.scope);
   assert.deepEqual(saved.method, record.method);
   assert.deepEqual(saved.kernels, record.kernels);
+  const reopened = await openSpanRecord(root, record.plan);
+  assert.equal(reopened.complete, true);
+  assert.equal(reopened.exitStatus, 1);
+  assert.equal(reopened.exitStatus, spanExitStatusFor({ warmup: record.warmup, runs: record.runs, alone: [] }));
 });
 
-test("mixed span keeps solo and concurrent job evidence, even when a build fails", async t => {
+for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence and CPU requests on ${backend}`, async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-mix-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const providers = ["a", "b", "c"].map(id => ({ id, name: id }));
@@ -119,12 +135,14 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   }
   const result = (members, exit = { status: 0 }) => ({
     exit, records: [], work: { start: 10, end: 20 }, agentDiagnostics: [],
-    members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })),
+    members: members.map(provider => ({ provider, backend: backend === "wasm"
+      ? { kind: "wasm", wasmKernel: "a".repeat(64) } : { kind: "native-vm", nativeLinuxImage: "a".repeat(64) }, processes: 1 })),
   });
   let spans = 0;
   const record = await runSpanBenchmark({
-    root, providers, physicalHosts, rounds: 2, batchRounds: 1, cpus: 5, backend: "wasm", workload: "mix",
-    work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), package: digest("package") } },
+    root, providers, physicalHosts, rounds: 2, batchRounds: 1, cpus: 5, backend, workload: "mix",
+    execution: executionFor(providers, backend),
+    work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), scripts: digest("scripts"), tree: digest("inputs"), package: digest("package") } },
     method: "fabric bench span --workload mix",
     exporter: { providerId: "a", host: physicalHosts[0] }, clientHost: physicalHosts[0],
     sampleLoad: async () => physicalHosts.map(({ id }) => ({ hostId: id, loadAverage: [1, 2, 3] })),
@@ -192,6 +210,7 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.deepEqual(spanSummary.find(job => job.id === "probe").probe, { p50Ms: .5, p95Ms: .95, p99Ms: .99, worstP99Ms: .99 });
   assert.match(formatSpanReport(record), /^ {2}probe {2}2\.0 s median · 2\.00x alone · late p50 0\.50 p95 0\.95 p99 0\.99 ms · a 2 · 0 failed$/m);
   assert.ok(record.doesNotShow.some(line => line.includes("private writable root")));
+  assert.ok(!record.method.some(line => line.startsWith("Temporary:")));
   assert.deepEqual(await readdir(root), []);
 });
 
@@ -202,16 +221,21 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   const providers = [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }];
   const host = id => ({ id, hardwareModel: "fixture", cores: 10, platform: "linux", architecture: "arm64" });
   const expected = parseSpanManifest(JSON.stringify({ "a.txt": digest("a") }));
-  const plan = { workload: "command", backend: "wasm", cpus: 5, providers: ["alpha", "beta"], rounds: 2, warmup: false };
+  const configuration = {
+    workload: "command", backend: "wasm", cpus: 5, providers, rounds: 2, warmup: false,
+    work: { expected, command: ["/bin/build"], output: "output" },
+    physicalHosts: [host("A"), host("B")], exporter: { providerId: "a", host: host("A") }, clientHost: host("A"),
+    execution: executionFor(providers),
+  };
+  const plan = spanPlan(configuration);
   const arms = [];
   async function session(maxRuns, only) {
     const opened = await openSpanRecord(out, plan);
     const written = [];
     const record = await runSpanBenchmark({
-      root, providers, rounds: 2, cpus: 5, backend: "wasm", workload: "command", warmup: false, maxRuns, ...(only && { only }),
+      ...configuration, root, maxRuns, ...(only && { only }),
       ...(opened.previous && { previous: opened.previous }),
-      work: { expected, command: ["/bin/build"], output: "output" }, method: "fabric bench span --no-warmup",
-      physicalHosts: [host("A"), host("B")], exporter: { providerId: "a", host: host("A") }, clientHost: host("A"),
+      method: "fabric bench span --no-warmup",
       sampleLoad: async () => [{ hostId: "A", loadAverage: [1, 2, 3] }],
       signal: t.signal,
       async run({ providers: members, env, supervise }) {
@@ -243,7 +267,136 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   assert.deepEqual([second.record.complete, second.record.remaining], [true, 0]);
   assert.match(second.record.method[1], /^No warm-up/);
   assert.equal((await findSpanRecord(out, plan)).complete, true);
+  assert.equal((await openSpanRecord(out, plan)).exitStatus, 0);
   await assert.rejects(session(1, ["batch"]), /Unknown arm batch\. This benchmark has one, wide, span\./);
   assert.equal(await findSpanRecord(out, { ...plan, rounds: 3 }), undefined, "another plan starts its own record");
   assert.deepEqual((await readdir(out)).filter(name => name.endsWith(".json")).length, 1);
+});
+
+test("completed span records preserve warm-up, solo and measured failures on every reopen", async t => {
+  const out = await mkdtemp(join(tmpdir(), "test-span-exit-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const providers = [{ id: "a", name: "a" }, { id: "b", name: "b" }];
+  const plan = spanPlan({ workload: "mix", tier: "base", backend: "wasm", cpus: 1, providers, rounds: 1, warmup: true,
+    work: { command: ["/bin/together"], output: "out", expected: new Map([["proof", digest("proof")]]) },
+    physicalHosts: providers.map(({ id }) => hostIdentity(id)), exporter: { providerId: "a", host: hostIdentity("a") },
+    clientHost: hostIdentity("a"), execution: executionFor(providers) });
+  const passed = { round: 1, arm: "one", exitCode: 0, errors: [] };
+  const failure = { ...passed, errors: ["output digest differs"] };
+  const record = { schema: 1, mode: "span", startedAt: new Date().toISOString(), plan, complete: true, kernels: [],
+    warmup: [passed], runs: [passed], mix: { alone: [passed] } };
+  let path;
+  for (const phase of ["warmup", "runs", "alone"]) {
+    const changed = phase === "alone" ? { ...record, mix: { alone: [failure] } } : { ...record, [phase]: [failure] };
+    path = await writeSpanRecord(changed, out, path);
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const reopened = await openSpanRecord(out, plan);
+      assert.equal(reopened.complete, true);
+      assert.equal(reopened.path(), path);
+      assert.equal(reopened.exitStatus, 1, `${phase} failures survive repeat ${repeat}`);
+    }
+  }
+  await writeSpanRecord(record, out, path);
+  assert.equal((await openSpanRecord(out, plan)).exitStatus, 0);
+});
+
+test("span resume binds resolved workload, resources, host identities and builds", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-identity-work-"));
+  const out = await mkdtemp(join(tmpdir(), "test-span-identity-record-"));
+  t.after(() => Promise.all([root, out].map(path => rm(path, { recursive: true, force: true }))));
+  const providers = [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }];
+  const execution = { ...executionFor(providers), env: { LANG: "C", MODE: "fixture" } };
+  const configuration = {
+    workload: "command", backend: "wasm", cpus: 1, providers, rounds: 1, warmup: false, execution,
+    work: { command: ["/bin/build", "input"], output: "out", expected: new Map([["proof", digest("proof")], ["other", digest("other")]]) },
+    physicalHosts: [hostIdentity("A"), hostIdentity("B")], exporter: { providerId: "a", host: hostIdentity("A") }, clientHost: hostIdentity("A"),
+  };
+  let calls = 0;
+  const adapter = {
+    root, method: "fixture", signal: t.signal, maxRuns: 1, sampleLoad: async () => [],
+    async run({ providers: members, env }) {
+      calls++;
+      const output = join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1));
+      await Promise.all(["proof", "other"].map(name => writeFile(join(output, name), name)));
+      return { exit: { status: 0 }, records: [], work: { start: 0, end: 1 }, agentDiagnostics: [],
+        members: members.map(provider => ({ provider, backend: execution.providers[0].backend, processes: 1 })) };
+    },
+  };
+  const record = await runSpanBenchmark({ ...configuration, ...adapter });
+  assert.equal(record.complete, false);
+  assert.deepEqual(record.runs[0].errors, []);
+  const path = await writeSpanRecord(record, out);
+  const matched = await findSpanRecord(out, record.plan);
+  assert.equal(matched.path, path);
+  assert.equal(matched.progress.runs.length, 1);
+
+  const same = spanPlan({ ...configuration,
+    work: { ...configuration.work, expected: new Map([...configuration.work.expected].reverse()) },
+    execution: { ...execution, env: { MODE: "fixture", LANG: "C" } },
+  });
+  assert.deepEqual(same, record.plan, "dictionary and manifest insertion order do not change the work");
+  assert.equal((await findSpanRecord(out, same)).path, path);
+
+  const changedBuild = changes => ({ ...execution, providers: execution.providers.map((item, index) => index === 0 ? { ...item, ...changes } : item) });
+  const changedProvider = providers.map((provider, index) => index === 0 ? { ...provider, id: "replacement" } : provider);
+  const changes = [
+    ["command", { work: { ...configuration.work, command: ["/bin/build", "other-input"] } }],
+    ["manifest", { work: { ...configuration.work, expected: new Map([["proof", digest("changed")]]) } }],
+    ["output path", { work: { ...configuration.work, output: "another-output" } }],
+    ["decoder", { work: { ...configuration.work, decode: new Map([["proof", "gzip"]]) } }],
+    ["memory", { execution: { ...execution, memoryMiB: 512 } }],
+    ["root archive", { execution: { ...execution, rootSha256: digest("root") } }],
+    ["image", { execution: { ...execution, imageIdentity: `sha256:${digest("image")}` } }],
+    ["environment", { execution: { ...execution, env: { ...execution.env, MODE: "changed" } } }],
+    ["working directory", { execution: { ...execution, cwd: "/work" } }],
+    ["user", { execution: { ...execution, user: "1001" } }],
+    ["deadline", { execution: { ...execution, deadlineMs: 90_000 } }],
+    ["timeout", { execution: { ...execution, timeoutMs: 90_000 } }],
+    ["provider ID", { providers: changedProvider, execution: changedBuild({ id: "replacement" }) }],
+    ["physical host", { physicalHosts: [hostIdentity("replacement"), hostIdentity("B")] }],
+    ["provider release", { execution: changedBuild({ release: digest("new release") }) }],
+    ["kernel", { execution: changedBuild({ backend: { ...execution.providers[0].backend, wasmKernel: digest("new kernel") } }) }],
+    ["span agent", { execution: { ...execution, agentSha256: digest("new agent") } }],
+    ["runner", { execution: { ...execution, runnerSha256: digest("new runner") } }],
+    ["additional mount", { execution: { ...execution, mounts: [{ export: "source", at: "/source", mode: "ro" }] } }],
+  ];
+  for (const [name, change] of changes) {
+    const changed = { ...configuration, ...change };
+    const plan = spanPlan(changed);
+    assert.equal(await findSpanRecord(out, plan), undefined, name);
+    await assert.rejects(runSpanBenchmark({ ...changed, ...adapter, previous: matched.progress }), /Cannot resume/, name);
+    assert.equal(calls, 1, `${name} must be refused before any new run`);
+  }
+  const writer = await openSpanRecord(out, record.plan);
+  await assert.rejects(writer.write({ ...record, plan: spanPlan({ ...configuration, execution: { ...execution, memoryMiB: 512 } }) }), /different benchmark plan/);
+
+  const small = spanPlan({ ...configuration, workload: "hash", work: prepareSpanHashes(1) });
+  const large = spanPlan({ ...configuration, workload: "hash", work: prepareSpanHashes(2) });
+  await writeSpanRecord({ ...record, plan: small }, out);
+  assert.equal(await findSpanRecord(out, large), undefined, "a different --job-mib cannot reuse the smaller hash workload");
+
+  const live = spanPlan({ ...configuration, execution: { ...execution, mounts: [{ export: "source", at: "/source", mode: "ro" }] } });
+  await writeSpanRecord({ ...record, plan: live }, out);
+  assert.equal(await findSpanRecord(out, live), undefined, "unchanged live mount names do not prove immutable contents");
+  const legacy = { workload: "command", backend: "wasm", cpus: 1, providers: ["alpha", "beta"], rounds: 1, warmup: false };
+  await writeSpanRecord({ ...record, plan: legacy, complete: true }, out);
+  assert.equal(await findSpanRecord(out, legacy), undefined, "legacy records lack a safe resume identity");
+});
+
+test("prepared mix inputs have stable archive bytes and include the generated scripts", async t => {
+  const first = await mkdtemp(join(tmpdir(), "test-span-input-first-"));
+  const second = await mkdtemp(join(tmpdir(), "test-span-input-second-"));
+  t.after(() => Promise.all([first, second].map(path => rm(path, { recursive: true, force: true }))));
+  const helper = Buffer.from("fixture helper");
+  const left = await prepareSpanMix(first, "base", helper);
+  const right = await prepareSpanMix(second, "base", helper);
+  assert.deepEqual(left.inputHashes, right.inputHashes);
+  const archive = await readFile(join(first, "mix-input", "package.tar"));
+  assert.equal(parseInt(archive.subarray(136, 148).toString().replaceAll("\0", "").trim(), 8), 0, "tar header mtime is independent of the client session");
+  const scripts = await Promise.all(mixJobs.map(async ({ id }) => [id, await readFile(join(first, "mix-input", id), "utf8")]));
+  assert.equal(left.inputHashes.scripts, digest(JSON.stringify(scripts)));
+  assert.equal(left.inputHashes.tree, await fingerprintDirectory(join(first, "mix-input")));
+  // Both strings produce the same awk numeric result, but they are different workload inputs.
+  await writeFile(join(first, "mix-input", "source", "unit-1"), "01\n");
+  assert.notEqual(left.inputHashes.tree, await fingerprintDirectory(join(first, "mix-input")));
 });

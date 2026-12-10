@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,7 +17,7 @@ import { prepareSpanMembers, runFleetSpan, selectSpanProviders, spanBackend } fr
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
-  const { formatSpanReport, openSpanRecord, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan } =
+  const { fingerprintSpanRuntime, formatSpanReport, openSpanRecord, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan, spanExitStatusFor } =
     await import(/* webpackIgnore: true */ "@fabric/bench/span");
   const delimiter = args.indexOf("--");
   const command = delimiter < 0 ? [] : args.slice(delimiter + 1);
@@ -99,10 +99,6 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       }
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
-      const plan = spanPlan({ workload: mode, ...(mode === "mix" && { tier }), backend, cpus, providers: providers.map(p => p.name), rounds,
-        ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup: !values["no-warmup"] });
-      opened = await openSpanRecord(directory, plan);
-      if (opened.complete) return undefined;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
       const { sampleFleetHost } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
       const sample = () => Promise.all([sampleFleetHost(), ...providers.map(p => fleet.pool.sampleHost(p.id))]);
@@ -137,6 +133,28 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
         const common: SpanBenchOptionsBase = {
           rounds, cpus, root: localRoot, backend, providers, physicalHosts: physical.map(p => p.identity), signal,
           exporter: { providerId: published.exporter, host: clientHost.identity }, clientHost: clientHost.identity,
+          execution: {
+            memoryMiB: request.size.memoryMiB!, deadlineMs, env: request.env ?? {}, mounts: requested.mounts,
+            ...(request.cwd !== undefined && { cwd: request.cwd }), ...(request.user !== undefined && { user: request.user }),
+            ...(request.timeoutMs !== undefined && { timeoutMs: request.timeoutMs }),
+            ...(fleet.root && { rootSha256: fleet.root.sha256 }), ...(image && { imageIdentity: image.identity }),
+            agentSha256: createHash("sha256").update(binaries.agent).digest("hex"),
+            runnerSha256: await fingerprintSpanRuntime(new URL(import.meta.url), {
+              "@fabric/application": import.meta.resolve("@fabric/application"),
+              "@fabric/bench": import.meta.resolve("@fabric/bench"),
+              "@fabric/cli": import.meta.resolve("@fabric/cli"),
+              "@fabric/client": import.meta.resolve("@fabric/client"),
+              "@fabric/contract": import.meta.resolve("@fabric/contract"),
+              "@fabric/guest": import.meta.resolve("@fabric/guest"),
+              "@fabric/peer": import.meta.resolve("@fabric/peer"),
+              "@fabric/provider": import.meta.resolve("@fabric/provider"),
+            }),
+            providers: selected.map(({ capabilities: { id, release, backends, limits } }) => {
+              const offer = backends.find(offer => offer.kind === backend);
+              if (!offer || offer.kind === "process") throw new Error(`Provider ${id} no longer offers ${backend}.`);
+              return { id, release: release.artifactManifest, backend: offer, limits };
+            }),
+          },
           method: ["fabric", "bench", "span", ...args].map(value => value.replaceAll("'", "'\\''")).map(value => /[^\w./=-]/.test(value) ? `'${value}'` : value).join(" "),
           async sampleLoad() {
             const observed = await sample();
@@ -174,6 +192,11 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             return ordinary(job, timings);
           },
         };
+        const plan = spanPlan({ ...common, workload: mode, work, ...(mode === "mix" && { tier }),
+          ...(batchRounds !== undefined && { batchRounds }), warmup: !values["no-warmup"] });
+        opened = await openSpanRecord(directory, plan);
+        if (!plan.resumable) console.error("Additional live mounts start a new benchmark series because their inputs can change.");
+        if (opened.complete) return undefined;
         const progress = { warmup: !values["no-warmup"], ...(batchRounds !== undefined && { batchRounds }), ...(opened.previous && { previous: opened.previous }), ...(maxRuns !== undefined && { maxRuns }),
           ...(values.only !== undefined && { only: values.only.split(",") }),
           async onRun(record: SpanBenchmarkRecord) {
@@ -203,7 +226,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
     const record = image && container ? await container.withImageArchive(image, signal, run) : await run(request.root);
     if (!record) {
       console.log(`${opened!.path()} already holds every planned run. Use another --out directory for a new series.`);
-      return 0;
+      if (opened!.exitStatus !== 0) console.error("The saved series contains failed runs.");
+      return opened!.exitStatus;
     }
     const path = await opened!.write(record);
     if (values.json) {
@@ -213,7 +237,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       console.log(formatSpanReport(record));
       console.log(`Record written to ${path}`);
     }
-    return [...record.warmup, ...record.runs, ...record.mix?.alone ?? []].some(run => run.errors.length) ? 1 : 0;
+    return spanExitStatusFor({ warmup: record.warmup, runs: record.runs, alone: record.mix?.alone ?? [] });
   } finally {
     await rm(localRoot, { recursive: true, force: true });
   }

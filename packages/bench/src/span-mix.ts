@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { hash } from "./derive.ts";
+import { fingerprintDirectory } from "./fingerprint.ts";
 import type { SpanWork } from "./span.ts";
 import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts } from "./span-mix-real.ts";
 
@@ -48,7 +49,7 @@ export function mixProcessLabel(env: readonly string[]) {
 export interface SpanMix extends SpanWork {
   tier: MixTier;
   jobs: readonly MixJobDefinition[];
-  inputHashes: { helper: string; package?: string };
+  inputHashes: { helper: string; scripts: string; tree: string; package?: string };
 }
 
 function zeroHash(mib: number, prefix = "") {
@@ -118,12 +119,16 @@ export async function prepareSpanMix(root: string, tier: MixTier, helper: Buffer
   await writeFile(join(directory, "mix-work"), helper, { mode: 0o755 });
   const inputHashes = { helper: hash(helper) };
   if (tier === "real") {
+    const scripts: [string, string][] = [];
     for (const job of realJobs) {
       const { body, setup } = realScripts[job.id];
-      await writeFile(join(directory, job.id), jobScript(job.id, job.id === "probe" ? probeBody(realProbeSamples) : body, setup), { mode: 0o755 });
+      const script = jobScript(job.id, job.id === "probe" ? probeBody(realProbeSamples) : body, setup);
+      scripts.push([job.id, script]);
+      await writeFile(join(directory, job.id), script, { mode: 0o755 });
     }
     const expected = new Map(realExpected).set("probe/deadlines.txt", probeHash(realProbeSamples));
-    return { tier, jobs: realJobs, inputHashes, command: mixCommand(realJobs), expected, decode: realDecoders, output: "out" };
+    return { tier, jobs: realJobs, inputHashes: { ...inputHashes, scripts: hash(JSON.stringify(scripts)), tree: await fingerprintDirectory(directory) },
+      command: mixCommand(realJobs), expected, decode: realDecoders, output: "out" };
   }
   const staging = join(directory, "package-tree");
   await mkdir(join(directory, "source"), { recursive: true });
@@ -131,15 +136,19 @@ export async function prepareSpanMix(root: string, tier: MixTier, helper: Buffer
   const expected = new Map<string, string>();
   let checksums = "";
   try {
+    const names: string[] = [];
     for (let i = 0; i < packageFiles; i++) {
       const name = `pkg-${i}.txt`;
+      names.push(name);
       const bytes = `fabric package file ${i} ${hash(String(i))}\n`;
       const digest = hash(bytes);
       expected.set(`package/${name}`, digest);
       checksums += `${digest}  ${name}\n`;
       await writeFile(join(staging, name), bytes);
+      // Ustar records mtime. A fixture rebuilt in another session must keep the same bytes.
+      await utimes(join(staging, name), 0, 0);
     }
-    await execute("tar", ["--format", "ustar", "-cf", join(directory, "package.tar"), "-C", staging, "."]);
+    await execute("tar", ["--format", "ustar", "-cf", join(directory, "package.tar"), "-C", staging, ...names.sort()]);
   } finally {
     await rm(staging, { recursive: true });
   }
@@ -197,12 +206,16 @@ sha256sum -c "${input}/checksums" >/dev/null`,
 sha256sum < "$out/artifact" > "$out/read.sha256"`,
     probe: probeBody(probeSamples),
   };
+  const scripts: [string, string][] = [];
   for (const { id } of mixJobs) {
-    await writeFile(join(directory, id), jobScript(id, bodies[id]), { mode: 0o755 });
+    const script = jobScript(id, bodies[id]);
+    scripts.push([id, script]);
+    await writeFile(join(directory, id), script, { mode: 0o755 });
   }
 
   return { command: mixCommand(mixJobs), expected, output: "out", tier, jobs: mixJobs,
-    inputHashes: { ...inputHashes, package: hash(await readFile(join(directory, "package.tar"))) } };
+    inputHashes: { ...inputHashes, scripts: hash(JSON.stringify(scripts)), tree: await fingerprintDirectory(directory),
+      package: hash(await readFile(join(directory, "package.tar"))) } };
 }
 
 function percentile(samples: readonly number[], p: number) {
