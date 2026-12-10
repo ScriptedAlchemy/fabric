@@ -56,10 +56,14 @@ The rule does not read `procs_running`. It counts each runnable task, so a job's
 
 ## What it does not do
 
-- It does not place an exec that BusyBox ash runs inside the shell without exec'ing. Ash does that for some applets named without a path, such as `sleep` and `cat`.
-- It reads a remote process's stdin ahead of that process, as `ssh` does. A process that would have left input unread for its parent takes it anyway.
+- It does not place an exec that BusyBox ash runs inside the shell without exec'ing. The native guest's ash does that for some applets named without a path, such as `sleep`, `cat`, `head` and `sha256sum`.
+- It reads a remote process's stdin ahead of that process, up to the 1 MiB allowance, as `ssh` does. A process that would have left input unread for its parent takes it anyway, and a stub that falls back to running its program here has already consumed that input. A pipe on fd 0 keeps an exec local unless it is the root command's own, so this concerns the root's stdin and a regular file on fd 0.
 - It reports a remote process's exit once its stdout and stderr reach end of file. A background descendant that keeps them open delays the exit.
 - A remote process starts with default signal dispositions. The stub does not forward a signal that its own process started with ignored.
 - `/proc/PID/exe` of a stub names `/.s`.
 - The supervisor needs root in the guest to mount `/.s`. Without it every exec runs locally.
 - A span started inside a span runs all its execs where they are. The outer span keeps placing processes. A program inside a span cannot install its own seccomp listener, since the kernel allows one per filter tree and fails the second with `EBUSY`.
+- When the member that runs the supervisor dies, every later exec in its tree fails with `ENOSYS`, since the kernel answers a notification without a listener that way. In a span the member is its guest job, so its death ends the job.
+- The stub is this Go binary. It holds about 7.5 MB and six threads, and it cannot start where the caller's `RLIMIT_NPROC` leaves no room for its threads. The program then does not run.
+- A remote process's stdout and stderr are separate pipes, so with `2>&1` their order across the two is lost.
+- A spawn has no deadline. A hub that never answers holds the caller until the member stops.
