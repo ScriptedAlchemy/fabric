@@ -8,9 +8,10 @@ import (
 	"os"
 )
 
-const usage = `usage:
-  fabric-span member --name NAME [--cpus N]
-  fabric-span hub-local [--members 1|2] [--cpus A,B] -- COMMAND [ARG ...]`
+const usage = `usage: fabric-span member --name NAME [--cpus N] [--shared DIR] [--user USER]`
+
+// proofCommands are the test-only roles of the proof build, which the spanproof tag adds.
+var proofCommands map[string]func([]string) int
 
 func main() {
 	if execFn() == stubPath {
@@ -24,16 +25,13 @@ func main() {
 	switch os.Args[1] {
 	case "member":
 		os.Exit(runMember(args))
-	case "hub-local":
-		os.Exit(runHubLocal(args))
 	case "__launch":
 		os.Exit(runLauncher())
 	case "__start":
 		os.Exit(runStart())
-	case "wait-status":
-		os.Exit(runWaitStatus(args))
-	case "spawn-loop":
-		os.Exit(runSpawnLoop(args))
+	}
+	if run, ok := proofCommands[os.Args[1]]; ok {
+		os.Exit(run(args))
 	}
 	fmt.Fprintln(os.Stderr, usage)
 	os.Exit(2)

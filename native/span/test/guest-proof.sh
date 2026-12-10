@@ -1,15 +1,17 @@
 #!/bin/sh
 # Runs inside a guest: proves fabric-span on one kernel through hub-local.
-#   sh guest-proof.sh SPAN DIR [SPAWN_CALLER [EXEC_CALLER]]
-# SPAN is the fabric-span binary, DIR an empty writable directory, and SPAWN_CALLER and EXEC_CALLER the optional
+#   sh guest-proof.sh SPAN PROOF DIR [SPAWN_CALLER [EXEC_CALLER]]
+# SPAN is the fabric-span binary, PROOF the same agent built with its test-only roles hub-local, wait-status and
+# spawn-loop, DIR an empty writable directory, and SPAWN_CALLER and EXEC_CALLER the optional
 # static builds of spawn-caller.c and exec-caller.c. LOOPS sets the busy loop of each fan-out process.
 # Prints "ok NAME ..." or "not ok NAME ..." per case and "proof failures=N" last.
 # Commands meant to run on the other member are named by path: BusyBox ash runs some applets,
 # such as sleep and cat, inside the shell without an exec when they are named bare.
 SPAN=$1
-DIR=$2
-CALLER=$3
-EXEC=$4
+PROOF=$2
+DIR=$3
+CALLER=$4
+EXEC=$5
 LOOPS=${LOOPS:-200000}
 failures=0
 cd "$DIR" || exit 2
@@ -17,11 +19,11 @@ cd "$DIR" || exit 2
 pass() { echo "ok $*"; }
 fail() { echo "not ok $*"; failures=$((failures + 1)); }
 
-# hub NAME [hub-local flags] -- COMMAND...: run hub-local, keeping its output, stderr and status.
+# hub NAME [hub-local flags] -- COMMAND...: run hub-local on members of SPAN, keeping its output, stderr and status.
 hub() {
   name=$1
   shift
-  "$SPAN" hub-local "$@" < /dev/null > "$name.out" 2> "$name.err"
+  "$PROOF" hub-local --agent "$SPAN" "$@" < /dev/null > "$name.out" 2> "$name.err"
   echo $? > "$name.rc"
 }
 
@@ -86,10 +88,10 @@ expect burst '[ "$(wc -l < burst-two.sums)" = 80 ] && cmp -s burst-one.sums burs
 hub exit-status -- /bin/sh -c 'FABRIC_SPAN=remote /bin/sh -c "exit 42"; echo "rc=$?"'
 expect exit-status '[ "$(cat exit-status.out)" = rc=42 ] && [ "$(tally exit-status b spawned)" = 1 ]' "$(cat exit-status.out)"
 
-hub signal -- /bin/sh -c "FABRIC_SPAN=local $SPAN wait-status FABRIC_SPAN=remote -- /bin/sh -c 'kill -TERM \$\$'"
+hub signal -- /bin/sh -c "FABRIC_SPAN=local $PROOF wait-status FABRIC_SPAN=remote -- /bin/sh -c 'kill -TERM \$\$'"
 expect signal '[ "$(cat signal.out)" = "signaled 15" ] && [ "$(tally signal b spawned)" = 1 ]' "$(cat signal.out)"
 
-hub enoent -- /bin/sh -c "FABRIC_SPAN=local $SPAN wait-status FABRIC_SPAN=remote -- $DIR/missing"
+hub enoent -- /bin/sh -c "FABRIC_SPAN=local $PROOF wait-status FABRIC_SPAN=remote -- $DIR/missing"
 expect enoent 'grep -q "^start-error 2 " enoent.out && [ "$(tally enoent b spawned)" = 0 ]' "$(cat enoent.out)"
 
 head -c 8388608 /dev/urandom > in
@@ -107,7 +109,7 @@ count_sleeps() {
   done
   echo $n
 }
-"$SPAN" hub-local -- /bin/sh -c "echo \$\$ > $DIR/root.pid; FABRIC_SPAN=remote /bin/sleep 1000 | FABRIC_SPAN=remote /bin/sleep 1000; echo after" \
+"$PROOF" hub-local --agent "$SPAN" -- /bin/sh -c "echo \$\$ > $DIR/root.pid; FABRIC_SPAN=remote /bin/sleep 1000 | FABRIC_SPAN=remote /bin/sleep 1000; echo after" \
   < /dev/null > sigint.out 2> sigint.err &
 hub_pid=$!
 while [ "$(count_sleeps)" -lt 4 ]; do sleep 0.05; done
@@ -130,7 +132,7 @@ expect sigint '[ "$(count_sleeps)" = 0 ] && [ "$(cat sigint.rc)" = 130 ] && ! gr
 rss() { grep VmRSS "/proc/$1/status" 2>/dev/null | tr -s ' ' | cut -d' ' -f2; }
 memberpid() { grep -l "member.--name.$1" /proc/[0-9]*/cmdline 2>/dev/null | head -1 | cut -d/ -f3; }
 flood() {
-  "$SPAN" hub-local -- /bin/sh -c "$2" < /dev/null > "$1.out" 2> "$1.err" &
+  "$PROOF" hub-local --agent "$SPAN" -- /bin/sh -c "$2" < /dev/null > "$1.out" 2> "$1.err" &
   h=$!
   sleep 3
   peak=0
@@ -150,7 +152,7 @@ expect epipe-ignored 'grep -q producer-saw-epipe epipe-ignored.err && [ "$(tally
 hub epipe-default -- /bin/sh -c 'set -o pipefail; FABRIC_SPAN=remote /bin/sh -c "while echo y; do :; done" | /bin/head -n1 > /dev/null; echo rc=$?'
 expect epipe-default '[ "$(cat epipe-default.out)" = rc=141 ] && [ "$(tally epipe-default b spawned)" = 1 ]' "$(cat epipe-default.out)"
 
-hub spawn-loop -- /bin/sh -c "FABRIC_SPAN=local $SPAN spawn-loop 1000 /bin/true"
+hub spawn-loop -- /bin/sh -c "FABRIC_SPAN=local $PROOF spawn-loop 1000 /bin/true"
 expect spawn-loop '[ "$(cat spawn-loop.out)" = "spawn-loop ok 1000" ] && [ "$(tally spawn-loop b spawned)" = 1000 ]' \
   "$(cat spawn-loop.out) remote=$(tally spawn-loop b spawned)"
 
@@ -182,7 +184,7 @@ hub script -- /bin/sh -c 'FABRIC_SPAN=remote ./s.sh a "b c"'
 expect script '[ "$(cat script.out)" = "0=./s.sh args=a b c" ] && [ "$(tally script b spawned)" = 1 ]' "$(cat script.out)"
 
 # A span started inside a span runs its commands here and leaves the outer one placing processes.
-hub nested -- /bin/sh -c "FABRIC_SPAN=local $SPAN hub-local --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
+hub nested -- /bin/sh -c "FABRIC_SPAN=local $PROOF hub-local --agent $SPAN --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
 expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"
 
 # A caller in another network namespace runs here, where its stub could not reach the supervisor.

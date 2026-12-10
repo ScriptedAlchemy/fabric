@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spanBuildUnavailable as buildUnavailable } from "../scripts/build-span.mjs";
+import { buildSpanProof, spanBuildUnavailable as buildUnavailable } from "../scripts/build-span.mjs";
 
 const root = new URL("../", import.meta.url).pathname;
 export const spanBuildUnavailable = buildUnavailable();
@@ -15,7 +15,7 @@ const spawnCallerCases = ["caller-posix", "caller-clone", "caller-literal"];
 const execCallerCases = ["creds", "bare", "nonblock", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
 
 /**
- * Build fabric-span, the proof script and, when the host can link static ARM64 programs, the spawn and exec callers
+ * Build fabric-span, its proof build, the proof script and, when the host can link static ARM64 programs, the spawn and exec callers
  * into a fresh directory the guest mounts. Returns the directory and the arguments for /bin/sh in the guest.
  */
 export function prepareSpanProof(guestDir) {
@@ -23,13 +23,14 @@ export function prepareSpanProof(guestDir) {
   const dist = join(dir, "dist");
   execFileSync(process.execPath, [join(root, "scripts/build-span.mjs"), dist], { stdio: "inherit" });
   copyFileSync(join(dist, "span/linux-arm64/fabric-span"), join(dir, "fabric-span"));
+  buildSpanProof(dir);
   copyFileSync(join(root, "native/span/test/guest-proof.sh"), join(dir, "guest-proof.sh"));
   mkdirSync(join(dir, "proof"));
   const linkStatic = (name, extra = []) => process.platform === "linux" && process.arch === "arm64" &&
     spawnSync("cc", ["-static", "-O2", ...extra, "-o", join(dir, name), join(root, `native/span/test/${name}.c`)], { stdio: "inherit" }).status === 0;
   const caller = linkStatic("spawn-caller", ["-pthread"]);
   const exec = caller && linkStatic("exec-caller");
-  const args = [`${guestDir}/guest-proof.sh`, `${guestDir}/fabric-span`, `${guestDir}/proof`,
+  const args = [`${guestDir}/guest-proof.sh`, `${guestDir}/fabric-span`, `${guestDir}/span-proof`, `${guestDir}/proof`,
     ...(caller ? [`${guestDir}/spawn-caller`] : []), ...(exec ? [`${guestDir}/exec-caller`] : [])];
   return { dir, args, cases: [...spanCases, ...(caller ? spawnCallerCases : []), ...(exec ? execCallerCases : [])] };
 }
