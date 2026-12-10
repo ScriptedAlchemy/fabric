@@ -1,12 +1,48 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
 )
+
+func TestChildStdinMatchesSpawnMode(t *testing.T) {
+	for _, tc := range []struct {
+		stdin StdinMode
+		mode  os.FileMode
+	}{
+		{StdinNull, os.ModeDevice | os.ModeCharDevice},
+		{StdinEOF, os.ModeNamedPipe},
+		{StdinStream, os.ModeNamedPipe},
+	} {
+		t.Run(string(tc.stdin), func(t *testing.T) {
+			fds, err := newPipes(tc.stdin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fds.closeAll()
+			info, err := fds.child[0].Stat()
+			if err != nil || info.Mode().Type() != tc.mode {
+				t.Fatalf("stdin type, want %v: stat %v, error %v", tc.mode, info, err)
+			}
+			if tc.stdin == StdinStream {
+				if fds.parent[0] == nil {
+					t.Fatal("streaming stdin has no writer")
+				}
+				return
+			}
+			if fds.parent[0] != nil {
+				t.Fatal("EOF descriptor has a writer")
+			}
+			if n, err := fds.child[0].Read(make([]byte, 1)); n != 0 || err != io.EOF {
+				t.Fatalf("expected EOF, got %d bytes, %v", n, err)
+			}
+		})
+	}
+}
 
 func TestSpawnExecutableUsesGuestPathAndWorkingDirectory(t *testing.T) {
 	cwd := t.TempDir()

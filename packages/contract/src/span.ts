@@ -20,6 +20,7 @@ export interface SpanSpawn {
   argv: string[];
   env: string[];
   cwd: string;
+  stdin: "stream" | "null-device" | "eof-pipe";
   supervise?: true;
   uid?: number;
   gid?: number;
@@ -106,14 +107,16 @@ function frame(value: unknown): SpanFrame | undefined {
   if (!nonempty(id)) return;
   switch (t) {
     case "spawn": {
-      const { root, path, argv, env, cwd, supervise, uid, gid, groups, umask, rlimits } = record;
-      if (only("id", "root", "path", "argv", "env", "cwd", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
+      const { root, path, argv, env, cwd, stdin, supervise, uid, gid, groups, umask, rlimits } = record;
+      if (stdin !== "null-device" && stdin !== "stream" && stdin !== "eof-pipe") return;
+      if (only("id", "root", "path", "argv", "env", "cwd", "stdin", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
           (supervise === true ? root === undefined : nonempty(root)) &&
+          (stdin === "null-device" || (stdin === "stream" ? supervise === true : supervise === undefined)) &&
           strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && (cwd.startsWith("/") || (supervise === true && cwd === "")) &&
           (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
           (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
           (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {
-        return { t, id, ...(nonempty(root) && { root }), path, argv, env, cwd, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
+        return { t, id, ...(nonempty(root) && { root }), path, argv, env, cwd, stdin, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
           ...(gid !== undefined && { gid }), ...(groups !== undefined && { groups }), ...(umask !== undefined && { umask }),
           ...(rlimits !== undefined && { rlimits }) };
       }

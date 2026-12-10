@@ -5,7 +5,7 @@ const spanOutputCap = 1_048_576;
 
 export interface SpanRunOptions {
   /**
-   * Bytes for the command's stdin. Without it the command reads end of file. An async source that has not finished
+   * Bytes for the command's stdin. Without it the command reads from `/dev/null`. An async source that has not finished
    * gets return() when the command ends, is aborted or loses its span, even while it waits in next().
    */
   stdin?: string | Uint8Array | AsyncIterable<Uint8Array>;

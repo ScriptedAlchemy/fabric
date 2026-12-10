@@ -25,8 +25,9 @@ const (
 	ReasonDevShm      Reason = "dev-shm"      // path, argv or environment names /dev/shm, which each member keeps to itself
 
 	ReasonTTY          Reason = "stdin-tty"
+	ReasonStdin        Reason = "stdin-local" // an input descriptor whose semantics cannot be carried to another member
 	ReasonInherited    Reason = "inherited-descriptor"
-	ReasonPipeline     Reason = "pipeline" // fd 0, 1 or 2 is a pipe or socket the root command was not started with
+	ReasonPipeline     Reason = "pipeline" // fd 1 or 2 is a pipe or socket the root command was not started with
 	ReasonShortPath    Reason = "short-path"
 	ReasonOptOut       Reason = "opt-out"
 	ReasonFreeCPU      Reason = "free-cpu"
@@ -42,7 +43,7 @@ type Preference int
 const (
 	PreferAny    Preference = iota
 	PreferLocal             // FABRIC_SPAN=local
-	PreferRemote            // FABRIC_SPAN=remote: skip the pipeline and load checks
+	PreferRemote            // FABRIC_SPAN=remote: skip the output pipeline and load checks
 )
 
 // ExecFacts is what the supervisor knows about one exec when it decides.
@@ -51,7 +52,7 @@ type ExecFacts struct {
 	PathLen, StubPathLen int
 	StdinTTY             bool
 	InheritsDescriptor   bool
-	StdioPipe            bool // fd 0, 1 or 2 is a pipe or socket other than the root command's own
+	StdioPipe            bool // fd 1 or 2 is a pipe or socket other than the root command's own
 	Preference           Preference
 	CPUs                 int // vCPUs the origin member offers
 	Local                int // processes this supervisor kept here by load that have not exited

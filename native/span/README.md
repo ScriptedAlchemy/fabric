@@ -14,7 +14,7 @@ The supervisor installs a seccomp filter that sends `execve` and `execveat` to t
 
 An exec that fails before the kernel opens `/.s` returns to its caller with `/.s` in its memory, and seccomp says nothing when it returns. The supervisor therefore keeps local every exec it can see will fail that way: an `execveat` with any flag, and a caller whose `PF_NPROC_EXCEEDED` flag is set. Two causes remain that it cannot foresee: a kernel allocation failure in `alloc_bprm`, and a fatal signal between the continue and the open. Either leaves `/.s` in the caller's path buffer, and in a vfork parent's memory. Only a mechanism that sees the syscall return, such as ptrace, or one that never writes the caller's memory, would close them. A caller that shares its memory with its parent, such as `posix_spawn`, `vfork` or Go's `os/exec`, finds its path intact when the call returns. A thread that reads the path while the exec is in flight can still see `/.s` for that short time.
 
-The stub is this binary started as `/.s`. It asks the supervisor over the abstract socket `@fabric-span.stub` what it stands in for. The supervisor finds the stub by its pid, gives it an id and sends a `spawn` to the hub. The `spawn` carries the caller's effective uid and gid, its supplementary groups, umask and all 16 resource limits. The other member starts the process through `fabric-span __start`, which sets the limits, umask, groups, gid and uid, in that order, and then execs the program. The stub then sets its name to the original command, forwards fds 0, 1 and 2 and catchable signals, and ends as the real process ended, with the same exit status or killed by the same signal. Its command line is the original one, because the bytes are back before the kernel copies `argv`. If the other member could not start the process, the stub execs it here.
+The stub is this binary started as `/.s`. It asks the supervisor over the abstract socket `@fabric-span.stub` what it stands in for. The supervisor finds the stub by its pid, gives it an id and sends a `spawn` to the hub. The `spawn` carries the caller's effective uid and gid, its supplementary groups, umask and all 16 resource limits. The other member starts the process through `fabric-span __start`, which sets the limits, umask, groups, gid and uid, in that order, and then execs the program. The stub then sets its name to the original command, forwards fds 1 and 2 and catchable signals, and ends as the real process ended, with the same exit status or killed by the same signal. It does not consume fd 0. Its command line is the original one, because the bytes are back before the kernel copies `argv`. If the other member could not start the process, the stub execs it here.
 
 `fabric-span member --shared DIR [--user USER]` seals the member's file tree before it says hello, as root. It refuses to start when an export is mounted at or under `/tmp`, `/var/tmp` or the home directory, since its own directories would hide it. It binds `DIR/tmp` over `/tmp`, `DIR/var-tmp` over `/var/tmp` and `DIR/home` over the root command user's home directory from `/etc/passwd`, resolved first if it is a symbolic link. It creates any of them the root lacks and first copies into each what the root holds there, keeping files another member copied already, modes exactly and hard links as links. It then creates the stub's mount point `/.s` and remounts the root, `/run` and `/dev` read-only where each is a mount of its own. `--user` names the root command's user, NAME, UID, NAME:GID or UID:GID, resolved in the root's `/etc/passwd`; the member starts the root command as that user with `HOME` its home directory, and processes placed on other members carry their caller's credentials as before. `fabric span` passes the image's user there and starts the member itself as root: every member mounts the span's shared export at `/run/fabric-span/shared`, and the bootstrap writes the agent to `/run/fabric-span/agent` while the root can still take it. A member that cannot seal its root exits with status 2 and the reason on stderr.
 
@@ -40,6 +40,8 @@ One JSON object per line on the member's stdin and stdout. The frames are in `fr
 
 Every `spawn` but the root command's names in `root` the id of the root command it descends from, and the root command's carries none. Each root command has its own exec filter and listener, so the supervisor knows which root an exec belongs to. The hub uses `root` to credit a placed process to its command and to end it with that command.
 
+Each `spawn` names an input mode in `stdin`. Only a root command can take `stream` input. A root without input gets `null-device`. The other member opens `/dev/null` for a placed `null-device` exec or gives an `eof-pipe` exec the read end of a pipe with no writer.
+
 ## Ending a command
 
 A member that runs as root with cgroup v2 starts each process in a cgroup of its own: on the origin one per root command, holding the command and everything it starts there, stubs included; on another member one per root, with one inside it per placed process. A `signal` frame with SIGKILL ends the process it names together with every process in its cgroup, those that left its process group or session included, through `cgroup.kill`. A SIGKILL for a root id that names no running process on a member ends what that root left there, such as a daemon whose placed parent has exited. Any other signal goes to the process group of the process it names. A stopping member ends every process it started and waits until they have exited. A command that exits normally leaves running what it left running, until it is ended or its member stops. Without cgroup v2 or the right to make a cgroup, SIGKILL reaches only the process group, and a process that left it survives until its guest stops.
@@ -48,7 +50,7 @@ A walk of `/proc/PID/task/*/children` cannot do this: `setsid` forks when its ca
 
 ## Flow control
 
-Each stream of a process, fd 0 toward it and fds 1 and 2 from it, has an allowance that starts at 1 MiB. Its sender reads from the process, or from the stub's own fd 0, only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream. When a stub cannot write a remote process's output because its reader is gone, it sends `closed`, and the member closes that descriptor of the process. Its next write fails with `EPIPE`, or kills it with `SIGPIPE`, as it would locally.
+Each streamed descriptor, fd 0 toward a root that accepts input and fds 1 and 2 from every process, has an allowance that starts at 1 MiB. Its sender reads only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream. When a stub cannot write a remote process's output because its reader is gone, it sends `closed`, and the member closes that descriptor of the process. Its next write fails with `EPIPE`, or kills it with `SIGPIPE`, as it would locally.
 
 ## Placement rule
 
@@ -60,16 +62,16 @@ An exec stays local when any of these hold:
 - it is an `execveat` with any flag or relative to a descriptor;
 - the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;
-- fd 0 is a terminal;
+- fd 0 cannot be recreated on another member: only a read-only `/dev/null` and an anonymous pipe already at EOF are eligible. A pipe with pending bytes or a writer, or a regular file whose position a parent could share, stays local even with `FABRIC_SPAN=remote`. GNU make gives its parallel jobs that do not own stdin a drained pipe. The supervisor polls the task's own open file with `pidfd_getfd` and does not read it;
 - it inherits a descriptor above 2 without close-on-exec, which the other member could not give it;
-- fd 0, 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together. A pipe on fd 0 that is empty and has no writer left does not count: it reads as `/dev/null` does, and the stub gives the process the same end of file. GNU make gives every parallel job but one such a stdin. The supervisor polls the caller's own open file, taken with `pidfd_getfd`. A process that later reopens that pipe for writing through `/proc` reaches nobody;
+- fd 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together;
 - the path is shorter than `/.s`;
 - its path, argv, environment or working directory contains `/dev/shm`, which is private to each member. The supervisor checks this only once load has chosen another member, so the reasons line counts `dev-shm` for the execs it kept back and not for those that stayed by load;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
 
 Otherwise the decision is by load. The origin's load is the number of processes the supervisor itself kept here by load that have not exited. It watches each one through a pidfd. A process counts once however many times it execs, and stops counting when it exits or one of its later execs is redirected. While that count is below the member's vCPUs the exec stays local. Then it goes to whichever side has fewer processes per vCPU: redirected processes outstanding over the vCPUs in the last `capacity` frame, against the origin's count over its own vCPUs. A tie stays local. 80 jobs started at once on 5 and 5 vCPUs split 40 and 40, and `make -j10` holds five on each.
 
-The rule does not read `procs_running`. It counts each runnable task, so a job's pipeline weighs two or three times what one outstanding remote job weighs, and in `hub-local` it also counts the other member's work. Load from processes outside the supervised tree is not counted. `FABRIC_SPAN=remote` skips the pipeline and load checks, which the tests use to place a process remotely.
+The rule does not read `procs_running`. It counts each runnable task, so a job's pipeline weighs two or three times what one outstanding remote job weighs, and in `hub-local` it also counts the other member's work. Load from processes outside the supervised tree is not counted. `FABRIC_SPAN=remote` skips the output pipeline and load checks, which the tests use to place a process remotely.
 
 `/proc/self/exe` is sent as the caller's own executable, because BusyBox runs its applets that way. Any other path under `/proc` stays local.
 
@@ -79,10 +81,20 @@ The rule does not read `procs_running`. It counts each runnable task, so a job's
 
 `go test ./...` checks the frame codec and the placement rule on any host. `test/span-agent.test.mjs` runs `test/guest-proof.sh` in a native guest, and `test/rstest/federation/span-agent-wasm.test.mjs` runs it in a Wasm guest. Both need Go or Docker on Linux, and the native test also skips without a usable native VM. The proof builds `test/spawn-caller.c` statically when the host can and then checks 1,000 redirected spawns each through `posix_spawn`, `clone(CLONE_VM)` and a path in read-only memory.
 
+For cross-host verification, build the same CLI and agent on two physical Linux ARM64 hosts, stage the same native KVM image on both, then run from the origin:
+
+```sh
+node scripts/span-two-host.mjs --build "$PWD" --listen "$ORIGIN_IPV4" \
+  --peer "$PEER_SSH" --peer-build "$PEER_CHECKOUT" --peer-listen "$PEER_IPV4" \
+  --out ./span-two-host-run
+```
+
+Use non-loopback addresses on a shared wired link. SSH from the origin to the peer must work without a prompt; `--peer-node` can name the peer's Node executable when it is not on the noninteractive PATH. The script starts temporary providers and stops them without changing the installed services. It checks both physical host fingerprints and build hashes, records guest placement and transfer endpoints, then compares plain, local Span and cross-host Span. The probes check stdin ownership and descriptor type, next-command progress during orphaned output, and the SHA-256 of 200,000 flushed lines. Timings are observations, not pass/fail thresholds.
+
 ## What it does not do
 
 - It does not place an exec that BusyBox ash runs inside the shell without exec'ing. The native guest's ash does that for some applets named without a path, such as `sleep`, `cat`, `head` and `sha256sum`.
-- It reads a remote process's stdin ahead of that process, up to the 1 MiB allowance, as `ssh` does. A process that would have left input unread for its parent takes it anyway, and a stub that falls back to running its program here has already consumed that input. A pipe on fd 0 keeps an exec local unless it is the root command's own, so this concerns the root's stdin and a regular file on fd 0.
+- An EOF pipe on another member is a new pipe: a process that later reopens the original pipe for writing through `/proc` reaches nobody.
 - It reports a remote process's exit once its stdout and stderr reach end of file. A background descendant that keeps them open delays the exit.
 - A remote process starts with default signal dispositions. The stub does not forward a signal that its own process started with ignored.
 - `/proc/PID/exe` of a stub names `/.s`.

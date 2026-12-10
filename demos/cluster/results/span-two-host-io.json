@@ -1,0 +1,27 @@
+{
+  "scope": "Linux ARM64 KVM Span stdin and output probes on two physical DGX Sparks. This tests forced placements and one orphan-output workload, not general throughput, default placement or POSIX transparency.",
+  "method": "Run the same four default probes with scripts/span-two-host.mjs, alternating the fixed and edd677d2 builds three times. Run plain, local Span and remote Span arms with five vCPUs and 4096 MiB per member, verify the two host fingerprints and matched artifacts, and check guest boot IDs, provider process receipts and direct wired endpoints. Observe guest elapsed time through /proc/uptime; timings are not pass/fail thresholds.",
+  "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+  "nativeImageManifestSha256": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47",
+  "hosts": [
+    {"hostname": "node-gamma", "endpoint": "10.203.12.2", "machineIdSha256": "e3dd7c829e5d610fdcb14bd4f44611dec4583fe19aa66aa909838ec0971a1e9b"},
+    {"hostname": "node-beta", "endpoint": "10.203.12.1", "machineIdSha256": "22fff1fabc70e36b43422eeb8b4b0473fa81a3940a62af6470aabd5b4971f98c"}
+  ],
+  "transport": {"remoteJob": "pinned TLS", "peerMounts": "RoCEv2"},
+  "lineOutput": {"lines": 200000, "sha256": "6f90caf91bd7362f38cdd423e205c1738dd29f3ff95e6db3cc2b0eafc806547a"},
+  "baseline": {
+    "commit": "edd677d2934050603c95643c0ed9f8f9037be276",
+    "cliSha256": "424fa31e45afdd4176ed98c49e7c4ff9337d5b04dd68a5bae0269dd0d4627d2f",
+    "agentSha256": "ed61e22611ea2fc6dafc1e84900d468bda3d5f4da371e4f93205d49023715f60",
+    "probeExits": {"passed": 30, "failed": 6},
+    "lineSeconds": {"plain": [0.17, 0.15, 0.19], "local": [0.19, 0.18, 0.15], "remote": [3.82, 4.91, 5.81]},
+    "remoteNextCommandSeconds": {"beforeFlood": [0.05, 0.05, 0.05], "duringFlood": [10.21, 12.05, 12.84]}
+  },
+  "fixed": {
+    "cliSha256": "aa033dd4f7cd073817aadb66bb73862d7d426247bf23e8d6a0b41528b3990579",
+    "agentSha256": "c5e26a42ba0bedbff180942f37189267bd0c96cd253f7c70ee17b98cdd35afbf",
+    "probeExits": {"passed": 36, "failed": 0},
+    "lineSeconds": {"plain": [0.17, 0.14, 0.16], "local": [0.19, 0.14, 0.15], "remote": [0.17, 0.22, 0.14]},
+    "remoteNextCommandSeconds": {"beforeFlood": [0.05, 0.05, 0.05], "duringFlood": [0.03, 0.02, 0.02]}
+  }
+}

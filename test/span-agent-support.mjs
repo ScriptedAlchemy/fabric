@@ -9,10 +9,10 @@ const root = new URL("../", import.meta.url).pathname;
 export const spanBuildUnavailable = buildUnavailable();
 
 /** The proof cases every guest must report as ok. The spawn-caller cases run when a static C build is possible. */
-export const spanCases = ["fanout-one", "fanout-two", "drained-stdin", "burst", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "abort", "flood-stdin", "flood-stdout", "epipe-ignored", "epipe-default", "script", "etxtbsy", "stophang", "nested", "netns", "fd3", "spawn-loop"];
+export const spanCases = ["fanout-one", "fanout-two", "drained-stdin", "burst", "exit-status", "signal", "enoent", "stdin", "stdin-ownership", "stdin-offset", "stdin-kind", "pipeline", "ps", "sigint", "abort", "flood-stdout", "epipe-ignored", "epipe-default", "script", "etxtbsy", "stophang", "nested", "netns", "fd3", "spawn-loop"];
 
 const spawnCallerCases = ["caller-posix", "caller-clone", "caller-literal"];
-const execCallerCases = ["creds", "bare", "nonblock", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
+const execCallerCases = ["creds", "bare", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
 
 /**
  * Build fabric-span, its proof build, the proof script and, when the host can link static ARM64 programs, the spawn and exec callers

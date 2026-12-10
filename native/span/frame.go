@@ -22,17 +22,26 @@ type Capacity struct {
 	Remote int `json:"remote"`
 }
 
+type StdinMode string
+
+const (
+	StdinStream StdinMode = "stream"      // only a root command can receive input from the hub
+	StdinNull   StdinMode = "null-device" // /dev/null, opened for reading
+	StdinEOF    StdinMode = "eof-pipe"    // a drained pipe with no writer
+)
+
 // Spawn starts a process. For the root command, marked by Supervise, Env lists overrides of the member's own
 // environment and an empty Cwd is the member's own directory. Otherwise Env and Cwd are exact, and Root is the id of
 // the root command the process descends from.
 type Spawn struct {
-	ID        string   `json:"id"`
-	Root      string   `json:"root,omitempty"`
-	Path      string   `json:"path"`
-	Argv      []string `json:"argv"`
-	Env       []string `json:"env"`
-	Cwd       string   `json:"cwd"`
-	Supervise bool     `json:"supervise,omitempty"`
+	ID        string    `json:"id"`
+	Root      string    `json:"root,omitempty"`
+	Path      string    `json:"path"`
+	Argv      []string  `json:"argv"`
+	Env       []string  `json:"env"`
+	Cwd       string    `json:"cwd"`
+	Stdin     StdinMode `json:"stdin"`
+	Supervise bool      `json:"supervise,omitempty"`
 	// The caller's credentials for a redirected process. Absent means the member's own.
 	UID     *uint32   `json:"uid,omitempty"`
 	GID     *uint32   `json:"gid,omitempty"`
@@ -146,7 +155,7 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 var shapes = map[string]shape{
 	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, decodeInto[Hello]},
 	"capacity": {[]string{"remote"}, nil, decodeInto[Capacity]},
-	"spawn":    {[]string{"id", "path", "argv", "env", "cwd"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
+	"spawn":    {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
 	"in":       {[]string{"id", "data"}, nil, decodeInto[In]},
 	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
 	"out":      {[]string{"id", "fd", "data"}, nil, decodeInto[Out]},
@@ -239,6 +248,9 @@ func validate(f Frame) error {
 		// A root command has no root; every other process names the one it descends from.
 		if v.Supervise == (v.Root != "") {
 			return fmt.Errorf("root must be set exactly when supervise is not")
+		}
+		if !(v.Stdin == StdinNull || (v.Supervise && v.Stdin == StdinStream) || (!v.Supervise && v.Stdin == StdinEOF)) {
+			return fmt.Errorf("invalid stdin mode %q for this spawn", v.Stdin)
 		}
 		if v.Groups != nil && len(*v.Groups) > 64 {
 			return fmt.Errorf("%d supplementary groups, more than 64", len(*v.Groups))

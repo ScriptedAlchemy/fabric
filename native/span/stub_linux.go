@@ -14,7 +14,7 @@ import (
 var forwarded = []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM,
 	syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGALRM, syscall.SIGWINCH}
 
-// runStub stands in for a process another member runs: it proxies fds 0, 1 and 2 and signals,
+// runStub stands in for a process another member runs: it proxies output and signals,
 // and ends the way that process ended.
 func runStub() int {
 	// A signal the process starts with ignored stays ignored, as it would for the real process.
@@ -37,13 +37,11 @@ func runStub() int {
 	var self Spawn
 	ended := make(chan Exit, 1)
 	var closed [3]bool
-	stdin := newAllowance()
 	err = frameReader(conn, func(f Frame) {
 		switch v := f.(type) {
 		case Spawn:
 			self = v
 			os.WriteFile("/proc/self/comm", []byte(truncate(path.Base(v.Path), 15)), 0)
-			go forwardStdin(toSupervisor, v.ID, stdin)
 			go func() {
 				for sig := range signals {
 					if sig != syscall.SIGPIPE {
@@ -67,8 +65,6 @@ func runStub() int {
 				// The bytes have left: the other member may send as many more.
 				toSupervisor.push(Credit{ID: v.ID, FD: v.FD, Bytes: int64(len(v.Data))})
 			}
-		case Credit:
-			stdin.grant(v.Bytes)
 		case Exit:
 			select {
 			case ended <- v:
@@ -93,32 +89,6 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
-}
-
-// forwardStdin sends fd 0 as in frames, reading only as much as the process's member has granted.
-func forwardStdin(to *outbox[Frame], id string, allow *allowance) {
-	for {
-		n := allow.wait(32 << 10)
-		if n == 0 {
-			return
-		}
-		buf := make([]byte, n)
-		n, err := syscall.Read(0, buf)
-		if err == syscall.EINTR {
-			continue
-		}
-		if err == syscall.EAGAIN {
-			// fd 0 is non-blocking, as an event loop that shared it may have left it: wait until it has input.
-			pollIn(0)
-			continue
-		}
-		if n <= 0 || err != nil {
-			to.push(InEnd{ID: id})
-			return
-		}
-		allow.spend(n)
-		to.push(In{ID: id, Data: buf[:n]})
-	}
 }
 
 // finish ends the stub as its process ended. A process that never started on the other member runs here instead.

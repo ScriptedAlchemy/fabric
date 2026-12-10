@@ -63,6 +63,7 @@ export interface SpanRun {
 }
 
 type Phase = "starting" | "running" | "draining" | "failed";
+type WriteBatch = { chunks: Buffer[]; bytes: number; done: Promise<void> };
 
 interface Member {
   provider: SpanProvider;
@@ -70,6 +71,7 @@ interface Member {
   outstanding: number;
   writer?: PeerJobWriter;
   sending: Promise<void>;
+  batch?: WriteBatch;
   pendingLine: Buffer;
   pendingBytes: number;
   receipt?: GuestReceipt;
@@ -221,11 +223,22 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function send(member: Member, frame: SpanFrame) {
-    return write(member, writer => {
-      const encoded = Buffer.from(JSON.stringify(frame) + "\n");
-      if (encoded.length > spanFrameBytes) throw new Error("Span frame exceeds 4194304 bytes including newline");
-      return writer.write(encoded);
-    });
+    const encoded = Buffer.from(JSON.stringify(frame) + "\n");
+    if (encoded.length > spanFrameBytes) return Promise.reject(new Error("Span frame exceeds 4194304 bytes including newline"));
+    // The job input acknowledges each write. Combine frames queued for that write rather than
+    // paying a round trip for each small output frame and the credit it returns.
+    const queued = member.batch;
+    if (queued && queued.bytes + encoded.length <= 128 * 1024) {
+      queued.chunks.push(encoded);
+      queued.bytes += encoded.length;
+      return queued.done;
+    }
+    const batch: WriteBatch = { chunks: [encoded], bytes: encoded.length, done: write(member, (writer): Promise<void> => {
+      if (member.batch === batch) delete member.batch;
+      return writer.write(batch.chunks.length === 1 ? encoded : Buffer.concat(batch.chunks, batch.bytes));
+    }) };
+    member.batch = batch;
+    return batch.done;
   }
 
   function relay(member: Member, frame: SpanFrame) {
@@ -382,7 +395,7 @@ export function startSpan(options: SpanOptions): Span {
     }
 
     if (phase === "draining" && member === origin &&
-        (frame.t === "in" || frame.t === "in-end" || frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
+        (frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
     if (refused.has(frame.id) && member === origin) return;
     const process = processes.get(frame.id);
     if (!process) throw new Error(`unknown process ${frame.id}`);
@@ -391,7 +404,7 @@ export function startSpan(options: SpanOptions): Span {
     if (frame.t === "closed" || frame.t === "credit") {
       const { fd } = frame;
       if (process.state === "exited" || phase === "draining") return;
-      if (fd === 0 ? member !== process.target : member !== process.origin || process.supervised) {
+      if (fd === 0 ? member !== process.target || !process.supervised || !root?.io.input : member !== process.origin || process.supervised) {
         throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
       }
       if (frame.t === "closed") {
@@ -400,7 +413,7 @@ export function startSpan(options: SpanOptions): Span {
         relay(process.target, frame);
       } else if (!process.closed[fd]) {
         grant(process, fd, frame.bytes);
-        if (!process.supervised) relay(fd === 0 ? process.origin : process.target, frame);
+        if (!process.supervised) relay(process.target, frame);
         else if (root) {
           root.inputCredit.resolve();
           root.inputCredit = Promise.withResolvers<void>();
@@ -408,15 +421,10 @@ export function startSpan(options: SpanOptions): Span {
       }
       return;
     }
-    if (frame.t === "in" || frame.t === "in-end" || frame.t === "signal") {
+    if (frame.t === "in" || frame.t === "in-end") throw new Error(`unexpected ${frame.t} from a span member`);
+    if (frame.t === "signal") {
       if (member !== process.origin || process.supervised) throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
-      // A stub can send its last input before the peer's exit gets back to it.
       if (process.state === "running" && phase === "running") {
-        if (frame.t === "in") {
-          const size = spanDataSize(frame.data);
-          if (size === 0) return;
-          consume(process, 0, size);
-        }
         relay(process.target, frame);
       }
       return;
@@ -517,7 +525,7 @@ export function startSpan(options: SpanOptions): Span {
 
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
-    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), ...command, supervise: true };
+    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), ...command, stdin: io.input ? "stream" : "null-device", supervise: true };
     // The agent ends the span on a frame it cannot parse, so a command it would refuse fails only this call.
     try {
       parseSpanFrame(Buffer.from(JSON.stringify(spawn)));
@@ -553,6 +561,7 @@ export function startSpan(options: SpanOptions): Span {
       if (io.signal?.aborted) abort();
       void (async () => {
         await started;
+        if (!io.input) return;
         const process = processes.get(root.id)!;
         const input = AbortSignal.any([signal, root.input.signal]);
         const source = io.input?.(input)[Symbol.asyncIterator]();

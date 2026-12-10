@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -228,6 +229,53 @@ func drainedPipe(tid, fd int) bool {
 	var zero syscall.Timespec
 	n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(unsafe.Pointer(&zero)), 0, 0, 0)
 	return e == 0 && n == 1 && pfd.revents&pollHupFlag != 0 && pfd.revents&pollInFlag == 0
+}
+
+// placedStdin reports the only input descriptors a placed process can reproduce without consuming another
+// process's input or sharing a file offset. A pipe with data, a pipe with a writer, and a regular file stay local.
+func placedStdin(tid int) StdinMode {
+	task := "/proc/" + strconv.Itoa(tid)
+	var st syscall.Stat_t
+	if syscall.Stat(task+"/fd/0", &st) != nil {
+		return ""
+	}
+	switch st.Mode & syscall.S_IFMT {
+	case syscall.S_IFCHR:
+		// Linux encodes the null character device (major 1, minor 3) as 0x103.
+		if st.Rdev != 0x103 {
+			return ""
+		}
+	case syscall.S_IFIFO:
+	default:
+		return ""
+	}
+	info, err := os.ReadFile(task + "/fdinfo/0")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(info), "\n") {
+		if v, ok := strings.CutPrefix(line, "flags:"); ok {
+			flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+			// fdinfo uses the kernel's flag, not libc's O_LARGEFILE (zero on 64-bit).
+			largeFile := uint64(0o400000) // arm64, including the Wasm guest
+			if runtime.GOARCH == "amd64" {
+				largeFile = 0o100000
+			}
+			// Only a plain read descriptor is mirrored. Do not change O_NONBLOCK, O_PATH, or close-on-exec
+			// into a blocking descriptor that the program inherits. O_LARGEFILE is transparent here.
+			if err != nil || flags&^largeFile != syscall.O_RDONLY {
+				return ""
+			}
+			if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {
+				return StdinNull
+			}
+			if name, err := os.Readlink(task + "/fd/0"); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, 0) {
+				return StdinEOF
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // sameNamespace reports whether a task is in this process's namespace of the given kind.

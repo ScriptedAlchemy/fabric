@@ -81,7 +81,9 @@ OUT=$DIR/burst-two hub burst-two --cpus 5,5 -- /bin/sh "$DIR/burst.sh"
 (cd burst-one && sha256sum $(seq 1 80)) > burst-one.sums 2>/dev/null
 (cd burst-two && sha256sum $(seq 1 80)) > burst-two.sums 2>/dev/null
 remote=$(tally burst-two b spawned)
-stages=$(grep '^fabric-span: member=a ' burst-two.err | tr ', ' '\n\n' | sed -n 's/^pipeline://p')
+# A stage stays local for either its output pipe or its live input pipe.
+stages=$(grep '^fabric-span: member=a ' burst-two.err | tr ', ' '\n\n' |
+  awk -F: '$1 == "pipeline" || $1 == "stdin-local" { n += $2 } END { print n+0 }')
 expect burst '[ "$(wc -l < burst-two.sums)" = 80 ] && cmp -s burst-one.sums burst-two.sums && [ "${remote:-0}" -ge 36 ] && [ "$remote" -le 44 ] && [ "${stages:-0}" = $((2 * (80 - remote))) ]' \
   "digests-match=$(cmp -s burst-one.sums burst-two.sums && echo yes || echo no) member-a=$((80 - ${remote:-0})) member-b=${remote:-0} stages-kept=${stages:-0}"
 
@@ -97,11 +99,22 @@ expect enoent 'grep -q "^start-error 2 " enoent.out && [ "$(tally enoent b spawn
 head -c 8388608 /dev/urandom > in
 local_sum=$(sha256sum < in | cut -d' ' -f1)
 hub stdin -- /bin/sh -c "/bin/cat $DIR/in | FABRIC_SPAN=remote /bin/sha256sum"
-expect stdin '[ "$(cut -d" " -f1 stdin.out)" = "$local_sum" ] && [ "$(tally stdin b spawned)" = 1 ]' "bytes=8388608 sha256=$(cut -d' ' -f1 stdin.out)"
+expect stdin '[ "$(cut -d" " -f1 stdin.out)" = "$local_sum" ] && [ "$(tally stdin b spawned)" = 0 ]' "bytes=8388608 sha256=$(cut -d' ' -f1 stdin.out)"
+hub stdin-ownership -- /bin/sh -c 'printf "1\n2\n3\nend\n" | { for i in 1 2 3; do read -r n || exit 2; FABRIC_SPAN=remote /bin/true; echo "$n"; done; read -r n && [ "$n" = end ]; }'
+expect stdin-ownership '[ "$(tr "\n" " " < stdin-ownership.out)" = "1 2 3 " ] && [ "$(tally stdin-ownership b spawned)" = 0 ]' "$(tr '\n' ' ' < stdin-ownership.out)"
+printf '1\n2\n3\n' > shared-offset
+hub stdin-offset -- /bin/sh -c 'while read -r n; do FABRIC_SPAN=remote /bin/true; echo "$n"; done < shared-offset'
+expect stdin-offset '[ "$(tr "\n" " " < stdin-offset.out)" = "1 2 3 " ] && [ "$(tally stdin-offset b spawned)" = 0 ]' "$(tr '\n' ' ' < stdin-offset.out)"
+cat > fd-kind.sh <<'FD_KIND'
+if [ -c /proc/self/fd/0 ]; then echo char; elif [ -p /proc/self/fd/0 ]; then echo pipe; else exit 2; fi
+! read -r line
+FD_KIND
+hub stdin-kind -- /bin/sh -c "FABRIC_SPAN=remote /bin/sh $DIR/fd-kind.sh < /dev/null; true | { read -r line || FABRIC_SPAN=remote /bin/sh $DIR/fd-kind.sh; }"
+expect stdin-kind '[ "$(cat stdin-kind.rc)" = 0 ] && [ "$(tr "\n" " " < stdin-kind.out)" = "char pipe " ] && [ "$(tally stdin-kind b spawned)" = 2 ]' "$(tr '\n' ' ' < stdin-kind.out)"
 hub pipeline -- /bin/sh -c "FABRIC_SPAN=remote /bin/cat $DIR/in | /bin/sha256sum"
 expect pipeline '[ "$(cut -d" " -f1 pipeline.out)" = "$local_sum" ] && [ "$(tally pipeline b spawned)" = 1 ]' "remote-producer sha256=$(cut -d' ' -f1 pipeline.out)"
 
-# SIGINT to the root command's process group while two remote sleeps run in a pipeline.
+# SIGINT to the root command's process group while two remote sleeps run; each has its own null stdin.
 count_sleeps() {
   n=0
   for f in /proc/[0-9]*/cmdline; do
@@ -109,7 +122,7 @@ count_sleeps() {
   done
   echo $n
 }
-"$PROOF" hub-local --agent "$SPAN" -- /bin/sh -c "echo \$\$ > $DIR/root.pid; FABRIC_SPAN=remote /bin/sleep 1000 | FABRIC_SPAN=remote /bin/sleep 1000; echo after" \
+"$PROOF" hub-local --agent "$SPAN" -- /bin/sh -c "echo \$\$ > $DIR/root.pid; FABRIC_SPAN=remote /bin/sleep 1000 < /dev/null | FABRIC_SPAN=remote /bin/sleep 1000 < /dev/null; echo after" \
   < /dev/null > sigint.out 2> sigint.err &
 hub_pid=$!
 while [ "$(count_sleeps)" -lt 4 ]; do sleep 0.05; done
@@ -149,8 +162,7 @@ echo $? > abort.rc
 expect abort '[ "$(cat abort.rc)" = 137 ] && [ "$(count_aborted)" = 0 ] && [ "$(tally abort b spawned)" = 2 ]' \
   "status=$(cat abort.rc) left=$(count_aborted)"
 
-# Flood: a remote process that does not read its input, and one whose output is not read. Each member and stub holds
-# about one credit window, 1 MiB, of the stream, where without flow control they grew by about 50 MB a second.
+# Flood: a remote process whose output is not read holds about one credit window (1 MiB), not an unbounded queue.
 rss() { grep VmRSS "/proc/$1/status" 2>/dev/null | tr -s ' ' | cut -d' ' -f2; }
 memberpid() { grep -l "member.--name.$1" /proc/[0-9]*/cmdline 2>/dev/null | head -1 | cut -d/ -f3; }
 flood() {
@@ -165,7 +177,6 @@ flood() {
   wait $h
   expect "$1" '[ "$peak" -gt 0 ] && [ "$peak" -lt 49152 ]' "largest-rss=${peak}kB after 3s"
 }
-flood flood-stdin '/bin/cat /dev/zero | FABRIC_SPAN=remote /bin/sleep 5'
 flood flood-stdout 'FABRIC_SPAN=remote /bin/cat /dev/zero | /bin/sleep 5'
 
 # A remote producer whose reader goes away: one that ignores SIGPIPE sees EPIPE, one that does not dies by it.
@@ -192,7 +203,7 @@ hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & /bin/sleep 1; 
 expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 1 ]' "$(tr '\n' ' ' < etxtbsy.out)"
 
 # A member stops when its hub goes, and ends a descendant in its own session that holds the root's output.
-( printf '%s\n' '{"t":"capacity","remote":0}' '{"t":"spawn","id":"root","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started"],"env":[],"cwd":"","supervise":true}'
+( printf '%s\n' '{"t":"capacity","remote":0}' '{"t":"spawn","id":"root","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started"],"env":[],"cwd":"","stdin":"null-device","supervise":true}'
   /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
 sleep30() { for f in /proc/[0-9]*/cmdline; do [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 30 " ] && { f=${f%/cmdline}; echo "${f#/proc/}"; }; done; }
 left=$(sleep30 | wc -l)
@@ -237,10 +248,6 @@ if [ -n "$EXEC" ]; then
   chmod +x bare/xyz pathbin/xyz
   hub bare --cpus 5,1 -- /bin/sh -c "cd $DIR/bare && PATH=$DIR/pathbin:/bin $EXEC bare xyz"
   expect bare '[ "$(cat bare.out)" = ran-cwd-xyz ] && [ "$(tally bare b spawned)" = 1 ]' "$(cat bare.out)"
-  # A stub whose stdin is non-blocking and idle waits for input instead of spinning a CPU.
-  hub nonblock --cpus 5,1 -- /bin/sh -c '(/bin/sleep 8) | '"$EXEC"' nonblock /bin/sleep 4 & p=$!; /bin/sleep 3; set -- $(cut -d" " -f14,15 /proc/$p/stat); echo "exe=$(readlink /proc/$p/exe) ticks=$(($1 + $2))"; wait'
-  ticks=$(sed -n 's/.*ticks=//p' nonblock.out)
-  expect nonblock 'grep -q "exe=/.s " nonblock.out && [ "${ticks:-999}" -lt 30 ]' "$(cat nonblock.out) over 3s"
   for mode in badflag execcheck eagain e2big e2big2; do
     hub "exec-$mode" --cpus 5,1 -- /bin/sh -c "$EXEC $mode"
     expect "exec-$mode" 'grep -q "buf-after=\"/bin/true\"" exec-$mode.out && [ "$(tally exec-$mode a outstanding)" = 0 ]' \

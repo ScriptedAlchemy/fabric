@@ -58,7 +58,7 @@ type supervisor struct {
 	started   map[int]*redirect // by tgid, which the stub's pid becomes
 	pending   int               // redirected processes that have not exited
 	seq       int
-	rootStdio map[string]bool // fd 0, 1 and 2 of each root command, as /proc names them
+	rootStdio map[string]bool // fd 1 and 2 of each root command, as /proc names them
 	local     map[int]int32   // the exit watch of each process kept here by load, by tgid
 	watches   map[int32]exitWatch
 	nextWatch int32
@@ -238,7 +238,7 @@ func (m *member) startSupervised(sp Spawn) {
 	}
 	ours, theirs := os.NewFile(uintptr(pair[0]), "launch"), os.NewFile(uintptr(pair[1]), "launch")
 	defer ours.Close()
-	fds, err := newPipes()
+	fds, err := newPipes(sp.Stdin)
 	if err != nil {
 		theirs.Close()
 		m.toHub.push(exitError(sp.ID, err))
@@ -247,7 +247,7 @@ func (m *member) startSupervised(sp Spawn) {
 	self, _ := os.Executable()
 	cgroup, cgroupFD := m.cgroupFor(sp)
 	m.mu.Lock()
-	for _, f := range fds.child {
+	for _, f := range fds.child[1:] {
 		if target, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil {
 			sup.rootStdio[target] = true
 		}
@@ -449,6 +449,10 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if reason := facts.blocked(); reason != "" {
 		return local(reason)
 	}
+	stdin := placedStdin(tid)
+	if stdin == "" {
+		return local(ReasonStdin)
+	}
 	m.mu.Lock()
 	facts.Local, facts.Outstanding, facts.RemoteCapacity = len(s.local), s.pending, m.capacity
 	m.mu.Unlock()
@@ -484,6 +488,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	}
 	r.spawn = creds
 	r.spawn.Path, r.spawn.Argv, r.spawn.Env, r.spawn.Cwd = program, argv, env, cwd
+	r.spawn.Stdin = stdin
 	r.saved = make([]byte, len(stubPath)+1)
 	if _, err := mem.f.ReadAt(r.saved, int64(pathArg)); err != nil {
 		return local(ReasonUnreadable)
@@ -504,17 +509,12 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	return r, Place(facts), tgid
 }
 
-// stdioPipe reports whether fd 0, 1 or 2 of a task is a pipe or socket the root command was not started with.
-// A drained pipe on fd 0 does not count: make gives every parallel job but one such a stdin, and the stub delivers
-// the same end of file.
+// stdioPipe reports whether fd 1 or 2 of a task is a pipe or socket the root command was not started with.
 func (s *supervisor) stdioPipe(tid int) bool {
 	dir := "/proc/" + strconv.Itoa(tid) + "/fd/"
-	for fd := range 3 {
+	for fd := 1; fd <= 2; fd++ {
 		target, err := os.Readlink(dir + strconv.Itoa(fd))
 		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
-			continue
-		}
-		if fd == 0 && strings.HasPrefix(target, "pipe:") && drainedPipe(tid, 0) {
 			continue
 		}
 		s.m.mu.Lock()
@@ -642,7 +642,7 @@ type stubLink struct {
 
 func (l *stubLink) deliver(f Frame) {
 	switch f.(type) {
-	case Out, Stats, Credit:
+	case Out, Stats:
 		l.toStub.push(f)
 	case Exit:
 		m := l.s.m
@@ -688,10 +688,6 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 	m.toHub.push(r.spawn)
 	err := frameReader(conn, func(f Frame) {
 		switch v := f.(type) {
-		case In:
-			m.toHub.push(In{ID: link.id, Data: v.Data})
-		case InEnd:
-			m.toHub.push(InEnd{ID: link.id})
 		case Signal:
 			m.toHub.push(Signal{ID: link.id, Signal: v.Signal})
 		case Credit:

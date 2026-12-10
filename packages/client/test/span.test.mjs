@@ -32,6 +32,7 @@ function scripted(t, cpus, options) {
       },
       get pending() { return incoming.length; },
       blockWrite: undefined,
+      seeWrite: undefined,
       endWith: undefined,
       stopped: finished.promise,
       finish(result = { receipt }) { finished.resolve(result); },
@@ -60,13 +61,18 @@ function scripted(t, cpus, options) {
               boot.resolve();
               return;
             }
-            const frame = parseSpanFrame(Buffer.from(bytes).subarray(0, -1));
-            if (waiter) {
-              const ready = waiter;
-              waiter = undefined;
-              ready.resolve(frame);
-            } else incoming.push(frame);
-            await this.blockWrite?.(frame);
+            const lines = Buffer.from(bytes).toString().split("\n");
+            assert.equal(lines.pop(), "", "a batch ends on a frame boundary");
+            const frames = lines.map(line => parseSpanFrame(Buffer.from(line)));
+            this.seeWrite?.(frames);
+            for (const frame of frames) {
+              if (waiter) {
+                const ready = waiter;
+                waiter = undefined;
+                ready.resolve(frame);
+              } else incoming.push(frame);
+              await this.blockWrite?.(frame);
+            }
           },
           end: async () => { endCount++; finished.resolve(this.endWith ?? { receipt }); },
         });
@@ -88,8 +94,44 @@ function scripted(t, cpus, options) {
 }
 
 function spawn(id, root) {
-  return { t: "spawn", id, root, path: "/bin/cat", argv: ["/bin/cat"], env: ["PATH=/bin"], cwd: "/" };
+  return { t: "spawn", id, root, path: "/bin/cat", argv: ["/bin/cat"], env: ["PATH=/bin"], cwd: "/", stdin: "eof-pipe" };
 }
+
+test("span batches relay frames behind an outstanding write and preserves order", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await alpha.hello();
+  await beta.hello();
+  await alpha.next(); // capacity
+  const root = await alpha.next();
+  await alpha.emit(spawn("worker", root.id));
+  await beta.next();
+  const first = Promise.withResolvers(), release = Promise.withResolvers();
+  const writes = [];
+  alpha.seeWrite = frames => writes.push(frames);
+  alpha.blockWrite = frame => {
+    if (frame.t !== "out" || frame.data !== "YQ==") return;
+    first.resolve();
+    return release.promise;
+  };
+  const out = data => ({ t: "out", id: "worker", fd: 1, data });
+  await beta.emit(out("YQ=="));
+  await first.promise;
+  assert.deepEqual(await alpha.next(), out("YQ=="));
+  await beta.emit(out("Yg=="));
+  await beta.emit(out("Yw=="));
+  await beta.exit("worker", { status: 0 });
+  assert.equal(writes.length, 1);
+  release.resolve();
+  assert.deepEqual(await alpha.next(), out("Yg=="));
+  assert.deepEqual(await alpha.next(), out("Yw=="));
+  assert.equal((await alpha.next()).t, "stats");
+  assert.deepEqual(await alpha.next(), { t: "exit", id: "worker", status: 0 });
+  assert.deepEqual(writes.map(batch => batch.length), [1, 4]);
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  await span.ended();
+});
 
 test("span waits for hello, places by free vCPUs and relays binary streams and signals by process ID", async t => {
   const input = Buffer.of(97, 0, 98, 255);
@@ -126,7 +168,7 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   await gamma.hello();
   assert.deepEqual(await alpha.next(), { t: "capacity", remote: 3 });
   const root = await alpha.next();
-  assert.deepEqual(root, { t: "spawn", id: root.id, ...command, supervise: true });
+  assert.deepEqual(root, { t: "spawn", id: root.id, ...command, stdin: "stream", supervise: true });
   await inputPulled.promise;
   assert.equal(pulls, 1);
   assert.deepEqual(await alpha.next(), { t: "in", id: root.id, data });
@@ -142,10 +184,9 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   await alpha.emit(spawn("third", root.id));
   assert.deepEqual(await gamma.next(), spawn("third", root.id));
 
-  for (const frame of [{ t: "in", id: "third", data }, { t: "in-end", id: "third" }, { t: "signal", id: "third", signal: 15 }]) {
-    await alpha.emit(frame);
-    assert.deepEqual(await gamma.next(), frame);
-  }
+  const signal = { t: "signal", id: "third", signal: 15 };
+  await alpha.emit(signal);
+  assert.deepEqual(await gamma.next(), signal);
   signalRoot(2);
   assert.deepEqual(await alpha.next(), { t: "signal", id: root.id, signal: 2 });
   const stderr = { t: "out", id: "third", fd: 2, data };
@@ -193,8 +234,7 @@ test("one span runs commands in turn on the same members and reports each comman
   await Promise.all([alpha.hello(), beta.hello()]);
   assert.deepEqual(await alpha.next(), { t: "capacity", remote: 1 });
   const root = await alpha.next();
-  assert.deepEqual(root, { t: "spawn", id: root.id, ...command, supervise: true });
-  assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
+  assert.deepEqual(root, { t: "spawn", id: root.id, ...command, stdin: "null-device", supervise: true });
   await alpha.emit(spawn("child", root.id));
   assert.deepEqual(await beta.next(), spawn("child", root.id));
   await beta.emit({ t: "out", id: "child", fd: 1, data: "YQ==" });
@@ -214,7 +254,7 @@ test("one span runs commands in turn on the same members and reports each comman
   assert.equal(next.t, "spawn");
   assert.notEqual(next.id, root.id);
   assert.equal(next.supervise, true);
-  assert.deepEqual(await alpha.next(), { t: "in-end", id: next.id });
+  assert.equal(next.stdin, "null-device");
   const closed = span.close();
   await assert.rejects(span.run(command), /The span is closed/);
   await alpha.emit({ t: "out", id: next.id, fd: 2, data: "dHdv" });
@@ -239,7 +279,6 @@ test("aborting a command kills its root and every process placed while it ran, a
   assert.deepEqual(ready.map(({ provider, member, cpus }) => [provider.name, member, cpus]), [["alpha", "alpha-linux", 1], ["beta", "beta-linux", 2]]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   // The first command leaves a background process on beta and exits.
   await alpha.emit(spawn("left", root.id));
   assert.equal((await beta.next()).id, "left");
@@ -250,7 +289,6 @@ test("aborting a command kills its root and every process placed while it ran, a
   const second = span.run(command, { signal: abort.signal, output: (fd, bytes) => { outputs.push(["second", bytes.toString()]); } });
   const next = await alpha.next();
   assert.equal(next.supervise, true);
-  await alpha.next();
   await alpha.emit(spawn("placed", next.id));
   assert.equal((await beta.next()).id, "placed");
   // The earlier command's process still runs. Its output goes to its stub, never to the running command.
@@ -279,14 +317,12 @@ test("a command passed to run while another runs starts when the first ends", as
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await new Promise(setImmediate);
   assert.equal(alpha.pending, 0, "no second spawn while the first command runs");
   await alpha.exit(root.id, { status: 0 });
   await first;
   const next = await alpha.next();
-  assert.deepEqual(next, { t: "spawn", id: next.id, ...command, argv: ["/bin/true"], supervise: true });
-  await alpha.next();
+  assert.deepEqual(next, { t: "spawn", id: next.id, ...command, argv: ["/bin/true"], stdin: "null-device", supervise: true });
   await alpha.exit(next.id, { status: 0 });
   assert.deepEqual((await second).exit, { status: 0 });
   await span.close();
@@ -302,7 +338,7 @@ test("a command's collected output stops at the cap and says so, and a slow call
   await alpha.next();
   const root = await alpha.next();
   assert.deepEqual(root.argv, ["/bin/sh", "-c", "big"]);
-  assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
+  assert.equal(root.stdin, "null-device");
   for (let sent = 0; sent < frames; sent++) {
     await alpha.emit({ t: "out", id: root.id, fd: 1, data: chunk });
     assert.deepEqual(await alpha.next(), { t: "credit", id: root.id, fd: 1, bytes: spanDataBytes });
@@ -352,7 +388,6 @@ test("a fast remote writer waits for the stub to return credit after delivery", 
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   const task = { ...spawn("fast", root.id), uid: 0, gid: 42, groups: [42], umask: 0o027,
     rlimits: [{ resource: 7, soft: 256, hard: null }] };
   await alpha.emit(task);
@@ -372,14 +407,10 @@ test("a fast remote writer waits for the stub to return credit after delivery", 
   }
   assert.equal(bytes, 3 * spanWindowBytes);
   t.diagnostic(`stub delivered ${bytes} bytes through a ${spanWindowBytes}-byte window`);
-  for (const frame of [{ t: "in", id: task.id, data: "YQ==" }, { t: "credit", id: task.id, fd: 0, bytes: 1 },
-    { t: "closed", id: task.id, fd: 1 }]) {
-    const [from, to] = frame.fd === 0 ? [beta, alpha] : [alpha, beta];
-    await from.emit(frame);
-    assert.deepEqual(await to.next(), frame);
-  }
+  const closed = { t: "closed", id: task.id, fd: 1 };
+  await alpha.emit(closed);
+  assert.deepEqual(await beta.next(), closed);
   await beta.exit(task.id, { signal: 13 });
-  await beta.emit({ t: "credit", id: task.id, fd: 0, bytes: 1 });
   await alpha.exit(root.id, { status: 0 });
   assert.deepEqual((await result).exit, { status: 0 });
 });
@@ -416,7 +447,6 @@ test("a member cannot send bytes outside its credit window", async t => {
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit(spawn("excess", root.id));
   await beta.next();
   const out = { t: "out", id: "excess", fd: 1, data: Buffer.alloc(spanDataBytes).toString("base64") };
@@ -442,7 +472,6 @@ test("a blocked root output grants no credit and does not stop signals from reac
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
   assert.ok(signalRoot(2));
   assert.deepEqual(await alpha.next(), { t: "signal", id: root.id, signal: 2 });
@@ -463,7 +492,6 @@ test("the first interrupt during draining belongs to the CLI", async t => {
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
   await alpha.exit(root.id, { status: 0 });
   assert.equal(signalRoot(2), false);
@@ -477,7 +505,6 @@ test("a closed root stdout sends closed to the origin and the guest supplies the
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
   assert.deepEqual(await alpha.next(), { t: "closed", id: root.id, fd: 1 });
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: "Yg==" });
@@ -492,7 +519,6 @@ test("a lost span member fails every outstanding process on it and cancels the r
   await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   for (const id of ["first", "second"]) {
     await alpha.emit(spawn(id, root.id));
     assert.equal((await beta.next()).id, id);
@@ -515,7 +541,6 @@ test("a target's explicit could-not-start exit reaches the origin unchanged", as
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit(spawn("missing", root.id));
   await beta.next();
   const refused = { t: "exit", id: "missing", error: "exec: no such file or directory" };
@@ -531,10 +556,9 @@ test("an origin background exec arriving after root exit does not dispatch or re
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.raw(Buffer.from([
     { t: "stats", id: root.id, ...stats }, { t: "exit", id: root.id, status: 0 },
-    spawn("background", root.id), { t: "in-end", id: "background" },
+    spawn("background", root.id),
   ].map(frame => JSON.stringify(frame) + "\n").join("")));
   assert.deepEqual((await result).exit, { status: 0 });
   assert.equal(beta.pending, 0);
@@ -547,7 +571,6 @@ test("a member that ends nonzero during drain leaves the root status and records
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit(spawn("background", root.id));
   assert.equal((await beta.next()).id, "background");
   beta.endWith = { error: "provider deadline" };
@@ -591,8 +614,7 @@ test("a command the agent would refuse is rejected by its own run, and the span 
   await assert.rejects(span.run({ ...command, argv: [] }), { name: "TypeError", message: /Invalid span command/ });
   const ran = runOnSpan(span, "/bin/true");
   const root = await alpha.next();
-  assert.deepEqual(root, { t: "spawn", id: root.id, path: "/bin/true", argv: ["/bin/true"], env: [], cwd: "", supervise: true });
-  await alpha.next();
+  assert.deepEqual(root, { t: "spawn", id: root.id, path: "/bin/true", argv: ["/bin/true"], env: [], cwd: "", stdin: "null-device", supervise: true });
   await alpha.exit(root.id, { status: 0 });
   assert.equal((await ran).exitCode, 0);
   assert.equal((await span.close()).error, undefined);
@@ -608,7 +630,6 @@ test("aborting a queued command does not let a later command start beside the ru
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   abort.abort(new Error("dropped"));
   await assert.rejects(second, /dropped/);
   await new Promise(setImmediate);
@@ -617,7 +638,6 @@ test("aborting a queued command does not let a later command start beside the ru
   await first;
   const next = await alpha.next();
   assert.deepEqual(next.argv, ["/bin/true"]);
-  await alpha.next();
   await alpha.exit(next.id, { status: 0 });
   assert.deepEqual((await third).exit, { status: 0 });
   await span.close();
@@ -634,7 +654,6 @@ test("an aborted command settles only once the processes it placed have exited, 
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit(spawn("child", root.id));
   assert.equal((await beta.next()).id, "child");
   abort.abort(new Error("stop"));
@@ -649,13 +668,11 @@ test("an aborted command settles only once the processes it placed have exited, 
   assert.ok(!frames.some(frame => frame.t === "spawn"), "the next command waits too");
   assert.deepEqual(frames.filter(frame => frame.id === "late"), [{ t: "exit", id: "late", signal: 9 }]);
   assert.equal(beta.pending, 0, "the late exec was not placed");
-  await alpha.emit({ t: "in-end", id: "late" });
   await beta.exit("child", { signal: 9 });
   await assert.rejects(first, /stop/);
   let next;
   while ((next = await alpha.next()).t !== "spawn");
   assert.deepEqual(next.argv, ["/bin/true"]);
-  await alpha.next();
   await alpha.exit(next.id, { status: 0 });
   assert.deepEqual((await second).exit, { status: 0 });
   const report = await span.close();
@@ -670,7 +687,6 @@ test("a settled command's process list stays as it was when the command settled"
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit(spawn("left", root.id));
   await beta.next();
   await alpha.exit(root.id, { status: 0 });
@@ -703,7 +719,6 @@ test("an aborted command does not wait for its pending output callback, and the 
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   const chunk = Buffer.alloc(spanDataBytes, 65).toString("base64");
   for (let sent = 0; sent < spanWindowBytes; sent += spanDataBytes) await alpha.emit({ t: "out", id: root.id, fd: 1, data: chunk });
   abort.abort(new Error("stop"));
@@ -718,7 +733,6 @@ test("an aborted command does not wait for its pending output callback, and the 
   assert.equal(called, 1, "the callback gets nothing after the abort");
   const next = await alpha.next();
   assert.deepEqual(next.argv, ["/bin/true"]);
-  await alpha.next();
   await alpha.exit(next.id, { status: 0 });
   assert.deepEqual((await second).exit, { status: 0 });
   assert.equal((await span.close()).error, undefined);
@@ -731,7 +745,6 @@ test("close does not wait for an output callback, and a callback that fails reje
   await alpha.hello();
   await alpha.next();
   const root = await alpha.next();
-  await alpha.next();
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
   // A failed callback kills its command as an abort does. The span stays up for the next one.
   assert.deepEqual(await sent(alpha), [{ t: "signal", id: root.id, signal: 9 }, { t: "credit", id: root.id, fd: 1, bytes: 1 }]);
@@ -741,7 +754,6 @@ test("close does not wait for an output callback, and a callback that fails reje
   const release = Promise.withResolvers();
   const held = span.run(command, { output: () => release.promise });
   const next = await alpha.next();
-  await alpha.next();
   await alpha.emit({ t: "out", id: next.id, fd: 1, data: "YQ==" });
   await alpha.exit(next.id, { status: 0 });
   const report = await span.close();
@@ -827,7 +839,6 @@ test("collected output keeps a leading byte order mark and cuts at the cap on a 
   await alpha.next();
   const marked = runOnSpan(span, "/bin/true");
   let root = await alpha.next();
-  await alpha.next();
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: Buffer.from("\uFEFFA").toString("base64") });
   await alpha.next();
   await alpha.exit(root.id, { status: 0 });
@@ -835,7 +846,6 @@ test("collected output keeps a leading byte order mark and cuts at the cap on a 
 
   const cut = runOnSpan(span, "/bin/true");
   root = await alpha.next();
-  await alpha.next();
   const bytes = Buffer.concat([Buffer.alloc(1_048_575, 120), Buffer.from("\u{1F600}")]);
   for (let at = 0; at < bytes.length; at += spanDataBytes) {
     await alpha.emit({ t: "out", id: root.id, fd: 1, data: bytes.subarray(at, at + spanDataBytes).toString("base64") });

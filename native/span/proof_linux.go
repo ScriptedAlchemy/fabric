@@ -17,6 +17,26 @@ import (
 	"syscall"
 )
 
+// forwardProofStdin forwards input only to the root command of hub-local.
+func forwardProofStdin(to *outbox[Frame], allow *allowance) {
+	for {
+		n := allow.wait(32 << 10)
+		if n == 0 {
+			return
+		}
+		buf := make([]byte, n)
+		n, err := os.Stdin.Read(buf)
+		if n > 0 {
+			allow.spend(n)
+			to.push(In{ID: "root", Data: buf[:n]})
+		}
+		if err != nil {
+			to.push(InEnd{ID: "root"})
+			return
+		}
+	}
+}
+
 func init() {
 	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus, "spawn-loop": runSpawnLoop}
 }
@@ -105,15 +125,12 @@ func runHubLocal(args []string) int {
 					mu.Unlock()
 					members[1].to.push(v)
 				case Credit:
-					switch {
-					case v.ID == "root":
+					if v.ID == "root" {
 						rootStdin.grant(v.Bytes)
-					case hm == members[0]:
+					} else {
 						toOwner(f)
-					default:
-						members[0].to.push(f)
 					}
-				case In, InEnd, Signal, Closed:
+				case Signal, Closed:
 					toOwner(f)
 				case Out:
 					if v.ID == "root" {
@@ -164,8 +181,12 @@ func runHubLocal(args []string) int {
 	}
 	origin := members[0]
 	origin.to.push(Capacity{Remote: remote})
+	stdin := StdinStream
+	if placedStdin(os.Getpid()) == StdinNull {
+		stdin = StdinNull
+	}
 	// The members inherit this process's environment and directory, so the root command leaves both to them.
-	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: []string{}, Cwd: "", Supervise: true})
+	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: []string{}, Cwd: "", Stdin: stdin, Supervise: true})
 
 	// A closed stdout or stderr is reported to the root command as EPIPE.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
@@ -176,7 +197,9 @@ func runHubLocal(args []string) int {
 			origin.to.push(Signal{ID: "root", Signal: int(sig.(syscall.Signal))})
 		}
 	}()
-	go forwardStdin(origin.to, "root", rootStdin)
+	if stdin == StdinStream {
+		go forwardProofStdin(origin.to, rootStdin)
+	}
 	// SIGUSR1 aborts the command as the client's hub does: SIGKILL to the root and to every process it placed, and
 	// to the root's id on the other member for what its placed processes left behind.
 	abort := make(chan os.Signal, 1)

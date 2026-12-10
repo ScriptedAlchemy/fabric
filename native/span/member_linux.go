@@ -288,9 +288,13 @@ type proc struct {
 func (p *proc) deliver(f Frame) {
 	switch v := f.(type) {
 	case In:
-		p.stdin.push(v.Data)
+		if p.stdin != nil {
+			p.stdin.push(v.Data)
+		}
 	case InEnd:
-		p.stdin.close()
+		if p.stdin != nil {
+			p.stdin.close()
+		}
 	case Signal:
 		// SIGKILL ends the process with everything it started, as ending its command does.
 		if v.Signal == int(syscall.SIGKILL) && p.cgroup != "" && killCgroup(p.cgroup) == nil {
@@ -310,16 +314,29 @@ func (p *proc) deliver(f Frame) {
 
 type pipes struct{ child, parent [3]*os.File }
 
-func newPipes() (*pipes, error) {
+func newPipes(stdin StdinMode) (*pipes, error) {
 	p := &pipes{}
 	for i := range 3 {
+		if i == 0 && stdin == StdinNull {
+			var err error
+			p.child[0], err = os.Open(os.DevNull)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
 		r, w, err := os.Pipe()
 		if err != nil {
 			p.closeAll()
 			return nil, err
 		}
 		if i == 0 {
-			p.child[i], p.parent[i] = r, w
+			p.child[i] = r
+			if stdin == StdinEOF {
+				w.Close()
+			} else {
+				p.parent[i] = w
+			}
 		} else {
 			p.child[i], p.parent[i] = w, r
 		}
@@ -386,7 +403,7 @@ func (m *member) startPlain(s Spawn) {
 			return
 		}
 	}
-	fds, err := newPipes()
+	fds, err := newPipes(s.Stdin)
 	if err != nil {
 		m.toHub.push(exitError(s.ID, err))
 		return
@@ -420,31 +437,17 @@ func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
 		f.Close()
 	}
 	id := s.ID
-	p := &proc{m: m, id: id, root: rootOf(s), cgroup: cgroup, pid: process.Pid, stdin: newOutbox[[]byte](), out: [3]*allowance{nil, newAllowance(), newAllowance()},
+	p := &proc{m: m, id: id, root: rootOf(s), cgroup: cgroup, pid: process.Pid, out: [3]*allowance{nil, newAllowance(), newAllowance()},
 		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}}
+	if fds.parent[0] != nil {
+		p.stdin = newOutbox[[]byte]()
+		go m.writeInput(p, fds.parent[0])
+	}
 	m.mu.Lock()
 	m.routes[id] = p
 	m.procs[p] = struct{}{}
 	m.mu.Unlock()
 	m.running.Add(1)
-	go func() {
-		stdin := fds.parent[0]
-		failed := false
-		p.stdin.drain(func(batch [][]byte) error {
-			for _, b := range batch {
-				if !failed {
-					_, err := stdin.Write(b)
-					failed = err != nil
-				}
-				// Bytes a process that closed its stdin will never read are dropped, and granted again all the same.
-				if len(b) > 0 {
-					m.toHub.push(Credit{ID: id, FD: 0, Bytes: int64(len(b))})
-				}
-			}
-			return nil
-		})
-		stdin.Close()
-	}()
 	var outputs sync.WaitGroup
 	for fd := 1; fd <= 2; fd++ {
 		outputs.Add(1)
@@ -457,7 +460,9 @@ func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
 		defer m.running.Done()
 		state, err := process.Wait()
 		outputs.Wait()
-		p.stdin.close()
+		if p.stdin != nil {
+			p.stdin.close()
+		}
 		m.mu.Lock()
 		delete(m.routes, id)
 		delete(m.procs, p)
@@ -475,6 +480,24 @@ func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
 		}
 		m.toHub.push(exitFrame(id, state.Sys().(syscall.WaitStatus)))
 	}()
+}
+
+func (m *member) writeInput(p *proc, stdin *os.File) {
+	defer stdin.Close()
+	failed := false
+	p.stdin.drain(func(batch [][]byte) error {
+		for _, b := range batch {
+			if !failed {
+				_, err := stdin.Write(b)
+				failed = err != nil
+			}
+			// Bytes a process that closed its stdin will never read are dropped, and granted again all the same.
+			if len(b) > 0 {
+				m.toHub.push(Credit{ID: p.id, FD: 0, Bytes: int64(len(b))})
+			}
+		}
+		return nil
+	})
 }
 
 func exitFrame(id string, ws syscall.WaitStatus) Exit {

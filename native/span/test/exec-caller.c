@@ -5,7 +5,6 @@
 //   eagain        a child already runs as 65534; RLIMIT_NPROC=0, setuid(65534), execve(buf): EAGAIN before the open
 //   e2big         execve(buf) with 3 MiB of argv: E2BIG after the open
 //   asuser PATH ARG...   RLIMIT_NOFILE 77, umask 077, no groups, setgid/setuid 65534, then exec PATH
-//   nonblock PATH ARG... set O_NONBLOCK on fd 0, then exec PATH
 //   bare NAME     execve(NAME) with no slash, as the kernel resolves it against the cwd
 //   e2big2        execve(buf) with 31 arguments of 100 KiB: E2BIG after the open
 //   reuse         a CLONE_VM|CLONE_VFORK child's exec fails before the open; then fork until its pid comes back
@@ -16,7 +15,6 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/wait.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,12 +135,6 @@ int main(int argc, char **argv) {
     setrlimit(RLIMIT_NOFILE, &nofile);
     umask(077);
     if (setgroups(0, NULL) || setgid(65534) || setuid(65534)) perror("setuid");
-    execve(argv[2], argv + 2, remote_env());
-    perror("execve");
-    return 127;
-  }
-  if (!strcmp(mode, "nonblock") && argc >= 3) {
-    fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
     execve(argv[2], argv + 2, remote_env());
     perror("execve");
     return 127;

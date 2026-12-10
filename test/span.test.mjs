@@ -23,6 +23,7 @@ const native = kvm ? await checkNative() : undefined;
 const script = `
 IFS= read -r line
 printf '%s\\n' "$line"
+exec </dev/null
 [ ! -e /work/fresh ] || exit 3
 IFS= read -r old < /work/grown
 /bin/cp /work/note /work/fresh
