@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -249,7 +252,7 @@ func (m *member) startSupervised(sp Spawn) {
 		}
 	}
 	process, err := os.StartProcess(self, []string{"fabric-span", "__launch"}, &os.ProcAttr{Dir: sp.Cwd,
-		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true}})
+		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true, Credential: m.user.cred}})
 	if err == nil {
 		sup.launchers[process.Pid] = true
 	}
@@ -272,6 +275,10 @@ func (m *member) startSupervised(sp Spawn) {
 
 // runLauncher is the child that installs the filter, hands its listener to the member and execs the root command.
 func runLauncher() int {
+	// The filter and the no-new-privileges bit belong to the thread that sets them, and only that thread's exec keeps
+	// them. Without the lock the goroutine can move to another thread at any blocking call before the exec.
+	runtime.LockOSThread()
+	thread := syscall.Gettid()
 	sock := os.NewFile(3, "launch")
 	line, err := bufio.NewReader(sock).ReadBytes('\n')
 	if err != nil {
@@ -296,6 +303,9 @@ func runLauncher() int {
 	syscall.Close(listener)
 	sock.Close()
 	file, err := spawnExecutable(sp)
+	if err == nil && syscall.Gettid() != thread {
+		err = errors.New("the launcher left the thread that holds its exec filter")
+	}
 	if err == nil {
 		err = syscall.Exec(file, sp.Argv, sp.Env)
 	}
@@ -456,6 +466,10 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
 		return local(ReasonNotText)
 	}
+	// /dev/shm is private to each member, so a process told to use something there must run where it was made.
+	if mentionsDevShm(cwd, file, argv, env) {
+		return local(ReasonDevShm)
+	}
 	creds, err := callerCredentials(tid)
 	if err != nil {
 		return local(ReasonUnreadable)
@@ -483,11 +497,16 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 }
 
 // stdioPipe reports whether fd 0, 1 or 2 of a task is a pipe or socket the root command was not started with.
+// A drained pipe on fd 0 does not count: make gives every parallel job but one such a stdin, and the stub delivers
+// the same end of file.
 func (s *supervisor) stdioPipe(tid int) bool {
 	dir := "/proc/" + strconv.Itoa(tid) + "/fd/"
-	for _, fd := range []string{"0", "1", "2"} {
-		target, err := os.Readlink(dir + fd)
+	for fd := range 3 {
+		target, err := os.Readlink(dir + strconv.Itoa(fd))
 		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
+			continue
+		}
+		if fd == 0 && strings.HasPrefix(target, "pipe:") && drainedPipe(tid, 0) {
 			continue
 		}
 		s.m.mu.Lock()
@@ -498,6 +517,12 @@ func (s *supervisor) stdioPipe(tid int) bool {
 		}
 	}
 	return false
+}
+
+func mentionsDevShm(cwd, file string, argv, env []string) bool {
+	return slices.ContainsFunc(append(append([]string{cwd, file}, argv...), env...), func(v string) bool {
+		return strings.Contains(v, "/dev/shm")
+	})
 }
 
 func allText(values ...string) bool {

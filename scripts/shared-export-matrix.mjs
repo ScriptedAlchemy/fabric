@@ -5,28 +5,35 @@
 //
 // Each row changes the export from the writer guest. The reader warms every name it will look at,
 // positive and negative, and their pages, before the change. Its next command after the writer's
-// command returned is compared with the host's view of the directory. Exit 1 if any cell differs.
+// command returned is compared with the host's view of the directory. The writer's command must exit 0.
+// Exit 1 if any cell differs.
+// The mapped row writes through a shared writable mapping, as the kernel build's relacheck does,
+// with the static linux/arm64 program `mapwrite` from native/span/test/mapwrite.
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// `host` is what each name must hold on the host after the change: its bytes, or null when it must not exist.
 export const rows = [
-  { row: "create", setup: {}, names: ["new"], op: "printf hello > new" },
-  { row: "grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f" },
-  { row: "truncate", setup: { f: "updated" }, names: ["f"], op: "truncate -s 3 f" },
-  { row: "rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f" },
-  { row: "rename", setup: { a: "moved" }, names: ["a", "b"], op: "mv a b" },
-  { row: "unlink", setup: { f: "gone" }, names: ["f"], op: "rm f" },
-  { row: "mkdir", setup: {}, names: ["d"], op: "mkdir d && printf x > d/x" },
-  { row: "rmdir", setup: { d: { x: "x" } }, names: ["d"], op: "rm d/x && rmdir d" },
-  // Another reader process keeps the file open across the change.
-  { row: "held-grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f", hold: "f" },
-  { row: "held-rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f", hold: "f" },
+  { row: "create", setup: {}, names: ["new"], op: "printf hello > new", host: { new: "hello" } },
+  { row: "grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f", host: { f: "updated" } },
+  { row: "truncate", setup: { f: "updated" }, names: ["f"], op: "truncate -s 3 f", host: { f: "upd" } },
+  { row: "rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f", host: { f: "bbbb" } },
+  { row: "rename", setup: { a: "moved" }, names: ["a", "b"], op: "mv a b", host: { a: null, b: "moved" } },
+  { row: "unlink", setup: { f: "gone" }, names: ["f"], op: "rm f", host: { f: null } },
+  { row: "mkdir", setup: {}, names: ["d"], op: "mkdir d && printf x > d/x", host: { "d/x": "x" } },
+  { row: "rmdir", setup: { d: { x: "x" } }, names: ["d"], op: "rm d/x && rmdir d", host: { d: null } },
+  { row: "mode", setup: { f: "x" }, names: ["f"], op: "chmod 755 f", host: { f: "x" } },
+  // The reader runs the program the writer just wrote and closed.
+  { row: "exec", setup: {}, names: ["x"], op: "printf '#!/bin/sh\\necho ran\\n' > x && chmod 755 x", run: { name: "x", prints: "ran" },
+    host: { x: "#!/bin/sh\necho ran\n" } },
+  { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", host: { f: "new", ".f.new": null } },
+  { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb", host: { f: "bbbbaaaa" } },
 ];
-export const columns = ["stat", "read", "list"];
+export const columns = ["op", "host", "stat", "read", "list", "run"];
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex").slice(0, 12);
 
@@ -41,41 +48,52 @@ async function place(dir, tree) {
 }
 
 // One line per cell. A directory's read cell is its listing.
-function observe(at, row, names) {
+function observe(at, row, names, run) {
   const dir = `${at}/${row}`;
-  return names.map(name => `p=${dir}/${name}; if s=$(stat -c '%F %s' $p 2>/dev/null); then case "$s" in `
+  return names.map(name => `p=${dir}/${name}; if s=$(stat -c '%F %s %a' $p 2>/dev/null); then case "$s" in `
     + `directory*) echo "stat ${name} dir"; echo "read ${name} $(ls -a1 $p | tr '\\n' ' ')";; `
     + `*) echo "stat ${name} $s"; echo "read ${name} $(cat $p | sha256sum | cut -c1-12)";; esac; `
     + `else echo "stat ${name} ENOENT"; echo "read ${name} ENOENT"; fi`)
-    .concat(`echo "list $(ls -a1 ${dir} | tr '\\n' ' ')"`).join("; ");
+    .concat(`echo "list $(ls -a1 ${dir} | tr '\\n' ' ')"`)
+    .concat(run ? [`echo "run $(cd ${dir} && ./${run.name} 2>&1 || echo failed $?)"`] : []).join("; ");
 }
 
-async function hostView(root, row, names) {
+async function hostView(root, row, names, run) {
   const dir = join(root, row), lines = [];
   const listing = async path => [".", "..", ...(await readdir(path)).sort()].join(" ");
   for (const name of names) {
     const info = await stat(join(dir, name)).catch(() => undefined);
     if (!info) lines.push(`stat ${name} ENOENT`, `read ${name} ENOENT`);
     else if (info.isDirectory()) lines.push(`stat ${name} dir`, `read ${name} ${await listing(join(dir, name))}`);
-    else lines.push(`stat ${name} regular file ${info.size}`, `read ${name} ${digest(await readFile(join(dir, name)))}`);
+    else lines.push(`stat ${name} regular file ${info.size} ${(info.mode & 0o777).toString(8)}`, `read ${name} ${digest(await readFile(join(dir, name)))}`);
   }
   lines.push(`list ${await listing(dir)}`);
+  if (run) lines.push(`run ${run.prints}`);
   return lines;
 }
 
-/** `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. */
-export async function runMatrix({ root, writer, reader, at = "/work" }) {
+/**
+ * `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. `mapwrite` is the host
+ * path of the static linux/arm64 mapwrite program.
+ */
+export async function runMatrix({ root, writer, reader, mapwrite, at = "/work" }) {
+  await mkdir(join(root, ".tools"), { recursive: true });
+  await copyFile(mapwrite, join(root, ".tools/mapwrite"));
+  await chmod(join(root, ".tools/mapwrite"), 0o755);
   const cells = [];
-  for (const { row, setup, names, op, hold } of rows) {
+  for (const { row, setup, names, op, run, host } of rows) {
     await rm(join(root, row), { recursive: true, force: true });
     await mkdir(join(root, row));
     await place(join(root, row), setup);
-    const holder = hold && (await reader(`sleep 3600 < ${at}/${row}/${hold} > /dev/null 2>&1 & echo $!`)).trim();
-    await reader(observe(at, row, names));
-    await writer(`cd ${at}/${row} && ${op}`);
-    const got = (await reader(observe(at, row, names))).trimEnd().split("\n").map(line => line.trimEnd());
-    if (holder) await reader(`kill ${holder}`);
-    const want = await hostView(root, row, names);
+    await reader(observe(at, row, names, run));
+    const status = (await writer(`cd ${at}/${row} && ${op}; echo "op $?"`)).trimEnd().split("\n").at(-1);
+    cells.push({ row, column: "op", ok: status === "op 0", got: status, want: "op 0" });
+    for (const [name, bytes] of Object.entries(host)) {
+      const held = await readFile(join(root, row, name), "utf8").catch(error => error.code === "ENOENT" ? null : Promise.reject(error));
+      cells.push({ row, column: "host", ok: held === bytes, got: `${name} ${JSON.stringify(held)}`, want: `${name} ${JSON.stringify(bytes)}` });
+    }
+    const got = (await reader(observe(at, row, names, run))).trimEnd().split("\n").map(line => line.trimEnd());
+    const want = await hostView(root, row, names, run);
     want.forEach((line, index) => cells.push({ row, column: line.split(" ")[0], ok: got[index] === line, got: got[index], want: line }));
   }
   return cells;
@@ -83,8 +101,10 @@ export async function runMatrix({ root, writer, reader, at = "/work" }) {
 
 export function matrixTable(cells) {
   return [`| row | ${columns.join(" | ")} |`, `|---|${columns.map(() => "---").join("|")}|`,
-    ...rows.map(({ row }) => `| ${row} | ${columns.map(column =>
-      cells.filter(cell => cell.row === row && cell.column === column).every(cell => cell.ok) ? "ok" : "stale").join(" | ")} |`),
+    ...rows.map(({ row }) => `| ${row} | ${columns.map(column => {
+      const found = cells.filter(cell => cell.row === row && cell.column === column);
+      return found.length === 0 ? "-" : found.every(cell => cell.ok) ? "ok" : column === "op" ? "failed" : "stale";
+    }).join(" | ")} |`),
   ].join("\n");
 }
 
@@ -113,32 +133,45 @@ async function wasmGuests(root, cache) {
     close: async () => { await Promise.all(guests.map(vm => vm.stop())); storage.close(); } };
 }
 
-async function nativeGuests(root) {
+export async function nativeGuests(root) {
   const { runNativeJob } = await import("../packages/guest/src/native-job.ts");
   const { nodeFs } = await import("../packages/guest/src/filesystem.ts");
   const guests = [];
+  const close = async () => {
+    for (const { end } of guests) await end();
+    await Promise.allSettled(guests.map(({ run }) => run));
+  };
   const guest = async () => {
     const marker = "\n__fabric_matrix_done__\n";
-    let output = "", input, ready, done;
+    let output = "", input, ready, pending;
     const started = new Promise(resolve => { ready = resolve; });
     const run = runNativeJob("sh", [], { cpus: 1, memoryMiB: 512, exportMounts: [{ fs: nodeFs(root), guest: "/work" }],
       onStdin(writer) { input = writer; ready(); },
       onStdout(data) {
         output += data;
         const end = output.indexOf(marker);
-        if (end >= 0 && done) { const resolve = done; done = undefined; resolve(output.slice(0, end + 1)); output = output.slice(end + marker.length); }
+        if (end >= 0 && pending) { const { resolve } = pending; pending = undefined; resolve(output.slice(0, end + 1)); output = output.slice(end + marker.length); }
       },
       onStderr(data) { process.stderr.write(data); } });
-    guests.push({ run, end: () => input.end() });
-    await Promise.race([started, run.then(() => { throw new Error("The native guest exited before reading commands"); })]);
+    // A guest that exits settles the command it was running, so a caller never waits on a reply that cannot come.
+    let gone;
+    const exited = run.then(result => new Error(`The native guest exited with status ${result.exitCode}`), error => error)
+      .then(error => { gone = error; pending?.reject(error); pending = undefined; });
+    guests.push({ run: exited, end: () => input?.end() });
+    await Promise.race([started, exited.then(() => { throw gone; })]);
     return async command => {
-      const reply = new Promise(resolve => { done = resolve; });
+      if (gone) throw gone;
+      const reply = new Promise((resolve, reject) => { pending = { resolve, reject }; });
       await input.write(Buffer.from(`${command}; printf '\\n__fabric_matrix_done__\\n'\n`));
       return reply;
     };
   };
-  return { writer: await guest(), reader: await guest(),
-    close: async () => { for (const { end } of guests) await end(); await Promise.all(guests.map(({ run }) => run)); } };
+  try {
+    return { writer: await guest(), reader: await guest(), close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -146,15 +179,18 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!["wasm", "native"].includes(backend) || !["timed", "none"].includes(cache)) {
     throw new Error("Usage: node scripts/shared-export-matrix.mjs wasm [timed|none] | native");
   }
+  const { buildMapwrite } = await import("./build-span.mjs");
   const root = await mkdtemp(join(tmpdir(), "fabric-matrix-"));
+  const tools = await mkdtemp(join(tmpdir(), "fabric-matrix-tools-"));
   const guests = backend === "wasm" ? await wasmGuests(root, cache) : await nativeGuests(root);
   try {
-    const cells = await runMatrix({ root, writer: guests.writer, reader: guests.reader });
+    const cells = await runMatrix({ root, writer: guests.writer, reader: guests.reader, mapwrite: buildMapwrite(tools) });
     for (const cell of cells.filter(cell => !cell.ok)) console.log(`${cell.row} ${cell.column}: got ${JSON.stringify(cell.got)}, host ${JSON.stringify(cell.want)}`);
     console.log(`${backend}${backend === "wasm" ? ` cache=${cache}` : ""}\n${matrixTable(cells)}`);
     process.exitCode = cells.every(cell => cell.ok) ? 0 : 1;
   } finally {
     await guests.close();
     await rm(root, { recursive: true, force: true });
+    await rm(tools, { recursive: true, force: true });
   }
 }

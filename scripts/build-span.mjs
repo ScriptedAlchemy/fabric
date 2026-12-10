@@ -40,24 +40,29 @@ export function testSpanGo() {
   return execFileSync(go, ["test", "./..."], { cwd: source, env: agentEnv, encoding: "utf8" });
 }
 
-/** Build the same static Linux ARM64 binary for Wasm and native ARM64 guests. */
-function buildSpan(dist) {
+/** Build the package at `pkg`, relative to native/span, as a static Linux ARM64 program at `out/name`. */
+function goBuild(pkg, out, name) {
   const tool = toolchain();
   if (!tool) throw new Error(spanBuildUnavailable());
-  const out = join(dist, "span/linux-arm64");
   const flags = ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid="];
-  const packages = [".", "./mix-work"];
   mkdirSync(out, { recursive: true });
-  let version;
-  if (tool === "docker") {
-    version = dockerGo([...flags, "-o", "/output/", ...packages], { out, encoding: "utf8" });
-  } else {
-    const env = { ...agentEnv, CGO_ENABLED: "0", GOOS: "linux", GOARCH: "arm64" };
-    execFileSync(go, [...flags, "-o", out + "/", ...packages], { cwd: source, env, stdio: "inherit" });
-    version = execFileSync(go, ["env", "GOVERSION"], { env, encoding: "utf8" });
-  }
-  version = version.trim();
-  const artifacts = Object.fromEntries(["fabric-span", "mix-work"].map(name => {
+  if (tool === "docker") return dockerGo([...flags, "-o", `/output/${name}`, pkg], { out, encoding: "utf8" }).trim();
+  const env = { ...agentEnv, CGO_ENABLED: "0", GOOS: "linux", GOARCH: "arm64" };
+  execFileSync(go, [...flags, "-o", join(out, name), pkg], { cwd: source, env, stdio: "inherit" });
+  return execFileSync(go, ["env", "GOVERSION"], { env, encoding: "utf8" }).trim();
+}
+
+/** Build the test program that writes a file through a shared writable mapping into `out/mapwrite`. */
+export function buildMapwrite(out) {
+  goBuild("./test/mapwrite", out, "mapwrite");
+  return join(out, "mapwrite");
+}
+
+/** Build the span agent and the mixed benchmark's helper as static Linux ARM64 programs for Wasm and native ARM64 guests. */
+function buildSpan(dist) {
+  const out = join(dist, "span/linux-arm64");
+  const artifacts = Object.fromEntries([["fabric-span", "."], ["mix-work", "./mix-work"]].map(([name, pkg]) => {
+    const version = goBuild(pkg, out, name);
     const sha256 = createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
     const file = `linux-arm64/${name}`;
     console.log(`span/${file} ${sha256} ${version}`);

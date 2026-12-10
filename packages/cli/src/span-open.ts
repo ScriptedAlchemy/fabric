@@ -1,6 +1,7 @@
 import type { SpanMember, SpanProvider, SpanReport } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
 import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run";
+import { fabricHome } from "@fabric/provider/provider-identity";
 import { prepareFleetGuest } from "./fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
 import { resolveGuestRequest } from "./run.ts";
@@ -69,8 +70,8 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(fleet, selected, pinned, agent);
     const size = { ...request.size, memoryMiB: request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB)) };
-    const span = openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size, ...(archive !== undefined && { root: archive }) },
-      { mounts: parsed, deadlineMs, backend: pinned },
+    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size, ...(archive !== undefined && { root: archive }) },
+      { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) });
     const ready = await span.ready();
     if ("error" in ready) {

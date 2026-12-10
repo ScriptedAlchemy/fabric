@@ -18,9 +18,12 @@
  * metatimeout (kernel patch "9p: add metatimeout") lets the guest reuse
  * names and attributes it has looked up for 1 s before it asks the host
  * again; writes still go to the host at each write(2). With nocache the
- * mount uses cache=none instead: every lookup, stat and read asks the
- * host, so a change another client of the same files finished shows at
- * once, as on a native guest's cache=none mount. The kernel's 9p
+ * mount uses cache=mmap,directio instead: every lookup, stat, read and
+ * write asks the host, so a change another client of the same files
+ * finished shows at once, as on a native guest's export mount. cache=none
+ * would do the same but refuses a shared writable mmap with EINVAL, which
+ * programs such as the Linux build's relacheck need. A mapping's writes
+ * reach the host when it is synced or unmapped. The kernel's 9p
  * client holds its own references to the socket, so kw9p exits after the
  * mount; unmounting closes the connection. Exit 0, or 1 with
  * "kw9p: <what>: <error> (errno N)" on stderr (the SDK maps N), 2 for bad
@@ -39,7 +42,7 @@
 /* Maximum message size of Linux's fd transport, including P9_IOHDRSZ. */
 #define KW9P_OPTIONS "noxattr,access=client,msize=1048576"
 #define KW9P_CACHE "cache=readahead,metatimeout=1000"
-#define KW9P_NOCACHE "cache=none"
+#define KW9P_NOCACHE "cache=mmap,directio"
 
 static int fail(const char *what, const char *arg)
 {

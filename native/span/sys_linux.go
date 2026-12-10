@@ -179,6 +179,9 @@ func (m taskMemory) stringArray(addr uint64) ([]string, error) {
 
 const (
 	sysPidfdOpen    = 434
+	sysPidfdGetfd   = 438
+	pollInFlag      = 0x1
+	pollHupFlag     = 0x10
 	pidfdThread     = syscall.O_EXCL // PIDFD_THREAD, Linux 6.9
 	pfNprocExceeded = 0x1000
 )
@@ -202,6 +205,30 @@ func exited(pidfd int) bool {
 	var zero syscall.Timespec
 	n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(unsafe.Pointer(&zero)), 0, 0, 0)
 	return e == 0 && n == 1
+}
+
+// drainedPipe reports whether a task's descriptor is a pipe that is empty and has no writer left. Reading it gives
+// end of file at once, as /dev/null does, and nothing can write to it again unless a process reopens it through
+// /proc. It polls the task's own open file, taken with pidfd_getfd: a pipe opened again through /proc would not
+// report the hang-up to a reader that never saw a writer.
+func drainedPipe(tid, fd int) bool {
+	pidfd, err := pidfdOpen(tid, pidfdThread)
+	if err != nil {
+		return false
+	}
+	defer syscall.Close(pidfd)
+	dup, _, e := syscall.RawSyscall(sysPidfdGetfd, uintptr(pidfd), uintptr(fd), 0)
+	if e != 0 {
+		return false
+	}
+	defer syscall.Close(int(dup))
+	pfd := struct {
+		fd              int32
+		events, revents int16
+	}{int32(dup), pollInFlag, 0}
+	var zero syscall.Timespec
+	n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(unsafe.Pointer(&zero)), 0, 0, 0)
+	return e == 0 && n == 1 && pfd.revents&pollHupFlag != 0 && pfd.revents&pollInFlag == 0
 }
 
 // sameNamespace reports whether a task is in this process's namespace of the given kind.

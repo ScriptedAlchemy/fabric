@@ -88,6 +88,56 @@ for (const backend of ["wasm", "native-vm"]) {
       for (const name of outputs) assert.equal(await readFile(join(root, "span", name), "utf8"), `${digest}  /work/input\n`);
       t.diagnostic(`root exit ${code}; ${workers.length} remote process records; ${outputs.length} verified outputs`);
 
+      await t.test("a span member writes only to storage every member shares", async () => {
+        const records = join(fleet.directory, "storage.jsonl");
+        const span = (providers, script, extra = []) => fleet.run(["span", ...providers.flatMap(name => ["--provider", name]),
+          "--origin", "fleet-1", "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work",
+          "--record", records, ...extra, "--", "/bin/sh", "-c", script]).catch(error => error);
+        const remoteShells = async () => (await readFile(records, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line))
+          .filter(record => record.provider.name === "fleet-2" && record.argv0 === "/bin/sh").length;
+        // The probes live on the user's export, so their paths name no /dev/shm and FABRIC_SPAN=remote does place them.
+        const refused = ["/", "/etc", "/run", "/dev"];
+        await writeFile(join(root, "probe.sh"), `for d in ${refused.join(" ")}; do if e=$( { : > $d/span-probe; } 2>&1 ); ` +
+          `then echo "$d writable"; else echo "$d \${e##*: }"; fi; done; echo x > /dev/null && echo devices-usable\n`);
+        const expected = [...refused.map(dir => `${dir} Read-only file system`), "devices-usable"];
+        const one = await span(["fleet-1"], "/bin/sh /work/probe.sh");
+        assert.deepEqual(one.stdout.trimEnd().split("\n"), expected, one.stderr);
+        const two = await span(["fleet-1", "fleet-2"], "/bin/sh /work/probe.sh; FABRIC_SPAN=remote /bin/sh /work/probe.sh");
+        assert.deepEqual(two.stdout.trimEnd().split("\n"), [...expected, ...expected], two.stderr);
+        assert.equal(await remoteShells(), 1);
+        // /dev/shm is private to each member.
+        await writeFile(join(root, "marker.sh"), 'echo "$1" > /dev/shm/marker-$1; echo $(ls /dev/shm | grep marker)\n');
+        const markers = await span(["fleet-1", "fleet-2"], "/bin/sh /work/marker.sh origin; FABRIC_SPAN=remote /bin/sh /work/marker.sh remote");
+        assert.equal(markers.stdout, "marker-origin\nmarker-remote\n", markers.stderr);
+        assert.equal(await remoteShells(), 1);
+        // /tmp, /var/tmp and the home directory are one directory each, written on either member and read on the other.
+        // The home directory is the user's from /etc/passwd, which a native guest without a root image does not export as HOME.
+        const shared = await span(["fleet-1", "fleet-2"], "h=$(awk -F: '$3 == 0 { print $6; exit }' /etc/passwd); " +
+          "echo from-origin > /tmp/a; echo var > /var/tmp/c; echo home > $h/.span-a; " +
+          "FABRIC_SPAN=remote /bin/sh -c \"cat /tmp/a /var/tmp/c $h/.span-a; echo from-remote > /tmp/b; echo remote-var > /var/tmp/d; " +
+          "echo remote-home > $h/.span-b\"; cat /tmp/b /var/tmp/d $h/.span-b");
+        assert.equal(shared.stdout, "from-origin\nvar\nhome\nfrom-remote\nremote-var\nremote-home\n", shared.stderr);
+        assert.equal(await remoteShells(), 1);
+        // A FIFO cannot be made on span storage, shared or the user's, and the help says so.
+        const fifo = await span(["fleet-1"], "for d in /tmp /work; do if mkfifo $d/span-fifo 2> /dev/null; then echo \"$d made\"; " +
+          "else echo \"$d refused\"; fi; test -e $d/span-fifo && echo \"$d exists\"; done; true");
+        assert.equal(fifo.stdout, "/tmp refused\n/work refused\n", fifo.stderr);
+        assert.match((await fleet.run(["span", "--help"])).stdout, /A FIFO or a Unix socket cannot be created\s+on span storage/);
+        // An exec told about /dev/shm, by an argument or by its working directory, stays on its member whatever FABRIC_SPAN says.
+        const shm = await span(["fleet-1", "fleet-2"], "echo shm-data > /dev/shm/span-x; FABRIC_SPAN=remote /bin/cat /dev/shm/span-x; " +
+          "cd /dev/shm; FABRIC_SPAN=remote /bin/sh -c 'echo marker > result'; test -f result && echo on-origin");
+        assert.equal(shm.stdout, "shm-data\non-origin\n", shm.stderr);
+        assert.match(shm.stderr, /^\[fleet-1\] fabric-span: member=fleet-1 .*reasons=.*dev-shm:2/m, shm.stderr);
+        // A mount the span's own directories would hide is refused: /tmp before any guest starts, the home in the member.
+        const hidden = await span(["fleet-1"], "true", ["--mount", "span-proof:/tmp/project"]);
+        assert.match(hidden.stderr, /cannot also mount span-proof at \/tmp\/project/, hidden.stderr);
+        const home = await span(["fleet-1"], "true", ["--mount", "span-proof:/root/project"]);
+        assert.notEqual(home.code ?? 0, 0, home.stderr);
+        assert.match(home.stderr, /the export mounted at \/root\/project would be hidden by the span's shared \/root/, home.stderr);
+        // /tmp lives in its own export for the run, so the user's export holds only what the commands and this test wrote there.
+        assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "marker.sh", "note", "probe.sh", "span"]);
+      });
+
       await t.test("Ctrl-C cancels a span blocked on CLI stdout", async t => {
         const child = spawn(process.execPath, [bin, "span", "--origin", "fleet-1", "--backend", backend, "--cpus", "1",
           "--memory-mib", "256", "--env", "FABRIC_SPAN=local", "--", "sh", "-c", `

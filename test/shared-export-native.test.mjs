@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { probeNativeJob } from "@fabric/guest/native-job";
+import { buildMapwrite, spanBuildUnavailable } from "../scripts/build-span.mjs";
+import { matrixTable, nativeGuests, runMatrix } from "../scripts/shared-export-matrix.mjs";
+
+const probe = await probeNativeJob();
+const skip = process.arch !== "arm64" ? "needs an ARM64 guest" : !probe.available ? probe.reason : spanBuildUnavailable() ?? false;
+
+// Two native guests mount one export, as two span members do. Each in turn changes it and the other checks the result.
+test("native guests see each other's finished changes, mapped writes and programs at their next command", { skip }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-shared-export-"));
+  const tools = await mkdtemp(join(tmpdir(), "fabric-shared-export-tools-"));
+  let guests;
+  t.after(async () => {
+    await guests?.close();
+    await Promise.all([rm(root, { recursive: true, force: true }), rm(tools, { recursive: true, force: true })]);
+  });
+  const mapwrite = buildMapwrite(tools);
+  guests = await nativeGuests(root);
+  for (const [writer, reader] of [[guests.writer, guests.reader], [guests.reader, guests.writer]]) {
+    const cells = await runMatrix({ root, writer, reader, mapwrite });
+    assert.deepEqual(cells.filter(cell => !cell.ok), [], matrixTable(cells));
+  }
+});

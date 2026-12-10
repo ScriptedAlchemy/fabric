@@ -148,7 +148,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             if (supervise) {
               const diagnostics = new Map<string, Buffer[]>();
               const output = captureOutput();
-              const result = await runFleetSpan(fleet, binaries, targets, origin.id, guest, { mounts, backend, deadlineMs }, {
+              const result = await runFleetSpan(fleet, binaries, targets, origin.id, guest, { home, mounts, backend, deadlineMs }, {
                 signal, ...(mix && {
                   processLabel: mixProcessLabel,
                   output(fd, bytes) { if (fd === 2) output.append("stderr", bytes); },

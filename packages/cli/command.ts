@@ -71,7 +71,16 @@ stopped after one hour.
 --deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
 fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
-Every member receives the same mounts. --stdin forwards input. --record writes the process records as JSON Lines.
+Every member receives the same mounts. /tmp, /var/tmp and the command user's home directory are shared by every
+member, start with what the root holds there and are removed when the span ends; a --mount at or under one of them
+is refused. Owners there are the export's, as on any Fabric export. The rest of the root, /run and /dev are
+read-only, so a write there fails with "Read-only file system" instead of reaching one member only. Mount a
+read-write export where the command writes anything it keeps, such as a build's output. /dev/shm is private to
+each member: an exec whose path, arguments, environment or working directory name /dev/shm stays on its member.
+A FIFO or a Unix socket cannot be created on span storage, so a program that binds a socket under /tmp, /var/tmp or
+the home directory, such as Chromium, fails in a span. A shared writable mapping is not coherent between processes
+on different members.
+--stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
