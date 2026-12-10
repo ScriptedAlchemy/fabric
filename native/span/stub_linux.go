@@ -136,5 +136,9 @@ func finish(self Spawn, e Exit) int {
 	signal.Reset()
 	err := syscall.Exec(self.Path, self.Argv, self.Env)
 	fmt.Fprintf(os.Stderr, "fabric-span: %s: %v\n", self.Path, err)
-	return 127
+	// The caller's exec has already succeeded, so its error can only be an exit status, the one a shell gives.
+	if err == syscall.ENOENT {
+		return 127
+	}
+	return 126
 }

@@ -152,6 +152,11 @@ if [ -n "$CALLER" ]; then
   done
 fi
 
+# A program that cannot run anywhere, because another process has it open for writing, ends with status 126.
+cp /bin/busybox tb.bin
+hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & /bin/sleep 1; FABRIC_SPAN=remote $DIR/tb.bin true; echo rc=\$?; kill \$! 2> /dev/null"
+expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 1 ]' "$(tr '\n' ' ' < etxtbsy.out)"
+
 # A span started inside a span runs its commands here and leaves the outer one placing processes.
 hub nested -- /bin/sh -c "FABRIC_SPAN=local $SPAN hub-local --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
 expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"

@@ -9,7 +9,7 @@ const root = new URL("../", import.meta.url).pathname;
 export const spanBuildUnavailable = buildUnavailable();
 
 /** The proof cases every guest must report as ok. The spawn-caller cases run when a static C build is possible. */
-export const spanCases = ["fanout-one", "fanout-two", "burst", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "flood-stdin", "flood-stdout", "epipe-ignored", "epipe-default", "nested", "netns", "fd3", "spawn-loop"];
+export const spanCases = ["fanout-one", "fanout-two", "burst", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "flood-stdin", "flood-stdout", "epipe-ignored", "epipe-default", "etxtbsy", "nested", "netns", "fd3", "spawn-loop"];
 
 const spawnCallerCases = ["caller-posix", "caller-clone", "caller-literal"];
 const execCallerCases = ["creds", "bare", "nonblock", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
