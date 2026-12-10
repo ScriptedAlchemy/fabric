@@ -126,7 +126,7 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   const holding = Promise.withResolvers();
   let turns = 0;
   const pending = runSpanBenchmark({
-    root, providers, physicalHosts, rounds: 2, cpus: 5, backend: "wasm", workload: "mix",
+    root, providers, physicalHosts, rounds: 2, batchRounds: 1, cpus: 5, backend: "wasm", workload: "mix",
     work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), package: digest("package") } },
     method: "fabric bench span --workload mix",
     exporter: { providerId: "a", host: physicalHosts[0] }, clientHost: physicalHosts[0],
@@ -173,7 +173,7 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.equal(calls[0], "turn");
   assert.equal(calls[1].alone, true);
   assert.equal(calls[2], "turn");
-  assert.equal(calls.filter(call => call === "turn").length, 7 + 4 + 8);
+  assert.equal(calls.filter(call => call === "turn").length, 7 + 4 + 7);
   assert.ok(record.method.some(line => line.includes("--wait-while")));
   calls.splice(0, calls.length, ...calls.filter(call => call !== "turn"));
   for (const call of calls.slice(0, 7)) assert.deepEqual(call, { alone: true, cpus: 5, members: ["a"] });
@@ -184,7 +184,9 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.equal(record.complete, true);
   assert.equal(record.remaining, 0);
   assert.deepEqual(record.warmup.map(run => run.arm), ["one", "wide", "span", "batch"]);
-  assert.equal(record.runs.length, 8);
+  assert.deepEqual(record.runs.map(run => `${run.round} ${run.arm}`), ["1 wide", "1 span", "1 batch", "1 one", "2 span", "2 one", "2 wide"]);
+  assert.equal(record.plan.batchRounds, 1);
+  assert.ok(record.method.includes("The batch arm runs in the first 1 of the 2 measured rounds."));
   assert.ok(calls.some(call => call.cpus === 15 && call.members.length === 1));
   const span = record.runs.find(run => run.arm === "span" && !run.errors.length);
   const threads = span.jobs.find(job => job.id === "threads");

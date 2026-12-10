@@ -28,7 +28,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       timeout: { type: "string" }, rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" }, "wait-while": { type: "string" },
-      "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" },
+      "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" }, "batch-rounds": { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -42,6 +42,11 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
   const maxRuns = values["max-runs"] === undefined ? undefined : Number(values["max-runs"]);
   if (maxRuns !== undefined && (!/^\d+$/.test(values["max-runs"]!) || maxRuns < 1)) throw new UsageError("--max-runs must be a positive integer");
+  const batchRounds = values["batch-rounds"] === undefined ? undefined : Number(values["batch-rounds"]);
+  if (batchRounds !== undefined && (!/^\d+$/.test(values["batch-rounds"]!) || batchRounds < 1 || batchRounds > rounds)) {
+    throw new UsageError("--batch-rounds must be a positive integer no larger than --rounds");
+  }
+  if (batchRounds !== undefined && values.workload !== "mix") throw new UsageError("--batch-rounds requires --workload mix.");
   const jobMiB = Number(values["job-mib"]);
   if (!/^\d+$/.test(values["job-mib"]) || jobMiB < 1 || jobMiB > 4096) throw new UsageError("--job-mib must be an integer from 1 to 4096");
   const count = values["local-providers"];
@@ -96,7 +101,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       }
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
-      const plan = spanPlan({ workload: mode, ...(mode === "mix" && { tier }), backend, cpus, providers: providers.map(p => p.name), rounds, warmup: !values["no-warmup"] });
+      const plan = spanPlan({ workload: mode, ...(mode === "mix" && { tier }), backend, cpus, providers: providers.map(p => p.name), rounds,
+        ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup: !values["no-warmup"] });
       opened = await openSpanRecord(directory, plan);
       if (opened.complete) return undefined;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
@@ -176,7 +182,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             return ordinary(job, timings);
           },
         };
-        const progress = { warmup: !values["no-warmup"], ...(opened.previous && { previous: opened.previous }), ...(maxRuns !== undefined && { maxRuns }),
+        const progress = { warmup: !values["no-warmup"], ...(batchRounds !== undefined && { batchRounds }), ...(opened.previous && { previous: opened.previous }), ...(maxRuns !== undefined && { maxRuns }),
           ...(values.only !== undefined && { only: values.only.split(",") }),
           async onRun(record: SpanBenchmarkRecord) {
             const path = await opened!.write(record);

@@ -207,6 +207,8 @@ export interface SpanPlan {
   cpus: number;
   providers: string[];
   rounds: number;
+  /** The batch arm takes part in this many of the measured rounds, the first ones. */
+  batchRounds?: number;
   warmup: boolean;
 }
 
@@ -226,8 +228,8 @@ export interface SpanProgress {
   runs: SpanMeasurement[];
 }
 
-export function spanPlan({ workload, tier, backend, cpus, providers, rounds, warmup }: SpanPlan): SpanPlan {
-  return { workload, ...(tier !== undefined && { tier }), backend, cpus, providers, rounds, warmup };
+export function spanPlan({ workload, tier, backend, cpus, providers, rounds, batchRounds, warmup }: SpanPlan): SpanPlan {
+  return { workload, ...(tier !== undefined && { tier }), backend, cpus, providers, rounds, ...(batchRounds !== undefined && { batchRounds }), warmup };
 }
 
 const sameSpanPlan = (a: unknown, b: SpanPlan) => JSON.stringify(a) === JSON.stringify(spanPlan(b));
@@ -254,6 +256,8 @@ export async function findSpanRecord(directory: string, plan: SpanPlan) {
 
 export async function runSpanBenchmark(options: SpanBenchOptions & {
   warmup?: boolean;
+  /** Mix only: run the batch arm in the first N measured rounds rather than all of them. */
+  batchRounds?: number;
   previous?: SpanProgress;
   /** Stop after this many new runs. The record says how many remain. */
   maxRuns?: number;
@@ -265,9 +269,12 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   const origin = providers[0];
   const mix = options.workload === "mix" ? options.work : undefined;
   const arms = mix ? mixArms : classicArms;
-  const plan = spanPlan({ workload, ...(mix && { tier: mix.tier }), backend, cpus, providers: providers.map(p => p.name), rounds, warmup: warm });
+  const batchRounds = mix ? Math.min(options.batchRounds ?? rounds, rounds) : undefined;
+  const plan = spanPlan({ workload, ...(mix && { tier: mix.tier }), backend, cpus, providers: providers.map(p => p.name), rounds,
+    ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup: warm });
   const startedAt = previous?.startedAt ?? new Date().toISOString();
-  const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2));
+  const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2)
+    .filter(arm => arm !== "batch" || index < batchRounds!));
   const steps: SpanStep[] = [
     ...(mix?.jobs.map(({ id }): SpanStep => ({ phase: "alone", round: 0, arm: "alone", job: id })) ?? []),
     ...(warm ? arms.map((arm): SpanStep => ({ phase: "warmup", round: 0, arm })) : []),
@@ -431,6 +438,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       method: [options.method,
         warm ? `One warm-up per arm precedes the rotated measured orders (${orders.map(order => order.join(", ")).join(" / ")}).`
           : `No warm-up. Measured orders rotate (${orders.map(order => order.join(", ")).join(" / ")}).`,
+        ...(plan.batchRounds ? [`The batch arm runs in the first ${plan.batchRounds} of the ${rounds} measured rounds.`] : []),
         "Work medians exclude the warm-up and invalid runs. Each speedup divides the one work median by the arm's work median.",
         "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
         "Before and after each arm and each solo job, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",

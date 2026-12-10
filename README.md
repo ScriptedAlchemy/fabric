@@ -273,6 +273,7 @@ it lacks, and does nothing once it holds them all. `--max-runs N` stops after N
 runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-ups.
 `--only one,span` measures only the missing runs of those arms, in that order; `alone`
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
+`--batch-rounds N` keeps the batch arm to the first N measured rounds.
 
 The mix is the measurement. `--workload hash` is a quick check that placement works,
 not a result: it runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
