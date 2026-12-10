@@ -29,6 +29,7 @@ test("npm test rebuilds what its tests run before it runs them", () => {
   // header, a packed package missing a new module, and the macOS VM helper after its source had changed.
   const pretest = (scripts.pretest ?? "").replace(/\bnpm run ([\w:-]+)/g, (_, name) => scripts[name] ?? "");
   // A fourth on 2026-12-09: Rslib wrote a new module's JavaScript, and only tsc writes its declarations.
+  assert.match(pretest, /^node scripts\/check-installed-dependencies\.mjs && /, "pretest checks installed dependencies first");
   assert.match(pretest, /\btsc -b\b/, "pretest writes package declarations");
   assert.match(pretest, /\brslib build\b(?! --lib)/, "pretest builds every package and the CLI bundle");
   assert.match(pretest, /npm rebuild --workspace @fabric\/cli/, "pretest links the CLI bin");
