@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, open, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, open, rename, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
 import { checkSpeedMeasurements } from "./speed-record.ts";
@@ -183,5 +183,20 @@ export async function writeBenchmarkFile(record: { mode: string; startedAt: stri
     return path;
   } finally {
     await rm(staging);
+  }
+}
+
+/** Replaces an existing record file at once, so a reader never sees a partial file. */
+export async function replaceBenchmarkFile(record: object, path: string): Promise<string> {
+  const staging = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  const file = await open(staging, "wx");
+  try {
+    try { await file.writeFile(JSON.stringify(record, null, 2) + "\n"); }
+    finally { await file.close(); }
+    await rename(staging, path);
+    return path;
+  } catch (error) {
+    await rm(staging, { force: true });
+    throw error;
   }
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { SpanBenchAttempt, SpanBenchOptionsBase, SpanBenchRun } from "@fabric/bench/span";
+import type { SpanBenchAttempt, SpanBenchmarkRecord, SpanBenchOptionsBase, SpanBenchRun } from "@fabric/bench/span";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { captureOutput } from "@fabric/contract";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
@@ -18,7 +18,7 @@ import { prepareSpanMembers, runFleetSpan, selectSpanProviders, spanBackend } fr
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
-  const { formatSpanReport, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, writeSpanRecord } =
+  const { findSpanRecord, formatSpanReport, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan, writeSpanRecord } =
     await import(/* webpackIgnore: true */ "@fabric/bench/span");
   const delimiter = args.indexOf("--");
   const command = delimiter < 0 ? [] : args.slice(delimiter + 1);
@@ -28,6 +28,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       timeout: { type: "string" }, rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" }, "wait-while": { type: "string" },
+      "no-warmup": { type: "boolean" }, "max-runs": { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -39,6 +40,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const backend = spanBackend(values.backend) ?? (mode === "command" || tier === "real" ? "native-vm" : "wasm");
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
+  const maxRuns = values["max-runs"] === undefined ? undefined : Number(values["max-runs"]);
+  if (maxRuns !== undefined && (!/^\d+$/.test(values["max-runs"]!) || maxRuns < 1)) throw new UsageError("--max-runs must be a positive integer");
   const jobMiB = Number(values["job-mib"]);
   if (!/^\d+$/.test(values["job-mib"]) || jobMiB < 1 || jobMiB > 4096) throw new UsageError("--job-mib must be an integer from 1 to 4096");
   const count = values["local-providers"];
@@ -76,6 +79,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const directory = values.out === undefined ? resultsDir : resolve(values.out);
   const cpus = requested.request.size.cpus!;
   const localRoot = await mkdtemp(join(tmpdir(), "fabric-span-bench-"));
+  let found: Awaited<ReturnType<typeof findSpanRecord>>;
+  let path: string | undefined;
   try {
     const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;
     const work = mix ?? (output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB));
@@ -92,6 +97,9 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       }
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
+      const plan = spanPlan({ workload: mode, ...(mode === "mix" && { tier }), backend, cpus, providers: providers.map(p => p.name), rounds, warmup: !values["no-warmup"] });
+      found = await findSpanRecord(directory, plan);
+      if (found?.complete) return undefined;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
       const { sampleFleetHost } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
       const sample = () => Promise.all([sampleFleetHost(), ...providers.map(p => fleet.pool.sampleHost(p.id))]);
@@ -169,9 +177,14 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             return ordinary(job, timings);
           },
         };
-        if (mode !== "mix") return await runSpanBenchmark({ ...common, workload: mode, work });
+        const progress = { warmup: !values["no-warmup"], ...(found && { previous: found.progress }), ...(maxRuns !== undefined && { maxRuns }),
+          async onRun(record: SpanBenchmarkRecord) {
+            path = await writeSpanRecord(record, directory, path);
+            console.error(`Run ${record.runs.length + record.warmup.length + (record.mix?.alone.length ?? 0)} written to ${path}, ${record.remaining} remain`);
+          } };
+        if (mode !== "mix") return await runSpanBenchmark({ ...common, ...progress, workload: mode, work });
         if (!mix) throw new Error("The span mix fixtures were not prepared.");
-        return await runSpanBenchmark({ ...common, workload: "mix", work: mix,
+        return await runSpanBenchmark({ ...common, ...progress, workload: "mix", work: mix,
           async runBatch(requests) {
             const submitted = performance.now();
             const timings = requests.map((): { submitted: number; accepted?: number; booted?: number } => ({ submitted }));
@@ -190,7 +203,11 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       }
     };
     const record = image && container ? await container.withImageArchive(image, signal, run) : await run(request.root);
-    const path = await writeSpanRecord(record, directory);
+    if (!record) {
+      console.log(`${found!.path} already holds every planned run. Use another --out directory for a new series.`);
+      return 0;
+    }
+    path = await writeSpanRecord(record, directory, path);
     if (values.json) {
       console.log(JSON.stringify(record, null, 2));
       console.error(`Record written to ${path}`);
@@ -198,7 +215,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       console.log(formatSpanReport(record));
       console.log(`Record written to ${path}`);
     }
-    return record.summary.some(item => item.errors) || record.warmup.some(run => run.errors.length) || record.mix?.alone.errors.length ? 1 : 0;
+    return [...record.warmup, ...record.runs, ...record.mix?.alone ?? []].some(run => run.errors.length) ? 1 : 0;
   } finally {
     await rm(localRoot, { recursive: true, force: true });
   }
