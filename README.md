@@ -276,10 +276,12 @@ command's writes and `run` until it settles. An abort or `close` does not wait f
 remaining output is discarded and its callback is not called again. A callback that throws kills its command,
 and `run` rejects with its error. Commands run one at a time, because a process placed on another member
 does not name the command it came from. A command ends when its process has exited and nothing holds its output
-open. A process it leaves running with its output elsewhere keeps running into later commands. Aborting `run`
-kills the command's process group, the processes it placed on other members and their stubs, and `run` rejects once
-they have all exited. A process that left
-that group, as `setsid` does, runs until the span closes. `close` waits for the running command, ends every guest
+open. A process it leaves running with its output elsewhere keeps running into later commands. A process it
+starts on another member while a later command runs is recorded under the later command, and aborting the later
+command kills it. Aborting `run` kills the command's process group, the processes it placed on other members and
+their stubs, and `run` rejects once they have all exited. A process that left that group, as `setsid` does, runs
+until the span closes, and while it holds the command's output open the command's abort and `close` wait for it.
+`close` waits for the running command, ends every guest
 and returns the report. A browser page cannot open a span, because the `fabric open` API submits only single
 fleet jobs and only for its own page. The [span demo](demos/span/README.md) runs 40 jobs across two members
 with five vCPUs each.
