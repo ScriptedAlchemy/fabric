@@ -22,6 +22,7 @@ const (
 	ReasonNamespace   Reason = "namespace"    // the caller is in another network namespace, where the stub cannot reach us
 	ReasonNotText     Reason = "not-utf8"     // path, argv, env or cwd that JSON cannot carry
 	ReasonUnreadable  Reason = "unreadable"   // the caller's memory could not be read or written
+	ReasonDevShm      Reason = "dev-shm"      // path, argv or environment names /dev/shm, which each member keeps to itself
 
 	ReasonTTY          Reason = "stdin-tty"
 	ReasonInherited    Reason = "inherited-descriptor"

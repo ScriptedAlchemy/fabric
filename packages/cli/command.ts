@@ -69,10 +69,13 @@ stopped after one hour.
 fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
 Every member receives the same mounts. /tmp, /var/tmp and the home directory are shared by every member, start with
-what the root holds there and are removed when the span ends. The rest of the root, /run, /dev and /dev/shm are
-read-only, so a write there fails with "Read-only file system" instead of reaching one member only, and shm_open
-fails the same way. Mount a read-write export where the command writes anything it keeps, such as a build's output. A FIFO cannot be created
-on span storage, and a shared writable mapping is not coherent between processes on different members.
+what the root holds there and are removed when the span ends. The rest of the root, /run and /dev are read-only, so
+a write there fails with "Read-only file system" instead of reaching one member only. Mount a read-write export where
+the command writes anything it keeps, such as a build's output. /dev/shm is private to each member, for a process
+and the processes it forks: an exec whose path, arguments or environment name /dev/shm stays on its member.
+A FIFO or a Unix socket cannot be created on span storage, so a program that binds a socket under /tmp, /var/tmp or
+the home directory, such as Chromium, fails in a span. A shared writable mapping is not coherent between processes
+on different members.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.

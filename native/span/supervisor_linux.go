@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -456,6 +457,10 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
 		return local(ReasonNotText)
 	}
+	// /dev/shm is private to each member, so a process told to use something there must run where it was made.
+	if mentionsDevShm(file, argv, env) {
+		return local(ReasonDevShm)
+	}
 	creds, err := callerCredentials(tid)
 	if err != nil {
 		return local(ReasonUnreadable)
@@ -503,6 +508,12 @@ func (s *supervisor) stdioPipe(tid int) bool {
 		}
 	}
 	return false
+}
+
+func mentionsDevShm(file string, argv, env []string) bool {
+	return slices.ContainsFunc(append(append([]string{file}, argv...), env...), func(v string) bool {
+		return strings.Contains(v, "/dev/shm")
+	})
 }
 
 func allText(values ...string) bool {

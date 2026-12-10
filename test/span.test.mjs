@@ -91,20 +91,27 @@ for (const backend of ["wasm", "native-vm"]) {
       await t.test("a span member writes only to storage every member shares", async () => {
         const span = (providers, script) => fleet.run(["span", ...providers.flatMap(name => ["--provider", name]), "--origin", "fleet-1",
           "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--", "/bin/sh", "-c", script]).catch(error => error);
-        // Every other place a process could write is private to its member, so a write there fails loudly.
-        const refused = ["/", "/etc", "/run", "/dev", "/dev/shm"];
-        const probe = `for d in ${refused.join(" ")}; do if e=$( { : > $d/span-probe; } 2>&1 ); then echo "$d writable"; else echo "$d \${e##*: }"; fi; done; echo x > /dev/null && echo devices-usable`;
-        const expected = refused.map(dir => `${dir} Read-only file system`).concat("devices-usable");
+        // Every other place a process could write would be private to its member, so a write there fails loudly.
+        // /dev/shm is the exception: private on each member, for one fork family.
+        const refused = ["/", "/etc", "/run", "/dev"];
+        const probe = `for d in ${refused.join(" ")} /dev/shm; do if e=$( { : > $d/span-probe; } 2>&1 ); then echo "$d writable"; rm $d/span-probe; else echo "$d \${e##*: }"; fi; done; echo x > /dev/null && echo devices-usable`;
+        const expected = refused.map(dir => `${dir} Read-only file system`).concat("/dev/shm writable", "devices-usable");
         const one = await span(["fleet-1"], probe);
         assert.deepEqual(one.stdout.trimEnd().split("\n"), expected, one.stderr);
         const two = await span(["fleet-1", "fleet-2"], `${probe}; FABRIC_SPAN=remote /bin/sh -c '${probe}'`);
         assert.deepEqual(two.stdout.trimEnd().split("\n"), [...expected, ...expected], two.stderr);
         // /tmp, /var/tmp and the home directory are one directory each, written on either member and read on the other.
-        const shared = await span(["fleet-1", "fleet-2"], "echo from-origin > /tmp/a; echo var > /var/tmp/c; echo home > ~/.span-a; " +
-          "FABRIC_SPAN=remote /bin/sh -c 'cat /tmp/a /var/tmp/c ~/.span-a; echo from-remote > /tmp/b; echo remote-home > ~/.span-b'; " +
-          "cat /tmp/b ~/.span-b");
+        // The home directory is the user's from /etc/passwd, which a native guest without a root image does not export as HOME.
+        const shared = await span(["fleet-1", "fleet-2"], "h=$(awk -F: '$3 == 0 { print $6; exit }' /etc/passwd); " +
+          "echo from-origin > /tmp/a; echo var > /var/tmp/c; echo home > $h/.span-a; " +
+          "FABRIC_SPAN=remote /bin/sh -c \"cat /tmp/a /var/tmp/c $h/.span-a; echo from-remote > /tmp/b; echo remote-home > $h/.span-b\"; " +
+          "cat /tmp/b $h/.span-b");
         assert.equal(shared.stdout, "from-origin\nvar\nhome\nfrom-remote\nremote-home\n", shared.stderr);
         assert.equal(/^\[fleet-2\] fabric-span: member=fleet-2 spawned=(\d+)/m.exec(shared.stderr)?.[1], "1", shared.stderr);
+        // An exec told about /dev/shm stays on the member whose /dev/shm it names, whatever FABRIC_SPAN says.
+        const shm = await span(["fleet-1", "fleet-2"], "echo shm-data > /dev/shm/span-x; FABRIC_SPAN=remote /bin/cat /dev/shm/span-x");
+        assert.equal(shm.stdout, "shm-data\n", shm.stderr);
+        assert.match(shm.stderr, /^\[fleet-1\] fabric-span: member=fleet-1 .*reasons=.*dev-shm:1/m, shm.stderr);
         // /tmp lives in its own export for the run, so the user's export holds only what the commands wrote there.
         assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "note", "span"]);
       });

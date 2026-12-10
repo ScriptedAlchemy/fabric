@@ -54,3 +54,20 @@ func TestDrainedPipeIsAnEmptyPipeWithoutWriters(t *testing.T) {
 		t.Error("a regular file is not a drained pipe")
 	}
 }
+
+func TestMentionsDevShmLooksAtPathArgvAndEnvironment(t *testing.T) {
+	for _, c := range []struct {
+		file      string
+		argv, env []string
+		mentioned bool
+	}{
+		{"/bin/cat", []string{"cat", "/dev/shm/x"}, nil, true},
+		{"/dev/shm/tool", []string{"tool"}, nil, true},
+		{"/usr/bin/make", []string{"make"}, []string{"TMPDIR=/dev/shm"}, true},
+		{"/bin/cat", []string{"cat", "/tmp/x"}, []string{"TMPDIR=/tmp"}, false},
+	} {
+		if got := mentionsDevShm(c.file, c.argv, c.env); got != c.mentioned {
+			t.Errorf("mentionsDevShm(%q, %q, %q) = %v", c.file, c.argv, c.env, got)
+		}
+	}
+}
