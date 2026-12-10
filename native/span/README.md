@@ -44,7 +44,7 @@ An exec stays local when any of these hold:
 - its path, argv, environment or cwd is not UTF-8;
 - fd 0 is a terminal;
 - it inherits a descriptor above 2 without close-on-exec, which the other member could not give it;
-- fd 0, 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together;
+- fd 0, 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together. A pipe on fd 0 that is empty and has no writer left does not count: it reads as `/dev/null` does, and the stub gives the process the same end of file. GNU make gives every parallel job but one such a stdin. The supervisor polls the caller's own open file, taken with `pidfd_getfd`. A process that later reopens that pipe for writing through `/proc` reaches nobody;
 - the path is shorter than `/.s`;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
 

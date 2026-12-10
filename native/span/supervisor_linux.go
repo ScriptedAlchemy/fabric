@@ -483,11 +483,16 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 }
 
 // stdioPipe reports whether fd 0, 1 or 2 of a task is a pipe or socket the root command was not started with.
+// A drained pipe on fd 0 does not count: make gives every parallel job but one such a stdin, and the stub delivers
+// the same end of file.
 func (s *supervisor) stdioPipe(tid int) bool {
 	dir := "/proc/" + strconv.Itoa(tid) + "/fd/"
-	for _, fd := range []string{"0", "1", "2"} {
-		target, err := os.Readlink(dir + fd)
+	for fd := range 3 {
+		target, err := os.Readlink(dir + strconv.Itoa(fd))
 		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
+			continue
+		}
+		if fd == 0 && strings.HasPrefix(target, "pipe:") && drainedPipe(tid, 0) {
 			continue
 		}
 		s.m.mu.Lock()

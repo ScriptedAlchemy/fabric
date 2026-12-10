@@ -52,6 +52,16 @@ expect fanout-one '[ "$(cat fanout-one.rc)" = 7 ] && [ "$(wc -l < one.sums)" = 4
 expect fanout-two '[ "$(cat fanout-two.rc)" = 7 ] && cmp -s one.sums two.sums && [ "${remote:-0}" -gt 0 ] && [ "$remote" -lt 40 ]' \
   "status=$(cat fanout-two.rc) digests-match=$(cmp -s one.sums two.sums && echo yes || echo no) member-a=$((40 - ${remote:-0})) member-b=${remote:-0} files=$(wc -l < two.sums)"
 
+# Drained stdin: make gives every parallel job but one a stdin pipe whose writer it has closed. Each worker here
+# reads such a pipe to end of file before it execs, and is then placed by load as if its stdin were /dev/null.
+drained='for n in $(seq 1 40); do true | /bin/sh -c "cat > /dev/null; exec /bin/sh $DIR/work.sh $n" & done; wait'
+mkdir -p drained
+OUT=$DIR/drained DIR=$DIR LOOPS=$LOOPS hub drained-stdin --cpus 2,3 -- /bin/sh -c "$drained"
+(cd drained && sha256sum $(seq 1 40)) > drained.sums 2>/dev/null
+remote=$(tally drained-stdin b spawned)
+expect drained-stdin '[ "$(cat drained-stdin.rc)" = 0 ] && cmp -s one.sums drained.sums && [ "${remote:-0}" -gt 0 ]' \
+  "status=$(cat drained-stdin.rc) digests-match=$(cmp -s one.sums drained.sums && echo yes || echo no) member-b=${remote:-0}"
+
 # Burst: 80 jobs started at once by a shell loop, each hashing its own stream through a pipeline, as the span bench
 # does. On 5+5 vCPUs the jobs split evenly, and the stages of a job stay on the member that runs the job. The stages
 # are named by path because ash runs bare head and sha256sum in a forked shell without an exec.
