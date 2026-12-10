@@ -103,7 +103,7 @@ function frame(value: unknown): SpanFrame | undefined {
     case "spawn": {
       const { path, argv, env, cwd, supervise, uid, gid, groups, umask, rlimits } = record;
       if (only("id", "path", "argv", "env", "cwd", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
-          strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && cwd.startsWith("/") &&
+          strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && (cwd.startsWith("/") || (supervise === true && cwd === "")) &&
           (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
           (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
           (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {

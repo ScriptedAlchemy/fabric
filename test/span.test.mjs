@@ -141,6 +141,18 @@ wait`], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
         assert.equal(status, 141, stderr.toString());
         assert.doesNotMatch(stderr.toString(), /Unhandled 'error'|write EPIPE/);
       });
+
+      if (backend === "native-vm" || !native?.available) {
+        await t.test("the root gets the fleet guest's environment and working directory", async () => {
+          const size = ["--cpus", "1", "--memory-mib", "256"];
+          for (const flags of [[], ["--cwd", "/tmp", "--env", "PATH=/bin", "--env", "FLEET_ENV=one=two"]]) {
+            const command = [...size, ...flags, "--", "/bin/sh", "-c", "/bin/env | /bin/sort; pwd"];
+            const normal = await fleet.run(["run", "--preset", "fleet", ...command]);
+            const span = await fleet.run(["span", "--origin", "fleet-1", "--backend", backend, ...command]);
+            assert.equal(span.stdout, normal.stdout);
+          }
+        });
+      }
     } finally {
       response.destroy();
     }

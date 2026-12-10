@@ -27,6 +27,7 @@ head -c "$bytes" > "$agent"
 test "$(wc -c < "$agent")" -eq "$bytes"
 chmod 700 "$agent"
 export PATH="$saved_path"
+unset PWD OLDPWD SHLVL _
 exec "$agent" member --name "$2"`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
@@ -76,9 +77,10 @@ export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, provider
   request: GuestRequest, { mounts, deadlineMs, backend }: { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined },
   io: FleetSpanIo) {
   const { agent, wasmOnly } = binaries;
+  const env = io.supervise === false ? { PATH: request.root ? basePath : "/bin", ...request.env } : request.env;
   return runSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
-    command: { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? "/",
-      env: Object.entries({ PATH: request.root ? basePath : "/bin", ...request.env }).map(([key, value]) => `${key}=${value}`) },
+    command: { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? (io.supervise === false ? "/" : ""),
+      env: Object.entries(env ?? {}).map(([key, value]) => `${key}=${value}`) },
     async submit(provider, member) {
       const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
       const job = await fleet.schedule({ ...request,
