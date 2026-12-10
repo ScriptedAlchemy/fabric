@@ -42,7 +42,7 @@
     "@fabric/client": "0.0.0",
     "@fabric/contract": "0.0.0",
     "@fabric/provider": "0.0.0",
-    "playwright": "1.65.2"
+    "playwright": "1.66.0"
   },
   "files": ["dist/src"],
   "scripts": {
