@@ -191,5 +191,11 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.ok(record.runs.some(run => run.arm === "span-staggered" && run.errors.includes("No process ran on b, c")));
   const batch = record.runs.find(run => run.arm === "batch");
   assert.deepEqual(batch.jobs.find(job => job.id === "build").providers, [providers[1]]);
+  const spanSummary = record.summary.find(item => item.arm === "span").jobs;
+  assert.deepEqual(spanSummary.find(job => job.id === "build"), { id: "build", aloneMs: 1000, passed: 1, failed: 1,
+    medianMs: 2000, rangeMs: [2000, 2000], medianSlowdown: 2, slowdownRange: [2, 2], placements: { a: 1 } });
+  assert.deepEqual(spanSummary.find(job => job.id === "threads").placements, { c: 2 });
+  assert.deepEqual(spanSummary.find(job => job.id === "probe").probe, { p50Ms: .5, p95Ms: .95, p99Ms: .99, worstP99Ms: .99 });
+  assert.match(formatSpanReport(record), /^ {2}probe {2}2\.0 s median · 2\.00x alone · late p50 0\.50 p95 0\.95 p99 0\.99 ms · a 2 · 0 failed$/m);
   assert.deepEqual(await readdir(root), []);
 });

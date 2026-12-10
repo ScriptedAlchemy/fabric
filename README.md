@@ -263,7 +263,9 @@ against its solo run, and checked output hashes. It includes p50, p95 and p99 wa
 lateness, host loads, and agent accounting. Each arm has a warm-up and five measured
 rounds by default, with rotated arm order and a range alongside the ratio of medians.
 A span sample with no remote placement fails validation. A failed job keeps its
-error and the record retains the other jobs' evidence.
+error and the record retains the other jobs' evidence. The summary gives each
+job's solo time and, for each arm, its median time, slowdown with range, the
+members it ran on and its failures, with the probe's median p50, p95 and p99.
 
 The hash workload runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
 verifies their 80 files in each of its four arms.

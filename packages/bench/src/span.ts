@@ -335,12 +335,30 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
   const warmup = await runRound(arms, 0);
   const runs: SpanMeasurement[] = [];
   for (const [index, order] of orders.entries()) runs.push(...await runRound(order, index + 1));
+  const range = (samples: number[]) => samples.length ? [Math.min(...samples), Math.max(...samples)] : null;
+  // A job counts in its arm whenever its own output and exit passed, even if another job in that run failed.
+  const jobSummary = (group: SpanMeasurement[]) => mix?.jobs.map(({ id }) => {
+    const observed = group.flatMap(run => run.jobs?.filter(job => job.id === id) ?? []);
+    const passed = observed.filter(job => !job.errors.length);
+    const durations = passed.flatMap(job => job.durationMs === null ? [] : [job.durationMs]);
+    const slowdowns = passed.flatMap(job => job.slowdown === null ? [] : [job.slowdown]);
+    const placements: Record<string, number> = {};
+    for (const job of passed) for (const { name } of job.providers) placements[name] = (placements[name] ?? 0) + 1;
+    const probes = passed.flatMap(job => job.probe ? [job.probe] : []);
+    const percentile = (key: "p50Ms" | "p95Ms" | "p99Ms") => median(probes.map(probe => probe[key]));
+    return { id, aloneMs: baseline.get(id) ?? null, passed: passed.length, failed: observed.length - passed.length,
+      medianMs: median(durations), rangeMs: range(durations), medianSlowdown: median(slowdowns), slowdownRange: range(slowdowns), placements,
+      ...(probes.length > 0 && { probe: { p50Ms: percentile("p50Ms"), p95Ms: percentile("p95Ms"), p99Ms: percentile("p99Ms"),
+        worstP99Ms: Math.max(...probes.map(probe => probe.p99Ms)) } }) };
+  });
   const counts = arms.map(arm => {
     const group = runs.filter(run => run.arm === arm);
     const passed = group.filter(run => !run.errors.length);
     const samples = passed.flatMap(run => run.workMs === null ? [] : [run.workMs]);
-    return { arm, medianMs: median(samples), rangeMs: samples.length ? [Math.min(...samples), Math.max(...samples)] : null,
-      files: passed.reduce((total, run) => total + run.hashes.length, 0), errors: group.reduce((total, run) => total + run.errors.length, 0) };
+    const jobs = jobSummary(group);
+    return { arm, medianMs: median(samples), rangeMs: range(samples),
+      files: passed.reduce((total, run) => total + run.hashes.length, 0), errors: group.reduce((total, run) => total + run.errors.length, 0),
+      ...(jobs && { jobs }) };
   });
   const one = counts[0]!.medianMs;
   const summary = counts.map(count => ({ ...count,
@@ -384,10 +402,16 @@ export function writeSpanRecord(record: SpanBenchmarkRecord, directory: string) 
 }
 
 export function formatSpanReport(record: SpanBenchmarkRecord) {
-  const arms = record.summary.map(({ arm, medianMs, rangeMs, speedupOverOne, files, errors }) => {
+  const arms = record.summary.flatMap(({ arm, medianMs, rangeMs, speedupOverOne, files, errors, jobs = [] }) => {
     const work = medianMs === null ? "no passing runs" : `${medianMs.toFixed(2)} ms work median · ${rangeMs!.map(ms => ms.toFixed(2)).join(" to ")} ms range`;
     const ratio = speedupOverOne === null ? "" : ` · ${speedupOverOne.toFixed(2)}x over one`;
-    return `${arm}  ${work}${ratio} · ${files} verified files · ${errors} errors`;
+    return [`${arm}  ${work}${ratio} · ${files} verified files · ${errors} errors`, ...jobs.map(job => {
+      const time = job.medianMs === null ? "no passing runs" : `${(job.medianMs / 1000).toFixed(1)} s median`;
+      const slowdown = job.medianSlowdown === null ? "" : ` · ${job.medianSlowdown.toFixed(2)}x alone`;
+      const probe = job.probe ? ` · late p50 ${job.probe.p50Ms!.toFixed(2)} p95 ${job.probe.p95Ms!.toFixed(2)} p99 ${job.probe.p99Ms!.toFixed(2)} ms` : "";
+      const where = Object.entries(job.placements).map(([name, count]) => `${name} ${count}`).join(", ");
+      return `  ${job.id}  ${time}${slowdown}${probe} · ${where || "not placed"} · ${job.failed} failed`;
+    })];
   });
   const warmupErrors = record.warmup.reduce((total, run) => total + run.errors.length, 0);
   if (record.mix?.alone.errors.length) arms.push(`Solo jobs recorded ${record.mix.alone.errors.length} errors`);
