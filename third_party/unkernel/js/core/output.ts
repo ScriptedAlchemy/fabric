@@ -47,7 +47,9 @@ export class ConsoleOutput {
 	close(): void {
 		this.#closed = true;
 		try { this.#controller?.close(); } catch {}
+		this.#controller = undefined;
 		this.#backlog = null;
+		this.#backlogHead = this.#backlogBytes = 0;
 	}
 
 	/** The one output stream: the backlog first, then everything as it comes; closed once the kernel exits. */
@@ -55,12 +57,15 @@ export class ConsoleOutput {
 		if (!this.#stream) {
 			const backlog = this.#backlog?.slice(this.#backlogHead) ?? [];
 			this.#backlog = null;
+			this.#backlogHead = this.#backlogBytes = 0;
 			this.#stream = new ReadableStream<Uint8Array>({
 				start: (c) => {
 					for (const b of backlog) c.enqueue(b);
 					if (this.#closed || this.#ended()) c.close();
 					else this.#controller = c;
 				},
+				// The stream is one consumer; cancelling it must not stop the kernel or its listeners.
+				cancel: () => { this.#controller = undefined; },
 			});
 		}
 		return this.#stream;

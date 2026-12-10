@@ -22,10 +22,15 @@ export default defineConfig({
     tools: { rspack: preserveRuntimeUrls },
     output: { cleanDistPath: false, distPath: { root: `packages/${name}/dist/src` } },
   })).concat({
-    id: "native-9p",
+    id: "guest-vendor",
     format: "esm",
-    source: { entry: { "9p": "./packages/guest/vendor/9p.mjs" } },
-    output: { target: "node", filename: { js: "[name].mjs" }, distPath: { root: "packages/guest/dist/vendor" } },
+    source: { entry: { "9p": "./packages/guest/vendor/9p.mjs", snapshot: "./packages/guest/vendor/snapshot.mjs" } },
+    output: {
+      target: "node",
+      filename: { js: "[name].mjs" },
+      distPath: { root: "packages/guest/dist/vendor" },
+      copy: ["9p", "snapshot"].map(name => ({ from: `./packages/guest/vendor/${name}.d.mts`, to: `${name}.d.mts` })),
+    },
   }, {
     id: "command",
     source: { entry: { main: "./packages/cli/command.ts" } },

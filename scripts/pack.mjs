@@ -125,11 +125,15 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
       copyCompiled(join(directory, "src"), compiledDir, join(stage, "dist/src"));
       const extra = [];
       if (name === "guest") {
-        const bundle = "dist/vendor/9p.mjs";
-        requireFile(join(directory, bundle), "Run npm run build first.");
         mkdirSync(join(stage, "dist/vendor"), { recursive: true });
-        cpSync(join(directory, bundle), join(stage, bundle));
-        extra.push(bundle);
+        for (const entry of ["9p", "snapshot"]) {
+          for (const extension of ["mjs", "d.mts"]) {
+            const file = `dist/vendor/${entry}.${extension}`;
+            requireFile(join(directory, file), "Run npm run build first.");
+            cpSync(join(directory, file), join(stage, file));
+            extra.push(file);
+          }
+        }
       }
       if (name === "cli") {
         mkdirSync(join(stage, "dist/cli"), { recursive: true });

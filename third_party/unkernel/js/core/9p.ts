@@ -17,7 +17,7 @@
 //   it; one spanning chunks is copied once.
 // - Window: at most WINDOW requests run at once per connection; a request
 //   holds its slot until its reply is sent, so replies alive at once stay
-//   within WINDOW x msize. Up to QUEUE more wait parsed; beyond that the
+//   within WINDOW x msize, plus one small control reply. Up to QUEUE more wait parsed; beyond that the
 //   connection stops reading, so vsock credit stops the guest's sends.
 //   Tflush always goes through: a queued request is dropped, a running one
 //   is answered Rflush at once and its late reply dropped.
@@ -542,7 +542,10 @@ class Connection {
 				}
 				if (chunk.done || this.#done) break;
 				this.#asm.push(chunk.value);
-				for (let f = this.#asm.next(); f; f = this.#asm.next()) this.#frame(f);
+				for (let f = this.#asm.next(); f; f = this.#asm.next()) {
+					const control = this.#frame(f);
+					if (control) await control;
+				}
 			}
 		} catch (e) {
 			this.#server.log(`[9p] ${this.#session?.exp.name ?? "connection"}: ${(e as Error)?.message ?? e}; resetting`);
@@ -557,18 +560,20 @@ class Connection {
 		}
 	}
 
-	#send(frame: Uint8Array): void {
-		if (this.#done) return;
+	async #send(frame: Uint8Array): Promise<void> {
+		if (this.#done || this.#gone) return;
 		const s = this.#session?.exp.stats;
 		if (s) {
 			const t = typeOf(frame);
 			if (t === Rlerror) s.errors++;
 			else if (t === Tread + 1) s.bytesRead += frame.length - HDR - 4;
 		}
-		void this.#writer.write(frame).catch(() => {});
+		try { await this.#writer.write(frame); }
+		catch { if (!this.#gone && !this.#done) this.#conn.reset(); }
 	}
 
-	#frame(frame: Uint8Array): void {
+	/** Control replies bypass the request window, but only one waits on the writer before reading goes on. */
+	#frame(frame: Uint8Array): void | Promise<void> {
 		const type = typeOf(frame), tag = tagOf(frame);
 		const session = this.#session;
 		if (session) session.exp.stats.requests++;
@@ -577,20 +582,19 @@ class Connection {
 			const i = this.#queue.findIndex((q) => q.tag === old);
 			if (i >= 0) this.#queue.splice(i, 1);
 			if (i < 0 && session) session.flush(old);
-			this.#send(new Writer(HDR).finish(Tflush + 1, tag));
+			const sent = this.#send(new Writer(HDR).finish(Tflush + 1, tag));
 			this.#pump();
-			return;
+			return sent;
 		}
 		if (!session && type === Tversion) {
 			try {
 				const r = new Reader(frame);
 				this.#msize = Math.max(4096, Math.min(r.u32(), MSIZE));
 				const version = r.str();
-				this.#send(new Writer(32).u32(this.#msize).str(version.startsWith(P9_VERSION) ? P9_VERSION : "unknown").finish(Tversion + 1, tag));
+				return this.#send(new Writer(32).u32(this.#msize).str(version.startsWith(P9_VERSION) ? P9_VERSION : "unknown").finish(Tversion + 1, tag));
 			} catch {
-				this.#send(errorReply(tag, ERRNO.EPROTO!));
+				return this.#send(errorReply(tag, ERRNO.EPROTO!));
 			}
-			return;
 		}
 		if (!session && type === Tattach) {
 			// The first attach binds the connection to the file system it names.
@@ -602,20 +606,17 @@ class Connection {
 			} catch {}
 			if (!exp || exp.removed) {
 				this.#server.log("[9p] attach to a file system that is not served");
-				this.#send(errorReply(tag, ERRNO.ENOENT!));
-				return;
+				return this.#send(errorReply(tag, ERRNO.ENOENT!));
 			}
 			if (exp.conn) {
 				this.#server.log(`[9p] ${exp.name}: attach from a second connection refused`);
-				this.#send(errorReply(tag, ERRNO.EBUSY!));
-				return;
+				return this.#send(errorReply(tag, ERRNO.EBUSY!));
 			}
 			this.#session = new Session(exp, this.#msize);
 			exp.opened(this, true);
 			exp.stats.requests++;
 		} else if (!session) {
-			this.#send(errorReply(tag, type === Tauth ? ERRNO.EOPNOTSUPP! : ERRNO.EBADF!));
-			return;
+			return this.#send(errorReply(tag, type === Tauth ? ERRNO.EOPNOTSUPP! : ERRNO.EBADF!));
 		}
 		this.#queue.push({ frame, tag });
 		this.#pump();
@@ -623,11 +624,12 @@ class Connection {
 
 	/** Start queued requests while the window has room. */
 	#pump(): void {
-		while (this.#session && this.#inFlight < WINDOW && this.#queue.length) {
+		while (!this.#done && !this.#gone && this.#session && this.#inFlight < WINDOW && this.#queue.length) {
 			const q = this.#queue.shift()!;
 			this.#inFlight++;
 			void this.#session.call(q.frame).then((reply) => {
-				if (reply) this.#send(reply);
+				// A completed handler still owns its slot while transport credit holds its reply.
+				if (reply) return this.#send(reply);
 			}).finally(() => {
 				this.#inFlight--;
 				this.#pump();

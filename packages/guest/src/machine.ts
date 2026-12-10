@@ -7,7 +7,7 @@ import type { CpuOnlineResult } from "./cpu-online.ts";
 import type { GuestRunOptions } from "./run.ts";
 
 export const { capabilities, FabricUnavailableError, runLinuxImage, probeNativeJob, runNativeJob } = host;
-export { encodeSnapshot, decodeSnapshot } from "unkernel";
+export { encodeSnapshot, decodeSnapshot } from "../vendor/snapshot.mjs";
 export { CpuOnlineError } from "./cpu-online.ts";
 
 function localKernel(value: unknown): KernelSource | undefined {

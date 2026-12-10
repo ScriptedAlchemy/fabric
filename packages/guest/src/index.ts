@@ -1,6 +1,6 @@
 export { boot, capabilities, runLinuxImage, probeNativeJob, runNativeJob, FabricUnavailableError } from "./node.ts";
 export { CpuOnlineError, onlineCpu } from "./cpu-online.ts";
-export { encodeSnapshot, decodeSnapshot } from "unkernel";
+export { encodeSnapshot, decodeSnapshot } from "../vendor/snapshot.mjs";
 export { int32View, sharedMemoryPlugin } from "./shared-memory.ts";
 export type { BootOptions, PlatformBootOptions } from "./boot-options.ts";
 export type { GuestCapabilities } from "./capabilities.ts";

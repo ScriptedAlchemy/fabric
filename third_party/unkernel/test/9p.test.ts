@@ -18,6 +18,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
 import { MountError, normalizeMountPath, parseMounts, snapshotMountMismatch, toFs } from "../js/core/mounts.ts";
 import { VSOCK_HEADER_SIZE, VSOCK_OP_CREDIT_REQUEST, VSOCK_OP_CREDIT_UPDATE, VSOCK_OP_REQUEST, VSOCK_OP_RESPONSE, VSOCK_OP_RST, VSOCK_OP_RW, VsockHost,
 	decodeVsockHeader, encodeVsockPacket, type Vsock, type VsockConnection, type VsockListener } from "../js/core/vsock.ts";
@@ -260,6 +261,43 @@ function setup() {
 	return { vsock, srv, client, mount, logs };
 }
 
+/** A normal connection whose reply consumer can pause; reset ends a pending transport write too. */
+function heldReplyClient(vsock: FakeVsock) {
+	const closed = Promise.withResolvers<"closed" | "reset">();
+	let ended = false;
+	let input!: TransformStreamDefaultController<Uint8Array>;
+	let output!: TransformStreamDefaultController<Uint8Array>;
+	let held: Promise<void> | undefined;
+	const c2s = new TransformStream<Uint8Array, Uint8Array>({ start(c) { input = c; } });
+	const s2c = new TransformStream<Uint8Array | string, Uint8Array>({
+		start(c) { output = c; },
+		async transform(bytes, c) {
+			if (held) await Promise.race([held, closed.promise]);
+			if (!ended) c.enqueue(typeof bytes === "string" ? enc.encode(bytes) : bytes);
+		},
+	});
+	const end = (how: "closed" | "reset") => {
+		if (ended) return;
+		ended = true;
+		input.error(new Error("connection ended"));
+		output.error(new Error("connection ended"));
+		closed.resolve(how);
+	};
+	const conn: VsockConnection = {
+		localPort: 564, remotePort: 1001, readable: c2s.readable, writable: s2c.writable,
+		close() { end("closed"); }, reset() { end("reset"); }, closed: closed.promise,
+	};
+	vsock.handler!(conn);
+	return {
+		c: new Client({ toServer: c2s.writable, fromServer: s2c.readable }),
+		pause() {
+			const gate = Promise.withResolvers<void>();
+			held = gate.promise;
+			return () => { held = undefined; gate.resolve(); };
+		},
+	};
+}
+
 /** A file system whose only files are made by `file(path)` (any path but "/" is a file). */
 function filesOnly(file: (path: string) => FsFile | Promise<FsFile>, extra: Partial<Fs> = {}): Fs {
 	return { getattr: (p) => (p === "/" ? { type: "dir" } : { type: "file", size: 1 }), readdir: () => [], open: (p) => file(p), ...extra };
@@ -293,7 +331,7 @@ test("version, attach by name, walk, getattr, open and read; msize capped; unkno
 	const other = srv.add(new MemoryFs());
 	const c = client();
 	const v = await c.version(1 << 24);
-	assert.deepEqual(v, { msize: 128 * 1024, version: "9P2000.L" });
+	assert.deepEqual(v, { msize: 1024 * 1024, version: "9P2000.L" });
 	const root = await c.attach(exp.name);
 	assert.equal(root.type, 0x80);
 	const w = await c.walk(0, ["dir", "a.txt"]);
@@ -886,6 +924,73 @@ test("writes through one fid run in order, even with handlers that finish out of
 	await Promise.all(Array.from({ length: 12 }, (_, i) => c.write(fid, 0, String.fromCharCode(97 + i).repeat(4))));
 	assert.deepEqual(order, Array.from({ length: 12 }, (_, i) => String.fromCharCode(97 + i).repeat(4)));
 	assert.equal(dec.decode(store.subarray(0, 4)), "llll");
+});
+
+test("completed replies keep their request slots until the consumer accepts them", async (t) => {
+	const { vsock, srv } = setup();
+	let reads = 0;
+	const exp = srv.add(filesOnly(() => ({ read() { reads++; return Uint8Array.of(7); } })));
+	const { c, pause } = heldReplyClient(vsock);
+	await c.mount(exp.name);
+	const fid = await c.open("file");
+	const resume = pause();
+	t.after(() => { resume(); srv.close(); });
+	const before = exp.stats.requests;
+	const replies = Array.from({ length: 17 }, () => c.read(fid, 0, 1));
+	await turn();
+	assert.equal(exp.stats.requests - before, 17, "all ordinary requests arrived");
+	assert.equal(reads, 16, "the undelivered replies still occupy the window");
+	assert.equal(srv.exportBusy(exp), "a request in flight");
+	resume();
+	for (const reply of await Promise.all(replies)) assert.deepEqual(reply, Uint8Array.of(7));
+	assert.equal(reads, 17);
+	assert.deepEqual(await c.read(fid, 0, 1), Uint8Array.of(7));
+});
+
+test("Tflush can discard a queued request while completed replies await transport credit", async (t) => {
+	const { vsock, srv } = setup();
+	let reads = 0;
+	const exp = srv.add(filesOnly(() => ({ read() { reads++; return Uint8Array.of(7); } })));
+	const { c, pause } = heldReplyClient(vsock);
+	await c.mount(exp.name);
+	const fid = await c.open("file");
+	const resume = pause();
+	t.after(() => { resume(); srv.close(); });
+	const replies = Array.from({ length: 16 }, (_, i) => c.rpc(T.read, new Enc().u32(fid).u64(0).u32(1), 100 + i));
+	void c.rpc(T.read, new Enc().u32(fid).u64(0).u32(1), 116);
+	await turn();
+	assert.equal(reads, 16);
+	const beforeFlush = exp.stats.requests;
+	const flushed = c.rpc(T.flush, new Enc().u16(116), 500);
+	const nextFlush = c.rpc(T.flush, new Enc().u16(117), 501);
+	await turn();
+	assert.equal(reads, 16, "the flushed queued request never ran");
+	assert.equal(exp.stats.requests - beforeFlush, 1, "only one control reply waits on the blocked writer");
+	resume();
+	await Promise.all([...replies, flushed, nextFlush]);
+	assert.deepEqual(await c.read(fid, 0, 1), Uint8Array.of(7));
+	assert.equal(reads, 17);
+});
+
+test("transport teardown drops queued work and settles blocked reply writes", async (t) => {
+	const { vsock, srv } = setup();
+	let reads = 0;
+	const exp = srv.add(filesOnly(() => ({ read() { reads++; return Uint8Array.of(7); } })));
+	const { c, pause } = heldReplyClient(vsock);
+	await c.mount(exp.name);
+	const fid = await c.open("file");
+	const resume = pause();
+	t.after(() => { resume(); srv.close(); });
+	for (let i = 0; i < 17; i++) void c.read(fid, 0, 1);
+	await turn();
+	assert.equal(reads, 16);
+	srv.close();
+	await turn();
+	assert.equal(exp.connected, false);
+	assert.equal(reads, 16, "closing the transport must not start the queued request");
+	resume();
+	await turn();
+	assert.equal(reads, 16);
 });
 
 test("Tflush answers at once and frees the slot; at most 16 run per connection", async () => {
