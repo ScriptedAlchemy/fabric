@@ -11,8 +11,9 @@ const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 const native = kvm ? await checkNative() : undefined;
 
-// Counts processes named sleep in the member that runs the probe, and ends any left there.
-const count = "n=0; for comm in /proc/[0-9]*/comm; do [ \"$(cat \"$comm\" 2>/dev/null)\" = sleep ] && n=$((n + 1)); done; echo \"$n\"";
+// Counts live processes named sleep in the member that runs the probe. A killed one its parent has not yet reaped is not counted.
+const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)\" = sleep ] || continue; " +
+  "case \"$(cut -d \" \" -f3 \"$p/stat\" 2>/dev/null)\" in \"\"|Z) ;; *) n=$((n + 1)) ;; esac; done; echo \"$n\"";
 
 for (const backend of ["wasm", "native-vm"]) {
   const skip = built || backend === "native-vm" && !kvm && "needs KVM";
@@ -48,15 +49,11 @@ echo started; wait`], { signal: abort.signal, onStdout(bytes) {
         // Every process is running once the three placed shells and the root have printed.
         if (seen.split("up").length === 4 && seen.includes("started")) abort.abort(new Error("stop"));
       } });
+      // The run settles only once every process the command placed has exited.
       await assert.rejects(started, /stop/);
-      // The killed processes' exits reach the hub after the command ends, so the probe waits for them.
-      let remote = await probe("fleet-2");
-      for (let attempt = 0; remote && attempt < 100; attempt++) remote = await probe("fleet-2");
-      assert.equal(remote, 0, "no placed process survives on fleet-2");
+      assert.equal(await probe("fleet-2"), 0, "no placed process survives on fleet-2");
       // A process that left the command's process group is out of reach of its kill.
-      let origin = await probe("fleet-1");
-      for (let attempt = 0; origin > 1 && attempt < 100; attempt++) origin = await probe("fleet-1");
-      assert.equal(origin, 1, "only the process started with setsid survives on the origin");
+      assert.equal(await probe("fleet-1"), 1, "only the process started with setsid survives on the origin");
       // It is left running: the span still closes, and its guest ends with it.
     });
 

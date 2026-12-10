@@ -272,7 +272,8 @@ record for the root and for each process started on another member. Collected ou
 command's writes until it settles. Commands run one at a time, because a process placed on another member
 does not name the command it came from. A command ends when its process has exited and nothing holds its output
 open. A process it leaves running with its output elsewhere keeps running into later commands. Aborting `run`
-kills the command's process group, the processes it placed on other members and their stubs. A process that left
+kills the command's process group, the processes it placed on other members and their stubs, and `run` rejects once
+they have all exited. A process that left
 that group, as `setsid` does, runs until the span closes. `close` waits for the running command, ends every guest
 and returns the report. A browser page cannot open a span, because the `fabric open` API submits only single
 fleet jobs and only for its own page. The [span demo](demos/span/README.md) runs 40 jobs across two members

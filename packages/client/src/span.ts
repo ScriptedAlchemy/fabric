@@ -101,6 +101,13 @@ interface Root {
   output: { 1: Promise<void>; 2: Promise<void> };
   records: SpanProcessRecord[];
   exit: PromiseWithResolvers<SpanStatus>;
+  /** The root and the processes placed for this command that have not exited. */
+  running: Set<string>;
+  /** Set when the command is killed, with what its run rejects with. */
+  killed?: { reason: unknown };
+  stopped: PromiseWithResolvers<void>;
+  /** Resolves when nothing in running is left. */
+  quiet: PromiseWithResolvers<void>;
 }
 
 export type SpanSubmit = (provider: SpanProvider, io: {
@@ -133,7 +140,8 @@ export type SpanCommand = Pick<SpanSpawn, "path" | "argv" | "env" | "cwd">;
 export interface SpanRunIo {
   /**
    * Kills the command: SIGKILL to the root's process group in the origin, whose stubs then end the processes they
-   * stand for, and to every process the hub placed on another member while the command ran.
+   * stand for, and to every process the hub placed on another member while the command ran. A placement the origin
+   * asks for after that is refused with a kill. run() rejects with the signal's reason once all of them have exited.
    */
   signal?: AbortSignal;
   input?: (signal: AbortSignal) => AsyncIterable<Uint8Array>;
@@ -169,6 +177,8 @@ export function startSpan(options: SpanOptions): Span {
   const processes = new Map<string, Process>();
   const records: SpanProcessRecord[] = [];
   const roots = new Map<string, Root>();
+  // Placements asked for while their command was being killed. The origin's stub may still send frames for them.
+  const refused = new Set<string>();
   // Roots passed to run() that have not exited. The span drains when close() was called and this is empty.
   const pending = new Set<Root>();
   const ready = Promise.withResolvers<void>();
@@ -214,6 +224,7 @@ export function startSpan(options: SpanOptions): Span {
     processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running",
       available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
+    root?.running.add(frame.id);
     return send(target, frame);
   }
 
@@ -249,8 +260,22 @@ export function startSpan(options: SpanOptions): Span {
       argv0: process.argv0, ...(process.label !== undefined && { label: process.label }), start: process.start, end: now(), userMs: process.usage?.userMs ?? null,
       systemMs: process.usage?.systemMs ?? null, maxRssKiB: process.usage?.maxRssKiB ?? null, exit };
     records.push(record);
-    process.root?.records.push(record);
+    const owner = process.root;
+    if (owner) {
+      owner.records.push(record);
+      owner.running.delete(id);
+      if (!owner.running.size) owner.quiet.resolve();
+    }
     roots.get(id)?.exit.resolve(exit);
+  }
+
+  function kill(root: Root, reason: unknown) {
+    if (root.killed) return;
+    root.killed = { reason };
+    root.input.abort();
+    root.stopped.resolve();
+    if (phase !== "running") return;
+    for (const id of root.running) relay(processes.get(id)!.target, { t: "signal", id, signal: 9 });
   }
 
   function drain() {
@@ -313,8 +338,14 @@ export function startSpan(options: SpanOptions): Span {
     }
     if (frame.t === "hello" || frame.t === "capacity" || phase === "starting") throw new Error(`unexpected ${frame.t}`);
     if (frame.t === "spawn") {
-      if (member !== origin || frame.supervise || processes.has(frame.id)) throw new Error("unexpected spawn");
+      if (member !== origin || frame.supervise || processes.has(frame.id) || refused.has(frame.id)) throw new Error("unexpected spawn");
       if (phase === "draining") return;
+      // The command's kill sweep has passed. The stub reports a kill and runs nothing.
+      if (active?.killed) {
+        refused.add(frame.id);
+        relay(origin, { t: "exit", id: frame.id, signal: 9 });
+        return;
+      }
       // The member with the most free vCPUs takes the process. A burst may take a member past its vCPUs; its kernel shares them.
       let target: Member | undefined;
       const free = (peer: Member) => peer.hello!.cpus - peer.outstanding;
@@ -328,6 +359,7 @@ export function startSpan(options: SpanOptions): Span {
 
     if (phase === "draining" && member === origin &&
         (frame.t === "in" || frame.t === "in-end" || frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
+    if (refused.has(frame.id) && member === origin) return;
     const process = processes.get(frame.id);
     if (!process) throw new Error(`unknown process ${frame.id}`);
     const root = roots.get(frame.id);
@@ -464,7 +496,8 @@ export function startSpan(options: SpanOptions): Span {
       throw new TypeError(`Invalid span command: ${message(error)}`);
     }
     const root: Root = { id: spawn.id, io, input: new AbortController(), inputCredit: Promise.withResolvers<void>(),
-      output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>() };
+      output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>(),
+      running: new Set(), stopped: Promise.withResolvers<void>(), quiet: Promise.withResolvers<void>() };
     pending.add(root);
     const previous = turn;
     const done = Promise.withResolvers<void>();
@@ -480,23 +513,18 @@ export function startSpan(options: SpanOptions): Span {
       return true;
     });
     const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
-    const kill = () => {
-      root.input.abort();
-      if (phase !== "running") return;
-      for (const [id, process] of processes) {
-        if (process.root === root && process.state === "running") relay(process.target, { t: "signal", id, signal: 9 });
-      }
-    };
+    const abort = () => kill(root, io.signal!.reason);
     try {
       await untilAbort(() => previous, waiting);
       await untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
       active = root;
       roots.set(root.id, root);
-      io.signal?.addEventListener("abort", kill, { once: true });
+      const started = start(spawn, origin, origin, root);
+      io.signal?.addEventListener("abort", abort, { once: true });
+      if (io.signal?.aborted) abort();
       void (async () => {
-        await start(spawn, origin, origin, root);
-        if (io.signal?.aborted) kill();
+        await started;
         const process = processes.get(root.id)!;
         const input = AbortSignal.any([signal, root.input.signal]);
         for await (const bytes of io.input?.(input) ?? []) {
@@ -512,16 +540,16 @@ export function startSpan(options: SpanOptions): Span {
         }
         if (process.state === "running" && phase === "running") await send(origin, { t: "in-end", id: root.id });
       })().catch(error => { if (!root.input.signal.aborted) fail(origin, message(error)); });
-      const exit = await untilAbort(() => root.exit.promise, options.signal);
-      try {
-        await untilAbort(() => Promise.all([root.output[1], root.output[2]]), signal);
-      } catch (error) {
-        options.signal.throwIfAborted();
-        if (!failure) throw error;
+      const delivered = root.exit.promise.then(() => Promise.all([root.output[1], root.output[2]]));
+      await untilAbort(() => Promise.race([delivered, root.stopped.promise, failing.promise]), options.signal);
+      if (root.killed) {
+        // Nothing the command placed is left running when its run settles.
+        await untilAbort(() => root.quiet.promise, options.signal);
+        throw root.killed.reason;
       }
-      return { exit: failure ? await failure : exit, records: root.records };
+      return { exit: failure ? await failure : await root.exit.promise, records: root.records };
     } finally {
-      io.signal?.removeEventListener("abort", kill);
+      io.signal?.removeEventListener("abort", abort);
       unlisten?.();
       root.input.abort();
       pending.delete(root);

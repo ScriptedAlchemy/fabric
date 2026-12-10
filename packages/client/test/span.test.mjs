@@ -263,9 +263,7 @@ test("aborting a command kills its root and every process placed while it ran, a
   await alpha.next();
   await alpha.next();
   await alpha.exit(next.id, { signal: 9 });
-  const killed = await second;
-  assert.deepEqual(killed.exit, { signal: 9 });
-  assert.deepEqual(killed.records.map(record => record.id), ["placed", next.id]);
+  await assert.rejects(second, /stop/);
   assert.deepEqual(outputs, []);
   await beta.exit("left", { status: 0 });
   const report = await span.close();
@@ -622,4 +620,44 @@ test("aborting a queued command does not let a later command start beside the ru
   await alpha.exit(next.id, { status: 0 });
   assert.deepEqual((await third).exit, { status: 0 });
   await span.close();
+});
+
+test("an aborted command settles only once the processes it placed have exited, and refuses a placement asked for after the kill", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  const [alpha, beta] = members.values();
+  const abort = new AbortController();
+  let settled = false;
+  const first = span.run(command, { signal: abort.signal });
+  first.catch(() => {}).finally(() => { settled = true; });
+  const second = span.run({ ...command, argv: ["/bin/true"] });
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit(spawn("child"));
+  assert.equal((await beta.next()).id, "child");
+  abort.abort(new Error("stop"));
+  assert.deepEqual(await beta.next(), { t: "signal", id: "child", signal: 9 });
+  // An exec the origin redirected before the kill reached it asks for placement after the sweep.
+  await alpha.emit(spawn("late"));
+  await alpha.exit(root.id, { signal: 9 });
+  await new Promise(setImmediate);
+  assert.equal(settled, false, "the run waits for the child it placed");
+  const frames = [];
+  while (alpha.pending) frames.push(await alpha.next());
+  assert.ok(!frames.some(frame => frame.t === "spawn"), "the next command waits too");
+  assert.deepEqual(frames.filter(frame => frame.id === "late"), [{ t: "exit", id: "late", signal: 9 }]);
+  assert.equal(beta.pending, 0, "the late exec was not placed");
+  await alpha.emit({ t: "in-end", id: "late" });
+  await beta.exit("child", { signal: 9 });
+  await assert.rejects(first, /stop/);
+  let next;
+  while ((next = await alpha.next()).t !== "spawn");
+  assert.deepEqual(next.argv, ["/bin/true"]);
+  await alpha.next();
+  await alpha.exit(next.id, { status: 0 });
+  assert.deepEqual((await second).exit, { status: 0 });
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.deepEqual(report.records.map(record => record.id), [root.id, "child", next.id]);
 });
