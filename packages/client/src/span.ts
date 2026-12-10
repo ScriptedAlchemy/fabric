@@ -31,6 +31,7 @@ export interface SpanMemberReceipt {
   processes: number;
   cpuMs: number | null;
   transfers: GuestReceipt["transfers"];
+  warning?: string;
   timings: {
     admissionMs?: number;
     bootedMs?: number;
@@ -62,6 +63,7 @@ interface Member {
   bootedMs?: number;
   deliveryAt?: number;
   helloAt?: number;
+  warning?: string;
 }
 
 interface Process {
@@ -148,7 +150,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
   }
 
   function relay(member: Member, frame: SpanFrame) {
-    void send(member, frame).catch(error => fail(member, message(error)));
+    void send(member, frame).catch(error => { if (phase !== "draining") fail(member, message(error)); });
   }
 
   function start(frame: SpanSpawn, from: Member, target: Member) {
@@ -217,6 +219,15 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     })();
   }
 
+  function memberEndedWithError(member: Member, detail: string) {
+    if (phase !== "draining") return fail(member, detail);
+    const error = `Span ${label(member)}: ${detail}`;
+    member.warning = error;
+    for (const [id, process] of processes) {
+      if (process.state === "running" && process.target === member) end(id, process, { error });
+    }
+  }
+
   function deliver(member: Member, frame: SpanFrame) {
     if (phase === "failed") return;
     if (!member.hello) {
@@ -260,7 +271,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
         if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
       }
       if (!target) throw new Error("spawn without another member");
-      void start(frame, member, target).catch(error => fail(target, message(error)));
+      void start(frame, member, target).catch(error => { if (phase !== "draining") fail(target, message(error)); });
       return;
     }
 
@@ -325,10 +336,8 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       rootExit = exit;
       stopInput.abort();
       drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the root exited"), 60_000);
-      draining = Promise.all([...members.values()].map(async peer => {
-        try { await write(peer, writer => writer.end()); }
-        catch (error) { if (!peer.receipt) fail(peer, message(error)); }
-      })).then(() => {});
+      // A member can close stdin while stopping. Its job outcome reports why it stopped.
+      draining = Promise.allSettled([...members.values()].map(peer => write(peer, writer => writer.end()))).then(() => {});
     } else if (phase === "running") {
       relay(process.origin, frame);
     }
@@ -394,13 +403,13 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       });
       member.ended = true;
       if ("receipt" in result) member.receipt = result.receipt;
-      if ("error" in result) fail(member, result.error);
+      if ("error" in result) memberEndedWithError(member, result.error);
       else if (phase === "starting" || phase === "running") fail(member, "guest job ended before the root process exited");
       else if (member.pendingBytes) fail(member, "guest job ended mid-frame");
       else if (member.outstanding) fail(member, "guest job ended with outstanding processes");
     } catch (error) {
       member.ended = true;
-      fail(member, message(error));
+      memberEndedWithError(member, message(error));
     }
   });
   try {
@@ -421,7 +430,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       const used = records.filter(record => record.provider.id === member.provider.id);
       const backend = member.receipt?.backend ?? member.backend;
       return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
-        ...(backend && { backend }), processes: used.length,
+        ...(backend && { backend }), ...(member.warning && { warning: member.warning }), processes: used.length,
         cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),
         transfers: member.receipt?.transfers ?? [], timings: {
           ...(member.admissionMs !== undefined && { admissionMs: member.admissionMs }),

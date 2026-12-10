@@ -176,6 +176,9 @@ export async function spanCommand(args: string[], help: () => void) {
       : await execute(request.root);
     signal.throwIfAborted();
     if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
+    for (const { warning } of result.members) if (warning) {
+      await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: warning: ${warning}\n`));
+    }
     if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
     await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify({ kind: "span", members: result.members, exit: result.exit })}\n`));
     return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : spanExitCode(result.exit);

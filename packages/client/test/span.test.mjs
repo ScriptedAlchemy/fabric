@@ -30,6 +30,7 @@ function scripted(t, cpus, options) {
       },
       get pending() { return incoming.length; },
       blockWrite: undefined,
+      endWith: undefined,
       stopped: finished.promise,
       finish(result = { receipt }) { finished.resolve(result); },
       async hello() {
@@ -65,7 +66,7 @@ function scripted(t, cpus, options) {
             } else incoming.push(frame);
             await this.blockWrite?.(frame);
           },
-          end: async () => { endCount++; finished.resolve({ receipt }); },
+          end: async () => { endCount++; finished.resolve(this.endWith ?? { receipt }); },
         });
         return finished.promise.finally(() => io.signal.removeEventListener("abort", abort));
       },
@@ -345,6 +346,25 @@ test("an origin background exec arriving after root exit does not dispatch or re
   assert.deepEqual((await result).exit, { status: 0 });
   assert.equal(beta.pending, 0);
   t.diagnostic("the root exits 0 and the late exec reaches no target");
+});
+
+test("a member that ends nonzero during drain leaves the root status and records a named warning", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit(spawn("background"));
+  assert.equal((await beta.next()).id, "background");
+  beta.endWith = { error: "provider deadline" };
+  await alpha.exit(root.id, { status: 0 });
+  const drained = await result;
+  assert.deepEqual(drained.exit, { status: 0 });
+  const warning = "Span member beta-linux on provider beta (BETA): provider deadline";
+  assert.equal(drained.members[1].warning, warning);
+  assert.deepEqual(drained.records.find(record => record.id === "background").exit, { error: warning });
+  t.diagnostic(warning);
 });
 
 test("span fails when a member sends a malformed frame or exits before the root", async t => {

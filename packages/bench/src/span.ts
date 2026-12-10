@@ -182,6 +182,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
         const roots = attempts.map(attempt => attempt.status === "fulfilled" ? attempt.value.exit : { error: String(attempt.reason) });
         const errors = roots.flatMap(exit => spanExitCode(exit) === 0 ? [] : ["error" in exit ? exit.error : `Guest exit ${spanExitCode(exit)}`]);
         const members = results.flatMap(result => result.members);
+        for (const { warning } of members) if (warning) errors.push(warning);
         const workIntervals = results.flatMap(result => result.work && result.work.end >= result.work.start ? [result.work] : []);
         const workMs = workIntervals.length === attempts.length
           ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
