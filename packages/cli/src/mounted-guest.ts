@@ -1,12 +1,13 @@
 import { guestProbe, parseGuestProbe } from "@fabric/guest/kernel-info";
+import { execPiped } from "@fabric/guest/run";
 import { untilAbort } from "@fabric/client/abort";
 import type { openPeerMount } from "@fabric/client/peer-mount";
 import type { JobTransfer } from "@fabric/contract";
-import type { GuestExecutionJob } from "@fabric/provider/job-server";
+import type { GuestExecutionContext, GuestExecutionJob } from "@fabric/provider/job-server";
 
 type MountGuest = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => Promise<Awaited<ReturnType<typeof openPeerMount>>>;
 
-interface MountableGuest {
+type MountableGuest = Parameters<typeof execPiped>[0] & {
   mount(at: string, filesystem: object, options?: { readOnly?: boolean }): Promise<unknown>;
   exec(file: string, args: readonly string[], options?: {
     signal?: AbortSignal;
@@ -16,14 +17,14 @@ interface MountableGuest {
     user?: string | number;
   }): Promise<{ exitCode: number | null; signal?: NodeJS.Signals | number | null; stdout: string; stderr: string }>;
   stop(): Promise<unknown>;
-}
+};
 
 interface Bootable {
   boot(kernel: Uint8Array | WebAssembly.Module, options: { cpus?: number; memoryMiB?: number; signal?: AbortSignal }): Promise<MountableGuest>;
 }
 
 export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, mountFilesystem: MountGuest,
-  job: GuestExecutionJob, { signal, onEvent }: { signal: AbortSignal; onEvent(event: { type: string }): void }) {
+  job: GuestExecutionJob, { signal, onEvent, onStdin }: Omit<GuestExecutionContext, "id">) {
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
   const started = performance.now();
@@ -52,10 +53,14 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     const execStarted = performance.now();
     const input = typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input;
     const env = job.env;
-    const result = await untilAbort(() => vm.exec(job.command, job.args, {
-      signal, ...(input !== undefined && { input }), ...(env !== undefined && { env }),
+    const options = {
+      signal, ...(env !== undefined && { env }),
       ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
-    }), signal);
+    };
+    const result = await untilAbort(() => onStdin
+      ? execPiped(vm, job.command, job.args, { ...options, onStdin,
+        onOutput: (stream, data) => onEvent({ type: "output", stream, data }) })
+      : vm.exec(job.command, job.args, { ...options, ...(input !== undefined && { input }) }), signal);
     const execMs = Math.round(performance.now() - execStarted);
     const stopMs = await stop();
     const transfers: JobTransfer[] = opened.flatMap(({ at, fs }) => {

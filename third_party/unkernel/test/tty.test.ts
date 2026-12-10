@@ -647,9 +647,9 @@ async function text(r: ReadableStream<Uint8Array>): Promise<string> {
 }
 
 /** Open a pipe session against a fresh fake; OPENED says PIPES. */
-async function pipeSession(file = "cat", args: string[] = []) {
+async function pipeSession(file = "cat", args: string[] = [], options: Parameters<typeof spawnSubprocess>[3] = {}) {
 	const f = fakeVsock();
-	const p = spawnSubprocess(f.vsock, file, args);
+	const p = spawnSubprocess(f.vsock, file, args, options);
 	const c = await f.next();
 	await c.waitFrames(1);
 	c.send(OPENED(77, 0xffffffff, 1, 1));
@@ -712,6 +712,22 @@ test("pipes: reading only stderr does not stall behind stdout; kill() defaults t
 	assert.deepEqual(await s.ended, { type: "signal", signal: 15, coreDumped: false });
 	assert.equal(s.exitCode, null);
 	await assert.rejects(s.stdin.getWriter().write("late"), isPtyError("EPIPE"));
+});
+
+test("bounded pipes stop taking credit while the other pipe has a queued output frame", async () => {
+	const { s, c } = await pipeSession("cat", [], { outputBackpressure: true });
+	const stdout = s.stdout.getReader(), stderr = s.stderr.getReader();
+	const before = c.taken;
+	const error = stderr.read();
+	const first = DATA("first"), second = DATA("second");
+	c.send(first, second, STDERR("stderr"), EXIT(0, 0));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(c.taken - before, first.length + second.length);
+	assert.equal(dec.decode((await stdout.read()).value), "first");
+	assert.equal(dec.decode((await stdout.read()).value), "second");
+	assert.equal(dec.decode((await error).value), "stderr");
+	assert.equal((await stdout.read()).done, true);
+	assert.deepEqual(await s.ended, { type: "exit", code: 0 });
 });
 
 test("exec(): input then EOF, stdout and stderr as strings or bytes, a non-zero exit resolves", async () => {

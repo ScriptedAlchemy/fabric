@@ -1,7 +1,10 @@
 // One local command lifecycle: boot, observe Linux, execute, report and stop.
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.ts";
+import { captureOutput } from "@fabric/contract";
+import { jobInputError } from "@fabric/contract/peer";
+import type { PeerJobWriter } from "@fabric/contract/peer";
 
-import type { ExecOptions, ExecResult, KernelSource } from "unkernel";
+import type { ExecOptions, ExecResult, KernelHandle, KernelSource, PipeOptions } from "unkernel";
 import type { BootOptions } from "./boot-options.ts";
 
 export interface GuestRunOptions {
@@ -10,11 +13,12 @@ export interface GuestRunOptions {
   memoryMiB?: number | undefined;
   kernel?: KernelSource | undefined;
   input?: string | Uint8Array | undefined;
+  onStdin?: (writer: PeerJobWriter) => void;
   env?: Record<string, string> | undefined;
   cwd?: string | undefined;
   user?: string | number | undefined;
   signal?: AbortSignal | undefined;
-  onEvent?: (event: GuestEvent) => void;
+  onEvent?: (event: GuestEvent) => unknown;
 }
 
 /** Progress from a local run: `boot`, `exec`, `stop` and the native VM's phases. */
@@ -63,11 +67,61 @@ export interface GuestRunOutcome {
 
 type TextExecOptions = Omit<ExecOptions, "encoding">;
 
-interface RunGuest {
+interface RunGuest extends Pick<KernelHandle, "spawn"> {
   memoryMiB?: number;
   stats?(): { cpus?: number };
   exec(file: string, args: readonly string[], options: TextExecOptions): Promise<ExecResult>;
   stop(): Promise<unknown>;
+}
+
+type OutputStream = "stdout" | "stderr";
+
+export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, args: readonly string[], {
+  signal, onStdin, onOutput, ...options
+}: Omit<PipeOptions, "pty" | "signal"> & {
+  signal?: AbortSignal | undefined;
+  onStdin: (writer: PeerJobWriter) => void;
+  onOutput(stream: OutputStream, data: Uint8Array): unknown;
+}) {
+  const pipes = { ...options, ...(signal && { signal }), pty: false as const, outputBackpressure: true };
+  const child = await vm.spawn(file, args, pipes);
+  const stop = () => { void child.close().catch(() => {}); };
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const input = child.stdin.getWriter();
+    let closed = false;
+    async function send(action: () => Promise<void>) {
+      if (closed) throw jobInputError("JobStdinClosed");
+      try { await action(); }
+      catch { closed = true; throw jobInputError("JobStdinClosed"); }
+    }
+    onStdin({
+      write: bytes => send(async () => {
+        // kwtty frames larger writes eagerly. Give it one frame per iteration.
+        for (let at = 0; at < bytes.byteLength; at += 4096) await input.write(bytes.subarray(at, at + 4096));
+      }),
+      end: () => send(async () => { await input.close(); closed = true; }),
+    });
+    const capture = captureOutput();
+    const drain = async (stream: OutputStream) => {
+      const reader = child[stream].getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        capture.append(stream, value);
+        await onOutput(stream, value);
+      }
+    };
+    await Promise.all([drain("stdout"), drain("stderr")]);
+    const result = await child.ended;
+    signal?.throwIfAborted();
+    if (result.type !== "exit" && result.type !== "signal") throw new Error("The Wasm guest did not report an exit status");
+    return { exitCode: result.type === "exit" ? result.code : null, signal: result.type === "signal" ? result.signal : null, ...capture.finish() };
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    await child.close();
+  }
 }
 
 interface PlacementOptions {
@@ -107,10 +161,13 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
   args: readonly string[] = [], options: GuestRunOptions = {}): Promise<GuestRunOutcome> {
   if (typeof command !== "string" || !command) throw new TypeError("run() needs a command");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
-  const { cpus, onlineCpus, memoryMiB, kernel, input, env, cwd, user, signal, onEvent = () => {} } = options;
+  const { cpus, onlineCpus, memoryMiB, kernel, input, onStdin, env, cwd, user, signal, onEvent = () => {} } = options;
+  if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   signal?.throwIfAborted();
   if (Array.isArray(env)) throw new TypeError("run() needs environment variables as a record of strings");
-  const emit = (type: string, value: Record<string, unknown> = {}) => { try { onEvent({ type, ...value }); } catch {} };
+  const emit = (type: string, value: Record<string, unknown> = {}) => {
+    try { void Promise.resolve(onEvent({ type, ...value })).catch(() => {}); } catch {}
+  };
   const started = performance.now();
   const ms = (from: number) => Math.round(performance.now() - from);
   emit("boot", { cpus, memoryMiB });
@@ -137,10 +194,14 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
     signal?.throwIfAborted();
     emit("exec", { command, args });
     const execStarted = performance.now();
-    const result = await exec(command, args, {
-      ...(input !== undefined && { input }), ...(env !== undefined && { env }),
+    const childOptions = {
+      ...(env !== undefined && { env }),
       ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
-    });
+    };
+    const result = onStdin
+      ? await execPiped(vm, command, args, { ...childOptions, signal, onStdin,
+        onOutput: (stream, data) => onEvent({ type: "output", stream, data }) })
+      : await exec(command, args, { ...childOptions, ...(input !== undefined && { input }) });
     const execMs = ms(execStarted);
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,

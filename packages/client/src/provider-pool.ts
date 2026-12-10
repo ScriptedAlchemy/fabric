@@ -22,6 +22,7 @@ import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
+import type { PeerJobWriter } from "@fabric/contract/peer";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -55,7 +56,8 @@ interface ScheduleOptions {
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
   onRootTransfer?: (transfer: DataTransfer & { provider: string; bytes: number; transferMs: number; buildMs: number; kind: "archive" | "image" }) => void;
-  onEvent?: (index: number, event: JobEvent) => void;
+  onEvent?: (index: number, event: JobEvent) => unknown;
+  onStdin?: (index: number, writer: PeerJobWriter) => void;
 }
 
 interface Exporter {
@@ -251,7 +253,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent, rootArchive, rootRdma, rootBuilder, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent, onStdin, rootArchive, rootRdma, rootBuilder, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     const localLinks = this.self && declaredLinks(this.self);
     const imageOnly = rootRdma && rootBuilder && localLinks ? (offer: RootRdmaOffer, id: ProviderId) => {
@@ -267,11 +269,12 @@ export class EnrolledProviderPool {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
       if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
+      if (onStdin && value.input !== undefined) throw new TypeError(`Job ${index + 1} has one-shot and streaming stdin`);
       // A submission larger than one peer frame is refused by every provider, so it is refused here. Placement
       // sets cpus and memoryMiB and adds one grant per mount, so the check counts their largest size.
       const sized = { ...value, cpus: 9999, memoryMiB: 99_999_999 };
       let bytes;
-      try { bytes = encodePeerJobStart({ kind: "guest", id: placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [] }).byteLength; }
+      try { bytes = encodePeerJobStart({ kind: "guest", id: placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [], ...(onStdin && { stdin: true }) }).byteLength; }
       catch (error) { throw new TypeError(`Job ${index + 1}: ${error instanceof Error ? error.message : String(error)}`); }
       if (bytes + (value.mounts?.length ?? 0) * mountGrantAllowance > peerBulkBytes) {
         throw new TypeError(`Job ${index + 1}: A peer job submission takes at most 1 MiB with its mount grants`);
@@ -356,8 +359,8 @@ export class EnrolledProviderPool {
       const outcome = yield* Effect.promise(stop => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
         if (stop.aborted) return;
         if (event.type === "accepted") reservation.accepted = true;
-        try { onEvent?.(work.index, event); } catch { /* Observers do not control admission. */ }
-      }, { id: id.value, grants }));
+        return onEvent?.(work.index, event);
+      }, { id: id.value, grants, ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) }));
       if (outcome.status === "refused") {
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         return retry("refused", why);

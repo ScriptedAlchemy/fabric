@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { addAbortListener } from "node:events";
 import type { ServerOptions as TlsOptions } from "node:https";
 import { createServer as createHttpsServer } from "node:https";
 import { TLSSocket } from "node:tls";
@@ -10,9 +11,9 @@ import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, p
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, wasmGuestMaximumMiB } from "@fabric/contract/membership";
-import { encodePeerJobPieces, encodePeerJobReply, parsePeerJobStart, peerBulkBytes, peerJobControl, peerJobPieceBytes,
+import { encodePeerJobInputReply, encodePeerJobPieces, encodePeerJobReply, jobInputError, parsePeerJobInput, parsePeerJobStart, peerBulkBytes, peerJobControl, peerJobPieceBytes,
   peerJobPieces, peerOperation } from "@fabric/contract/peer";
-import type { PeerJobPiece, PeerJobRecord } from "@fabric/contract/peer";
+import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contract/peer";
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
@@ -60,6 +61,7 @@ export interface GuestExecutionEvent {
 export interface GuestExecutionContext {
   id: JobId;
   signal: AbortSignal;
+  onStdin?: (writer: PeerJobWriter) => void;
   onEvent(event: GuestExecutionEvent): void | Promise<void>;
 }
 
@@ -170,6 +172,40 @@ function requestPeer(request: IncomingMessage) {
 
 const bearer = (request: IncomingMessage) => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
 
+function jobStdin(job: AbortSignal) {
+  const closed = new AbortController();
+  const signal = AbortSignal.any([job, closed.signal]);
+  const writer = Promise.withResolvers<PeerJobWriter>();
+  let busy = false, ended = false;
+  return {
+    attach: writer.resolve,
+    close: () => closed.abort(jobInputError("JobStdinClosed")),
+    async accept(input: ReturnType<typeof parsePeerJobInput>): Promise<PeerReply> {
+      if (!input.ok) return { body: encodePeerJobInputReply("InvalidJobInput") };
+      if (ended || signal.aborted) return { body: encodePeerJobInputReply("JobStdinClosed") };
+      if (busy) return { body: encodePeerJobInputReply("JobStdinBusy") };
+      busy = true;
+      const stopped = Promise.withResolvers<never>();
+      using listener = addAbortListener(signal, () => stopped.reject(signal.reason));
+      try {
+        await Promise.race([stopped.promise, writer.promise.then(async writer => {
+          signal.throwIfAborted();
+          if ("data" in input.value) await writer.write(input.value.data);
+          else await writer.end();
+        })]);
+        signal.throwIfAborted();
+        ended = "end" in input.value;
+        return {};
+      } catch {
+        ended = true;
+        return { body: encodePeerJobInputReply("JobStdinClosed") };
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
 /** Queued records past this wait for the submitter to acknowledge earlier ones. */
 const queuedRecordBytes = 4 * peerBulkBytes;
 
@@ -272,7 +308,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
   const active = new Map<string, { cpus: number; memoryMiB: number; bootedAt?: number;
     controller: AbortController; member: ProviderId; scope: JobScope }>();
-  const peerJobs = new WeakMap<PeerSession, Map<number, AbortController>>();
+  const peerJobs = new WeakMap<PeerSession, Map<number, { controller: AbortController; input?: ReturnType<typeof jobStdin> }>>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   config.memoryBudgetMiB ??= config.maxMemoryMiB * config.concurrency;
   if (!Number.isSafeInteger(config.memoryBudgetMiB) || config.memoryBudgetMiB < 64) {
@@ -508,10 +544,11 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   }
 
   async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId, scope: JobScope,
-    run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>) {
+    run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>, input: ReturnType<typeof jobStdin> | undefined) {
     const { cpus, controller, release } = admitted;
     if (session.frames.signal.aborted) {
       // The submitter left before the job started.
+      input?.close();
       release();
       return;
     }
@@ -525,11 +562,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     let outcome: ContractOutcome;
     try {
       signal.throwIfAborted();
-      outcome = await run.execute(cpus, { id, signal }, event => sender.send(event), member);
+      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), member);
     } catch (error) {
       outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
+      input?.close();
       release();
     }
     try { await sender.finish(outcome); }
@@ -548,17 +586,23 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     if (!jobs) peerJobs.set(session, jobs = new Map());
     if (frame.handle === peerJobControl.cancel) {
       if (body.length) throw new Error("A peer job cancellation carries no body");
-      jobs.get(frame.stream)?.abort(new DOMException("The client cancelled the job", "AbortError"));
+      jobs.get(frame.stream)?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
       return {};
+    }
+    if (frame.handle === peerJobControl.input || frame.handle === peerJobControl.endInput) {
+      const running = jobs.get(frame.stream);
+      if (signal.aborted || !running || running.controller.signal.aborted) return { body: encodePeerJobInputReply("JobStdinClosed") };
+      if (!running.input) return { body: encodePeerJobInputReply("JobStdinUnavailable") };
+      return running.input.accept(parsePeerJobInput(frame.handle, body));
     }
     if (frame.handle !== peerJobControl.start || jobs.has(frame.stream)) throw new Error("Invalid peer job call");
     // Claim the stream before any await, so a second start on it fails above.
     const claim = new AbortController();
-    jobs.set(frame.stream, claim);
+    jobs.set(frame.stream, { controller: claim });
     try {
       const start = parsePeerJobStart(body);
       if (!start.ok) throw bad(`${start.error.path}: ${start.error.message}`);
-      const { kind, id, grant, job, mountGrants } = start.value;
+      const { kind, id, grant, job, mountGrants, stdin } = start.value;
       const scope: JobScope = kind === "workspace" ? "workspace-commands" : "guest-jobs";
       if (scope === "workspace-commands" ? !workspaceStream : !(startGuest && guestBackends && guestBackend)) {
         throw failure(404, "NotFound", `This provider does not run ${kind} jobs`);
@@ -576,10 +620,11 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
       const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs);
-      jobs.set(frame.stream, admitted.controller);
+      const input = stdin ? jobStdin(AbortSignal.any([admitted.controller.signal, session.frames.signal])) : undefined;
+      jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
-      setImmediate(() => void streamPeerJob(session, frame.stream, id, scope, run, member, admitted)
+      setImmediate(() => void streamPeerJob(session, frame.stream, id, scope, run, member, admitted, input)
         .finally(() => jobs.delete(frame.stream)));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {

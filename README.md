@@ -93,6 +93,8 @@ fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"
 
 `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`. Pass `--report-fd 3` to send receipts to a separate descriptor. The [hello demo](demos/hello/README.md) explains each receipt field.
 
+Pass `--stdin` to stream bytes from the CLI into the command with any preset. The guest receives EOF when the input ends.
+
 ## Four presets
 
 | Preset | Where a job runs | Backend | Chosen by |

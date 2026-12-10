@@ -14,6 +14,8 @@ A provider can lose capacity between discovery and submission. The pool refreshe
 
 `PeerJobClient` from `@fabric/client/peer-jobs` is the lower-level client. It holds the caller's TLS identity, and the grant it submits must belong to that identity. `runWorkspace(target, grant, processJob, { signal, onEvent })` and `runGuest(...)` check acceptance, the output records and the terminal receipt. Output events carry the bytes as `data`. Each call submits once; an uncertain or lost run is not retried. [Workspace setup and stream behavior](../../demos/fabric/workspace-shell.md)
 
+To stream input, submit a guest with `stdin: true` and receive its writer in `onStdin`. Await each `write(bytes)` before writing again, and call `end()` to send EOF. An asynchronous `onEvent` can wait for the consumer before acknowledging an output batch.
+
 ## Load local guests and mount files
 
 `loadNodeRemote(manifest, "machine")` loads a local guest runtime through Module Federation from disk or HTTP. The standard runtime plugin `nodeRemotes()` supports the same manifests in an existing host. These guest APIs run on the consumer's own machine. [Consumer example](../../demos/consumer/node.mjs)

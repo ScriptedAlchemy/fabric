@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { buffer } from "node:stream/consumers";
+import test from "node:test";
+import { PeerJobClient } from "@fabric/client/peer-jobs";
+import { encodePeerJobStart, parsePeerJobInputReply, parsePeerJobReply, peerBulkBytes, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
+import { PeerSessions } from "@fabric/peer";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { discoverMembership } from "../packages/cli/src/membership.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+
+const built = unixSocketUnavailable || (existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "needs a built checkout");
+const native = await checkNative();
+const input = Buffer.of(97, 0, 98, 10, 13, 255);
+
+async function fixture(t) {
+  const fabric = await startLoopbackFleet(t.signal);
+  t.after(() => fabric[Symbol.asyncDispose]());
+  await fabric.join("fleet-2");
+  const { registry, client } = await discoverMembership(fabric.home);
+  const member = registry.list().find(view => view.capabilities.name === "fleet-2");
+  assert.equal(member?.state, "ready");
+  const target = registry.target(member.capabilities.id);
+  assert.ok(target);
+  const grant = await client.grant(target.id, "guest-jobs", t.signal);
+  const key = await providerIdentity(fabric.home);
+  const jobs = new PeerJobClient({ key });
+  t.after(() => jobs.close());
+  return { target, key, grant, jobs, home: fabric.home };
+}
+
+function submission(target, grant, backend, command, args = [], stdin = true) {
+  return { kind: "guest", id: randomUUID(), grant, mountGrants: [], ...(stdin && { stdin: true }),
+    job: { isolation: "guest", backend, where: { kind: "provider", id: target.id }, command, args, cpus: 1, memoryMiB: 128 } };
+}
+
+function submit(jobs, target, start, signal, onEvent) {
+  const writer = Promise.withResolvers();
+  const ended = jobs.submit(target, start, { signal, onEvent, onStdin: writer.resolve });
+  const ready = Promise.race([writer.promise, ended.then(result => {
+    assert.fail(`Job ended before stdin was available: ${JSON.stringify(result)}`);
+  })]);
+  return { ready, ended };
+}
+
+for (const backend of ["wasm", "native-vm"]) {
+  const skip = built || (backend === "native-vm" && !native.available ? native.reason : false);
+  test(`${backend} peer stdin preserves 8 MiB, reaches EOF and closes pending input on exit`, { skip, timeout: 120_000 }, async t => {
+    const { jobs, target, grant } = await fixture(t);
+    const payload = randomBytes(8 * peerBulkBytes);
+    const expected = createHash("sha256").update(payload).digest("hex");
+    const hash = createHash("sha256");
+    const cat = submit(jobs, target, submission(target, grant, backend, "cat"), t.signal, event => {
+      if (event.type === "output" && event.stream === "stdout") hash.update(event.data);
+    });
+    const writer = await cat.ready;
+    await writer.write(payload);
+    await writer.end();
+    await assert.rejects(writer.write(input), { name: "JobStdinClosed" });
+    const catResult = await cat.ended;
+    assert.equal(catResult.outcome?.exitCode, 0, JSON.stringify(catResult).slice(0, 1000));
+    assert.equal(hash.digest("hex"), expected);
+    t.diagnostic(`8 MiB SHA-256 ${expected}`);
+
+    const first = [];
+    const head = submit(jobs, target, submission(target, grant, backend, "head", ["-c", "1"]), t.signal, event => {
+      if (event.type === "output" && event.stream === "stdout") first.push(event.data);
+    });
+    await assert.rejects((await head.ready).write(payload), { name: "JobStdinClosed" });
+    assert.equal((await head.ended).outcome?.exitCode, 0);
+    assert.deepEqual(Buffer.concat(first), payload.subarray(0, 1));
+  });
+
+  test(`${backend} peer stdin keeps one frame pending when the guest never reads`, { skip, timeout: 120_000 }, async t => {
+    const { target, key, grant, jobs } = await fixture(t);
+    const ready = Promise.withResolvers();
+    const read = peerJobRecordReader();
+    const peers = new PeerSessions({ key, localLinks: [], admit: async () => false, async handle(_session, frame, body) {
+      assert.equal(frame.operation, peerOperation.jobEvent);
+      const records = read(body);
+      assert.ok(records.ok);
+      if (records.value.some(record => record.kind === "output")) ready.resolve();
+      return {};
+    } });
+    t.after(() => peers.close());
+    const session = await peers.connect(target, t.signal);
+    const stream = session.frames.newStream();
+    const call = (handle, body) => session.frames.exchange({ operation: peerOperation.job, stream, handle, body }, t.signal);
+    const job = submission(target, grant, backend, "sh", ["-c", "printf 'ready\\n'; exec sleep 600"]);
+    assert.deepEqual(parsePeerJobReply(await call(peerJobControl.start, encodePeerJobStart(job))).value, { admitted: true });
+    const writing = call(peerJobControl.input, new Uint8Array(peerBulkBytes));
+    let acknowledged = false;
+    void writing.then(() => { acknowledged = true; }, () => {});
+    try {
+      await ready.promise;
+      for (let index = 0; index < 32; index++) {
+        assert.equal(parsePeerJobInputReply(await call(peerJobControl.endInput)).value, "JobStdinBusy");
+        assert.equal(acknowledged, false);
+      }
+    } finally {
+      await call(peerJobControl.cancel);
+    }
+    assert.equal(parsePeerJobInputReply(await writing).value, "JobStdinClosed");
+
+    const cancelled = new AbortController();
+    const started = Promise.withResolvers();
+    const jobWithWriter = submit(jobs, target, { ...job, id: randomUUID() }, AbortSignal.any([t.signal, cancelled.signal]), event => {
+      if (event.type === "output") started.resolve();
+    });
+    const writer = await jobWithWriter.ready;
+    const pending = writer.write(new Uint8Array(peerBulkBytes));
+    const closed = assert.rejects(pending, { name: "JobStdinClosed" });
+    await started.promise;
+    await assert.rejects(writer.end(), { name: "JobStdinBusy" });
+    cancelled.abort();
+    await closed;
+    assert.deepEqual(await jobWithWriter.ended, { cancelled: true });
+  });
+}
+
+test("peer stdin is refused without opt-in and after the job has ended", { skip: built, timeout: 120_000 }, async t => {
+  const { target, key, grant } = await fixture(t);
+  const peers = new PeerSessions({ key, localLinks: [], admit: async () => false, async handle() { return {}; } });
+  t.after(() => peers.close());
+  const session = await peers.connect(target, t.signal);
+  const stream = session.frames.newStream();
+  const call = (handle, body) => session.frames.exchange({ operation: peerOperation.job, stream, handle, body }, t.signal);
+  const job = submission(target, grant, "wasm", "sleep", ["600"], false);
+  assert.deepEqual(parsePeerJobReply(await call(peerJobControl.start, encodePeerJobStart(job))).value, { admitted: true });
+  try { assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input)).value, "JobStdinUnavailable"); }
+  finally { await call(peerJobControl.cancel); }
+  assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input)).value, "JobStdinClosed");
+});
+
+test("native peer output arrives in full after its submitter resumes reading", {
+  skip: built || (!native.available ? native.reason : false), timeout: 120_000,
+}, async t => {
+  const { jobs, target, grant } = await fixture(t);
+  const start = submission(target, grant, "native-vm", "dd", ["if=/dev/zero", "bs=65536", "count=1024"], false);
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let received = 0;
+  const ended = jobs.submit(target, start, { signal: t.signal, async onEvent(event) {
+    if (event.type !== "output" || event.stream !== "stdout") return;
+    paused.resolve();
+    await resume.promise;
+    assert.equal(event.data.some(Boolean), false);
+    received += event.data.length;
+  } });
+  try {
+    await Promise.race([paused.promise, ended.then(() => assert.fail("Guest finished before streaming output"))]);
+    assert.equal(received, 0);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await ended).outcome?.exitCode, 0);
+  assert.equal(received, 64 * peerBulkBytes);
+});
+
+test("fabric run --stdin passes binary input through each preset", { skip: built, timeout: 120_000 }, async t => {
+  const { home } = await fixture(t);
+  const cases = [["portable", "96", "wasm"], ["fleet", "96", "wasm"]];
+  if (native.available) cases.push(["local", "128", "native-vm"], ["fleet", "128", "native-vm"]);
+  for (const [preset, memory, backend] of cases) {
+    const child = spawn(process.execPath, [bin, "run", "--preset", preset, "--stdin", "--cpus", "1", "--memory-mib", memory, "--", "od", "-An", "-tx1"],
+      { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
+    const closed = once(child, "close");
+    child.stdin.end(input);
+    const [stdout, stderr, [code, signal]] = await Promise.all([buffer(child.stdout), buffer(child.stderr), closed]);
+    assert.deepEqual([code, signal], [0, null], stderr.toString());
+    assert.equal(stdout.toString().trim(), "61 00 62 0a 0d ff");
+    assert.ok(stderr.includes(`"kind":"${backend}"`), stderr.toString());
+    t.diagnostic(`${preset} ${backend} ${stdout.toString().trim()}`);
+  }
+  const closedOutput = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--stdin", "--cpus", "1", "--memory-mib", "96",
+    "--", "dd", "if=/dev/zero", "bs=65536", "count=1024"], { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
+  const closed = once(closedOutput, "close");
+  closedOutput.stdin.end();
+  closedOutput.stdout.once("data", () => closedOutput.stdout.destroy());
+  const [stderr, [code]] = await Promise.all([buffer(closedOutput.stderr), closed]);
+  assert.equal(code, 1, stderr.toString());
+  assert.match(stderr.toString(), /EPIPE/);
+});

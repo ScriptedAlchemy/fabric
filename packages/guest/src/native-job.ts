@@ -17,6 +17,9 @@ import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Writable } from "node:stream";
 import { field, isRecord } from "@fabric/contract/wire";
+import { decodeJsonText } from "@fabric/contract";
+import { jobInputError } from "@fabric/contract/peer";
+import type { PeerJobWriter } from "@fabric/contract/peer";
 
 type JobBytes = string | Uint8Array;
 
@@ -70,6 +73,7 @@ interface PayloadOptions {
   /** A name or number resolved against /etc/passwd of the job's root. */
   user?: string | number;
   input?: JobBytes;
+  onStdin?: (writer: PeerJobWriter) => void;
   /**
    * A root image from prepareRoot. The job runs in that filesystem under a RAM overlay, with HOME
    * from the user's passwd entry, in place of the native image's BusyBox userland.
@@ -105,8 +109,8 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   mounts?: readonly Mount[];
   exportMounts?: readonly { fs: Fs; guest: string; readOnly?: boolean }[];
   disks?: readonly Disk[];
-  onStdout?: (data: Buffer) => void;
-  onStderr?: (data: Buffer) => void;
+  onStdout?: (data: Buffer) => unknown;
+  onStderr?: (data: Buffer) => unknown;
   onConsole?: (data: Buffer) => void;
   onEvent?: (event: GuestEvent) => void;
 }
@@ -130,7 +134,7 @@ interface Output {
   chunks: Buffer[];
   size: number;
   truncated: boolean;
-  callback: ((data: Buffer) => void) | undefined;
+  callback: ((data: Buffer) => unknown) | undefined;
 }
 import { resolveNative } from "./native.ts";
 
@@ -149,10 +153,11 @@ function helperBase(assetBase?: string | URL) {
   }
 }
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-function json(data: Buffer): Record<string, unknown> {
-  const value: unknown = JSON.parse(data.toString("utf8"));
-  if (!isRecord(value)) throw new TypeError("Expected a native job protocol object");
-  return value;
+function json(data: Buffer | string) {
+  const parsed = decodeJsonText(typeof data === "string" ? data : data.toString("utf8"));
+  if (!parsed.ok) throw new TypeError(`Invalid native job JSON: ${parsed.error.message}`);
+  if (!isRecord(parsed.value)) throw new TypeError("Expected a native job protocol object");
+  return parsed.value;
 }
 
 function resultFrame(data: Buffer): AgentResult {
@@ -190,8 +195,8 @@ export async function probeNativeJob({
       if (helper.path === undefined) return unavailable(helper.reason);
       executable = helper.path;
       await execute("codesign", ["--verify", executable], { ...abortOptions, timeout: 5000 });
-      const support: unknown = JSON.parse((await execute(executable, ["probe"], { ...abortOptions, timeout: 5000 })).stdout);
-      if (!isRecord(support) || !support.supported) {
+      const support = json((await execute(executable, ["probe"], { ...abortOptions, timeout: 5000 })).stdout);
+      if (!support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
       if (support.nativeJobProtocol !== nativeJobProtocol) throw new Error("Unsupported native job helper protocol");
@@ -263,7 +268,7 @@ function bytes(value: JobBytes, label: string) {
 
 const rootSerial = "fabric-root";
 
-export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, root }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
   const path = root ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/bin";
@@ -273,7 +278,8 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
   });
   return Buffer.from(JSON.stringify({
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
-    env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined, mounts,
+    env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined || onStdin !== undefined, mounts,
+    ...(onStdin && { stdinAck: true }),
     ...(root && { root: { serial: rootSerial } }),
   }));
 }
@@ -355,13 +361,48 @@ export async function* frames(stream: AsyncIterable<unknown>): AsyncGenerator<[k
   if (pending.length) throw new Error("Incomplete native job frame");
 }
 
+const sendFrame = (stream: Writable, data: Buffer) => new Promise<void>((resolve, reject) => {
+  stream.write(data, error => error ? reject(error) : resolve());
+});
+
 async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
-  const send = (data: Buffer) => new Promise<void>((resolve, reject) => stream.write(data, error => error ? reject(error) : resolve()));
+  const send = (data: Buffer) => sendFrame(stream, data);
   await send(frame("J", payload));
   if (input === undefined) return;
   const data = Buffer.from(input);
   for (let offset = 0; offset < data.length; offset += 32768) await send(frame("I", data.subarray(offset, offset + 32768)));
   await send(frame("E"));
+}
+
+function nativeStdin(stream: Writable) {
+  let pending: PromiseWithResolvers<void> | undefined;
+  let closed = false;
+  async function send(kind: "I" | "E", data?: Buffer) {
+    if (closed) throw jobInputError("JobStdinClosed");
+    if (pending) throw jobInputError("JobStdinBusy");
+    const reply = pending = Promise.withResolvers<void>();
+    try { await Promise.all([sendFrame(stream, frame(kind, data)), reply.promise]); }
+    finally { pending = undefined; }
+  }
+  return {
+    writer: {
+      async write(bytes: Uint8Array) {
+        for (let offset = 0; offset < bytes.byteLength; offset += 32768) {
+          await send("I", Buffer.from(bytes.subarray(offset, offset + 32768)));
+        }
+      },
+      async end() { await send("E"); closed = true; },
+    },
+    acknowledge(data: Buffer) {
+      if (!pending || data.length !== 1 || (data[0] !== 0 && data[0] !== 1)) throw new Error("Invalid native stdin acknowledgement");
+      if (data[0]) pending.resolve();
+      else { closed = true; pending.reject(jobInputError("JobStdinClosed")); }
+    },
+    close() {
+      closed = true;
+      pending?.reject(jobInputError("JobStdinClosed"));
+    },
+  };
 }
 
 /**
@@ -370,10 +411,11 @@ async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
  */
 export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
   const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 60_000,
-    maxOutputBytes = defaultOutputLimit, input, onStdout, onStderr, onConsole, onEvent } = options;
+    maxOutputBytes = defaultOutputLimit, input, onStdin, onStdout, onStderr, onConsole, onEvent } = options;
   if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
       !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
+  if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   signal?.throwIfAborted();
   const mounts = await validateMounts(options.mounts ?? []);
   const checkMountPath = mountPaths(new Set(mounts.map(({ path }) => path)));
@@ -424,8 +466,10 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   let bootMs: number | undefined, hello: AgentHello | undefined, report: AgentResult | undefined;
   let started: ReturnType<typeof startedFrame> | undefined;
   let failure: unknown, runTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopping = new AbortController();
   const stop = (error?: unknown) => {
     failure ??= error;
+    stopping.abort(error);
     child.kill("SIGKILL");
   };
   const abort = () => stop(signal?.reason);
@@ -450,6 +494,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   // stdio is configured with pipes for the control FD and, on VZ, for its separate response FD.
   const writer = child.stdio[3] as Duplex;
   const reader = vz ? child.stdio[4] as Duplex : writer;
+  const stdin = onStdin && nativeStdin(writer);
   writer.on("error", error => { if (!sending) stop(error); });
   const closeMounts = exports.map(({ fs, readOnly }, index) =>
     serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly, debugBoot));
@@ -471,9 +516,13 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         emit("booted", { bootMs });
         emit("exec", { command, args });
         sending = true;
-        sendJob(writer, payload, input).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
+        if (stdin) await sendJob(writer, payload);
+        else sendJob(writer, payload, input).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
       } else if (!hello) throw new Error("Expected native VM readiness frame");
-      else if (kind === "S") emit("started", started = startedFrame(data));
+      else if (kind === "S") {
+        emit("started", started = startedFrame(data));
+        if (stdin) onStdin?.(stdin.writer);
+      } else if (kind === "A" && stdin) stdin.acknowledge(data);
       else if (kind === "F") {
         const error = json(data);
         throw Object.assign(new Error(`${error.stage}: ${error.message}`), { code: error.code, stage: error.stage });
@@ -486,7 +535,11 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         if (take) stream.chunks.push(Buffer.from(data.subarray(0, take)));
         stream.size += take;
         stream.truncated ||= take < data.length;
-        stream.callback?.(Buffer.from(data));
+        if (stream.callback) {
+          const stopped = Promise.withResolvers<never>();
+          using listener = addAbortListener(stopping.signal, () => stopped.reject(stopping.signal.reason));
+          await Promise.race([stopped.promise, stream.callback(Buffer.from(data))]);
+        }
       } else throw new Error(`Unexpected native VM frame ${kind}`);
     }
   } catch (error) {
@@ -495,6 +548,7 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     clearTimeout(bootTimer);
     clearTimeout(runTimer);
     stopStarted = performance.now();
+    stdin?.close();
     emit("stop");
     stop();
     await closed;

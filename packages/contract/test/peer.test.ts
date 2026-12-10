@@ -5,7 +5,8 @@ import { parseJob, parseJobId, parseJobOutcome, parseMountGrant } from "../src/i
 import {
   decodePeerHeader, decodePeerJobRecords, decodePeerPath, decodePeerPathAttributes, encodePeerHeader, encodePeerJobRecords,
   encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
-  peerBulkBytes, peerJobPieces, peerJobRecordReader, peerOperation,
+  encodePeerJobInput, encodePeerJobInputReply, parsePeerJobInput, parsePeerJobInputReply, peerBulkBytes, peerJobControl,
+  peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation,
 } from "../src/peer.ts";
 import { doneOutcome, guestJob, providerId } from "./fixtures.ts";
 import { decodeJsonText } from "../src/validation.ts";
@@ -57,6 +58,9 @@ test("a peer job submission, its reply and its records have one wire shape", () 
   assert.equal(parsePeerJobStart(text({ ...start, grant: "short" })).ok, false);
   assert.equal(parsePeerJobStart(text({ ...start, extra: 1 })).ok, false);
   assert.equal(parsePeerJobStart(text({ ...start, kind: "process" })).ok, false);
+  assert.deepEqual(parsePeerJobStart(text({ ...start, stdin: true })), { ok: true, value: { ...start, stdin: true } });
+  assert.equal(parsePeerJobStart(text({ ...start, stdin: false })).ok, false);
+  assert.equal(parsePeerJobStart(text({ ...start, stdin: true, job: { ...start.job, input: "one-shot" } })).ok, false);
 
   assert.deepEqual(parsePeerJobReply(encodePeerJobReply({ admitted: true })), { ok: true, value: { admitted: true } });
   const refused = { refused: { status: 429, name: "Busy", message: "This provider has 0 free cores", host: "worker" } };
@@ -85,6 +89,26 @@ test("a peer job submission, its reply and its records have one wire shape", () 
   assert.equal(decodePeerJobRecords(smuggled).ok, false, "output is never a JSON event");
   assert.equal(peerOperation.job, 24);
   assert.equal(peerOperation.jobEvent, 25);
+});
+
+test("peer job stdin uses raw bulk frames, an empty EOF and named refusals", () => {
+  const data = new Uint8Array(peerBulkBytes);
+  data.set([0, 255, 13, 10]);
+  const input = encodePeerJobInput({ data });
+  assert.equal(input.handle, peerJobControl.input);
+  assert.deepEqual(parsePeerJobInput(input.handle, input.body), { ok: true, value: { data } });
+  const eof = encodePeerJobInput({ end: true });
+  assert.equal(eof.handle, peerJobControl.endInput);
+  assert.deepEqual(parsePeerJobInput(eof.handle, eof.body), { ok: true, value: { end: true } });
+  assert.equal(parsePeerJobInput(eof.handle, data).ok, false);
+  assert.equal(parsePeerJobInput(input.handle, eof.body).ok, false);
+  const oversized = new Uint8Array(peerBulkBytes + 1);
+  assert.throws(() => encodePeerJobInput({ data: oversized }), { name: "InvalidJobInput" });
+  assert.equal(parsePeerJobInput(input.handle, oversized).ok, false);
+  for (const name of [undefined, ...peerJobInputErrors]) {
+    assert.deepEqual(parsePeerJobInputReply(encodePeerJobInputReply(name)), { ok: true, value: name });
+  }
+  assert.equal(parsePeerJobInputReply(Uint8Array.of(255)).ok, false);
 });
 
 test("an outcome larger than one frame spans several job calls and is read whole", () => {

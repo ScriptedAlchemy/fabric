@@ -226,8 +226,51 @@ export function decodePeerArtifact(body: Uint8Array) {
   return { handle, bytes: Number(bytes) };
 }
 
-/** A job call's handle: 0 submits the job on a new stream, 1 cancels the job on that stream. */
-export const peerJobControl = { start: 0, cancel: 1 } as const;
+/** Job call handles. Input and EOF use the submitter's original job stream. */
+export const peerJobControl = { start: 0, cancel: 1, input: 2, endInput: 3 } as const;
+
+export interface PeerJobWriter {
+  /** Wait for each write or end before calling another. */
+  write(bytes: Uint8Array): Promise<void>;
+  end(): Promise<void>;
+}
+
+export const peerJobInputErrors = ["JobStdinUnavailable", "JobStdinClosed", "JobStdinBusy", "InvalidJobInput"] as const;
+export type PeerJobInputError = (typeof peerJobInputErrors)[number];
+
+export function jobInputError(name: PeerJobInputError) {
+  const messages = {
+    JobStdinUnavailable: "The job did not request streaming stdin",
+    JobStdinClosed: "The job's stdin has closed",
+    JobStdinBusy: "Wait for the previous stdin operation",
+    InvalidJobInput: "Invalid peer job input control",
+  };
+  return Object.assign(new Error(messages[name]), { name });
+}
+
+type PeerJobInput = { data: Uint8Array } | { end: true };
+
+export function encodePeerJobInput(input: PeerJobInput) {
+  if ("end" in input) return { handle: peerJobControl.endInput, body: new Uint8Array(0) };
+  if (!input.data.byteLength || input.data.byteLength > peerBulkBytes) throw jobInputError("InvalidJobInput");
+  return { handle: peerJobControl.input, body: input.data };
+}
+
+export function parsePeerJobInput(handle: number, body: Uint8Array): ParseResult<PeerJobInput> {
+  if (handle === peerJobControl.input && body.byteLength && body.byteLength <= peerBulkBytes) return ok({ data: body });
+  if (handle === peerJobControl.endInput && !body.byteLength) return ok({ end: true });
+  return fail("$", "invalid-value", "Invalid peer job input control.");
+}
+
+export function encodePeerJobInputReply(error?: PeerJobInputError) {
+  return error === undefined ? new Uint8Array(0) : jobText.encode(error);
+}
+
+export function parsePeerJobInputReply(body: Uint8Array): ParseResult<PeerJobInputError | undefined> {
+  if (!body.byteLength) return ok(undefined);
+  try { return literalAt(paths.decode(body), peerJobInputErrors, "$"); }
+  catch { return fail("$", "invalid-value", "A peer job input reply must be UTF-8."); }
+}
 
 /** A guest or workspace job submitted on a peer session. The grant belongs to the session's TLS identity. */
 export interface PeerJobStart {
@@ -236,6 +279,7 @@ export interface PeerJobStart {
   readonly grant: string;
   readonly job: Job;
   readonly mountGrants: readonly MountGrant[];
+  readonly stdin?: true;
 }
 
 export interface PeerJobRefusal {
@@ -267,7 +311,7 @@ export function encodePeerJobStart(start: PeerJobStart) {
 export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> {
   const record = jsonRecord(bytes, peerBulkBytes, "Peer job submission");
   if (!record.ok) return record;
-  const extra = onlyFields(record.value, ["kind", "id", "grant", "job", "mountGrants"], "$");
+  const extra = onlyFields(record.value, ["kind", "id", "grant", "job", "mountGrants", "stdin"], "$");
   if (extra) return extra;
   const kind = literalAt(record.value.kind, ["guest", "workspace"] as const, "$.kind");
   if (!kind.ok) return kind;
@@ -278,6 +322,10 @@ export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> 
   if (!/^[A-Za-z0-9_-]{43}$/.test(grant.value)) return fail("$.grant", "invalid-value", "Expected a membership grant.");
   const job = parseJob(record.value.job);
   if (!job.ok) return job;
+  const { stdin } = record.value;
+  if (stdin !== undefined && (stdin !== true || kind.value !== "guest" || job.value.isolation !== "guest" || job.value.input !== undefined)) {
+    return fail("$.stdin", "invalid-value", "Streaming stdin needs a guest job without one-shot input.");
+  }
   const list = arrayAt(record.value.mountGrants, "$.mountGrants");
   if (!list.ok) return list;
   const mountGrants: MountGrant[] = [];
@@ -286,7 +334,7 @@ export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> 
     if (!grant.ok) return grant;
     mountGrants.push(grant.value);
   }
-  return ok({ kind: kind.value, id: id.value, grant: grant.value, job: job.value, mountGrants });
+  return ok({ kind: kind.value, id: id.value, grant: grant.value, job: job.value, mountGrants, ...(stdin && { stdin }) });
 }
 
 export function encodePeerJobReply(reply: PeerJobReply) {

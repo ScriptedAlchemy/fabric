@@ -131,7 +131,7 @@ async function storedEnrollment(path: string) {
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
-async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecutionContext, maxSeconds: number,
+async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: GuestExecutionContext, maxSeconds: number,
   openMount: OpenJobMount): Promise<GuestExecutionResult> {
   const mounts = [];
   try {
@@ -145,8 +145,9 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent }: GuestExecu
       exportMounts: mounts.map(({ fs, at, readOnly }) => ({ fs, guest: at, readOnly })),
       onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
       // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
-      onStdout: data => { void onEvent({ type: "output", stream: "stdout", data }); },
-      onStderr: data => { void onEvent({ type: "output", stream: "stderr", data }); },
+      onStdout: data => onEvent({ type: "output", stream: "stdout", data }),
+      onStderr: data => onEvent({ type: "output", stream: "stderr", data }),
+      ...(onStdin && { onStdin }),
       ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
       ...(job.root && { root: job.root }),
       ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
@@ -394,6 +395,7 @@ async function launch({ command, args, home }: Launch) {
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
+          ...(context.onStdin && { onStdin: context.onStdin }),
           env: job.env, cwd: job.cwd, user: job.user,
         });
       return { ...result, backend: wasmBackend, ...(job.backend === undefined && why !== undefined && { fallback: { from: "native-vm", why } }) };

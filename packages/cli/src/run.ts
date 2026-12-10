@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { writeSync } from "node:fs";
 import { hostname } from "node:os";
+import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { parseReceipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import type { GuestRequest } from "./local.ts";
@@ -29,6 +32,7 @@ function parseRunArgs(args: string[]) {
         env: { type: "string", multiple: true },
         user: { type: "string" },
         timeout: { type: "string" },
+        stdin: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
     }).values;
@@ -93,22 +97,44 @@ function parseRunArgs(args: string[]) {
     ...(file && { command: [file, ...argv] }), size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
     ...(env && { env: Object.fromEntries(env) }), ...(user !== undefined && { user }),
     ...(flags.timeout !== undefined && { timeoutMs: duration("timeout", flags.timeout) }) };
-  return { help: false, preset, request, image, localMounts, reportFd, mounts, deadlineMs } as const;
+  return { help: false, preset, request, image, localMounts, reportFd, mounts, deadlineMs, stdin: flags.stdin } as const;
 }
 
-export async function run(args: string[], signal: AbortSignal, help: () => void) {
+export async function run(args: string[], cancelled: AbortSignal, help: () => void) {
   const options = parseRunArgs(args);
   if (options.help) {
     help();
     return 0;
   }
   const { request: requested, image: reference, preset, localMounts, reportFd, mounts, deadlineMs } = options;
+  const stdioError = new AbortController();
+  const signal = AbortSignal.any([cancelled, stdioError.signal]);
+  let reading = false;
+  async function feed(writer: PeerJobWriter) {
+    for await (const bytes of process.stdin) await writer.write(bytes);
+    await writer.end();
+  }
+  const onStdin = options.stdin ? (writer: PeerJobWriter) => {
+    reading = true;
+    void feed(writer).catch(error => {
+      if (!(error instanceof Error) || error.name !== "JobStdinClosed") stdioError.abort(error);
+    });
+  } : undefined;
   let stderrEndsMidLine = false;
-  const stdout = (chunk: Uint8Array) => { process.stdout.write(chunk); };
+  const write = async (stream: Writable, chunk: Uint8Array) => {
+    try {
+      signal.throwIfAborted();
+      if (!stream.write(chunk)) await once(stream, "drain", { signal });
+    } catch (error) {
+      stdioError.abort(error);
+      throw error;
+    }
+  };
+  const stdout = (chunk: Uint8Array) => write(process.stdout, chunk);
   const stderr = (chunk: Uint8Array) => {
     if (!chunk.length) return;
     stderrEndsMidLine = chunk.at(-1) !== 10;
-    process.stderr.write(chunk);
+    return write(process.stderr, chunk);
   };
   const report = (line: string) => {
     if (reportFd === 2) {
@@ -117,7 +143,7 @@ export async function run(args: string[], signal: AbortSignal, help: () => void)
     } else writeSync(reportFd, line + "\n");
   };
 
-  const io = { signal, stdout, stderr, report };
+  const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }) };
 
   try {
     const { id } = preset === "fleet" ? { id: undefined } : await (await import("@fabric/provider/provider-identity")).providerIdentity().catch(error => {
@@ -173,13 +199,16 @@ export async function run(args: string[], signal: AbortSignal, help: () => void)
     report(`fabric: receipt ${JSON.stringify(receipt.value)}`);
     return exitCode;
   } catch (error) {
-    signal.throwIfAborted();
+    cancelled.throwIfAborted();
+    error = stdioError.signal.reason ?? error;
     if (error instanceof Error && error.name === "TimeoutError" && requested.timeoutMs !== undefined) {
       report(`fabric: The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`);
     } else if (error instanceof Error && error.name === "TimeoutError") {
       report("fabric: The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.");
     } else report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
     return error instanceof RootArchiveError || error instanceof UsageError ? 2 : 1;
+  } finally {
+    if (reading) process.stdin.destroy();
   }
 }
 

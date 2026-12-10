@@ -8,6 +8,7 @@
 //	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
 //	               F failure before the command ran (JSON)
 //	host to guest: J job (JSON), I stdin bytes, E end of stdin
+//	guest to host: A acknowledges a streaming stdin frame, 1 on success or 0 on close
 package main
 
 import (
@@ -51,13 +52,14 @@ type rootSpec struct {
 
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
-	Argv   [][]byte  `json:"argv"`
-	Env    [][]byte  `json:"env"`
-	Cwd    []byte    `json:"cwd"`
-	Stdin  bool      `json:"stdin"`
-	User   string    `json:"user"`
-	Mounts []mount   `json:"mounts"`
-	Root   *rootSpec `json:"root"`
+	Argv     [][]byte  `json:"argv"`
+	Env      [][]byte  `json:"env"`
+	Cwd      []byte    `json:"cwd"`
+	Stdin    bool      `json:"stdin"`
+	StdinAck bool      `json:"stdinAck"`
+	User     string    `json:"user"`
+	Mounts   []mount   `json:"mounts"`
+	Root     *rootSpec `json:"root"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -122,12 +124,16 @@ func (p *port) receive() (byte, []byte, error) {
 }
 
 func (p *port) send(kind byte, payload []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sendLocked(kind, payload)
+}
+
+func (p *port) sendLocked(kind byte, payload []byte) error {
 	frame := make([]byte, 5+len(payload))
 	frame[0] = kind
 	binary.BigEndian.PutUint32(frame[1:], uint32(len(payload)))
 	copy(frame[5:], payload)
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	for len(frame) > 0 {
 		n, err := syscall.Write(p.fd, frame)
 		if err == syscall.EINTR || err == syscall.EAGAIN {
@@ -139,6 +145,17 @@ func (p *port) send(kind byte, payload []byte) error {
 		frame = frame[n:]
 	}
 	return nil
+}
+
+func (p *port) endStdin(stdin *os.File) {
+	// EOF can make the command exit immediately. Send its acknowledgement before the exit frame.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	accepted := byte(1)
+	if stdin.Close() != nil {
+		accepted = 0
+	}
+	_ = p.sendLocked('A', []byte{accepted})
 }
 
 func (p *port) sendJSON(kind byte, value any) {
@@ -587,15 +604,32 @@ func run(control *port, work job) {
 	stderr, stderrWriter, _ := os.Pipe()
 	command := &exec.Cmd{Path: path, Args: args, Env: env, Dir: string(work.Cwd), Stdout: stdoutWriter, Stderr: stderrWriter,
 		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Credential: identity}}
-	var stdin *os.File
+	var stdin, stdinReader *os.File
 	if work.Stdin {
-		var reader *os.File
-		reader, stdin, _ = os.Pipe()
-		command.Stdin = reader
-		defer reader.Close()
+		stdinReader, stdin, err = os.Pipe()
+		if err != nil {
+			fail("stdin", err)
+			return
+		}
+		command.Stdin = stdinReader
+		defer stdinReader.Close()
+		defer stdin.Close()
+		if work.StdinAck {
+			size, _, errno := syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_GETPIPE_SZ, 0)
+			if errno == 0 && size > 64<<10 {
+				_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_SETPIPE_SZ, 64<<10)
+			}
+			if errno != 0 {
+				fail("stdin", errno)
+				return
+			}
+		}
 	}
 	begun := time.Now()
 	err = command.Start()
+	if stdinReader != nil {
+		stdinReader.Close()
+	}
 	stdoutWriter.Close()
 	stderrWriter.Close()
 	if err != nil {
@@ -622,18 +656,38 @@ func run(control *port, work job) {
 		}()
 	}
 	go func() {
+		if stdin == nil {
+			return
+		}
 		for {
 			kind, payload, err := control.receive()
 			if err != nil {
 				return
 			}
-			switch {
-			case stdin == nil:
-			case kind == 'I':
-				// A command that stopped reading gives EPIPE; the rest is dropped.
-				_, _ = stdin.Write(payload)
-			case kind == 'E':
-				stdin.Close()
+			switch kind {
+			case 'I':
+				_, err = stdin.Write(payload)
+			case 'E':
+				if work.StdinAck {
+					control.endStdin(stdin)
+				} else {
+					stdin.Close()
+				}
+				return
+			default:
+				return
+			}
+			if work.StdinAck {
+				accepted := byte(1)
+				if err != nil {
+					accepted = 0
+				}
+				if control.send('A', []byte{accepted}) != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
 			}
 		}
 	}()

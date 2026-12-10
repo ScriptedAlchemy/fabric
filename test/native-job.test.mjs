@@ -67,6 +67,52 @@ test("native frames survive fragmentation and reject invalid lengths", async () 
   await assert.rejects(Array.fromAsync(frames(Readable.from([packet.subarray(0, -1)]))), /Incomplete/);
 });
 
+vm("native output holds at most one 32 KiB frame while its reader pauses", async t => {
+  const reading = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const size = 64 * 1024 * 1024;
+  let consoleTail = "", pending = 0, peak = 0, received = 0;
+  const ended = runNativeJob("sh", ["-c", `
+    dd if=/dev/zero bs=65536 count=1024 2>/dev/null &
+    writer=$!
+    while kill -0 "$writer" 2>/dev/null; do
+      state=$(cat "/proc/$writer/wchan") || break
+      if [ "$state" = pipe_write ]; then
+        printf 'fabric-test stdout blocked\\n' >/dev/console
+        break
+      fi
+    done
+    wait "$writer"
+  `], {
+    maxOutputBytes: 0,
+    onConsole(data) {
+      consoleTail = (consoleTail + data.toString()).slice(-8192);
+      if (consoleTail.includes("fabric-test stdout blocked")) blocked.resolve();
+    },
+    async onStdout(data) {
+      pending += data.length;
+      peak = Math.max(peak, pending);
+      reading.resolve();
+      await resume.promise;
+      await new Promise(resolve => setImmediate(resolve));
+      pending -= data.length;
+      received += data.length;
+    },
+  });
+  try {
+    await Promise.race([Promise.all([reading.promise, blocked.promise]), ended.then(() => assert.fail("The writer exited before it blocked"))]);
+    assert.equal(received, 0);
+    assert.ok(pending > 0 && pending <= 32 * 1024, `${pending} pending bytes`);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await ended).exitCode, 0);
+  assert.equal(received, size);
+  assert.ok(peak > 0 && peak <= 32 * 1024, `${peak} peak pending bytes`);
+  t.diagnostic(`${received} output bytes, ${peak} peak callback bytes`);
+});
+
 test("native validation considers guest paths and preserves raw argv", async () => {
   const payload = JSON.parse(jobPayload("printf", [Buffer.of(255)]));
   assert.equal(payload.argv[1], "/w==");

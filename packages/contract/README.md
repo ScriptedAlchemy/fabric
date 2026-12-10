@@ -144,6 +144,8 @@ const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 
 A job travels on a pinned peer session. `@fabric/contract/peer` has the codecs. `encodePeerJobStart` writes the submission, `parsePeerJobReply` reads the provider's admitted or refused reply, and `peerJobRecordReader()` reads the records the provider sends afterwards. A record carries a JSON event, raw stdout or stderr bytes, or the outcome. An outcome larger than one frame spans several records, and the reader joins them in order.
 
+A guest submission can set `stdin: true` and receive a `PeerJobWriter` through `PeerJobClient.submit`'s `onStdin` callback. Await each `write(bytes)` before calling another write or `end()`. The provider accepts one input frame of at most 1 MiB at a time. A native guest acknowledges each agent frame of at most 32 KiB after writing it to a stdin pipe capped at 64 KiB. Wasm uses kwtty subprocess pipes with a 256 KiB vsock window, a 16 KiB kwtty input buffer and the guest's Linux pipe. Cancelling or ending the job rejects pending writes with `JobStdinClosed`.
+
 A job client must distinguish three endings. A received `done` outcome is `done`. A session that closes after the provider admitted the job is `lost`. One that closes before the admission reply is `unknown`. An invalid record or a receipt for another job or provider is a protocol error, not `lost`.
 
 `readLines(body)` yields the decoded lines of an NDJSON body, such as root staging's RoCEv2 frames. Each line is capped at `MAX_JSON_BYTES` UTF-8 bytes while chunks are read. An oversized line throws instead of being buffered. CR is stripped only from a CRLF delimiter; a final bare CR is data.

@@ -109,8 +109,8 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["onRootTransfer"]>;
 
 export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs, root: archive }: GuestRequest,
-  { signal, mounts, home, deadlineMs = 60_000, onRootTransfer, onEvent }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
-    deadlineMs?: number; onRootTransfer?: FleetRootTransfer; onEvent?: (event: JobEvent) => void }) {
+  { signal, mounts, home, deadlineMs = 60_000, onRootTransfer, onEvent, onStdin }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
+    deadlineMs?: number; onRootTransfer?: FleetRootTransfer; onEvent?: (event: JobEvent) => void | Promise<void>; onStdin?: GuestIo["onStdin"] }) {
   const helper = archive === undefined ? undefined : await rootRdmaHelper(nodeAssetBase, signal);
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
@@ -154,28 +154,29 @@ export async function scheduleFleetGuest({ command, size, cwd, env, user, timeou
     ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
     ...(onRootTransfer && { onRootTransfer }),
     ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
+    ...(onStdin && { onStdin: (_index, writer) => onStdin(writer) }),
   });
   if (!job) throw new Error("The scheduler returned no outcome.");
   return job;
 }
 
-export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report }: GuestIo,
+export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report, onStdin }: GuestIo,
   { mounts, deadlineMs, image }: { mounts: readonly Mount[]; deadlineMs: number; image?: ContainerImageReceipt }) {
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
+  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onStdin, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
     if (event.type !== "output") return;
     streamed = true;
-    (event.stream === "stdout" ? stdout : stderr)(event.data);
+    return (event.stream === "stdout" ? stdout : stderr)(event.data);
   } });
   const { outcome } = job;
   if (outcome.status === "done" || outcome.status === "killed") {
     if (!streamed) {
-      stdout(Buffer.from(outcome.stdout));
-      stderr(Buffer.from(outcome.stderr));
+      await stdout(Buffer.from(outcome.stdout));
+      await stderr(Buffer.from(outcome.stderr));
     }
     const { receipt } = outcome;
     report(`fabric: receipt ${JSON.stringify(image && receipt.kind === "guest" && receipt.root

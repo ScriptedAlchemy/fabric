@@ -321,6 +321,8 @@ export interface AttachOptions extends Partial<PtySize> {
 /** spawn() on pipes: stdin, stdout and stderr are pipes, with no pty (and no TERM unless `env` sets it). */
 export interface PipeOptions extends SpawnOptions {
 	pty: false;
+	/** Stop taking connection credit when an unread pipe already has a frame queued. Read both pipes concurrently. */
+	outputBackpressure?: boolean;
 }
 
 export interface ExecOptions extends SpawnOptions {
@@ -710,13 +712,15 @@ class Session {
 	#running = false;
 	#pumping: Promise<void> = Promise.resolve();
 	#encoder: TextEncoder | undefined;
+	#outputBackpressure: boolean;
 
 	constructor(conn: VsockConnection, reader: ReadableStreamDefaultReader<Uint8Array>, writer: WritableStreamDefaultWriter<Uint8Array | string>,
-		parser: TtyFrameParser, opened: Opened) {
+		parser: TtyFrameParser, opened: Opened, outputBackpressure = false) {
 		this.#conn = conn;
 		this.#reader = reader;
 		this.#writer = writer;
 		this.#parser = parser;
+		this.#outputBackpressure = outputBackpressure;
 		this.pid = opened.pid;
 		this.version = opened.version;
 		this.features = opened.features;
@@ -776,6 +780,8 @@ class Session {
 				for (let f = this.#parser.peek(); f && !this.#done; f = this.#parser.peek()) {
 					const out = this.#outputs.get(f.type);
 					if (out) {
+						// A waiting read on the other pipe must not keep granting credit for a stalled reader.
+						if (this.#outputBackpressure && !out.discard && !out.want && (out.rc.desiredSize ?? 0) < 0) return;
 						this.#parser.next();
 						if (f.payload.length && !out.discard) {
 							out.rc.enqueue(f.payload);
@@ -806,8 +812,9 @@ class Session {
 			}
 		} catch (e) {
 			this.#finish(new PtyError("EPROTO", `kwtty: ${(e as Error)?.message ?? e}`, e));
+		} finally {
+			this.#running = false;
 		}
-		this.#running = false;
 	}
 
 	/** A frame other than output. */
@@ -943,8 +950,8 @@ class PipeSession extends Session implements Subprocess {
 	readonly stderr: ReadableStream<Uint8Array>;
 
 	constructor(conn: VsockConnection, reader: ReadableStreamDefaultReader<Uint8Array>, writer: WritableStreamDefaultWriter<Uint8Array | string>,
-		parser: TtyFrameParser, opened: Opened) {
-		super(conn, reader, writer, parser, opened);
+		parser: TtyFrameParser, opened: Opened, outputBackpressure: boolean | undefined) {
+		super(conn, reader, writer, parser, opened, outputBackpressure);
 		this.stdout = this.stream(TTY_DATA);
 		this.stderr = this.stream(TTY_STDERR);
 		// EOF once the writes before it are sent; nothing to close once the session is over.
@@ -1170,11 +1177,11 @@ export async function attachPty(vsock: Vsock, session: string | TtySessionSnapsh
  * no file: the user's login shell, reading stdin), as spawnPty() otherwise. A
  * guest without PIPES (a kernel from before them) refuses it: EREMOTE.
  */
-export async function spawnSubprocess(vsock: Vsock, file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Subprocess> {
+export async function spawnSubprocess(vsock: Vsock, file?: string, args: readonly string[] = [], opts: Omit<PipeOptions, "pty"> = {}): Promise<Subprocess> {
 	// Not in the type, but plain JavaScript can pass it: refuse rather than open a session that does not survive a restore.
 	if ((opts as PtyOptions).detachable) throw new RangeError("kwtty: only a session on a pty can be detachable");
 	const s = await openProgram(vsock, (asDefault) => encodeTtyOpen({ ...opts, cols: 0, rows: 0, file, args, pipes: true, ...(asDefault ? { user: DEFAULT_USER, asDefault } : {}) }), opts);
-	return new PipeSession(s.conn, s.reader, s.writer, s.parser, s.opened);
+	return new PipeSession(s.conn, s.reader, s.writer, s.parser, s.opened, opts.outputBackpressure);
 }
 
 /**

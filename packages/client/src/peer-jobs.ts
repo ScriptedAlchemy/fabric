@@ -6,11 +6,15 @@ import { parseJobId } from "@fabric/contract";
 import type { GuestJob, JobEvent, JobId, JobOutcome, MountGrant, ProcessJob } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
-import { encodePeerJobStart, parsePeerJobReply, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
-import type { PeerJobRefusal, PeerJobStart } from "@fabric/contract/peer";
+import { encodePeerJobInput, encodePeerJobStart, jobInputError, parsePeerJobInputReply, parsePeerJobReply,
+  peerBulkBytes, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
+import type { PeerJobRefusal, PeerJobStart, PeerJobWriter } from "@fabric/contract/peer";
 import type { LinkInterface } from "@fabric/contract/transports";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerSession } from "@fabric/peer";
+import { untilAbort } from "./abort.ts";
+
+export type { PeerJobWriter } from "@fabric/contract/peer";
 
 interface ErrorDetails {
   name?: string;
@@ -41,9 +45,38 @@ export type PeerJobResult =
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+type ObserveJob = (event: JobEvent) => unknown;
+
+function jobWriter(session: PeerSession, stream: number, signal: AbortSignal): PeerJobWriter {
+  let busy = false, ended = false;
+  async function send(input: Parameters<typeof encodePeerJobInput>[0]) {
+    const control = encodePeerJobInput(input);
+    const reply = await session.frames.exchange({ operation: peerOperation.job, stream, ...control }, signal);
+    const parsed = parsePeerJobInputReply(reply);
+    if (!parsed.ok) throw jobInputError("InvalidJobInput");
+    if (parsed.value) throw jobInputError(parsed.value);
+  }
+  async function run(operation: () => Promise<void>) {
+    if (ended || signal.aborted || session.frames.signal.aborted) throw jobInputError("JobStdinClosed");
+    if (busy) throw jobInputError("JobStdinBusy");
+    busy = true;
+    try { await operation(); }
+    catch (error) { throw session.frames.signal.aborted ? jobInputError("JobStdinClosed") : error; }
+    finally { busy = false; }
+  }
+  return {
+    write: bytes => run(async () => {
+      for (let at = 0; at < bytes.byteLength; at += peerBulkBytes) {
+        await send({ data: bytes.subarray(at, at + peerBulkBytes) });
+      }
+    }),
+    end: () => run(async () => { await send({ end: true }); ended = true; }),
+  };
+}
+
 export class PeerJobClient {
   readonly sessions: PeerSessions;
-  readonly #streams = new WeakMap<PeerSession, Map<number, (body: Buffer) => void>>();
+  readonly #streams = new WeakMap<PeerSession, Map<number, (body: Buffer) => Promise<void>>>();
 
   /** `keepaliveMs` sets how soon a silent provider's session is pinged; three silent intervals close it. */
   constructor({ key, localLinks = [], keepaliveMs }: { key: IdentityKey; localLinks?: readonly LinkInterface[]; keepaliveMs?: number }) {
@@ -53,7 +86,7 @@ export class PeerJobClient {
         const deliver = this.#streams.get(session)?.get(frame.handle);
         // The provider stops a job whose submitter no longer has its stream.
         if (!deliver) return { error: 2 };
-        deliver(body);
+        await deliver(body);
         return {};
       } });
   }
@@ -64,8 +97,9 @@ export class PeerJobClient {
    * Submit one job and receive its records until the outcome. When `signal` aborts after admission, the provider
    * is told to stop the job; with `settle` this waits for the stopped job's outcome, otherwise it returns at once.
    */
-  async submit(target: ProviderAddress, start: PeerJobStart, { signal, onEvent, onAdmitted = () => {}, settle = false }: {
-    signal: AbortSignal; onEvent: (event: JobEvent) => void; onAdmitted?: () => void; settle?: boolean }): Promise<PeerJobResult> {
+  async submit(target: ProviderAddress, start: PeerJobStart, { signal, onEvent, onAdmitted = () => {}, onStdin, settle = false }: {
+    signal: AbortSignal; onEvent: ObserveJob; onAdmitted?: () => void; onStdin?: (writer: PeerJobWriter) => void;
+    settle?: boolean }): Promise<PeerJobResult> {
     signal.throwIfAborted();
     let body: Uint8Array;
     try { body = encodePeerJobStart(start); }
@@ -85,17 +119,22 @@ export class PeerJobClient {
     const stream = session.frames.newStream();
     const finished = Promise.withResolvers<JobOutcome>();
     finished.promise.catch(() => {});
+    const input = new AbortController();
+    const closeInput = () => input.abort(jobInputError("JobStdinClosed"));
     const read = peerJobRecordReader();
-    const deliver = (body: Buffer) => {
+    const deliver = async (body: Buffer) => {
       const records = read(body);
       if (!records.ok) {
         finished.reject(new Error(`Invalid job records from the provider: ${records.error.message}`));
         return;
       }
       for (const record of records.value) {
-        if (record.kind === "outcome") finished.resolve(record.outcome);
-        else if (!signal.aborted || settle) {
-          try { onEvent(record.kind === "event" ? record.event : { type: "output", stream: record.stream, data: record.data }); }
+        if (record.kind === "outcome") {
+          closeInput();
+          finished.resolve(record.outcome);
+        } else if (!signal.aborted || settle) {
+          const event = record.kind === "event" ? record.event : { type: "output" as const, stream: record.stream, data: record.data };
+          try { await untilAbort(() => onEvent(event), settle ? session.frames.signal : signal); }
           catch { /* Observers do not control the job. */ }
         }
       }
@@ -104,9 +143,11 @@ export class PeerJobClient {
     // them only after its reply, so a few at most can arrive first.
     const admission = new AbortController();
     let early: Buffer[] | undefined = [];
-    streams.set(stream, body => {
-      if (!early) deliver(body);
-      else if (early.length === 8) {
+    let delivering = Promise.resolve();
+    const scheduleDelivery = (body: Buffer) => delivering = delivering.then(() => deliver(body));
+    streams.set(stream, async body => {
+      if (!early) return scheduleDelivery(body);
+      if (early.length === 8) {
         streams.delete(stream);
         admission.abort(new Error("Provider sent job records without admitting the job"));
       } else early.push(body);
@@ -119,6 +160,7 @@ export class PeerJobClient {
         .catch(() => {});
     };
     const cancel = () => {
+      closeInput();
       stopJob();
       if (!settle) finished.reject(signal.reason);
     };
@@ -140,13 +182,19 @@ export class PeerJobClient {
         return { lost: `Invalid provider job reply: ${parsed.error.message}`, admitted: false };
       }
       if ("refused" in parsed.value) return { refused: parsed.value.refused };
-      onAdmitted();
-      // A cancel from an observer of a held record must win over an outcome held behind it.
-      signal.addEventListener("abort", cancel, { once: true });
-      if (signal.aborted) cancel();
+      try {
+        onAdmitted();
+        // A cancel from an observer of a held record must win over an outcome held behind it.
+        signal.addEventListener("abort", cancel, { once: true });
+        if (signal.aborted) cancel();
+        if (start.stdin) onStdin?.(jobWriter(session, stream, input.signal));
+      } catch (error) {
+        stopJob();
+        throw error;
+      }
       const waiting = early;
       early = undefined;
-      for (const body of waiting) deliver(body);
+      for (const body of waiting) void scheduleDelivery(body);
       try { return { outcome: await finished.promise }; }
       catch (error) {
         if (signal.aborted) return { cancelled: true };
@@ -155,6 +203,7 @@ export class PeerJobClient {
         return { lost: message(error), admitted: true };
       }
     } finally {
+      closeInput();
       signal.removeEventListener("abort", cancel);
       session.frames.signal.removeEventListener("abort", closed);
       streams.delete(stream);
@@ -163,11 +212,12 @@ export class PeerJobClient {
   }
 
   /** Run a guest job. A refusal comes back as a refused outcome; a lost submission is never retried. */
-  async runGuest(target: ProviderAddress, grant: string, job: GuestJob, signal: AbortSignal, onEvent: (event: JobEvent) => void,
-    { id, grants }: { readonly id: JobId; readonly grants: readonly MountGrant[] }): Promise<JobOutcome> {
+  async runGuest(target: ProviderAddress, grant: string, job: GuestJob, signal: AbortSignal, onEvent: ObserveJob,
+    { id, grants, onStdin }: { readonly id: JobId; readonly grants: readonly MountGrant[]; onStdin?: (writer: PeerJobWriter) => void }): Promise<JobOutcome> {
     const provider = target.id;
     let result: PeerJobResult;
-    try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants }, { signal, onEvent }); }
+    try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants, ...(onStdin && { stdin: true }) },
+      { signal, onEvent, ...(onStdin && { onStdin }) }); }
     catch (error) {
       return { status: "unknown", provider, reason: message(error) };
     }
