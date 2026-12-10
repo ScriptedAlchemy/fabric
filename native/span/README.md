@@ -1,0 +1,55 @@
+# fabric-span
+
+`fabric-span` is the agent that runs inside each member guest of a Fabric span. It is one static linux/arm64 Go binary that uses only the standard library. It runs in the native VM guest, Linux 6.12 under KVM, and in the Wasm guest, Linux 7.3 with aarch64 user space.
+
+It decides at each exec whether a process starts in this guest or on another member. A process owns no memory pages when it execs, so it can move then without sharing a page between hosts.
+
+## Roles
+
+`fabric-span member --name NAME [--cpus N]` speaks the hub protocol on stdin and stdout. It sends `hello` and starts each process the hub sends. A `spawn` with `supervise: true` is the user's root command, and it runs under the exec supervisor.
+
+The supervisor installs a seccomp filter that sends `execve` and `execveat` to the member as user notifications. For each exec it applies the placement rule below. A local exec continues unchanged. A remote exec gets the stub path `/.s` written over its path in the caller's memory and then continues, so the kernel runs the stub.
+
+`/.s` is a FUSE filesystem whose root is one regular file holding this binary. The kernel opens that file after it has copied the path and before it lets a vfork parent run again. The supervisor writes the caller's original bytes back while it answers that open. A caller that shares its memory with its parent, such as `posix_spawn`, `vfork` or Go's `os/exec`, finds its path intact when the call returns. A thread that reads the path while the exec is in flight can still see `/.s` for that short time.
+
+The stub is this binary started as `/.s`. It asks the supervisor over the abstract socket `@fabric-span.stub` what it stands in for. The supervisor finds the stub by its pid, gives it an id and sends a `spawn` to the hub. The stub then sets its name to the original command, forwards fds 0, 1 and 2 and catchable signals, and ends as the real process ended, with the same exit status or killed by the same signal. Its command line is the original one, because the bytes are back before the kernel copies `argv`. If the other member could not start the process, the stub execs it here.
+
+`fabric-span hub-local [--members 1|2] [--cpus A,B] -- COMMAND` is a test-only hub. It starts members in the same guest connected by pipes, runs COMMAND on the first member, relays frames, prints the command's output and exits with its status. Each member prints one accounting line to stderr when it stops.
+
+## Protocol
+
+One JSON object per line on the member's stdin and stdout. The frames are in `frame.go` and follow the shared brief: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit` and `stats`. Bytes travel as base64. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. The stub and the supervisor use the same frames on their socket.
+
+## Placement rule
+
+An exec stays local when any of these hold:
+
+- the exec is the root command's own exec, or a stub running its process here;
+- the file is missing, not executable, neither ELF nor `#!`, or under a root that does not see `/.s`;
+- it is an `execveat` relative to a descriptor or with `AT_EMPTY_PATH`;
+- its path, argv, environment or cwd is not UTF-8;
+- fd 0 is a terminal;
+- a descriptor above 2 without close-on-exec is a pipe or a socket;
+- the path is shorter than `/.s`;
+- `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
+
+Otherwise it stays local while `procs_running` in `/proc/stat`, less the supervisor, is below the member's vCPUs. It goes remote while fewer redirected processes are outstanding than the last `capacity` frame allows. `FABRIC_SPAN=remote` skips the vCPU check, which the tests use to place a process remotely.
+
+`/proc/self/exe` is sent as the caller's own executable, because BusyBox runs its applets that way. Any other path under `/proc` stays local.
+
+## Build and test
+
+`node scripts/build-span.mjs [dist]` builds `dist/span/linux-arm64/fabric-span` and records its SHA-256 and the Go version in `dist/span/manifest.json`. One Go version builds the same bytes on any host. The binary is not in the VM image. The hub delivers it through the shared mount.
+
+`go test ./...` checks the frame codec and the placement rule on any host. `test/span-agent.test.mjs` runs `test/guest-proof.sh` in a native guest, and `test/rstest/federation/span-agent-wasm.test.mjs` runs it in a Wasm guest. Both skip without Go, and the native test also skips without a usable native VM. The proof builds `test/spawn-caller.c` statically when the host can and then checks 1,000 redirected spawns each through `posix_spawn`, `clone(CLONE_VM)` and a path in read-only memory.
+
+## What it does not do
+
+- It does not place an exec that BusyBox ash runs inside the shell without exec'ing. Ash does that for some applets named without a path, such as `sleep` and `cat`.
+- It reads a remote process's stdin ahead of that process, as `ssh` does. A process that would have left input unread for its parent takes it anyway.
+- It reports a remote process's exit once its stdout and stderr reach end of file. A background descendant that keeps them open delays the exit.
+- A remote process starts with default signal dispositions. The stub does not forward a signal that its own process started with ignored.
+- `/proc/PID/exe` of a stub names `/.s`.
+- There is no flow control. Frames queue in memory.
+- An exec that fails after it opened `/.s` and before the stub checks in leaves one outstanding slot counted until the member stops.
+- The supervisor needs root in the guest to mount `/.s`. Without it every exec runs locally.
