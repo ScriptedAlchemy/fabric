@@ -413,7 +413,9 @@
     {"name": "/v1/guest-jobs", "pattern": "/v1/guest-jobs(?![\\w-])", "kind": "route", "commit": "peer-jobs", "why": "Enrolled guest jobs and workspace commands are job calls on the peer session."},
     {"name": "/v1/jobs", "pattern": "/v1/jobs(?![\\w-])", "kind": "route", "commit": "peer-jobs", "why": "Enrolled guest jobs and workspace commands are job calls on the peer session."},
     {"name": "x-fabric-mount-grants", "pattern": "[Xx]-[Ff]abric-[Mm]ount-[Gg]rants", "kind": "header", "commit": "peer-jobs", "why": "Mount grants travel in the peer job submission."},
-    {"name": "chunk.base64", "pattern": "chunk\\.base64", "kind": "field", "commit": "peer-jobs", "why": "Job output travels as raw bytes in peer job records; an output event carries `data`."}
+    {"name": "chunk.base64", "pattern": "chunk\\.base64", "kind": "field", "commit": "peer-jobs", "why": "Job output travels as raw bytes in peer job records; an output event carries `data`."},
+    {"name": "experiments/peer-link", "pattern": "(?<![\\w.-])experiments/peer-link(?![\\w-])", "kind": "experiment", "commit": "retire-phase-zero", "why": "The native peer engine replaced the phase 0 experiment. Its last tree is at the tag archive/peer-link-phase0."},
+    {"name": "demos/fabric/mf-runtime-build.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/mf-runtime-build(?:\\.entries)?\\.(?:mjs|sh)(?![\\w.-])", "kind": "script", "commit": "retire-phase-zero", "why": "A one-off benchmark driver that nothing ran. Its record stays in demos/cluster/results."}
   ],
   "exceptions": [
     {"path": "packages/cli/package.json", "name": "options.fabric", "reason": "Registers the fabric executable with npm.", "line": "^\\s*\"fabric\": \"\\./dist/cli/main\\.mjs\"$"},
