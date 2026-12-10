@@ -61,3 +61,4 @@ The rule does not read `procs_running`. It counts each runnable task, so a job's
 - A remote process starts with default signal dispositions. The stub does not forward a signal that its own process started with ignored.
 - `/proc/PID/exe` of a stub names `/.s`.
 - The supervisor needs root in the guest to mount `/.s`. Without it every exec runs locally.
+- A span started inside a span runs all its execs where they are. The outer span keeps placing processes. A program inside a span cannot install its own seccomp listener, since the kernel allows one per filter tree and fails the second with `EBUSY`.

@@ -152,6 +152,10 @@ if [ -n "$CALLER" ]; then
   done
 fi
 
+# A span started inside a span runs its commands here and leaves the outer one placing processes.
+hub nested -- /bin/sh -c "FABRIC_SPAN=local $SPAN hub-local --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
+expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"
+
 # A descriptor above 2 the caller passes on keeps the exec here, where the descriptor is.
 hub fd3 -- /bin/sh -c 'exec 3> fd3.file; FABRIC_SPAN=remote /bin/sh -c "echo to-fd3 >&3"; echo rc=$?; exec 3>&-; echo "file=[$(cat fd3.file)]"'
 expect fd3 'grep -qx rc=0 fd3.out && grep -qx "file=\[to-fd3\]" fd3.out' "$(tr '\n' ' ' < fd3.out)"

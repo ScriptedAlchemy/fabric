@@ -73,13 +73,22 @@ func newSupervisor(m *member) (*supervisor, error) {
 	s := &supervisor{m: m, launchers: map[int]bool{}, stubs: map[int]bool{},
 		rewritten: map[int]*redirect{}, started: map[int]*redirect{}, rootStdio: map[string]bool{},
 		local: map[int]int32{}, watches: map[int32]exitWatch{}}
+	// The socket comes first: when another supervisor in this network namespace holds it, /.s is that one's
+	// and must stay mounted.
+	sock, err := net.Listen("unix", stubSocket)
+	if err != nil {
+		return nil, err
+	}
+	s.sock = sock
 	exits, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
+		sock.Close()
 		return nil, err
 	}
 	s.exits = exits
 	stub, err := mountStubFile(s.opened)
 	if err != nil {
+		sock.Close()
 		syscall.Close(exits)
 		return nil, err
 	}
@@ -87,15 +96,11 @@ func newSupervisor(m *member) (*supervisor, error) {
 	var st syscall.Stat_t
 	if err := syscall.Stat(stubPath, &st); err != nil {
 		stub.unmount()
+		sock.Close()
 		syscall.Close(exits)
 		return nil, err
 	}
 	s.stubID = [2]uint64{st.Dev, st.Ino}
-	if s.sock, err = net.Listen("unix", stubSocket); err != nil {
-		stub.unmount()
-		syscall.Close(exits)
-		return nil, err
-	}
 	go s.acceptStubs()
 	go s.reapExits()
 	return s, nil
