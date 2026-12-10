@@ -71,6 +71,7 @@ and places eligible execs on another member when the origin is busy. Repeat --pr
 Every member receives the same mounts. Each member's root is read-only, so a write outside a mount fails with
 "Read-only file system" instead of reaching one member only. /tmp is one directory for every member, removed when
 the span ends. Mount a read-write export where the command writes anything it keeps, such as a build's output.
+A FIFO cannot be created on the span's mounts or /tmp: mkfifo there fails, as a FIFO cannot reach another member.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
