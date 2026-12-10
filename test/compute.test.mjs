@@ -276,3 +276,18 @@ test("two submissions on one stream admit at most one job", { timeout: 10000, sk
   const started = await readFile(join(directory, "starts"), "utf8").catch(() => "");
   assert.ok(started.split("\n").filter(Boolean).length <= 1, `processes started: ${started.split("\n").filter(Boolean).length}`);
 });
+
+test("provider outcomes preserve adapter truncation and any additional capture truncation", async t => {
+  for (const signal of [null, "SIGTERM"]) await t.test(signal ?? "normal exit", async t => {
+    const provider = await providerFixture(t, { startGuest: () => ({
+      stdout: "already capped", stderr: "e".repeat(1_048_577),
+      truncated: { stdout: true, stderr: false }, signal,
+    }) });
+    const streamed = await events(await provider.submit());
+    const result = streamed.at(-1);
+    assert.equal(result.status, signal ? "killed" : "done");
+    assert.equal(result.stdout, "already capped");
+    assert.equal(result.stderr.length, 1_048_576);
+    assert.deepEqual(result.truncated, { stdout: true, stderr: true });
+  });
+});

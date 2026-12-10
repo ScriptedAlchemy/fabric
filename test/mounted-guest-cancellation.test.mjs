@@ -58,3 +58,24 @@ test("a guest returned after cancellation is stopped before mounting or running 
   await rejected;
   assert.equal(stops, 1);
 });
+
+test("mounted guest results retain streamed output truncation", async () => {
+  const bytes = new Uint8Array(1_048_577).fill(65);
+  let delivered = 0;
+  const vm = {
+    async exec() { return { stdout: "0\nMemTotal: 1024 kB\n", stderr: "", exitCode: 0, signal: null }; },
+    async spawn() { return {
+      stdin: new WritableStream(),
+      stdout: new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } }),
+      stderr: new ReadableStream({ start(controller) { controller.close(); } }),
+      ended: Promise.resolve({ type: "exit", code: 0 }), async close() {},
+    }; },
+    async stop() {},
+  };
+  const result = await runMountedGuest({ boot: async () => vm }, new Uint8Array(), async () => assert.fail("no mounts"),
+    { ...job(), mounts: [] }, { signal: new AbortController().signal, onStdin() {},
+      onEvent(event) { if (event.type === "output") delivered += event.data.byteLength; } });
+  assert.equal(delivered, bytes.byteLength);
+  assert.equal(result.stdout.length, 1_048_576);
+  assert.deepEqual(result.truncated, { stdout: true, stderr: false });
+});

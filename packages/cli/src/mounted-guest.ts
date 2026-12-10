@@ -15,7 +15,8 @@ type MountableGuest = Parameters<typeof execPiped>[0] & {
     env?: Record<string, string>;
     cwd?: string;
     user?: string | number;
-  }): Promise<{ exitCode: number | null; signal?: NodeJS.Signals | number | null; stdout: string; stderr: string }>;
+  }): Promise<{ exitCode: number | null; signal?: NodeJS.Signals | number | null; stdout: string; stderr: string;
+    truncated?: { stdout: boolean; stderr: boolean } }>;
   stop(): Promise<unknown>;
 };
 
@@ -71,6 +72,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     return {
       transfers,
       exitCode: result.exitCode, signal: result.signal ?? null, stdout: result.stdout, stderr: result.stderr,
+      ...(result.truncated && { truncated: result.truncated }),
       placement: { mode: "local" as const, guest: { onlineCpus: observed.onlineCpus, online: observed.online,
         ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },
       timing: { bootMs: Math.round(execStarted - started), execMs, stopMs },

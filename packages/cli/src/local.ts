@@ -152,6 +152,7 @@ export async function nativeGuest([file, ...args]: Command, options: NativeGuest
     signalNumber: result.signalNumber,
     stdout: result.stdout,
     stderr: result.stderr,
+    truncated: { stdout: result.stdoutTruncated, stderr: result.stderrTruncated },
     backend: { kind: result.backend, cost: "native", hypervisor: result.hypervisor, nativeLinuxImage: result.imageDigest },
     timings: { queuedMs: 0, bootMs, execMs, stopMs },
     observed: result.observed,
