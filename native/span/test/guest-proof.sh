@@ -167,6 +167,13 @@ if [ -n "$EXEC" ]; then
   rm -rf "$creds"
 
   # An exec that fails leaves the caller's path as it was, and its slot is free when the member stops.
+  # A bare name runs the file in the cwd, as the kernel finds it, not one on PATH.
+  mkdir -p bare pathbin
+  printf '#!/bin/sh\necho ran-cwd-xyz\n' > bare/xyz
+  printf '#!/bin/sh\necho ran-PATH-xyz\n' > pathbin/xyz
+  chmod +x bare/xyz pathbin/xyz
+  hub bare --cpus 5,1 -- /bin/sh -c "cd $DIR/bare && PATH=$DIR/pathbin:/bin $EXEC bare xyz"
+  expect bare '[ "$(cat bare.out)" = ran-cwd-xyz ] && [ "$(tally bare b spawned)" = 1 ]' "$(cat bare.out)"
   for mode in badflag execcheck eagain e2big e2big2; do
     hub "exec-$mode" --cpus 5,1 -- /bin/sh -c "$EXEC $mode"
     expect "exec-$mode" 'grep -q "buf-after=\"/bin/true\"" exec-$mode.out && [ "$(tally exec-$mode a outstanding)" = 0 ]' \
