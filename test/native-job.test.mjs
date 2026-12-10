@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
@@ -500,6 +501,16 @@ test("a running native guest sees host mount edits within 1.5 seconds", {
   const elapsed = observed === undefined ? Infinity : observed - changed;
   assert.ok(elapsed <= 1500, `Host edits appeared after ${elapsed} ms`);
   t.diagnostic(`${probe.hypervisor}: observed host changes in ${elapsed.toFixed(1)} ms`);
+});
+
+vm("a one-vCPU guest starts a command that lives on its export mount", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-export-exec-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, "write"), '#!/bin/sh\necho written > /x/proof; cat /x/proof\n', { mode: 0o755 });
+  const result = await runNativeJob("/x/write", [], { cpus: 1, memoryMiB: 256, exportMounts: [{ fs: nodeFs(directory), guest: "/x" }] });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.equal(result.stdout.toString(), "written\n");
+  assert.equal(await readFile(join(directory, "proof"), "utf8"), "written\n");
 });
 
 vm("a disk written by one guest is read read-only by the next, each found by its serial", async () => {

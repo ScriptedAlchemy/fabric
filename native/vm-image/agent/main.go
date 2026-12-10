@@ -730,6 +730,10 @@ func powerOff() {
 }
 
 func main() {
+	// Starting a command holds a P in vfork until the child's execve returns.
+	// A command on an export needs the bridge goroutines to carry that
+	// execve's 9p reads, so they need a second P, even with one vCPU.
+	runtime.GOMAXPROCS(max(2, runtime.NumCPU()))
 	if os.Getpid() != 1 {
 		fmt.Fprintln(os.Stderr, "fabric-agent runs only as init of the native VM image")
 		os.Exit(2)
