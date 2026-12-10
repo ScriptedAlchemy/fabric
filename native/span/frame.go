@@ -31,6 +31,32 @@ type Spawn struct {
 	Env       []string `json:"env"`
 	Cwd       string   `json:"cwd"`
 	Supervise bool     `json:"supervise,omitempty"`
+	// The caller's credentials for a redirected process. Absent means the member's own.
+	UID     *uint32  `json:"uid,omitempty"`
+	GID     *uint32  `json:"gid,omitempty"`
+	Groups  []uint32 `json:"groups,omitempty"`
+	Umask   *int     `json:"umask,omitempty"`
+	Rlimits []Rlimit `json:"rlimits,omitempty"`
+}
+
+// Rlimit is one resource limit. A nil Soft or Hard is RLIM_INFINITY.
+type Rlimit struct {
+	Resource int     `json:"resource"`
+	Soft     *uint64 `json:"soft"`
+	Hard     *uint64 `json:"hard"`
+}
+
+// UnmarshalJSON requires exactly resource, soft and hard; soft and hard may be null.
+func (r *Rlimit) UnmarshalJSON(b []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return err
+	}
+	if len(fields) != 3 || fields["resource"] == nil || fields["soft"] == nil || fields["hard"] == nil {
+		return fmt.Errorf("an rlimit has exactly resource, soft and hard")
+	}
+	type plain Rlimit
+	return json.Unmarshal(b, (*plain)(r))
 }
 
 type In struct {
@@ -61,6 +87,19 @@ type Exit struct {
 	Error  *string `json:"error,omitempty"`
 }
 
+// Credit adds Bytes to the sender's allowance for one stream of a process.
+type Credit struct {
+	ID    string `json:"id"`
+	FD    int    `json:"fd"`
+	Bytes int64  `json:"bytes"`
+}
+
+// Closed tells the sender of fd 1 or 2 that the receiving end is gone.
+type Closed struct {
+	ID string `json:"id"`
+	FD int    `json:"fd"`
+}
+
 type Stats struct {
 	ID        string  `json:"id"`
 	UserMs    float64 `json:"userMs"`
@@ -77,6 +116,19 @@ func (Out) kind() string      { return "out" }
 func (Signal) kind() string   { return "signal" }
 func (Exit) kind() string     { return "exit" }
 func (Stats) kind() string    { return "stats" }
+func (Credit) kind() string   { return "credit" }
+func (Closed) kind() string   { return "closed" }
+
+const (
+	// maxLine is the longest frame, newline included.
+	maxLine = 4 << 20
+	// maxData is the most raw bytes one in or out frame carries.
+	maxData = 64 << 10
+	// initialCredit is each stream's allowance when its process starts.
+	initialCredit = 1 << 20
+	maxCredit     = 1<<31 - 1
+	maxLimit      = 1<<53 - 1
+)
 
 type shape struct {
 	required, optional []string
@@ -92,13 +144,15 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 var shapes = map[string]shape{
 	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, decodeInto[Hello]},
 	"capacity": {[]string{"remote"}, nil, decodeInto[Capacity]},
-	"spawn":    {[]string{"id", "path", "argv", "env", "cwd"}, []string{"supervise"}, decodeInto[Spawn]},
+	"spawn":    {[]string{"id", "path", "argv", "env", "cwd"}, []string{"supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
 	"in":       {[]string{"id", "data"}, nil, decodeInto[In]},
 	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
 	"out":      {[]string{"id", "fd", "data"}, nil, decodeInto[Out]},
 	"signal":   {[]string{"id", "signal"}, nil, decodeInto[Signal]},
 	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, decodeInto[Exit]},
 	"stats":    {[]string{"id", "userMs", "systemMs", "maxRssKiB"}, nil, decodeInto[Stats]},
+	"credit":   {[]string{"id", "fd", "bytes"}, nil, decodeInto[Credit]},
+	"closed":   {[]string{"id", "fd"}, nil, decodeInto[Closed]},
 }
 
 // Encode returns one frame as a JSON line without its newline.
@@ -180,12 +234,46 @@ func validate(f Frame) error {
 		if v.Path == "" || (v.Cwd == "" && !v.Supervise) || (v.Cwd != "" && !strings.HasPrefix(v.Cwd, "/")) {
 			return fmt.Errorf("empty path, or a cwd that is not absolute")
 		}
+		if len(v.Groups) > 64 {
+			return fmt.Errorf("%d supplementary groups, more than 64", len(v.Groups))
+		}
+		if v.Umask != nil && (*v.Umask < 0 || *v.Umask > 0o777) {
+			return fmt.Errorf("umask %d out of range", *v.Umask)
+		}
+		seen := map[int]bool{}
+		for _, l := range v.Rlimits {
+			if l.Resource < 0 || l.Resource > 15 || seen[l.Resource] {
+				return fmt.Errorf("rlimit resource %d out of range or repeated", l.Resource)
+			}
+			seen[l.Resource] = true
+			for _, n := range []*uint64{l.Soft, l.Hard} {
+				if n != nil && *n > maxLimit {
+					return fmt.Errorf("rlimit %d beyond 2^53-1", *n)
+				}
+			}
+		}
 		return id(v.ID)
 	case In:
+		if len(v.Data) > maxData {
+			return fmt.Errorf("%d bytes of data, more than %d", len(v.Data), maxData)
+		}
 		return id(v.ID)
 	case InEnd:
 		return id(v.ID)
 	case Out:
+		if v.FD != 1 && v.FD != 2 {
+			return fmt.Errorf("fd %d is not 1 or 2", v.FD)
+		}
+		if len(v.Data) > maxData {
+			return fmt.Errorf("%d bytes of data, more than %d", len(v.Data), maxData)
+		}
+		return id(v.ID)
+	case Credit:
+		if v.FD < 0 || v.FD > 2 || v.Bytes < 1 || v.Bytes > maxCredit {
+			return fmt.Errorf("credit of %d bytes for fd %d", v.Bytes, v.FD)
+		}
+		return id(v.ID)
+	case Closed:
 		if v.FD != 1 && v.FD != 2 {
 			return fmt.Errorf("fd %d is not 1 or 2", v.FD)
 		}

@@ -25,6 +25,12 @@ func TestFrameRoundTrip(t *testing.T) {
 		Exit{ID: "x", Signal: ptr(9)},
 		Exit{ID: "x", Error: ptr("ENOENT")},
 		Stats{ID: "x", UserMs: 1.5, SystemMs: 0, MaxRssKiB: 2048},
+		Credit{ID: "x", FD: 0, Bytes: 1},
+		Credit{ID: "x", FD: 2, Bytes: maxCredit},
+		Closed{ID: "x", FD: 1},
+		Spawn{ID: "a.1", Path: "/bin/sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "/",
+			UID: ptr[uint32](65534), GID: ptr[uint32](0), Groups: []uint32{1, 4294967295}, Umask: ptr(0o77),
+			Rlimits: []Rlimit{{Resource: 7, Soft: ptr[uint64](1024), Hard: nil}, {Resource: 0, Soft: ptr[uint64](maxLimit), Hard: ptr[uint64](maxLimit)}}},
 	}
 	for _, f := range frames {
 		line := Encode(f)
@@ -50,6 +56,11 @@ func TestFrameWireShape(t *testing.T) {
 		`{"t":"spawn","id":"r","path":"/bin/sh","argv":["sh"],"env":[],"cwd":"/","supervise":true}`: Spawn{ID: "r", Path: "/bin/sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "/", Supervise: true},
 		`{"t":"out","id":"r","fd":1,"data":"aGk="}`:                                                 Out{ID: "r", FD: 1, Data: []byte("hi")},
 		`{"t":"exit","id":"r","status":0}`:                                                          Exit{ID: "r", Status: ptr(0)},
+		`{"t":"credit","id":"r","fd":0,"bytes":1048576}`:                                            Credit{ID: "r", FD: 0, Bytes: 1 << 20},
+		`{"t":"closed","id":"r","fd":2}`:                                                            Closed{ID: "r", FD: 2},
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","uid":5,"umask":18,"rlimits":[{"resource":7,"soft":null,"hard":9}]}`: Spawn{
+			ID: "r", Path: "/x", Argv: []string{}, Env: []string{}, Cwd: "/", UID: ptr[uint32](5), Umask: ptr(18),
+			Rlimits: []Rlimit{{Resource: 7, Hard: ptr[uint64](9)}}},
 	}
 	for line, want := range cases {
 		if got := string(Encode(want)); got != line {
@@ -91,11 +102,51 @@ func TestFrameRejects(t *testing.T) {
 		`{"t":"exit","id":"r","status":null}`,
 		`{"t":"stats","id":"r","userMs":-1,"systemMs":0,"maxRssKiB":0}`,
 		`{"t":"in-end","id":"r"} trailing`,
+		`{"t":"credit","id":"r","fd":0,"bytes":0}`,
+		`{"t":"credit","id":"r","fd":3,"bytes":1}`,
+		`{"t":"credit","id":"r","fd":1,"bytes":2147483648}`,
+		`{"t":"credit","id":"r","fd":1,"bytes":1.5}`,
+		`{"t":"credit","id":"r","fd":1}`,
+		`{"t":"closed","id":"r","fd":0}`,
+		`{"t":"closed","id":"","fd":1}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","uid":-1}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","uid":4294967296}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","gid":null}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","umask":512}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","groups":[-1]}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","rlimits":[{"resource":16,"soft":1,"hard":1}]}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","rlimits":[{"resource":1,"soft":1,"hard":1},{"resource":1,"soft":1,"hard":1}]}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","rlimits":[{"resource":1,"soft":1}]}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","rlimits":[{"resource":1,"soft":1,"hard":1,"x":1}]}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","rlimits":[{"resource":1,"soft":9007199254740992,"hard":null}]}`,
 	}
 	for _, line := range bad {
 		if f, err := Decode([]byte(line)); err == nil {
 			t.Errorf("%s decoded as %#v", line, f)
 		}
+	}
+}
+
+func TestFrameSizeLimits(t *testing.T) {
+	if _, err := Decode(Encode(Out{ID: "r", FD: 1, Data: make([]byte, maxData)})); err != nil {
+		t.Errorf("64 KiB of data: %v", err)
+	}
+	for _, f := range []Frame{Out{ID: "r", FD: 1, Data: make([]byte, maxData+1)}, In{ID: "r", Data: make([]byte, maxData+1)}} {
+		if _, err := Decode(Encode(f)); err == nil {
+			t.Errorf("%s with one byte past 64 KiB decoded", f.kind())
+		}
+	}
+	// A line of exactly maxLine bytes, newline included, is read; one byte more is a protocol error.
+	frame := func(size int) string {
+		head := `{"t":"exit","id":"`
+		return head + strings.Repeat("x", size-len(head)-len(`","status":0}`)-1) + `","status":0}` + "\n"
+	}
+	var got []Frame
+	if err := frameReader(strings.NewReader(frame(maxLine)), func(f Frame) { got = append(got, f) }); err != nil || len(got) != 1 {
+		t.Errorf("a line of %d bytes: %v, %d frames", maxLine, err, len(got))
+	}
+	if err := frameReader(strings.NewReader(frame(maxLine+1)), func(Frame) {}); err == nil {
+		t.Errorf("a line of %d bytes was read", maxLine+1)
 	}
 }
 
@@ -107,6 +158,8 @@ func FuzzDecode(f *testing.F) {
 		`{"t":"exit","id":"r","error":"x"}`,
 		`{"t":"stats","id":"r","userMs":1e3,"systemMs":0.5,"maxRssKiB":10}`,
 		`{"t":"capacity","remote":1}`,
+		`{"t":"credit","id":"r","fd":1,"bytes":65536}`,
+		`{"t":"spawn","id":"r","path":"/x","argv":[],"env":[],"cwd":"/","groups":[],"rlimits":[{"resource":7,"soft":null,"hard":3}]}`,
 	} {
 		f.Add([]byte(seed))
 	}
@@ -139,6 +192,14 @@ func normalize(f Frame) Frame {
 	case Out:
 		if len(v.Data) == 0 {
 			v.Data = nil
+		}
+		return v
+	case Spawn:
+		if len(v.Groups) == 0 {
+			v.Groups = nil
+		}
+		if len(v.Rlimits) == 0 {
+			v.Rlimits = nil
 		}
 		return v
 	}

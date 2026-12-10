@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"sync"
 )
@@ -71,11 +72,12 @@ func frameWriter(o *outbox[Frame], w io.Writer) error {
 	})
 }
 
-// frameReader calls handle for each line read from r. A line that does not decode ends it with an error.
+// frameReader calls handle for each line read from r. A line that does not decode, or is longer than maxLine, ends it
+// with an error.
 func frameReader(r io.Reader, handle func(Frame)) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := readLine(br)
 		if len(line) > 0 {
 			if line[len(line)-1] != '\n' {
 				return &protocolError{line, io.ErrUnexpectedEOF}
@@ -91,6 +93,21 @@ func frameReader(r io.Reader, handle func(Frame)) error {
 		}
 		if err != nil {
 			return err
+		}
+	}
+}
+
+// readLine reads up to and including a newline, failing once the line passes maxLine bytes.
+func readLine(br *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > maxLine {
+			return nil, &protocolError{chunk[:min(len(chunk), 200)], fmt.Errorf("frame longer than %d bytes", maxLine)}
+		}
+		line = append(line, chunk...)
+		if err != bufio.ErrBufferFull {
+			return line, err
 		}
 	}
 }
