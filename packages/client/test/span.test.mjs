@@ -277,6 +277,21 @@ test("the first interrupt during draining belongs to the CLI", async t => {
   assert.deepEqual((await result).exit, { status: 0 });
 });
 
+test("a closed root stdout sends closed to the origin and the guest supplies the exit status", async t => {
+  const { members, result } = scripted(t, { alpha: 1 }, { output: () => false });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
+  assert.deepEqual(await alpha.next(), { t: "closed", id: root.id, fd: 1 });
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "Yg==" });
+  await alpha.exit(root.id, { signal: 13 });
+  assert.deepEqual((await result).exit, { signal: 13 });
+  assert.equal(alpha.pending, 0);
+});
+
 test("a lost span member fails every outstanding process on it and cancels the run", async t => {
   const { members, result } = scripted(t, { alpha: 1, beta: 2, gamma: 1 });
   const [alpha, beta, gamma] = members.values();

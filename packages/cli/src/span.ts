@@ -126,9 +126,19 @@ export async function spanCommand(args: string[], help: () => void) {
     exitingOn = number;
   }] as const);
   for (const [name, listener] of listeners) process.on(name, listener);
-  const write = (stream: Writable, bytes: Uint8Array) => new Promise<void>((resolve, reject) => {
-    stream.write(bytes, error => error ? reject(error) : resolve());
-  });
+  const closed = new Set<Writable>();
+  const write = (stream: Writable, bytes: Uint8Array) => {
+    if (closed.has(stream)) return Promise.resolve(false);
+    return new Promise<boolean>((resolve, reject) => {
+      stream.write(bytes, error => {
+        if (closed.has(stream) || (error && "code" in error && error.code === "EPIPE")) {
+          closed.add(stream);
+          resolve(false);
+        } else if (error) reject(error);
+        else resolve(true);
+      });
+    });
+  };
   // Every write observes its callback. Node also emits errors on the stream itself.
   const onStreamError = () => {};
   process.stdout.on("error", onStreamError);
@@ -155,7 +165,7 @@ export async function spanCommand(args: string[], help: () => void) {
         { mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
           signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
           output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
-          diagnostic: (provider, bytes) => stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])),
+          async diagnostic(provider, bytes) { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
           listenForSignals(listener) { send = listener; return () => { send = undefined; }; },
         });
     };

@@ -121,6 +121,26 @@ wait`], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
           lines.close();
         }
       });
+
+      await t.test("a closed CLI stdout gives the root's pipeline status", async t => {
+        const child = spawn(process.execPath, [bin, "span", "--origin", "fleet-1", "--backend", backend, "--cpus", "1",
+          "--memory-mib", "256", "--env", "FABRIC_SPAN=local", "--", "sh", "-c",
+          "i=0; while :; do echo line-$i; i=$((i+1)); done"], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
+        const closed = once(child, "exit");
+        const errors = buffer(child.stderr);
+        child.stdin.end();
+        const lines = createInterface({ input: child.stdout });
+        const output = [];
+        for await (const line of lines) {
+          output.push(line);
+          if (output.length === 2) { child.stdout.destroy(); break; }
+        }
+        const [[status, signal], stderr] = await Promise.all([closed, errors]);
+        assert.deepEqual(output, ["line-0", "line-1"]);
+        assert.equal(signal, null);
+        assert.equal(status, 141, stderr.toString());
+        assert.doesNotMatch(stderr.toString(), /Unhandled 'error'|write EPIPE/);
+      });
     } finally {
       response.destroy();
     }
