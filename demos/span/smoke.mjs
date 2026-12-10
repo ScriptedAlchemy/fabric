@@ -5,20 +5,17 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { serve } from "@fabric/provider/serve";
 import { buildDir } from "../../packages/cli/src/build-dir.ts";
-import { checkNative } from "../../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
 
 const exec = promisify(execFile);
 const { signal } = new AbortController();
-// Every loopback provider shares this host, so each offers the same backend.
-const backend = (await checkNative()).available ? "native-vm" : "wasm";
 await using fleet = await startLoopbackFleet(signal);
 await fleet.join("fleet-2");
 const fetched = new Set();
 const remote = await serve(buildDir, { onAsset: path => fetched.add(path) });
 try {
   const { stdout, stderr } = await exec(process.execPath, [new URL("span.mjs", import.meta.url).pathname, `${remote.origin}/node/mf-manifest.json`], {
-    env: { ...process.env, FABRIC_HOME: fleet.home, BACKEND: backend, PROVIDERS: "fleet-1,fleet-2" }, signal, maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, FABRIC_HOME: fleet.home, PROVIDERS: "fleet-1,fleet-2" }, signal, maxBuffer: 16 * 1024 * 1024,
   });
   process.stdout.write(stdout);
   assert.equal(stderr, "");
@@ -30,7 +27,9 @@ try {
   for (const asset of ["/node/remoteEntry.js", "/span/manifest.json", "/span/linux-arm64/fabric-span"]) {
     assert.ok(fetched.has(asset), `the consumer fetched ${asset}`);
   }
-  console.log(`Span demo passed on ${backend} guests.`);
+  // openSpan picks the backend: native VM guests where the provider offers them on ARM64, which the agent needs.
+  const backends = new Set(JSON.parse(/^report: (.+)$/m.exec(stdout)?.[1] ?? "[]").map(member => member.backend));
+  console.log(`Span demo passed on ${[...backends].join(" and ")} guests.`);
 } finally {
   await remote.close();
 }

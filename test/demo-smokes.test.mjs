@@ -90,3 +90,8 @@ test("a failed gate step names the failed tests, however far above the end they 
   assert.deepEqual(gateFailureReport("compiling\nerror: no such file").split("\n"), ["compiling", "error: no such file"]);
 });
 
+test("the span smoke leaves the backend to openSpan, which runs native members only where the agent can", () => {
+  // The span agent is Linux ARM64. On 2026-12-10 the smoke pinned native-vm on any host whose native probe passed, x64 included.
+  const smoke = readFileSync(new URL("span/smoke.mjs", demos), "utf8");
+  assert.doesNotMatch(smoke, /\bBACKEND\b|checkNative/);
+});

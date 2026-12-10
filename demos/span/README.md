@@ -14,8 +14,8 @@ node demos/span/smoke.mjs
 ```
 
 The smoke starts two providers on this machine, serves the remotes over HTTP and runs the program against the Node
-remote's manifest URL. It uses native VM guests when `fabric doctor` reports native-vm ready and Wasm guests
-otherwise. The program loads the span agent from `span/` beside the remote and checks it against
+remote's manifest URL. It leaves the backend to `openSpan`, which uses native VM guests on an ARM64 provider that
+offers them and Wasm guests otherwise. The program loads the span agent from `span/` beside the remote and checks it against
 `span/manifest.json`.
 
 On enrolled machines, run it against any running provider. `fabric open --no-browser` prints an origin that serves

@@ -3,6 +3,7 @@ import test from "node:test";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { prepareSpanMembers } from "../packages/cli/src/span.ts";
 import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -14,6 +15,15 @@ const native = kvm ? await checkNative() : undefined;
 // Counts live processes named sleep in the member that runs the probe. A killed one its parent has not yet reaped is not counted.
 const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)\" = sleep ] || continue; " +
   "case \"$(cut -d \" \" -f3 \"$p/stat\" 2>/dev/null)\" in \"\"|Z) ;; *) n=$((n + 1)) ;; esac; done; echo \"$n\"";
+
+test("an unpinned span member on a non-ARM64 native provider runs in Wasm, and a pinned native-vm span refuses it", async () => {
+  const fleet = { pool: { sampleHost: async id => ({ identity: { architecture: id === "X64" ? "x64" : "arm64" } }) } };
+  const offers = [{ kind: "native-vm" }, { kind: "wasm" }];
+  const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers } }, { capabilities: { id: "X64", name: "x64", backends: offers } }];
+  const agent = new Uint8Array(1);
+  assert.deepEqual([...(await prepareSpanMembers(fleet, selected, undefined, agent)).wasmOnly], ["X64"]);
+  await assert.rejects(prepareSpanMembers(fleet, selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 reports x64/);
+});
 
 for (const backend of ["wasm", "native-vm"]) {
   const skip = built || backend === "native-vm" && !kvm && "needs KVM";
