@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
@@ -14,8 +13,9 @@ import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { discoverMembership } from "../packages/cli/src/membership.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
-const built = unixSocketUnavailable || (existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "needs a built checkout");
+const built = unixSocketUnavailable || needsFederationBuild;
 const native = await checkNative();
 const input = Buffer.of(97, 0, 98, 10, 13, 255);
 

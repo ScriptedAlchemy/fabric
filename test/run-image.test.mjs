@@ -28,6 +28,7 @@ async function fixture(t) {
   await writeFile(join(directory, "docker"), `#!${process.execPath}
 import { appendFileSync, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { needsFederationBuild } from "./built-checkout.mjs";
 const args = process.argv.slice(2);
 const directory = ${JSON.stringify(directory)};
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
@@ -200,7 +201,7 @@ test("native local mounts read and write live files inside the root, with an exp
 });
 
 test("fleet uses image defaults and reuses a provider's root across fresh exports", {
-  skip: !probe.available ? "needs KVM" : unixSocketUnavailable || (!existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) && "needs a built checkout"),
+  skip: !probe.available ? "needs KVM" : unixSocketUnavailable || needsFederationBuild,
   timeout: 120_000,
 }, async t => {
   const { directory, run, clean } = await fixture(t);

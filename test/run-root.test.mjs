@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { probeNativeJob } from "@fabric/guest/native-job";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
 const probe = await probeNativeJob();
 
@@ -87,7 +87,7 @@ test("fabric run --root runs a command in a root built from a tar and caches the
 });
 
 test("--cwd, --env, --user and --timeout reach a wasm guest", {
-  skip: existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "the checkout is not built", timeout: 120_000,
+  skip: needsFederationBuild, timeout: 120_000,
 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "run-portable-"));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -102,7 +102,7 @@ test("--cwd, --env, --user and --timeout reach a wasm guest", {
 });
 
 test("the portable CLI reports a timeout that expires during Wasm boot", {
-  skip: existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "the checkout is not built",
+  skip: needsFederationBuild,
 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "run-portable-boot-"));
   t.after(() => rm(home, { recursive: true, force: true }));

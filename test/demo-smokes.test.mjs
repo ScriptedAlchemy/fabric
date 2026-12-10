@@ -32,6 +32,9 @@ test("npm test rebuilds what its tests run before it runs them", () => {
   assert.match(pretest, /\btsc -b\b/, "pretest writes package declarations");
   assert.match(pretest, /\brslib build\b(?! --lib)/, "pretest builds every package and the CLI bundle");
   assert.match(pretest, /npm rebuild --workspace @fabric\/cli/, "pretest links the CLI bin");
+  assert.match(pretest, /scripts\/build-federation\.mjs --when-built && node scripts\/build-native/,
+    "pretest refreshes an existing federation build before building its helpers");
+  assert.equal(scripts["build:federation"], "node scripts/build-federation.mjs");
   assert.match(pretest, /scripts\/build-native\.mjs --when-built/, "pretest rebuilds native helpers when the checkout has a federation build");
 });
 

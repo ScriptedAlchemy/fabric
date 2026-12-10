@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
 // Providers serve the built release, so these tests need `npm run build` first; a fresh clone skips them and says why.
-const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
-const shellTest = (name, options, run) => test(name, { ...options, skip: built ? false : "needs a built checkout: run npm run build" }, run);
+
+const shellTest = (name, options, run) => test(name, { ...options, skip: needsFederationBuild }, run);
 
 async function workspaceShell(t, names, duplicate = false) {
   const stage = await mkdtemp(join(tmpdir(), "workspace-shell-"));

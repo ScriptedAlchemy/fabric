@@ -8,14 +8,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { installService, providerArgs, readServiceRecord, serviceLayout } from "../packages/cli/src/service.ts";
 import { savedState, unreadableSavedState } from "../packages/provider/src/saved-state.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
-const manifest = fileURLToPath(new URL("../dist/node/mf-manifest.json", import.meta.url));
+
 const run = promisify(execFile);
 
 function start(args, env) {
@@ -60,7 +60,7 @@ function start(args, env) {
 }
 
 test("a restarted join without the invite rejoins the same fabric, and a crashed seed returns on its address", {
-  skip: unixSocketUnavailable || (!existsSync(manifest) && "the checkout is not built. Run npm run build."),
+  skip: unixSocketUnavailable || needsFederationBuild,
   timeout: 120_000,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-service-restart-"));

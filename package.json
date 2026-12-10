@@ -10,14 +10,14 @@
     "node": ">=24.20"
   },
   "scripts": {
-    "pretest": "npm run typecheck && npm run build:packages && npm run link:cli && node scripts/build-native.mjs --when-built",
+    "pretest": "npm run typecheck && npm run build:packages && npm run link:cli && node scripts/build-federation.mjs --when-built && node scripts/build-native.mjs --when-built",
     "test": "node scripts/test.mjs",
     "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
     "build:packages": "rslib build",
     "build:cli": "rslib build --lib command && npm run link:cli",
     "link:cli": "npm rebuild --workspace @fabric/cli --ignore-scripts",
-    "build:federation": "rsbuild build",
+    "build:federation": "node scripts/build-federation.mjs",
     "build:native": "node scripts/build-native.mjs",
     "serve:federation": "node scripts/serve-federation.mjs",
     "demo:hello": "npm start --workspace @fabric-demo/hello",

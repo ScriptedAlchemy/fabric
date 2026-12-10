@@ -3,7 +3,6 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,8 +25,9 @@ import { enrolledPool } from "../packages/cli/src/membership.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
-const built = existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url));
+
 
 const execute = promisify(execFile);
 const direct = async address => address;
@@ -254,7 +254,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.deepEqual(runs, ["cat", "cat"]);
 });
 
-test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { timeout: 90_000, skip: unixSocketUnavailable || (built ? false : "needs a built checkout: run npm run build") }, async t => {
+test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { timeout: 90_000, skip: unixSocketUnavailable || needsFederationBuild }, async t => {
   const stage = await mkdtemp(join(tmpdir(), "fabric-share-cli-"));
   const shared = join(stage, "shared");
   const work = join(stage, "work");

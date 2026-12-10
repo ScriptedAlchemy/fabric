@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { federationDirectory, needsFederationBuild } from "./built-checkout.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const lab = resolve(root, "lab");
@@ -101,9 +102,9 @@ test("public builds expose no cluster, memory or lab module", () => {
   for (const match of source.matchAll(/["'](\.\/[^"']+)["']\s*:\s*["']([^"']+)["']/g)) {
     checkExpose({ path: match[1], file: match[2] }, "rsbuild.config.mjs");
   }
+  if (needsFederationBuild) return;
   for (const remote of ["node", "web"]) {
-    const stats = resolve(root, "dist", remote, "mf-stats.json");
-    if (!existsSync(stats)) continue;
+    const stats = resolve(federationDirectory, remote, "mf-stats.json");
     const built = JSON.parse(readFileSync(stats, "utf8"));
     for (const expose of built.exposes) checkExpose(expose, stats.slice(root.length));
   }

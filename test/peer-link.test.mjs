@@ -16,6 +16,7 @@ import { peerTimingBytes } from "@fabric/peer/native";
 import { createFilesystemOperations, filesystemFailure } from "@fabric/provider/filesystem-provider";
 import { resolveNative } from "../packages/guest/src/native.ts";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
+import { federationDirectory } from "./built-checkout.mjs";
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -52,7 +53,7 @@ test("the native build publishes a verified peer engine", {
     await run(frameTest, [fileURLToPath(new URL("./fixtures/peer-frame-headers.txt", import.meta.url))]);
   });
 
-  const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
+  const helper = await rootRdmaHelper(pathToFileURL(join(federationDirectory, "node") + "/"));
   await t.test("the local RoCEv2 engine orders reads and writes and closes its scoped handles", {
     skip: !helper && "needs RDMA",
   }, async () => {

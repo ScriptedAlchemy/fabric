@@ -10,14 +10,15 @@ import { runInNewContext } from "node:vm";
 import { launchChromium } from "../demos/consumer/chromium.mjs";
 import { packPackages, root } from "../scripts/pack.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { federationDirectory, needsFederationBuild } from "./built-checkout.mjs";
 
 // Packing needs the compiled packages and the Node remote from npm run build.
-const built = existsSync(join(root, "dist/node/mf-manifest.json")) && existsSync(join(root, "packages/cli/dist/cli/main.mjs"));
+const needsBuild = needsFederationBuild || (!existsSync(join(root, "packages/cli/dist/cli/main.mjs")) && "needs a built checkout: run npm run build");
 
-test("the packed CLI ships JavaScript, and its bin runs from node_modules", { skip: !built && "needs a built checkout: run npm run build", timeout: 180_000 }, async t => {
+test("the packed CLI ships JavaScript, and its bin runs from node_modules", { skip: needsBuild, timeout: 180_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "fabric-packed-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const tarballs = packPackages(join(directory, "out"));
+  const tarballs = packPackages(join(directory, "out"), { buildDir: federationDirectory });
   const cli = tarballs.find(tarball => tarball.name === "@fabric/cli");
   assert.ok(cli);
 

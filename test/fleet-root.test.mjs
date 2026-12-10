@@ -17,8 +17,9 @@ import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { discoverMembership, enrolledPool } from "../packages/cli/src/membership.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
-const needsBuild = unixSocketUnavailable || (!existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) && "needs a built checkout");
+const needsBuild = unixSocketUnavailable || needsFederationBuild;
 const native = await checkNative();
 const rootPath = (cluster, name) => join(cluster.directory, name, "fleet-roots");
 

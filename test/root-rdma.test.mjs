@@ -6,13 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { guestRootHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import { listenRdmaProbes, probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { stageGuestRoot } from "../packages/client/src/guest-root-upload.ts";
+import { federationDirectory } from "./built-checkout.mjs";
 import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
 
 const identity = "a".repeat(64);
@@ -143,7 +144,7 @@ else if (mode === "wait") {
   await reopened.settled();
 });
 
-const helper = await rootRdmaHelper(new URL("../dist/node/", import.meta.url));
+const helper = await rootRdmaHelper(pathToFileURL(join(federationDirectory, "node") + "/"));
 test("the RoCEv2 helper builds with its own OpenSSL declarations, and doctor reports the transfer", { skip: !helper && "needs RDMA", timeout: 60_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-rdma-build-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { buildSdk } from "./scripts/build-sdk.mjs";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
@@ -9,6 +9,7 @@ import { ModuleFederationPlugin } from "@module-federation/enhanced/rspack";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { createSSRMFConfig, patchSSRRspackConfig } from "@module-federation/rsbuild-plugin/utils";
 import { defineConfig } from "@rsbuild/core";
+import { federationStamp } from "./scripts/federation-inputs.mjs";
 import { productionShared } from "./scripts/production-shared.mjs";
 
 const require = createRequire(import.meta.url);
@@ -92,6 +93,12 @@ function remote(exposes, extra = {}) {
 }
 
 export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineConfig({
+  plugins: [{
+    name: "fabric:invalidate-federation-stamp",
+    setup(api) {
+      api.onBeforeBuild(() => rmSync(join(dist, federationStamp), { force: true }));
+    },
+  }],
   source: { entry: {}, define: { __UNKERNEL_BANKED_IMAGE__: JSON.stringify(bankedImage), __UNKERNEL_BUNDLED_SMP_ASSET__: JSON.stringify(smpAssetName), __UNKERNEL_BUNDLED_CPU_LIMIT__: JSON.stringify(bundledCpuLimit), ...define } },
   output: { cleanDistPath: !process.env.UNKERNEL_BUILD_DIR },
   server: { cors: { origin: /^https?:\/\/127\.0\.0\.1(:\d+)?$/ } },

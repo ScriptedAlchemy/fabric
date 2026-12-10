@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,9 +12,9 @@ import { mainModule } from "../src/build-dir.ts";
 import { keepWriting, measureSpeedHost, resourceRefusal, unmeasured } from "../src/speed-host.ts";
 import { receiveSpeedSocket, serveSpeedSocket, wholeStream } from "../src/speed-socket.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
+import { needsFederationBuild } from "../../../test/built-checkout.mjs";
 
 const exec = promisify(execFile);
-const built = existsSync(new URL("../../../dist/node/mf-manifest.json", import.meta.url));
 const id = "1".repeat(64);
 const provider = { identity: { id, platform: "linux", architecture: "arm64", hardwareModel: "fixture", cores: 2 },
   name: "member", load: { loadAverage: [0, 0, 0] as const }, backends: ["wasm"] };
@@ -100,7 +99,7 @@ test("a socket stream stops at its size or when the receiver's time is spent, an
 });
 
 test("tiny speed mode records enrolled Wasm and transport work, and removes its loopback providers", {
-  skip: unixSocketUnavailable || (!built && "needs a built checkout"), timeout: 180_000,
+  skip: unixSocketUnavailable || needsFederationBuild, timeout: 180_000,
 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "speed-loopback-"));
   const scratch = join(dir, "scratch");

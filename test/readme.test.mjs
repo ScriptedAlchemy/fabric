@@ -5,7 +5,6 @@
 // replace the README's, and fabric open gets --no-browser.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,10 +13,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseReceiptJson } from "@fabric/contract";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bin = join(root, "node_modules/.bin");
-const built = ["dist/node/mf-manifest.json", "dist/client/index.html"].filter(file => !existsSync(join(root, file)));
+
 
 /** The fenced blocks of one kind between two headings, each with the prose index where it starts. */
 function blocks(text, kind) {
@@ -77,7 +77,7 @@ function background(line, ready, { cwd, env }) {
   };
 }
 
-test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || (built.length > 0 && `the checkout is not built: missing ${built.join(", ")}. Run npm run build.`), timeout: 240_000 }, async t => {
+test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || needsFederationBuild, timeout: 240_000 }, async t => {
   const readme = await readFile(join(root, "README.md"), "utf8");
   const start = readme.indexOf("\n## Ways to drive it\n");
   assert.ok(start >= 0, "README.md has a Ways to drive it section");

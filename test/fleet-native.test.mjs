@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
@@ -10,8 +9,9 @@ import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../packages/cli/src/membership.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
-const built = unixSocketUnavailable || (existsSync(new URL("../dist/node/mf-manifest.json", import.meta.url)) ? false : "needs a built checkout: run npm run build");
+const built = unixSocketUnavailable || needsFederationBuild;
 const native = await checkNative();
 
 async function temporary(t, prefix) {
