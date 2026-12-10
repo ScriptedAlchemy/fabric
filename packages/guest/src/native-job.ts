@@ -15,7 +15,7 @@ import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
-import type { Duplex, Writable } from "node:stream";
+import type { Duplex, Readable, Writable } from "node:stream";
 import { field, isRecord } from "@fabric/contract/wire";
 import { decodeJsonText } from "@fabric/contract";
 import { jobInputError } from "@fabric/contract/peer";
@@ -400,15 +400,23 @@ function nativeStdin(stream: Writable) {
   };
 }
 
+function jobLimits({ cpus = 1, memoryMiB = 768, timeoutMs = 60000, bootTimeoutMs = 60_000, maxOutputBytes = defaultOutputLimit }: NativeJobOptions) {
+  if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
+      !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
+  return { cpus, memoryMiB, timeoutMs, bootTimeoutMs, maxOutputBytes };
+}
+
+const emitter = (onEvent: NativeJobOptions["onEvent"]) => (type: string, fields: Record<string, unknown> = {}) => {
+  try { onEvent?.({ type, ...fields }); } catch {}
+};
+
 /**
  * Run one command in a local Linux VM. Output callbacks receive Buffer chunks and
  * collection keeps at most maxOutputBytes per stream (8 MiB by default).
  */
 export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
-  const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 60_000,
-    maxOutputBytes = defaultOutputLimit, input, onStdin, onStdout, onStderr, onConsole, onEvent } = options;
-  if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
-      !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
+  const { cpus, memoryMiB } = jobLimits(options);
+  const { signal, input, onStdin } = options;
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
   if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   signal?.throwIfAborted();
@@ -444,12 +452,46 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
       "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts, ports)];
   signal?.throwIfAborted();
-  const emit = (type: string, fields: Record<string, unknown> = {}) => { try { onEvent?.({ type, ...fields }); } catch {} };
-  emit("boot", { cpus, memoryMiB });
+  emitter(options.onEvent)("boot", { cpus, memoryMiB });
   const start = performance.now();
-  const exportFd = vz ? 5 : 4;
-  const stdio = Array<"pipe">(exportFd + exports.length).fill("pipe");
+  const stdio = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio });
+  return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, options);
+}
+
+/** The launched VM: console on stdout, launcher diagnostics on stderr, the control port from descriptor 3 and the exports after it. */
+export interface NativeVmProcess {
+  readonly pid?: number | undefined;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+  readonly stdio: readonly unknown[];
+  kill(signal: NodeJS.Signals): boolean;
+  once(event: "spawn" | "close", listener: () => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+}
+
+export interface NativeVmJob {
+  command: JobBytes;
+  args: readonly JobBytes[];
+  /** The J frame's JSON. */
+  payload: Buffer;
+  hypervisor: Hypervisor;
+  imageDigest: string;
+  exports: readonly { fs: Fs; path: string; readOnly: boolean }[];
+  /** performance.now() when the VM was launched. */
+  start: number;
+}
+
+/** Drive a launched VM's agent through one job. runNativeJob launches the VM; tests pass a simulated one. */
+export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
+  const { cpus, memoryMiB, timeoutMs, bootTimeoutMs, maxOutputBytes } = jobLimits(options);
+  const { signal, input, onStdin, onStdout, onStderr, onConsole } = options;
+  const { command, args, payload, hypervisor, imageDigest, exports, start } = job;
+  const vz = hypervisor === "vz";
+  const emit = emitter(options.onEvent);
+  const exportFd = vz ? 5 : 4;
   let bootStage = "starting VM process";
   const bootProgress = (phase: string) => {
     bootStage = phase;

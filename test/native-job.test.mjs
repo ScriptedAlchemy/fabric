@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
-import { frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
+import { driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks,
+  validateMounts } from "@fabric/guest/native-job";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 readCurrentNativeImage();
@@ -62,6 +63,56 @@ function vmRssKiB(pid) {
   if (!rss) throw new Error(`no VmRSS for ${pid}`);
   return Number(rss[1]);
 }
+
+/** A stand-in for the VM process. The test plays the agent: it writes frames to `agent` and reads the host's from `next`. */
+function simulatedVm(exportCount = 0) {
+  const [control, agent] = duplexPair();
+  const exports = Array.from({ length: exportCount }, () => duplexPair());
+  const child = Object.assign(new EventEmitter(), {
+    pid: undefined, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
+    stdio: [null, null, null, control, ...exports.map(([host]) => host)],
+    kill() {
+      if (child.signalCode) return false;
+      child.signalCode = "SIGKILL";
+      for (const stream of [control, agent, ...exports.flat()]) stream.destroy();
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit("close"));
+      return true;
+    },
+  });
+  const read = frames(agent)[Symbol.asyncIterator]();
+  return {
+    child, agent, exports: exports.map(([, guest]) => guest),
+    send: (...sent) => agent.write(Buffer.concat(sent.map(([kind, data]) =>
+      frame(kind, Buffer.isBuffer(data) ? data : Buffer.from(data === undefined ? "" : JSON.stringify(data)))))),
+    async next() {
+      const { value, done } = await read.next();
+      return done ? undefined : value;
+    },
+  };
+}
+
+const hello = { protocol: nativeJobProtocol, kernel: "6.12.0", arch: "arm64" };
+const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
+const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
+
+function simulate(vm, options = {}, exportMounts = []) {
+  return driveNativeJob(vm.child, { command: "cat", args: [], payload: jobPayload("cat", [], options), hypervisor: "kvm",
+    imageDigest: "0".repeat(64), start: performance.now(),
+    exports: exportMounts.map(({ fs, guest }) => ({ fs, path: guest, readOnly: false })) }, { ...options, exportMounts });
+}
+
+test("a simulated agent runs a job through the host's control stream", async () => {
+  const vm = simulatedVm();
+  const ran = simulate(vm);
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["1", Buffer.from("out")], ["X", exited]);
+  const result = await ran;
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout.toString(), "out");
+});
 
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
