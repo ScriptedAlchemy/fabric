@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { PeerSessions } from "@fabric/peer";
 import { openPeerMount } from "@fabric/client/peer-mount";
-import { createFileExports } from "@fabric/provider/file-exports";
+import { createFileExports, mountTeardownMs } from "@fabric/provider/file-exports";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -147,4 +149,66 @@ test("file grants name the refusal for an unknown export, the wrong mode, the wr
   const revokedRequest = await fabric.post(allowed, "/v1/files/grants", { export: "fixtures", audience: allowed.id, job: "job-three", mode: "ro" });
   assert.equal(revokedRequest.status, 403);
   assert.equal(revokedRequest.body.error, "revoked member");
+});
+
+// A job's own-provider mount waited for every filesystem call it had started before closing its files, and the job's
+// slot and RAM waited for that. A call that never returned held them after the VM was gone.
+test("closing a local mount returns after its teardown bound while a filesystem call never returns", { timeout: 30_000 }, async t => {
+  const fabric = await openFabric(t);
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: [fabric.seedKey.id], ttlMs: 60_000 });
+  const grant = await fabric.post(fabric.seedKey, "/v1/files/grants", { export: "fixtures", audience: fabric.seedKey.id, job, mode: "ro" });
+  assert.equal(grant.status, 200);
+  const mount = await fabric.files.openLocal(grant.body, t.signal);
+
+  // One host call that does not return until the test lets it, as on a hung disk, and a file whose close is seen.
+  const { lstat, open } = fsPromises;
+  const entered = Promise.withResolvers();
+  const returns = Promise.withResolvers();
+  const fileClosed = Promise.withResolvers();
+  let fileOpen = false;
+  fsPromises.lstat = (path, ...rest) => {
+    if (!String(path).endsWith("/stuck")) return lstat(path, ...rest);
+    entered.resolve();
+    return returns.promise.then(() => lstat(path, ...rest));
+  };
+  fsPromises.open = async (path, ...rest) => {
+    const handle = await open(path, ...rest);
+    if (String(path).endsWith("/hello")) {
+      fileOpen = true;
+      const close = handle.close.bind(handle);
+      handle.close = () => close().finally(() => {
+        fileOpen = false;
+        fileClosed.resolve();
+      });
+    }
+    return handle;
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    Object.assign(fsPromises, { lstat, open });
+    syncBuiltinESMExports();
+  });
+  await mount.execute({ op: "open", args: ["/hello", { read: true, write: false, truncate: false, append: false }] });
+  assert.equal(fileOpen, true);
+  // The fixture's cleanup waits for every call, so the stuck one returns however the test ends.
+  try {
+    const stuck = mount.execute({ op: "getattr", args: ["/stuck"] }).catch(error => error);
+    await entered.promise;
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let closed = false;
+    const closing = mount.close().then(() => { closed = true; });
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false);
+    t.mock.timers.tick(mountTeardownMs);
+    t.mock.timers.reset();
+    for (let turn = 0; turn < 20 && !closed; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, true);
+    await closing;
+    // The open file belongs to the mount until the stuck call returns. Then the mount closes it.
+    assert.equal(fileOpen, true);
+    returns.resolve();
+    assert.equal((await stuck).code, "ENOENT");
+    await fileClosed.promise;
+  } finally { returns.resolve(); }
 });
