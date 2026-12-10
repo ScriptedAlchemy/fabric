@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -34,7 +34,7 @@ async function fixture(t, options = {}) {
     capabilities: { [capability]: { expose: "./service", contract: version } },
     kernels: [createHash("sha256").update("fixture").digest("hex")],
   });
-  const state = { loads: 0, opens: 0, invokes: 0, closes: 0, contexts: [], instances: [] };
+  const state = { registrations: 0, loads: 0, opens: 0, invokes: 0, closes: 0, contexts: [], instances: [] };
   const module = {
     descriptor: {
       id: capability, contract: version,
@@ -68,7 +68,7 @@ async function fixture(t, options = {}) {
     contracts: { [capability]: options.consumerContract ?? 1 },
   });
   gate.apply({
-    registerRemotes() {},
+    registerRemotes() { state.registrations++; },
     async loadRemote() {
       state.loads++;
       return options.load ? options.load(module) : module;
@@ -87,6 +87,76 @@ test("adoption and dispatch open the one version the consumer names", async t =>
   assert.equal((await second.invoke("run", { id: "second" })).version, 2);
   await second.close();
   assert.equal(state.closes, 2);
+});
+
+test("an adoption's pending source read does not block opens or jobs on an adopted release", async t => {
+  for (const outcome of ["success", "failure", "cancellation"]) {
+    await t.test(outcome, async t => {
+      const { gate, directory, digest, state } = await fixture(t);
+      await gate.adopt(directory);
+      const reading = Promise.withResolvers();
+      const finishRead = Promise.withResolvers();
+      const controller = new AbortController();
+      const reason = new Error(`pending adoption ${outcome}`);
+      const source = {
+        digest,
+        async read(path, _expectedBytes, signal) {
+          if (path === "artifact-manifest.json") {
+            reading.resolve();
+            await finishRead.promise;
+          }
+          signal?.throwIfAborted();
+          return readFile(join(directory, path));
+        },
+      };
+      const adopting = gate.adopt(source, { signal: controller.signal }).then(
+        release => ({ release, error: undefined }),
+        error => ({ release: undefined, error }),
+      );
+      await reading.promise;
+      let opened;
+      const opening = gate.open({ capability, release: digest }).then(value => { opened = value; return value; });
+      const submitted = gate.submit({ ...job, release: digest });
+      // This runtime performs no I/O: the turn drains its load/open microtasks while
+      // the adoption's only source read remains explicitly held by finishRead.
+      await nextTurn();
+      try {
+        assert.ok(opened, "the verified release opened before the other adoption read finished");
+        assert.equal((await opened.invoke("run", { id: "existing" })).id, "existing");
+        assert.equal((await submitted).value.id, job.input.id);
+        assert.equal(state.opens, 2);
+        if (outcome === "failure") finishRead.reject(reason);
+        else {
+          if (outcome === "cancellation") controller.abort(reason);
+          finishRead.resolve();
+        }
+        const result = await adopting;
+        if (outcome === "success") assert.equal(result.release.digest, digest);
+        else assert.equal(result.error, reason);
+        assert.equal((await opened.invoke("run", { id: "still-open" })).id, "still-open");
+      } finally {
+        finishRead.resolve();
+        await adopting;
+        await (await opening).close();
+        await submitted;
+      }
+      assert.equal(state.closes, 2);
+    });
+  }
+});
+
+test("concurrent cache preparation registers one release and publishes its waiter once", async t => {
+  const { gate, directory, digest, state } = await fixture(t);
+  const opening = gate.open({ capability, release: digest });
+  const releases = await Promise.all([gate.adopt(directory), gate.adopt(directory)]);
+  const opened = await opening;
+  try {
+    assert.deepEqual(releases.map(release => release.digest), [digest, digest]);
+    assert.equal(state.registrations, 1);
+    assert.equal(state.opens, 1);
+    assert.equal((await opened.invoke("run", { id: "ready" })).id, "ready");
+  } finally { await opened.close(); }
+  assert.equal(state.closes, 1);
 });
 
 test("a version the release does not declare is refused before loading code", async t => {

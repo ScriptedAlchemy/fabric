@@ -424,26 +424,28 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     },
     async adopt(source, adoptOptions) {
       if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before adopting a release");
+      // Cache I/O must not hold selection of releases that are already verified.
+      // Concurrent cache writers publish immutable files without replacing each other.
+      const admitted = await cacheRelease(source, {
+        cache: options.cache,
+        pins,
+        ...(adoptOptions?.signal && { signal: adoptOptions.signal }),
+        // Once adopted, any expose of the release can be loaded, so every
+        // capability it offers must declare the version this consumer speaks.
+        prepare(manifest) {
+          for (const [id, listed] of Object.entries(manifest.capabilities)) {
+            if (listed !== undefined) declares(id, listed.contract, versionFor(id));
+          }
+          const capability = adoptOptions?.capability;
+          if (capability === undefined) return;
+          const listed = manifest.capabilities[capability];
+          if (listed === undefined) {
+            throw new ReleaseRefused("unknown-capability", { capability, message: `${capability} is not in this release` });
+          }
+          if (adoptOptions?.contractVersion !== undefined) declares(capability, listed.contract, versionFor(capability, adoptOptions.contractVersion));
+        },
+      });
       const { release, ready } = await critical(async () => {
-        const admitted = await cacheRelease(source, {
-          cache: options.cache,
-          pins,
-          ...(adoptOptions?.signal && { signal: adoptOptions.signal }),
-          // Once adopted, any expose of the release can be loaded, so every
-          // capability it offers must declare the version this consumer speaks.
-          prepare(manifest) {
-            for (const [id, listed] of Object.entries(manifest.capabilities)) {
-              if (listed !== undefined) declares(id, listed.contract, versionFor(id));
-            }
-            const capability = adoptOptions?.capability;
-            if (capability === undefined) return;
-            const listed = manifest.capabilities[capability];
-            if (listed === undefined) {
-              throw new ReleaseRefused("unknown-capability", { capability, message: `${capability} is not in this release` });
-            }
-            if (adoptOptions?.contractVersion !== undefined) declares(capability, listed.contract, versionFor(capability, adoptOptions.contractVersion));
-          },
-        });
         adoptOptions?.signal?.throwIfAborted();
         byDigest.set(admitted.digest, admitted);
         registerRelease(admitted);
