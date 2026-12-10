@@ -275,12 +275,11 @@ runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
 
 The hash workload runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
-verifies their 80 files in each of its four arms.
+verifies their 80 files in each of its three arms.
 For a build benchmark, use `--workload command --image REF --output-dir DIR --manifest FILE`
 and pass the command after `--`. Set DIR relative to the benchmark export mounted at `/span-bench`.
 The manifest maps paths relative to the output directory to
-expected SHA-256 hashes. The command writes to `FABRIC_SPAN_OUTPUT` and uses
-`FABRIC_SPAN_SHARD_INDEX` and `FABRIC_SPAN_SHARD_COUNT` to divide the work in the split arm.
+expected SHA-256 hashes. The command writes to `FABRIC_SPAN_OUTPUT`.
 
 ### One shell across worktrees
 

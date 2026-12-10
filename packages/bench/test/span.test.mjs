@@ -11,7 +11,7 @@ import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mi
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 
-test("span benchmark rotates arms, splits work, verifies actual files and records every attempt", async t => {
+test("span benchmark rotates arms, verifies actual files and records every attempt", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-bench-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const prepared = prepareSpanHashes(2);
@@ -36,52 +36,43 @@ test("span benchmark rotates arms, splits work, verifies actual files and record
     signal: t.signal,
     async run({ providers: members, cpus, env, supervise, command }) {
       assert.deepEqual(command, ["/bin/build"]);
-      const count = Number(env.FABRIC_SPAN_SHARD_COUNT);
-      const shard = Number(env.FABRIC_SPAN_SHARD_INDEX);
-      calls.push({ count, shard, names: members.map(member => member.name), cpus, supervise });
+      calls.push({ names: members.map(member => member.name), cpus, supervise });
       const output = join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1));
-      if (shard === 0) {
-        assert.equal(outputPaths.has(output), false);
-        assert.deepEqual(readdirSync(output), []);
-        outputPaths.add(output);
-      } else assert.ok(outputPaths.has(output));
+      assert.equal(outputPaths.has(output), false);
+      assert.deepEqual(readdirSync(output), []);
+      outputPaths.add(output);
       for (const [index, name] of [...expected.keys()].entries()) {
-        if (index % count !== shard) continue;
         const data = cpus === 10 && index === 0 ? "incorrect" : name[0];
         await writeFile(join(output, name), data);
       }
       if (supervise) spanAttempts++;
       return { exit: { status: 0 }, records: supervise ? members.map(provider => ({ provider, id: provider.id, userMs: 1,
         exit: spanAttempts === 3 && provider.id === "b" ? { error: "could not start" } : { status: 0 } })) : [],
-        work: { start: shard ? 15 : 10, end: shard ? 20 : supervise ? 12 : 14 },
+        work: { start: 10, end: supervise ? 12 : 14 },
         agentDiagnostics: supervise ? [{ provider: members[0], text: "fabric-span: member=alpha exec-local=2 exec-remote=1" }] : [],
         members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, cpuMs: 1,
           processes: 1, timings: { admissionMs: 1000 } })) };
     },
   });
-  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "double", "span", "split"]);
-  assert.deepEqual(record.runs.map(run => run.arm), ["double", "span", "split", "one", "span", "split", "one", "double"]);
-  assert.equal(outputPaths.size, 12);
+  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "double", "span"]);
+  assert.deepEqual(record.runs.map(run => run.arm), ["double", "span", "one", "span", "one", "double"]);
+  assert.equal(outputPaths.size, 9);
   assert.deepEqual(record.kernels, ["a".repeat(64)]);
-  assert.deepEqual(calls.slice(0, 5), [
-    { count: 1, shard: 0, names: ["alpha"], cpus: 5, supervise: false },
-    { count: 1, shard: 0, names: ["alpha"], cpus: 10, supervise: false },
-    { count: 1, shard: 0, names: ["alpha", "beta"], cpus: 5, supervise: true },
-    { count: 2, shard: 0, names: ["alpha"], cpus: 5, supervise: false },
-    { count: 2, shard: 1, names: ["beta"], cpus: 5, supervise: false },
+  assert.deepEqual(calls.slice(0, 3), [
+    { names: ["alpha"], cpus: 5, supervise: false },
+    { names: ["alpha"], cpus: 10, supervise: false },
+    { names: ["alpha", "beta"], cpus: 5, supervise: true },
   ]);
-  const split = record.runs.find(run => run.arm === "split");
-  assert.equal(split.records.length, 0);
-  assert.equal(split.memberReceipts.length, 2);
-  assert.deepEqual(split.roots, [{ status: 0 }, { status: 0 }]);
-  assert.deepEqual(split.hashes, [...expected].map(([path, sha256]) => ({ path, sha256 })));
-  assert.equal(split.workMs, 10);
-  assert.deepEqual(split.loadAfter.map(load => load.hostId), ["A", "B", "C"]);
+  const one = record.runs.find(run => run.arm === "one");
+  assert.equal(one.records.length, 0);
+  assert.deepEqual(one.roots, [{ status: 0 }]);
+  assert.deepEqual(one.hashes, [...expected].map(([path, sha256]) => ({ path, sha256 })));
+  assert.equal(one.workMs, 4);
+  assert.deepEqual(one.loadAfter.map(load => load.hostId), ["A", "B", "C"]);
   assert.deepEqual(record.exporter, { providerId: "exporter", host: host("C") });
   assert.match(record.armMeasurements.one, /ordinary 5-vCPU fleet guest/);
   assert.match(record.armMeasurements.double, /ordinary 10-vCPU fleet guest/);
   assert.match(record.armMeasurements.span, /supervised root/);
-  assert.match(record.armMeasurements.split, /static shards independently/);
   const validSpan = record.runs.find(run => run.arm === "span" && !run.errors.length);
   assert.deepEqual(validSpan.memberReceipts.map(({ provider, processes }) => [provider.name, processes]), [["alpha", 1], ["beta", 1]]);
   assert.match(validSpan.agentDiagnostics[0].text, /exec-local=2/);
@@ -89,7 +80,7 @@ test("span benchmark rotates arms, splits work, verifies actual files and record
   assert.deepEqual(invalidSpan.errors, ["No process ran on beta"]);
   assert.equal(invalidSpan.memberReceipts[1].processes, 1, "a refused dispatch does not prove placement");
   assert.equal(invalidSpan.hashes.length, 2);
-  assert.deepEqual(record.summary.map(({ files, errors }) => [files, errors]), [[4, 0], [0, 2], [2, 1], [4, 0]]);
+  assert.deepEqual(record.summary.map(({ files, errors }) => [files, errors]), [[4, 0], [0, 2], [2, 1]]);
   assert.equal(record.summary[1].medianMs, null);
   assert.deepEqual(record.summary[2].rangeMs, [2, 2]);
   assert.equal(record.summary[2].speedupOverOne, 2);
@@ -259,20 +250,20 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
 
   const first = await session(3, ["span", "one"]);
   assert.deepEqual(first.written, [1, 2, 3], "the record on disk grows after every run");
-  assert.deepEqual([first.record.complete, first.record.remaining], [false, 5]);
-  assert.match(formatSpanReport(first.record), /5 planned runs remain/);
+  assert.deepEqual([first.record.complete, first.record.remaining], [false, 3]);
+  assert.match(formatSpanReport(first.record), /3 planned runs remain/);
   const second = await session(undefined);
   assert.equal(second.path, first.path, "the rerun continues the same file");
-  assert.deepEqual(second.written, [4, 5, 6, 7, 8]);
-  assert.equal(arms.length, 10, "eight runs, two of them split into two shards, and none measured twice");
+  assert.deepEqual(second.written, [4, 5, 6]);
+  assert.equal(arms.length, 6, "no run was measured twice");
   assert.deepEqual(first.record.runs.map(run => `${run.round} ${run.arm}`), ["1 span", "2 span", "1 one"], "--only takes its arms first, in its order");
   assert.deepEqual(second.record.runs.map(run => `${run.round} ${run.arm}`),
-    ["1 span", "2 span", "1 one", "1 double", "1 split", "2 split", "2 one", "2 double"]);
+    ["1 span", "2 span", "1 one", "1 double", "2 one", "2 double"]);
   assert.equal(second.record.startedAt, first.record.startedAt);
   assert.deepEqual([second.record.complete, second.record.remaining], [true, 0]);
   assert.match(second.record.method[1], /^No warm-up/);
   assert.equal((await findSpanRecord(out, plan)).complete, true);
-  await assert.rejects(session(1, ["wide"]), /Unknown arm wide\. This benchmark has one, double, span, split\./);
+  await assert.rejects(session(1, ["wide"]), /Unknown arm wide\. This benchmark has one, double, span\./);
   assert.equal(await findSpanRecord(out, { ...plan, rounds: 3 }), undefined, "another plan starts its own record");
   assert.deepEqual((await readdir(out)).filter(name => name.endsWith(".json")).length, 1);
 });

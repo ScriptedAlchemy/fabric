@@ -16,7 +16,7 @@ import type { HostLoad, MachineIdentity } from "./types.ts";
 export { mixJobs, mixProcessLabel, prepareSpanMix, spanMount } from "./span-mix.ts";
 export type { MixTier } from "./span-mix.ts";
 
-const classicArms = ["one", "double", "span", "split"] as const;
+const classicArms = ["one", "double", "span"] as const;
 const mixArms = ["one", "wide", "span", "batch", "span-staggered"] as const;
 type Arm = typeof classicArms[number] | typeof mixArms[number];
 type Phase = Arm | "alone";
@@ -38,10 +38,8 @@ const hashCommand = `i=1
 pids=
 failed=0
 while [ "$i" -le "$1" ]; do
-  if [ "$(( (i - 1) % FABRIC_SPAN_SHARD_COUNT ))" -eq "$FABRIC_SPAN_SHARD_INDEX" ]; then
-    /bin/sh -ec '${hashJob}' fabric-span-job "$i" "$2" &
-    pids="$pids $!"
-  fi
+  /bin/sh -ec '${hashJob}' fabric-span-job "$i" "$2" &
+  pids="$pids $!"
   i=$((i + 1))
 done
 for pid in $pids; do wait "$pid" || failed=1; done
@@ -302,10 +300,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const start = performance.now();
       const env = { FABRIC_SPAN_OUTPUT: `${guestDirectory}/${work.output}`,
         ...(workload === "mix" && { FABRIC_SPAN_RUN: guestDirectory }) };
-      const run = (members: SpanProvider[], count: number, command = work.command, shardIndex = 0, shardCount = 1) => options.run({
-        providers: members, cpus: count, command, supervise,
-        env: { ...env, FABRIC_SPAN_SHARD_INDEX: String(shardIndex), FABRIC_SPAN_SHARD_COUNT: String(shardCount) },
-      });
+      const run = (members: SpanProvider[], count: number, command = work.command) => options.run({ providers: members, cpus: count, command, supervise, env });
       let attempts: PromiseSettledResult<SpanBenchAttempt>[];
       if (arm === "batch" && options.workload === "mix") {
         const requests = options.work.jobs.map(job => ({
@@ -324,9 +319,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       } else {
         const command = mix && arm === "span-staggered" ? mixCommand(mix.jobs, "staggered") : work.command;
         const count = arm === "double" || arm === "wide" ? cpus * providers.length : cpus;
-        attempts = await Promise.allSettled(arm === "split"
-          ? providers.map((p, shard) => run([p], cpus, command, shard, providers.length))
-          : [run(supervise ? [...providers] : [origin], count, command)]);
+        attempts = await Promise.allSettled([run(supervise ? [...providers] : [origin], count, command)]);
       }
       signal.throwIfAborted();
       const wallMs = performance.now() - start;
@@ -435,7 +428,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         "span-staggered": "The hub times the same span with staggered starts, including the gaps.",
         batch: "One fleet scheduler submission runs the independent jobs in separate guests. Work covers their observed boot and execution intervals. Wall time includes submission, boot and queueing.",
       }),
-      split: "Two ordinary fleet guests run static shards independently, measured from the first observed booted event to the latest estimated end of either shard using its observed boot and provider-measured command duration.",
     };
     return { schema: 1, mode: "span", startedAt, plan, complete: remaining === 0, remaining, scope, network: distinct === 1 ? "local-socket" : "hardware",
       kernels: [...kernels].sort(), backend, workload, cpus, providers, physicalHosts, exporter, clientHost, armMeasurements,
@@ -453,7 +445,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
           "The batch uses separate guests for the independent top-level jobs. It keeps a build's compile-and-run graph, the threads in one process, and the pipe-connected stages inside their submitting guest.",
           ...(batchCpus(1) > 1 ? ["Temporary: the native batch gives each one-vCPU job two vCPUs, because a one-vCPU native guest hangs when its first command is a program on the export."] : []),
           "Job placement combines a known or inferred job origin with its successful tagged hub records. The probe records positive lateness against absolute 50 ms monotonic deadlines.",
-        ] : ["Split assigns fixed shards without supervision or output relay. Span uses coherent mounts and shares one root process tree."]),
+        ] : ["Span uses coherent mounts and shares one root process tree."]),
         "The export owner checks each output against its expected SHA-256. Compressed results also record the independent digest after decoding."],
       doesNotShow: ["Other workloads or backends.", "A physical network comparison when both providers are on the same host.",
         "Short bursts of competing host work and the cause of any performance gap across the different execution paths.",
