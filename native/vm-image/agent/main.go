@@ -467,7 +467,8 @@ func detach(mounts []mount, bridges []func()) {
 }
 
 // lookPath finds the command as a shell does. A file that is missing is the
-// shell's exit status 127 and one that cannot be executed is 126.
+// shell's exit status 127 and one that cannot be executed is 126, including a
+// bare name whose only match on PATH is not executable.
 func lookPath(file, cwd string, env []string) (string, int) {
 	if strings.Contains(file, "/") {
 		path := file
@@ -489,16 +490,20 @@ func lookPath(file, cwd string, env []string) (string, int) {
 			path = value
 		}
 	}
+	status := 127
 	for _, directory := range strings.Split(path, ":") {
 		if !filepath.IsAbs(directory) {
 			directory = filepath.Join(cwd, directory)
 		}
 		candidate := filepath.Join(directory, file)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-			return candidate, 0
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			if info.Mode()&0111 != 0 {
+				return candidate, 0
+			}
+			status = 126
 		}
 	}
-	return "", 127
+	return "", status
 }
 
 // credential resolves the job's user against /etc/passwd of the root this
@@ -595,14 +600,16 @@ func run(control *port, work job) {
 		return
 	}
 	seen := observe()
-	path, shellStatus := lookPath(args[0], string(work.Cwd), env)
-	if shellStatus != 0 {
-		// The job ran and its command could not start, which a shell reports as the command's status.
-		reason := map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus]
+	// The job ran and its command could not start, which a shell reports as the command's status.
+	notStarted := func(status int, reason string) {
 		control.sendJSON('S', started{Observed: seen, RootMs: rootMs})
 		_ = control.send('2', []byte(fmt.Sprintf("fabric: %s: %s\n", args[0], reason)))
 		release()
-		control.sendJSON('X', map[string]any{"wallMs": 0, "userMs": 0, "systemMs": 0, "exitCode": shellStatus})
+		control.sendJSON('X', map[string]any{"wallMs": 0, "userMs": 0, "systemMs": 0, "exitCode": status})
+	}
+	path, shellStatus := lookPath(args[0], string(work.Cwd), env)
+	if shellStatus != 0 {
+		notStarted(shellStatus, map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus])
 		return
 	}
 	stdout, stdoutWriter, _ := os.Pipe()
@@ -636,7 +643,13 @@ func run(control *port, work job) {
 	stdoutWriter.Close()
 	stderrWriter.Close()
 	if err != nil {
-		fail("exec", err)
+		// lookPath found the file, so the kernel refused to run it: no permission, no format it knows, or a missing interpreter.
+		reason := err
+		var refused *os.PathError
+		if errors.As(err, &refused) {
+			reason = refused.Err
+		}
+		notStarted(126, "cannot execute: "+reason.Error())
 		return
 	}
 	control.sendJSON('S', started{Pid: command.Process.Pid, Observed: seen, RootMs: rootMs})

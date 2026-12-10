@@ -743,4 +743,21 @@ vm("a command that is missing or cannot be executed exits as it would under a sh
   const directory = await runNativeJob("./tmp", [], { cwd: "/" });
   assert.equal(directory.exitCode, 126);
   assert.equal(directory.stderr.toString(), "fabric: ./tmp: cannot execute\n");
+
+  // A bare name found on PATH but not executable is 126, as is a file the kernel refuses to start.
+  const tools = await mkdtemp(join(tmpdir(), "native-job-commands-"));
+  try {
+    await writeFile(join(tools, "tool"), "#!/bin/sh\necho ran\n", { mode: 0o644 });
+    await writeFile(join(tools, "orphan"), "#!/no/such/interpreter\n", { mode: 0o755 });
+    const mounts = [{ host: tools, guest: "/work", readOnly: true }];
+    const bare = await runNativeJob("tool", [], { env: { PATH: "/work" }, mounts });
+    assert.equal(bare.exitCode, 126);
+    assert.equal(bare.stderr.toString(), "fabric: tool: cannot execute\n");
+    assert.equal((await runNativeJob("/work/tool", [], { mounts })).exitCode, 126);
+    const orphan = await runNativeJob("/work/orphan", [], { mounts });
+    assert.equal(orphan.exitCode, 126);
+    assert.equal(orphan.stderr.toString(), "fabric: /work/orphan: cannot execute: no such file or directory\n");
+  } finally {
+    await rm(tools, { recursive: true, force: true });
+  }
 });
