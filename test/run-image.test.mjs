@@ -13,6 +13,7 @@ import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 
 const image = "fabric-test/image:current";
 const identity = revision => `sha256:${revision.repeat(64)}`;
@@ -28,7 +29,6 @@ async function fixture(t) {
   await writeFile(join(directory, "docker"), `#!${process.execPath}
 import { appendFileSync, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { needsFederationBuild } from "./built-checkout.mjs";
 const args = process.argv.slice(2);
 const directory = ${JSON.stringify(directory)};
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
