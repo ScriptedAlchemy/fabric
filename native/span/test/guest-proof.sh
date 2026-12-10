@@ -1,0 +1,108 @@
+#!/bin/sh
+# Runs inside a guest: proves fabric-span on one kernel through hub-local.
+#   sh guest-proof.sh SPAN DIR [SPAWN_CALLER]
+# SPAN is the fabric-span binary, DIR an empty writable directory and SPAWN_CALLER the optional
+# static build of spawn-caller.c. LOOPS sets the busy loop of each fan-out process.
+# Prints "ok NAME ..." or "not ok NAME ..." per case and "proof failures=N" last.
+# Commands meant to run on the other member are named by path: BusyBox ash runs some applets,
+# such as sleep and cat, inside the shell without an exec when they are named bare.
+SPAN=$1
+DIR=$2
+CALLER=$3
+LOOPS=${LOOPS:-200000}
+failures=0
+cd "$DIR" || exit 2
+
+pass() { echo "ok $*"; }
+fail() { echo "not ok $*"; failures=$((failures + 1)); }
+
+# hub NAME [hub-local flags] -- COMMAND...: run hub-local, keeping its output, stderr and status.
+hub() {
+  name=$1
+  shift
+  "$SPAN" hub-local "$@" < /dev/null > "$name.out" 2> "$name.err"
+  echo $? > "$name.rc"
+}
+
+# tally NAME MEMBER FIELD: one number from a member's accounting line.
+tally() {
+  grep "^fabric-span: member=$2 " "$1.err" | tr ' ' '\n' | sed -n "s/^$3=//p"
+}
+
+# expect NAME CONDITION DETAIL
+expect() {
+  if eval "$2"; then pass "$1 $3"; else fail "$1 $3"; cat "$1.err" | sed 's/^/# /'; fi
+}
+
+# Fan-out: 40 busy processes, each writing a file, on one member and then on two.
+cat > work.sh <<'WORK'
+i=0
+while [ $i -lt $LOOPS ]; do i=$((i + 1)); done
+printf 'item %s\n' "$1" | sha256sum > "$OUT/$1"
+WORK
+fanout='for n in $(seq 1 40); do sh "$DIR/work.sh" $n & done; wait; exit 7'
+mkdir -p one two
+OUT=$DIR/one DIR=$DIR LOOPS=$LOOPS hub fanout-one --members 1 -- /bin/sh -c "$fanout"
+OUT=$DIR/two DIR=$DIR LOOPS=$LOOPS hub fanout-two --cpus 2,3 -- /bin/sh -c "$fanout"
+(cd one && sha256sum $(seq 1 40)) > one.sums 2>/dev/null
+(cd two && sha256sum $(seq 1 40)) > two.sums 2>/dev/null
+remote=$(tally fanout-two b spawned)
+expect fanout-one '[ "$(cat fanout-one.rc)" = 7 ] && [ "$(wc -l < one.sums)" = 40 ]' "status=$(cat fanout-one.rc) files=$(wc -l < one.sums)"
+expect fanout-two '[ "$(cat fanout-two.rc)" = 7 ] && cmp -s one.sums two.sums && [ "${remote:-0}" -gt 0 ] && [ "$remote" -lt 40 ]' \
+  "status=$(cat fanout-two.rc) digests-match=$(cmp -s one.sums two.sums && echo yes || echo no) member-a=$((40 - ${remote:-0})) member-b=${remote:-0} files=$(wc -l < two.sums)"
+
+hub exit-status -- /bin/sh -c 'FABRIC_SPAN=remote /bin/sh -c "exit 42"; echo "rc=$?"'
+expect exit-status '[ "$(cat exit-status.out)" = rc=42 ] && [ "$(tally exit-status b spawned)" = 1 ]' "$(cat exit-status.out)"
+
+hub signal -- /bin/sh -c "FABRIC_SPAN=local $SPAN wait-status FABRIC_SPAN=remote -- /bin/sh -c 'kill -TERM \$\$'"
+expect signal '[ "$(cat signal.out)" = "signaled 15" ] && [ "$(tally signal b spawned)" = 1 ]' "$(cat signal.out)"
+
+hub enoent -- /bin/sh -c "FABRIC_SPAN=local $SPAN wait-status FABRIC_SPAN=remote -- $DIR/missing"
+expect enoent 'grep -q "^start-error 2 " enoent.out && [ "$(tally enoent b spawned)" = 0 ]' "$(cat enoent.out)"
+
+head -c 8388608 /dev/urandom > in
+local_sum=$(sha256sum < in | cut -d' ' -f1)
+hub stdin -- /bin/sh -c "/bin/cat $DIR/in | FABRIC_SPAN=remote /bin/sha256sum"
+expect stdin '[ "$(cut -d" " -f1 stdin.out)" = "$local_sum" ] && [ "$(tally stdin b spawned)" = 1 ]' "bytes=8388608 sha256=$(cut -d' ' -f1 stdin.out)"
+hub pipeline -- /bin/sh -c "FABRIC_SPAN=remote /bin/cat $DIR/in | /bin/sha256sum"
+expect pipeline '[ "$(cut -d" " -f1 pipeline.out)" = "$local_sum" ] && [ "$(tally pipeline b spawned)" = 1 ]' "remote-producer sha256=$(cut -d' ' -f1 pipeline.out)"
+
+# SIGINT to the root command's process group while two remote sleeps run in a pipeline.
+count_sleeps() {
+  n=0
+  for f in /proc/[0-9]*/cmdline; do
+    [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 1000 " ] && n=$((n + 1))
+  done
+  echo $n
+}
+"$SPAN" hub-local -- /bin/sh -c "echo \$\$ > $DIR/root.pid; FABRIC_SPAN=remote /bin/sleep 1000 | FABRIC_SPAN=remote /bin/sleep 1000; echo after" \
+  < /dev/null > sigint.out 2> sigint.err &
+hub_pid=$!
+while [ "$(count_sleeps)" -lt 4 ]; do sleep 0.05; done
+names=""
+for exe in /proc/[0-9]*/exe; do
+  [ "$(readlink "$exe" 2>/dev/null)" = /.s ] || continue
+  task=${exe%/exe}
+  while [ "$(cat "$task/comm" 2>/dev/null)" = .s ]; do sleep 0.05; done
+  names="$names $(cat "$task/comm" 2>/dev/null):$(tr '\0' ' ' < "$task/cmdline" 2>/dev/null | sed 's/ $//')"
+done
+kill -INT -"$(cat root.pid)"
+wait $hub_pid
+echo $? > sigint.rc
+expect ps '[ "$names" = " sleep:/bin/sleep 1000 sleep:/bin/sleep 1000" ]' "stubs=[$names ]"
+expect sigint '[ "$(count_sleeps)" = 0 ] && [ "$(cat sigint.rc)" = 130 ] && ! grep -q after sigint.out && [ "$(tally sigint b spawned)" = 2 ]' \
+  "status=$(cat sigint.rc) sleeps-left=$(count_sleeps)"
+
+hub spawn-loop -- /bin/sh -c "FABRIC_SPAN=local $SPAN spawn-loop 1000 /bin/true"
+expect spawn-loop '[ "$(cat spawn-loop.out)" = "spawn-loop ok 1000" ] && [ "$(tally spawn-loop b spawned)" = 1000 ]' \
+  "$(cat spawn-loop.out) remote=$(tally spawn-loop b spawned)"
+
+if [ -n "$CALLER" ]; then
+  for mode in posix clone literal; do
+    hub "caller-$mode" -- /bin/sh -c "FABRIC_SPAN=local $CALLER 1000 /bin/true $mode"
+    expect "caller-$mode" '[ "$(cat caller-$mode.rc)" = 0 ] && [ "$(tally caller-$mode b spawned)" = 1000 ]' \
+      "$(cat caller-$mode.out) remote=$(tally caller-$mode b spawned)"
+  done
+fi
+
+echo "proof failures=$failures"
