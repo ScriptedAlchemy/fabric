@@ -274,13 +274,13 @@ A process still running then appears only in the report `close` returns. Collect
 cut. It keeps a leading byte order mark. A callback's promise holds the
 command's writes and `run` until it settles. An abort or `close` does not wait for it: an aborted command's
 remaining output is discarded and its callback is not called again. A callback that throws kills its command,
-and `run` rejects with its error. Commands run one at a time, because a process placed on another member
-does not name the command it came from. A command ends when its process has exited and nothing holds its output
-open. A process it leaves running with its output elsewhere keeps running into later commands. A process it
-starts on another member while a later command runs is recorded under the later command, and aborting the later
-command kills it. Aborting `run` kills the command's process group, the processes it placed on other members and
-their stubs, and `run` rejects once they have all exited. A process that left that group, as `setsid` does, runs
-until the span closes, and while it holds the command's output open the command's abort and `close` wait for it.
+and `run` rejects with its error. Commands run one at a time. A command ends when its process has exited and
+nothing holds its output open. A process it leaves running with its output elsewhere keeps running into later
+commands. If it starts a placed process during a later command, that process is still owned by the earlier
+command: it is recorded in the span report, not attributed to or killed with the later command. Aborting `run`
+kills the command's root and outstanding placed processes, and waits for their exits. The member uses cgroup v2
+when available so that the kill reaches descendants that changed process groups or sessions. Without cgroup v2,
+the kill falls back to the process group.
 `close` waits for the running command, ends every guest
 and returns the report. A browser page cannot open a span, because the `fabric open` API submits only single
 fleet jobs and only for its own page. The [span demo](demos/span/README.md) runs 40 jobs across two members

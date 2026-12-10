@@ -36,5 +36,22 @@
     "remoteLineSeconds": 0.24,
     "remoteNextCommandSeconds": {"beforeFlood": 0.06, "duringFlood": 0.02},
     "cleanup": {"escalated": [], "peerClean": true}
+  },
+  "persistentSpan": {
+    "method": "Run the six probes and the persistent openSpan proof on the same physical hosts. In the persistent span, let A's descendant start a placed process during B. Wait until B's placed parent has returned after starting a detached process, then cancel B. Check on the same peer before closing the span that the detached process is no longer live and that A still completes. Then compress the same git archive in twelve workers without forcing placement and verify the decompressed digests and worker receipts.",
+    "cliSha256": "9e91c2116afda31bef27e535123d47e3a738c002e2c4cdd585ffdfeddd573a84",
+    "agentSha256": "93898cc24025226a2b05e543298c802adb2e5e3f655cc9e85d1696d8a8db050a",
+    "probeExits": {"passed": 18, "failed": 0},
+    "earlierCommandCompleted": true,
+    "cancelledCommandDetachedProcessStoppedBeforeClose": true,
+    "workload": {
+      "command": "git archive --format=tar 5183dd856fcb77b62721ddff6289b948fd57a111 packages native/span scripts",
+      "archiveBytes": 2160640,
+      "archiveSha256": "55e95afe4cf88fb5b3edfafac03357905b1948c2fd7b2d5abdbc28d5e7b1f369",
+      "originWorkers": 6,
+      "peerWorkers": 6,
+      "verifiedOutputs": 12
+    },
+    "cleanup": {"escalated": [], "peerClean": true}
   }
 }

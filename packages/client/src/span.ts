@@ -96,6 +96,8 @@ interface Process {
   usage?: SpanUsage;
   /** Whether this is a command's root process, which runs in the origin. */
   supervised: boolean;
+  /** Whether this root refused further placements after it was cancelled. Kept without retaining run I/O. */
+  killed?: true;
   /** The command that placed or started this process, until the process exits or the command settles. */
   root?: Root;
 }
@@ -111,6 +113,8 @@ interface Root {
   exit: PromiseWithResolvers<SpanStatus>;
   /** The root and the processes placed for this command that have not exited. */
   running: Set<string>;
+  /** Members that may still have a descendant after its placed parent exits. */
+  usedMembers: Set<Member>;
   /** Set when the command is killed, with what its run rejects with. */
   killed?: { reason: unknown };
   stopped: PromiseWithResolvers<void>;
@@ -251,6 +255,7 @@ export function startSpan(options: SpanOptions): Span {
       available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
     root?.running.add(frame.id);
+    root?.usedMembers.add(target);
     return send(target, frame);
   }
 
@@ -289,7 +294,7 @@ export function startSpan(options: SpanOptions): Span {
     if (owner) {
       owner.records.push(record);
       owner.running.delete(id);
-      if (!owner.running.size) owner.quiet.resolve();
+      if (owner.killed && !owner.running.size) owner.quiet.resolve();
       if (process.supervised) owner.exit.resolve(exit);
     }
   }
@@ -297,12 +302,18 @@ export function startSpan(options: SpanOptions): Span {
   function kill(root: Root, reason: unknown) {
     if (root.killed) return;
     root.killed = { reason };
+    const process = processes.get(root.id);
+    if (process) process.killed = true;
     root.input.abort();
     root.stopped.resolve();
+    if (!root.running.size) root.quiet.resolve();
     if (phase !== "running") return;
-    for (const id of root.running) relay(processes.get(id)!.target, { t: "signal", id, signal: 9 });
+    for (const target of root.usedMembers) relay(target, { t: "signal", id: root.id, signal: 9 });
+    // Keep the per-process fallback on peers without a usable root cgroup.
+    for (const id of root.running) {
+      if (id !== root.id) relay(processes.get(id)!.target, { t: "signal", id, signal: 9 });
+    }
     // Output still to come is discarded. The guest's writer must not wait for credit a pending callback holds.
-    const process = processes.get(root.id);
     if (process?.state !== "running") return;
     for (const fd of [1, 2] as const) {
       const held = spanWindowBytes - process.available[fd];
@@ -377,8 +388,12 @@ export function startSpan(options: SpanOptions): Span {
     if (frame.t === "spawn") {
       if (member !== origin || frame.supervise || processes.has(frame.id) || refused.has(frame.id)) throw new Error("unexpected spawn");
       if (phase === "draining") return;
-      // The command's kill sweep has passed. The stub reports a kill and runs nothing.
-      if (active?.killed) {
+      const rootProcess = frame.root === undefined ? undefined : processes.get(frame.root);
+      if (!rootProcess?.supervised) throw new Error(`spawn names unknown command ${frame.root}`);
+      // A background exec can arrive while a different command runs. Keep its real owner,
+      // but never retain that command's callbacks or change its returned records after settlement.
+      const owner = active?.id === frame.root ? active : undefined;
+      if (rootProcess.killed) {
         refused.add(frame.id);
         relay(origin, { t: "exit", id: frame.id, signal: 9 });
         return;
@@ -390,7 +405,7 @@ export function startSpan(options: SpanOptions): Span {
         if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
       }
       if (!target) throw new Error("spawn without another member");
-      void start(frame, member, target, active).catch(error => { if (phase !== "draining") fail(target, message(error)); });
+      void start(frame, member, target, owner).catch(error => { if (phase !== "draining") fail(target, message(error)); });
       return;
     }
 
@@ -525,7 +540,9 @@ export function startSpan(options: SpanOptions): Span {
 
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
-    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), ...command, stdin: io.input ? "stream" : "null-device", supervise: true };
+    const { path, argv, env, cwd } = command;
+    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), path, argv, env, cwd,
+      stdin: io.input ? "stream" : "null-device", supervise: true };
     // The agent ends the span on a frame it cannot parse, so a command it would refuse fails only this call.
     try {
       parseSpanFrame(Buffer.from(JSON.stringify(spawn)));
@@ -534,7 +551,7 @@ export function startSpan(options: SpanOptions): Span {
     }
     const root: Root = { id: spawn.id, io, input: new AbortController(), inputCredit: Promise.withResolvers<void>(),
       output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>(),
-      running: new Set(), stopped: Promise.withResolvers<void>(), quiet: Promise.withResolvers<void>() };
+      running: new Set(), usedMembers: new Set(), stopped: Promise.withResolvers<void>(), quiet: Promise.withResolvers<void>() };
     pending.add(root);
     const previous = turn;
     const done = Promise.withResolvers<void>();

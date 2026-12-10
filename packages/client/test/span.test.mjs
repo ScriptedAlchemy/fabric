@@ -289,6 +289,10 @@ test("aborting a command kills its root and every process placed while it ran, a
   const second = span.run(command, { signal: abort.signal, output: (fd, bytes) => { outputs.push(["second", bytes.toString()]); } });
   const next = await alpha.next();
   assert.equal(next.supervise, true);
+  // A different command is active when a surviving descendant of the first
+  // asks for a placement. Its record belongs to the span, not the new run.
+  await alpha.emit(spawn("late-from-first", root.id));
+  assert.equal((await beta.next()).id, "late-from-first");
   await alpha.emit(spawn("placed", next.id));
   assert.equal((await beta.next()).id, "placed");
   // The earlier command's process still runs. Its output goes to its stub, never to the running command.
@@ -296,6 +300,7 @@ test("aborting a command kills its root and every process placed while it ran, a
   assert.deepEqual(await alpha.next(), { t: "out", id: "left", fd: 1, data: "bGVmdA==" });
   abort.abort(new Error("stop"));
   assert.deepEqual(await alpha.next(), { t: "signal", id: next.id, signal: 9 });
+  assert.deepEqual(await beta.next(), { t: "signal", id: next.id, signal: 9 });
   assert.deepEqual(await beta.next(), { t: "signal", id: "placed", signal: 9 });
   assert.equal(beta.pending, 0, "the earlier command's process is not signalled");
   await beta.exit("placed", { signal: 9 });
@@ -304,9 +309,46 @@ test("aborting a command kills its root and every process placed while it ran, a
   await alpha.exit(next.id, { signal: 9 });
   await assert.rejects(second, /stop/);
   assert.deepEqual(outputs, []);
+  const third = span.run(command);
+  const current = await alpha.next();
+  await alpha.emit(spawn("late-from-killed-second", next.id));
+  assert.deepEqual(await alpha.next(), { t: "exit", id: "late-from-killed-second", signal: 9 });
+  assert.equal(beta.pending, 0);
+  await alpha.exit(current.id, { status: 0 });
+  await third;
   await beta.exit("left", { status: 0 });
+  await beta.exit("late-from-first", { status: 0 });
   const report = await span.close();
-  assert.deepEqual(report.records.map(record => record.id), [root.id, "placed", next.id, "left"]);
+  assert.deepEqual(report.records.map(record => record.id), [root.id, "placed", next.id, current.id, "left", "late-from-first"]);
+});
+
+test("abort waits for a placement made after the root exited with output still pending", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  const [alpha, beta] = members.values();
+  const abort = new AbortController(), callback = Promise.withResolvers();
+  const run = span.run(command, { signal: abort.signal, output: () => callback.promise });
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
+  await alpha.exit(root.id, { status: 0 });
+  await alpha.emit(spawn("late-child", root.id));
+  await beta.next();
+  const reason = new Error("abort while output is held");
+  let rejected = false;
+  const rejection = assert.rejects(run, error => {
+    rejected = true;
+    return error === reason;
+  });
+  abort.abort(reason);
+  assert.deepEqual(await alpha.next(), { t: "signal", id: root.id, signal: 9 });
+  assert.deepEqual(await beta.next(), { t: "signal", id: root.id, signal: 9 });
+  assert.deepEqual(await beta.next(), { t: "signal", id: "late-child", signal: 9 });
+  assert.equal(rejected, false);
+  await beta.exit("late-child", { signal: 9 });
+  await rejection;
+  callback.resolve();
+  await span.close();
 });
 
 test("a command passed to run while another runs starts when the first ends", async t => {
@@ -657,6 +699,7 @@ test("an aborted command settles only once the processes it placed have exited, 
   await alpha.emit(spawn("child", root.id));
   assert.equal((await beta.next()).id, "child");
   abort.abort(new Error("stop"));
+  assert.deepEqual(await beta.next(), { t: "signal", id: root.id, signal: 9 });
   assert.deepEqual(await beta.next(), { t: "signal", id: "child", signal: 9 });
   // An exec the origin redirected before the kill reached it asks for placement after the sweep.
   await alpha.emit(spawn("late", root.id));

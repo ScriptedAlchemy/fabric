@@ -129,10 +129,9 @@ a=; while [ -z "$a" ]; do a=$(cat /tmp/loop-count 2>/dev/null); done
 while n=$(cat /tmp/loop-count 2>/dev/null); [ -z "$n" ] || [ "$n" -lt $((a + 2)) ]; do :; done
 echo two`], { env: { FABRIC_SPAN: "local" } });
       assert.deepEqual([second.exitCode, second.stdout, second.stderr], [0, "two\n", ""]);
-      // A placed exec does not name the command it came from, so the loop's placements while the second command ran are in its records.
+      // Late placements keep their original owner and reach only the span report.
       const placements = second.processes.map(record => `${record.argv0}@${record.provider.name}`);
-      assert.equal(placements.at(-1), "/bin/sh@fleet-1");
-      assert.ok(placements.length > 1 && placements.slice(0, -1).every(placement => placement === "/bin/true@fleet-2"), placements.join(" "));
+      assert.deepEqual(placements, ["/bin/sh@fleet-1"]);
       const third = await span.run("/bin/sh", ["-c", "touch /tmp/stop-loop; while [ ! -e /tmp/loop-done ]; do :; done; cat /tmp/loop-done"]);
       assert.equal(third.stdout, "done\n");
     });

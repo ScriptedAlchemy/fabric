@@ -93,6 +93,12 @@ Use non-loopback addresses on a shared wired link. SSH from the origin to the pe
 
 The probes check stdin ownership and descriptor type, next-command progress during orphaned output, and the SHA-256 of 200,000 flushed lines. A separate teardown probe kills one origin stub and checks its peer's process exit and reaping. The default placement probe keeps a burst of workers live together and checks placement by load without forcing it. Timings are observations, not pass/fail thresholds.
 
+For the persistent-session proof, add `--persistent-probe native/span/test/two-host/persistent.mjs`.
+It verifies on the still-running peer that aborting a command kills its detached descendant and does not
+kill a process belonging to an earlier command. To also exercise a representative shared-file workload,
+pass `--workload-archive /path/to/source.tar`; twelve workers compress the archive by default placement
+and the origin independently decompresses and verifies all twelve outputs against the host's source digest.
+
 ## What it does not do
 
 - It does not place an exec that BusyBox ash runs inside the shell without exec'ing. The native guest's ash does that for some applets named without a path, such as `sleep`, `cat`, `head` and `sha256sum`.

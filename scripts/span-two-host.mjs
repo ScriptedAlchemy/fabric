@@ -16,6 +16,8 @@ const { values: args } = parseArgs({ options: {
   build: { type: "string" }, "peer-build": { type: "string" }, peer: { type: "string" },
   "peer-node": { type: "string", default: "node" }, "peer-listen": { type: "string" },
   "image-variant": { type: "string", default: "arm64" },
+  "persistent-probe": { type: "string" },
+  "workload-archive": { type: "string" },
   listen: { type: "string" }, probes: {
     type: "string", default: fileURLToPath(new URL("../native/span/test/two-host", import.meta.url)),
   }, out: { type: "string" },
@@ -163,6 +165,8 @@ try {
   assert.ok(files.length, "No probes found");
   await mkdir(shared);
   await Promise.all(files.map(file => copyFile(join(args.probes, file), join(shared, file))));
+  const workloadArchive = args["workload-archive"] && join(shared, "workload.tar");
+  if (workloadArchive) await copyFile(args["workload-archive"], workloadArchive);
   const probes = Object.fromEntries(await Promise.all(files.map(async file => [file, hash(await readFile(join(shared, file)))])));
   const [local, other] = await Promise.all([
     exec("sh", ["-ec", `${physicalArm64}; hostname`]).then(async ({ stdout }) => ({
@@ -236,6 +240,20 @@ done
   await writeFile(join(out, "membership.txt"), membership.stdout);
   for (const file of files) {
     for (const arm of file === "auto-placement.sh" ? ["local", "auto"] : ["local", "remote"]) records.push(await run(arm, file));
+  }
+  if (args["persistent-probe"]) {
+    const outcome = await start(process.execPath, [resolve(args["persistent-probe"]), resolve(args.build), origin, peer, share],
+      { env: { ...env, ...(workloadArchive && {
+        FABRIC_WORKLOAD_SHA256: hash(await readFile(workloadArchive)),
+      }) }, stdio: ["ignore", "pipe", "pipe"] }).done;
+    await writeFile(join(out, "persistent.json"), outcome.stdout);
+    await writeFile(join(out, "persistent.err"), outcome.stderr);
+    assert.equal(outcome.code, 0, outcome.stderr);
+    const result = JSON.parse(outcome.stdout);
+    const member = result.report.members.find(member => member.provider.name === peer);
+    assert.equal(member.backend.nativeLinuxImage, imageHash);
+    assert.ok(member.transfers.some(transfer => transfer.kind === "job" &&
+      transfer.links.some(link => link.sender === args.listen && link.receiver === args["peer-listen"])));
   }
   await writeFile(join(out, "runs.json"), JSON.stringify(records, null, 2) + "\n");
   if (records.some(record => record.code !== 0)) process.exitCode = 1;
