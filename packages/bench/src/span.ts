@@ -211,7 +211,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
   const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2));
   const kernels = new Set<string>();
   const batchCpus = (jobCpus: number) => {
-    if (backend === "native-vm" && jobCpus === 1 && cpus > 1) return 2; // Temporary guard for the single-vCPU native mount bridge stall.
+    if (backend === "native-vm" && jobCpus === 1 && cpus > 1) return 2; // TEMPORARY: a one-vCPU native guest hangs when its first command is a program on the export. Delete this line with that fix.
     return Math.min(cpus, jobCpus);
   };
   const baseline = new Map<string, number>();
@@ -384,13 +384,18 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
         "Each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations. The mix makespan includes setup.",
         mix?.tier === "real" ? "Real programs run in native guests with an offline tools image. Guest project setup creates the checkout and copies prepared dependencies onto the shared tree." : "The BusyBox fixture is a smoke test for the mix record and runs unchanged on both backends.",
         "The batch uses separate guests for the independent top-level jobs. It keeps a build's compile-and-run graph, the threads in one process, and the pipe-connected stages inside their submitting guest.",
-        ...(batchCpus(1) > 1 ? ["The native batch temporarily requests at least two vCPUs per guest because of the single-vCPU native mount bridge stall."] : []),
+        ...(batchCpus(1) > 1 ? ["Temporary: the native batch gives each one-vCPU job two vCPUs, because a one-vCPU native guest hangs when its first command is a program on the export."] : []),
         "Job placement combines a known or inferred job origin with its successful tagged hub records. The probe records positive lateness against absolute 50 ms monotonic deadlines.",
       ] : ["Split assigns fixed shards without supervision or output relay. Span uses coherent mounts and shares one root process tree."]),
       "The export owner checks each output against its expected SHA-256. Compressed results also record the independent digest after decoding."],
     doesNotShow: ["Other workloads or backends.", "A physical network comparison when both providers are on the same host.",
       "Short bursts of competing host work and the cause of any performance gap across the different execution paths.",
-      "The hub records the span root and routed processes. Direct origin execs have agent totals only. The mix attributes local activity at job level."],
+      "The hub records the span root and routed processes. Direct origin execs have agent totals only. The mix attributes local activity at job level.",
+      ...(workload === "mix" ? [
+        "How the mix runs on guest-local storage. Every job's outputs, and the project checkout and node_modules of the install, build and test jobs, are on the shared export.",
+        "How the jobs run when no guest has a private writable root. Each member here has its own root and /tmp.",
+        "Which placement would be best. The span places individual execs and the batch places whole jobs.",
+      ] : [])],
     ...(alone && mix && { mix: { tier: mix.tier, inputHashes: mix.inputHashes, jobs: mix.jobs, alone } }),
     warmup, runs, summary };
 }

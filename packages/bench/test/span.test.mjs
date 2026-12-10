@@ -197,5 +197,6 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.deepEqual(spanSummary.find(job => job.id === "threads").placements, { c: 2 });
   assert.deepEqual(spanSummary.find(job => job.id === "probe").probe, { p50Ms: .5, p95Ms: .95, p99Ms: .99, worstP99Ms: .99 });
   assert.match(formatSpanReport(record), /^ {2}probe {2}2\.0 s median · 2\.00x alone · late p50 0\.50 p95 0\.95 p99 0\.99 ms · a 2 · 0 failed$/m);
+  assert.ok(record.doesNotShow.some(line => line.includes("private writable root")));
   assert.deepEqual(await readdir(root), []);
 });
