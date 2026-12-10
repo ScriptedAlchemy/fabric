@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
-import { findSpanRecord, formatSpanReport, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, runSpanBenchmark, spanMount, writeSpanRecord } from "@fabric/bench/span";
+import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, runSpanBenchmark, spanMount, writeSpanRecord } from "@fabric/bench/span";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 
@@ -234,12 +234,11 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   const plan = { workload: "command", backend: "wasm", cpus: 5, providers: ["alpha", "beta"], rounds: 2, warmup: false };
   const arms = [];
   async function session(maxRuns, only) {
-    const found = await findSpanRecord(out, plan);
-    let path = found?.path;
+    const opened = await openSpanRecord(out, plan);
     const written = [];
     const record = await runSpanBenchmark({
       root, providers, rounds: 2, cpus: 5, backend: "wasm", workload: "command", warmup: false, maxRuns, ...(only && { only }),
-      ...(found && { previous: found.progress }),
+      ...(opened.previous && { previous: opened.previous }),
       work: { expected, command: ["/bin/build"], output: "output" }, method: "fabric bench span --no-warmup",
       physicalHosts: [host("A"), host("B")], exporter: { providerId: "a", host: host("A") }, clientHost: host("A"),
       sampleLoad: async () => [{ hostId: "A", loadAverage: [1, 2, 3] }],
@@ -252,11 +251,10 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
           members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })) };
       },
       async onRun(record) {
-        path = await writeSpanRecord(record, out, path);
-        written.push(membershipWire.document(await readFile(path)).runs.length);
+        written.push(membershipWire.document(await readFile(await opened.write(record))).runs.length);
       },
     });
-    return { record, written, path };
+    return { record, written, path: opened.path() };
   }
 
   const first = await session(3, ["span", "one"]);

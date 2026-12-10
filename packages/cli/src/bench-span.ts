@@ -18,7 +18,7 @@ import { prepareSpanMembers, runFleetSpan, selectSpanProviders, spanBackend } fr
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
-  const { findSpanRecord, formatSpanReport, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan, writeSpanRecord } =
+  const { formatSpanReport, openSpanRecord, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan } =
     await import(/* webpackIgnore: true */ "@fabric/bench/span");
   const delimiter = args.indexOf("--");
   const command = delimiter < 0 ? [] : args.slice(delimiter + 1);
@@ -79,8 +79,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const directory = values.out === undefined ? resultsDir : resolve(values.out);
   const cpus = requested.request.size.cpus!;
   const localRoot = await mkdtemp(join(tmpdir(), "fabric-span-bench-"));
-  let found: Awaited<ReturnType<typeof findSpanRecord>>;
-  let path: string | undefined;
+  let opened: Awaited<ReturnType<typeof openSpanRecord>> | undefined;
   try {
     const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;
     const work = mix ?? (output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB));
@@ -98,8 +97,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
       const plan = spanPlan({ workload: mode, ...(mode === "mix" && { tier }), backend, cpus, providers: providers.map(p => p.name), rounds, warmup: !values["no-warmup"] });
-      found = await findSpanRecord(directory, plan);
-      if (found?.complete) return undefined;
+      opened = await openSpanRecord(directory, plan);
+      if (opened.complete) return undefined;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
       const { sampleFleetHost } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
       const sample = () => Promise.all([sampleFleetHost(), ...providers.map(p => fleet.pool.sampleHost(p.id))]);
@@ -177,10 +176,10 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             return ordinary(job, timings);
           },
         };
-        const progress = { warmup: !values["no-warmup"], ...(found && { previous: found.progress }), ...(maxRuns !== undefined && { maxRuns }),
+        const progress = { warmup: !values["no-warmup"], ...(opened.previous && { previous: opened.previous }), ...(maxRuns !== undefined && { maxRuns }),
           ...(values.only !== undefined && { only: values.only.split(",") }),
           async onRun(record: SpanBenchmarkRecord) {
-            path = await writeSpanRecord(record, directory, path);
+            const path = await opened!.write(record);
             console.error(`Run ${record.runs.length + record.warmup.length + (record.mix?.alone.length ?? 0)} written to ${path}, ${record.remaining} remain`);
           } };
         if (mode !== "mix") return await runSpanBenchmark({ ...common, ...progress, workload: mode, work });
@@ -205,10 +204,10 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
     };
     const record = image && container ? await container.withImageArchive(image, signal, run) : await run(request.root);
     if (!record) {
-      console.log(`${found!.path} already holds every planned run. Use another --out directory for a new series.`);
+      console.log(`${opened!.path()} already holds every planned run. Use another --out directory for a new series.`);
       return 0;
     }
-    path = await writeSpanRecord(record, directory, path);
+    const path = await opened!.write(record);
     if (values.json) {
       console.log(JSON.stringify(record, null, 2));
       console.error(`Record written to ${path}`);

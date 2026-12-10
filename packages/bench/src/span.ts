@@ -502,6 +502,17 @@ export function writeSpanRecord(record: SpanBenchmarkRecord, directory: string, 
   return path ? replaceBenchmarkFile(record, path) : writeBenchmarkFile(record, directory);
 }
 
+/** The record for PLAN in DIRECTORY: its finished runs, and a writer that keeps replacing that one file. */
+export async function openSpanRecord(directory: string, plan: SpanPlan) {
+  const found = await findSpanRecord(directory, plan);
+  let path = found?.path;
+  return { complete: found?.complete ?? false, ...(found && { previous: found.progress }), path: () => path,
+    async write(record: SpanBenchmarkRecord) {
+      path = await writeSpanRecord(record, directory, path);
+      return path;
+    } };
+}
+
 export function formatSpanReport(record: SpanBenchmarkRecord) {
   const arms = record.summary.flatMap(({ arm, medianMs, rangeMs, speedupOverOne, files, errors, jobs = [] }) => {
     const work = medianMs === null ? "no passing runs" : `${medianMs.toFixed(2)} ms work median · ${rangeMs!.map(ms => ms.toFixed(2)).join(" to ")} ms range`;
