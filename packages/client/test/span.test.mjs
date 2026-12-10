@@ -238,6 +238,27 @@ test("an unread stdin pipe accepts one window and resumes only when fd 0 gets cr
   t.diagnostic(`unread stdin stopped at ${spanWindowBytes} bytes until a 1024-byte grant`);
 });
 
+test("a member cannot send bytes outside its credit window", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  await alpha.next();
+  await alpha.next();
+  await alpha.emit(spawn("excess"));
+  await beta.next();
+  const out = { t: "out", id: "excess", fd: 1, data: Buffer.alloc(spanDataBytes).toString("base64") };
+  for (let i = 0; i < spanWindowBytes / spanDataBytes; i++) {
+    await beta.emit(out);
+    await alpha.next();
+  }
+  await beta.emit({ ...out, data: "YQ==" });
+  const failed = await result;
+  assert.match(failed.exit.error, /provider beta.*Stream 1 exceeded its span credit/);
+  assert.deepEqual(await alpha.next(), { t: "exit", id: "excess", signal: 9 });
+  assert.equal(alpha.pending, 0);
+});
+
 test("a blocked root output grants no credit and does not stop signals from reaching the origin", async t => {
   const written = Promise.withResolvers();
   let signalRoot;
