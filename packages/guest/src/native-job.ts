@@ -221,27 +221,33 @@ export async function probeNativeJob({
     } else return { available: false, reason: `Unsupported native job host ${process.platform}-${process.arch}` };
     action = checkoutHints ? `Run scripts/build-native-vm-image.sh ${imageArch}` : undefined;
     imageDir = nativeImageDirectory(process.cwd(), imageDir);
-    const bytes = await readFile(join(imageDir, "manifest.json"), { signal });
-    const manifest = json(bytes);
-    if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
-    const kernel = architecture === "arm64" ? "Image" : "bzImage";
-    if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== nativeJobProtocol) {
-      throw new Error("Unexpected native image kernel, initramfs or agent protocol");
-    }
-    const { pageSize } = manifest;
-    if (pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
-      throw new Error("Unexpected native image page size; rebuild it with scripts/build-native-vm-image.sh");
-    }
-    for (const name of [kernel, manifest.initramfs]) {
-      const file = await readFile(join(imageDir, name), { signal });
-      const entry = field(manifest.files, name);
-      if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
-    }
-    return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes), pageSize };
+    return { available: true, hypervisor, executable, imageDir, ...await checkNativeImage(imageDir, signal) };
   } catch (error) {
     signal?.throwIfAborted();
     return unavailable(String(field(error, "message")));
   }
+}
+
+/** Check an image directory before any VM boots: its manifest, its agent's protocol and its files' digests. */
+export async function checkNativeImage(imageDir: string, signal?: AbortSignal) {
+  const bytes = await readFile(join(imageDir, "manifest.json"), { signal });
+  const manifest = json(bytes);
+  if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
+  const kernel = architecture === "arm64" ? "Image" : "bzImage";
+  if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz") throw new Error("Unexpected native image kernel or initramfs");
+  if (manifest.agentProtocol !== nativeJobProtocol) {
+    throw new Error(`The native image's agent speaks protocol ${String(manifest.agentProtocol)} and this host speaks ${nativeJobProtocol}`);
+  }
+  const { pageSize } = manifest;
+  if (pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
+    throw new Error("Unexpected native image page size; rebuild it with scripts/build-native-vm-image.sh");
+  }
+  for (const name of [kernel, manifest.initramfs]) {
+    const file = await readFile(join(imageDir, name), { signal });
+    const entry = field(manifest.files, name);
+    if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
+  }
+  return { kernel, imageDigest: sha256(bytes), pageSize };
 }
 
 const pendingJobProbes = new Map<string, Promise<NativeProbe>>();

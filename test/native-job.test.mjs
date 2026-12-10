@@ -10,7 +10,7 @@ import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
-import { driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks,
+import { checkNativeImage, driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks,
   validateMounts } from "@fabric/guest/native-job";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
@@ -112,6 +112,34 @@ test("a simulated agent runs a job through the host's control stream", async () 
   const result = await ran;
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout.toString(), "out");
+});
+
+// Images built before every stdin frame was acknowledged say protocol 3. A host that accepted one sent the first
+// streamed frame and waited forever for its acknowledgement.
+test("a protocol 3 agent or image is refused before a job is dispatched", async t => {
+  const vm = simulatedVm();
+  const ran = simulate(vm);
+  vm.send(["H", { ...hello, protocol: 3 }]);
+  await assert.rejects(ran, /Unsupported native job protocol/);
+  const sent = [];
+  for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
+  assert.deepEqual(sent, []);
+
+  const directory = await mkdtemp(join(tmpdir(), "native-image-protocol-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const architecture = process.arch === "x64" ? "amd64" : process.arch;
+  const kernel = architecture === "arm64" ? "Image" : "bzImage";
+  const files = {};
+  for (const name of [kernel, "initramfs.cpio.gz"]) {
+    await writeFile(join(directory, name), name);
+    files[name] = { sha256: digest(name), bytes: name.length };
+  }
+  const manifest = agentProtocol => writeFile(join(directory, "manifest.json"), JSON.stringify({
+    format: 1, architecture, pageSize: 4096, agentProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
+  await manifest(3);
+  await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol 3 and this host speaks ${nativeJobProtocol}`));
+  await manifest(nativeJobProtocol);
+  assert.equal((await checkNativeImage(directory)).kernel, kernel);
 });
 
 test("native frames survive fragmentation and reject invalid lengths", async () => {
