@@ -22,16 +22,16 @@ const (
 	ReasonNotText     Reason = "not-utf8"     // path, argv, env or cwd that JSON cannot carry
 	ReasonUnreadable  Reason = "unreadable"   // the caller's memory could not be read or written
 
-	ReasonTTY           Reason = "stdin-tty"
-	ReasonInheritedPipe Reason = "inherited-pipe-or-socket"
-	ReasonPipeline      Reason = "pipeline" // fd 0, 1 or 2 is a pipe or socket the root command was not started with
-	ReasonShortPath     Reason = "short-path"
-	ReasonOptOut        Reason = "opt-out"
-	ReasonFreeCPU       Reason = "free-cpu"
-	ReasonNoRemoteSlot  Reason = "no-remote-slot" // no other member has announced capacity
-	ReasonLessLoaded    Reason = "less-loaded"    // the origin has fewer runnable processes per vCPU than the other members
-	ReasonBusy          Reason = "busy"
-	ReasonOptIn         Reason = "opt-in"
+	ReasonTTY          Reason = "stdin-tty"
+	ReasonInherited    Reason = "inherited-descriptor"
+	ReasonPipeline     Reason = "pipeline" // fd 0, 1 or 2 is a pipe or socket the root command was not started with
+	ReasonShortPath    Reason = "short-path"
+	ReasonOptOut       Reason = "opt-out"
+	ReasonFreeCPU      Reason = "free-cpu"
+	ReasonNoRemoteSlot Reason = "no-remote-slot" // no other member has announced capacity
+	ReasonLessLoaded   Reason = "less-loaded"    // the origin has fewer runnable processes per vCPU than the other members
+	ReasonBusy         Reason = "busy"
+	ReasonOptIn        Reason = "opt-in"
 )
 
 // Preference is the FABRIC_SPAN value in the environment the exec passes on.
@@ -48,7 +48,7 @@ type ExecFacts struct {
 	Blocked              Reason // nonempty when a supervisor fact keeps the exec local
 	PathLen, StubPathLen int
 	StdinTTY             bool
-	InheritsPipeOrSocket bool
+	InheritsDescriptor   bool
 	StdioPipe            bool // fd 0, 1 or 2 is a pipe or socket other than the root command's own
 	Preference           Preference
 	CPUs                 int // vCPUs the origin member offers
@@ -89,8 +89,8 @@ func (f ExecFacts) blocked() Reason {
 		return f.Blocked
 	case f.StdinTTY:
 		return ReasonTTY
-	case f.InheritsPipeOrSocket:
-		return ReasonInheritedPipe
+	case f.InheritsDescriptor:
+		return ReasonInherited
 	case f.PathLen < f.StubPathLen:
 		return ReasonShortPath
 	case f.Preference == PreferLocal:

@@ -36,7 +36,7 @@ An exec stays local when any of these hold:
 - the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;
 - fd 0 is a terminal;
-- a descriptor above 2 without close-on-exec is a pipe or a socket;
+- it inherits a descriptor above 2 without close-on-exec, which the other member could not give it;
 - fd 0, 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together;
 - the path is shorter than `/.s`;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.

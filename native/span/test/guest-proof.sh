@@ -152,6 +152,10 @@ if [ -n "$CALLER" ]; then
   done
 fi
 
+# A descriptor above 2 the caller passes on keeps the exec here, where the descriptor is.
+hub fd3 -- /bin/sh -c 'exec 3> fd3.file; FABRIC_SPAN=remote /bin/sh -c "echo to-fd3 >&3"; echo rc=$?; exec 3>&-; echo "file=[$(cat fd3.file)]"'
+expect fd3 'grep -qx rc=0 fd3.out && grep -qx "file=\[to-fd3\]" fd3.out' "$(tr '\n' ' ' < fd3.out)"
+
 if [ -n "$EXEC" ]; then
   # A remote process starts with its caller's uid, gid, groups, umask and limits.
   creds=$(mktemp -d /tmp/creds.XXXXXX)

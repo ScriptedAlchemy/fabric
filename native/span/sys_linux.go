@@ -255,8 +255,9 @@ func stdinIsTerminal(tid int) bool {
 	return isTerminal(fd)
 }
 
-// inheritsPipeOrSocket reports a descriptor above 2 without close-on-exec that is a pipe or a socket.
-func inheritsPipeOrSocket(tid int) bool {
+// inheritsDescriptor reports a descriptor above 2 without close-on-exec. The other member could not give it to the
+// process: a log, lock or jobserver descriptor would be missing there.
+func inheritsDescriptor(tid int) bool {
 	dir := "/proc/" + strconv.Itoa(tid)
 	entries, err := os.ReadDir(dir + "/fd")
 	if err != nil {
@@ -265,10 +266,6 @@ func inheritsPipeOrSocket(tid int) bool {
 	for _, e := range entries {
 		n, err := strconv.Atoi(e.Name())
 		if err != nil || n <= 2 {
-			continue
-		}
-		target, err := os.Readlink(dir + "/fd/" + e.Name())
-		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
 			continue
 		}
 		info, err := os.ReadFile(dir + "/fdinfo/" + e.Name())

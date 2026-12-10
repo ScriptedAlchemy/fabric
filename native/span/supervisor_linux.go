@@ -421,7 +421,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	}
 	facts.Preference = preferenceFromEnv(env)
 	facts.StdinTTY = stdinIsTerminal(tid)
-	facts.InheritsPipeOrSocket = inheritsPipeOrSocket(tid)
+	facts.InheritsDescriptor = inheritsDescriptor(tid)
 	facts.StdioPipe = s.stdioPipe(tid)
 	if reason := facts.blocked(); reason != "" {
 		return local(reason)

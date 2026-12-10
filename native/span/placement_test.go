@@ -20,7 +20,7 @@ func TestPlace(t *testing.T) {
 		{"other members over their vCPUs but lighter than the origin", with(func(f *ExecFacts) { f.Outstanding = 4; f.Local = 3 }), Decision{Remote, ReasonBusy}},
 		{"no capacity frame yet", with(func(f *ExecFacts) { f.RemoteCapacity = 0 }), Decision{Local, ReasonNoRemoteSlot}},
 		{"stdin is a terminal", with(func(f *ExecFacts) { f.StdinTTY = true }), Decision{Local, ReasonTTY}},
-		{"inherited pipe above fd 2", with(func(f *ExecFacts) { f.InheritsPipeOrSocket = true }), Decision{Local, ReasonInheritedPipe}},
+		{"inherited descriptor above fd 2", with(func(f *ExecFacts) { f.InheritsDescriptor = true }), Decision{Local, ReasonInherited}},
 		{"a pipeline's own pipe on fd 0, 1 or 2", with(func(f *ExecFacts) { f.StdioPipe = true }), Decision{Local, ReasonPipeline}},
 		{"a pipeline's own pipe with a free vCPU", with(func(f *ExecFacts) { f.StdioPipe = true; f.Local = 0 }), Decision{Local, ReasonPipeline}},
 		{"FABRIC_SPAN=remote in a pipeline", with(func(f *ExecFacts) { f.StdioPipe = true; f.Preference = PreferRemote }), Decision{Remote, ReasonOptIn}},
