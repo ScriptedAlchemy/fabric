@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -273,6 +275,10 @@ func (m *member) startSupervised(sp Spawn) {
 
 // runLauncher is the child that installs the filter, hands its listener to the member and execs the root command.
 func runLauncher() int {
+	// The filter and the no-new-privileges bit belong to the thread that sets them, and only that thread's exec keeps
+	// them. Without the lock the goroutine can move to another thread at any blocking call before the exec.
+	runtime.LockOSThread()
+	thread := syscall.Gettid()
 	sock := os.NewFile(3, "launch")
 	line, err := bufio.NewReader(sock).ReadBytes('\n')
 	if err != nil {
@@ -297,6 +303,9 @@ func runLauncher() int {
 	syscall.Close(listener)
 	sock.Close()
 	file, err := spawnExecutable(sp)
+	if err == nil && syscall.Gettid() != thread {
+		err = errors.New("the launcher left the thread that holds its exec filter")
+	}
 	if err == nil {
 		err = syscall.Exec(file, sp.Argv, sp.Env)
 	}
