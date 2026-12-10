@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startSpan } from "@fabric/client/span";
-import { runOnSpan, spanOutputCap } from "@fabric/client/span-run";
+import { runOnSpan } from "@fabric/client/span-run";
 import { parseSpanFrame, spanDataBytes, spanFrameBytes, spanWindowBytes } from "@fabric/contract/span";
 
 const agent = Buffer.of(127, 69, 76, 70, 0, 255);
@@ -310,7 +310,7 @@ test("a command's collected output stops at the cap and says so, and a slow call
   }
   await alpha.exit(root.id, { status: 0 });
   const result = await collected;
-  assert.equal(result.stdout.length, spanOutputCap);
+  assert.equal(result.stdout.length, 1_048_576);
   assert.deepEqual(result.truncated, { stdout: true, stderr: false });
   assert.equal(result.exitCode, 0);
 

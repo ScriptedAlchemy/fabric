@@ -1,7 +1,7 @@
 import type { Span, SpanProcessRecord } from "./span.ts";
 
 /** Collected output keeps at most this many characters of each stream, the cap a fleet job outcome keeps. */
-export const spanOutputCap = 1_048_576;
+const spanOutputCap = 1_048_576;
 
 export interface SpanRunOptions {
   /** Bytes for the command's stdin. Without it the command reads end of file. */
