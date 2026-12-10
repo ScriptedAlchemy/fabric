@@ -41,7 +41,8 @@ export async function serve(directory: string, { port = 0, onAsset = () => {}, a
     }
 
     try {
-      const relative = pathname.startsWith("/node/") || pathname.startsWith("/web/")
+      // span/ holds the agent a span's members run, which the Node remote's span expose loads beside itself.
+      const relative = pathname.startsWith("/node/") || pathname.startsWith("/web/") || pathname.startsWith("/span/")
         ? pathname.slice(1)
         : `client${pathname === "/" ? "/index.html" : pathname}`;
       const path = resolve(root, decodeURIComponent(relative));

@@ -5,7 +5,7 @@
 // replace the README's, and fabric open gets --no-browser.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,6 +93,11 @@ test("every command in README.md's Ways to drive it section runs as written", { 
     await Promise.all(running.map(started => started.stop()));
     await rm(dir, { recursive: true, force: true });
   });
+  // The section's one Node program runs from the directory as span.mjs, with the checkout's packages installed.
+  const [program] = blocks(section, "js");
+  assert.ok(program, "README.md shows the span program");
+  await writeFile(join(dir, "span.mjs"), program.body);
+  await symlink(join(root, "node_modules"), join(dir, "node_modules"));
   const ports = new Map([["47401", String(await freePort())], ["47402", String(await freePort())]]);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, PWD: dir };
   delete env.FABRIC_HOME;
@@ -113,7 +118,7 @@ test("every command in README.md's Ways to drive it section runs as written", { 
     for (let line of block.body.split("\n")) {
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
       line = line.replace(/127\.0\.0\.1:(4740[12])/g, (_, port) => `127.0.0.1:${ports.get(port)}`);
-      const command = /\bfabric (\w+)/.exec(line)?.[1] ?? line.split(" ")[0];
+      const command = /\bfabric (\w+)/.exec(line)?.[1] ?? /\bnode (\S+)/.exec(line)?.[1] ?? line.split(" ")[0];
       const options = { cwd: dir, env };
 
       if (["up", "join"].includes(command)) {
@@ -177,6 +182,10 @@ test("every command in README.md's Ways to drive it section runs as written", { 
   assert.deepEqual(spanReceipt.exit, { status: 0 });
   assert.deepEqual(spanReceipt.members.map(member => [member.provider.name, member.backend.kind, member.processes]),
     [["alpha", "wasm", 1], ["beta", "wasm", 0]]);
+
+  const spanProgram = seen.get("span.mjs");
+  assert.equal(spanProgram.stdout, "0 1 2 3 4 5 6 7 8\naarch64 alpha beta\n", spanProgram.stderr);
+  quoted("0 1 2 3 4 5 6 7 8\naarch64 alpha beta\n");
 
   const batch = seen.get("batch");
   const lines = batch.stdout.trimEnd().split("\n");

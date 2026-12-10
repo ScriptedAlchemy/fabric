@@ -240,6 +240,44 @@ the root and remotely started processes. The receipt includes observed vCPUs, pr
 CPU milliseconds and mount transfers. If a member dies, the command fails and the other guests
 are cancelled.
 
+A Node program imports the span from the Fabric remote and keeps its guests booted between commands.
+Save this as `span.mjs` in a project where Fabric is installed:
+
+```js
+import { loadNodeRemote } from "@fabric/client/node";
+import { manifestUrl } from "@fabric/cli";
+
+const { openSpan } = await loadNodeRemote(manifestUrl(), "span");
+await using span = await openSpan({ providers: ["alpha", "beta"], backend: "wasm", cpus: 5, memoryMiB: 1024 });
+const jobs = await span.run("sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do sh -c 'echo $0' $i & done; wait"]);
+console.log(jobs.exitCode, jobs.stdout.split("\n").filter(Boolean).sort().join(" "));
+const again = await span.run("uname", ["-m"]);
+console.log(again.stdout.trim(), span.members.map(member => member.provider.name).join(" "));
+```
+
+```sh
+FABRIC_HOME=$PWD/.a node span.mjs
+```
+
+```text
+0 1 2 3 4 5 6 7 8
+aarch64 alpha beta
+```
+
+`openSpan` takes the options of `fabric span`: providers, origin, vCPUs and memory per member, backend,
+an image or root, and mounts. It resolves once every member has booted. `run` takes a command, its arguments,
+`stdin`, `env`, `cwd`, `onStdout`, `onStderr` and `signal`. It returns the exit code or signal, the output and a
+record for the root and for each process started on another member. Collected output keeps the first
+1,048,576 characters of each stream, and `truncated` says when it was cut. A callback's promise holds the
+command's writes until it settles. Commands run one at a time, because a process placed on another member
+does not name the command it came from. A command ends when its process has exited and nothing holds its output
+open. A process it leaves running with its output elsewhere keeps running into later commands. Aborting `run`
+kills the command's process group, the processes it placed on other members and their stubs. A process that left
+that group, as `setsid` does, runs until the span closes. `close` waits for the running command, ends every guest
+and returns the report. A browser page cannot open a span, because the `fabric open` API submits only single
+fleet jobs and only for its own page. The [span demo](demos/span/README.md) runs 40 jobs across two members
+with five vCPUs each.
+
 `fabric bench span` compares one ordinary fleet guest, one with twice the vCPUs, a supervised span
 across two members, and two ordinary guests with independent shards. It runs one warm-up per arm
 and five measured rounds by default. The record gives work medians and ranges alongside startup

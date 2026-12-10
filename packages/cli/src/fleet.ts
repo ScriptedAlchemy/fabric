@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
-import { nodeAssetBase } from "./build-dir.ts";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
 import type { GuestJob, JobEvent, Mount, ProviderId } from "@fabric/contract";
@@ -117,8 +116,10 @@ interface FleetGuestOptions {
   onStdin?: GuestIo["onStdin"];
 }
 
-export async function prepareFleetGuest(archive: string | undefined, { home, signal }: { home?: string; signal: AbortSignal }) {
-  const helper = archive === undefined ? undefined : await rootRdmaHelper(nodeAssetBase, signal);
+/** assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given. */
+export async function prepareFleetGuest(archive: string | undefined, { home, signal, assetBase }: { home?: string; signal: AbortSignal; assetBase?: URL }) {
+  const helper = archive === undefined ? undefined :
+    await rootRdmaHelper(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal);
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
   const cached = archive === undefined || !helper ? undefined :

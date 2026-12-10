@@ -26,10 +26,21 @@ test.skipIf(Boolean(kernelMissing))("bundles the public exposes and places addon
   assert.ok(native.every(file => file.startsWith(`node/native/${process.platform}-${process.arch}/`)), native.join());
   for (const [target, exposes] of [
     ["web", ["./filesystem", "./machine"]],
-    ["node", ["./filesystem", "./machine", "./run", "./sharedMemory"]],
+    ["node", ["./filesystem", "./machine", "./run", "./sharedMemory", "./span"]],
   ] as const) {
     const manifest = JSON.parse(await readFile(join(path, target, "mf-manifest.json"), "utf8"));
     assert.deepEqual(manifest.exposes.map((expose: { path: string }) => expose.path).sort(), exposes);
+  }
+  // A program that opens a span submits with an enrollment. It loads none of the provider's server code.
+  const node = JSON.parse(await readFile(join(path, "node/mf-manifest.json"), "utf8"));
+  const span = node.exposes.find((expose: { path: string }) => expose.path === "./span");
+  const code = (await Promise.all(span.assets.js.sync.map((file: string) => readFile(join(path, "node", file), "utf8")))).join("\n");
+  // One message from the enrollment client the expose needs, and one from each provider server module it must not load.
+  assert.ok(code.includes("Local TLS identity does not match enrollment"));
+  for (const [module, text] of [["job-server", "A guest mount needs a grant from the exporting provider"],
+    ["membership-service", "A member TLS certificate is required"], ["membership-store", "A current invite for this fabric is required"],
+    ["file-exports", "Export a directory by its absolute path"]] as const) {
+    assert.ok(!code.includes(text), `the span expose loads ${module}`);
   }
 });
 

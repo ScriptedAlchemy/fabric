@@ -112,6 +112,7 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
           const nodeRemote = remote({
             "./run": "./packages/guest/src/exposes/run.ts",
             "./sharedMemory": "./packages/guest/src/shared-memory.ts",
+            "./span": "./packages/cli/src/exposes/span.ts",
             ...nodeExposes,
           });
           const options = { ...createSSRMFConfig(nodeRemote), dts: nodeRemote.dts };

@@ -36,6 +36,21 @@ test("the asset server streams exact kernel bytes and answers HEAD without a bod
   assert.deepEqual(fetched, Array(4).fill("/node/kernel.wasm"));
 });
 
+test("the span agent is served beside the remotes, where the Node remote's span expose looks for it", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "unkernel-serve-span-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(join(directory, "span/linux-arm64"), { recursive: true });
+  await writeFile(join(directory, "span/linux-arm64/fabric-span"), "agent");
+  const server = await serve(directory);
+  t.after(() => server.close());
+  const response = await fetch(`${server.origin}/span/linux-arm64/fabric-span`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "agent");
+  const outside = await fetch(`${server.origin}/span/%2e%2e%2f%2e%2e%2foutside`);
+  assert.equal(outside.status, 404);
+  await outside.body?.cancel();
+});
+
 test("malformed requests and missing assets leave the server available", async t => {
   const directory = await mkdtemp(join(tmpdir(), "unkernel-serve-errors-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
