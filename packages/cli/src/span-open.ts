@@ -72,17 +72,25 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size, ...(archive !== undefined && { root: archive }) },
       { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) });
-    const ready = await span.ready();
-    if ("error" in ready) {
-      await span.close().catch(() => {});
-      throw new Error(ready.error);
+    try {
+      const ready = await span.ready();
+      if ("error" in ready) {
+        await span.close().catch(() => {});
+        throw new Error(ready.error);
+      }
+      let report: Promise<SpanReport> | undefined;
+      const close = () => report ??= span.close().finally(() => lifetime);
+      opened.resolve({ run: (command, args, options) => runOnSpan(span, command, args, options), members: ready, close,
+        async [Symbol.asyncDispose]() { await close(); } });
+    } catch (error) {
+      // The caller hears at once, with no handle to close.
+      opened.reject(error);
+      throw error;
+    } finally {
+      // The span's export and scratch directory, and then the image archive, go once every member has ended,
+      // however the span ended.
+      await span.ended();
     }
-    let report: Promise<SpanReport> | undefined;
-    const close = () => report ??= span.close().finally(() => lifetime);
-    opened.resolve({ run: (command, args, options) => runOnSpan(span, command, args, options), members: ready, close,
-      async [Symbol.asyncDispose]() { await close(); } });
-    // The image archive is removed once every member's guest has ended, however the span ended.
-    await span.ended();
   };
   const lifetime: Promise<void> = inspected && container ? container.withImageArchive(inspected, signal, start) : start(request.root);
   lifetime.catch(error => opened.reject(error));

@@ -14,7 +14,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { describe, prepareFleetGuest } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
-import { publishExport } from "./share.ts";
+import { publishExport, withdrawExport } from "./share.ts";
 import { UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -112,22 +112,30 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
   }
   const tmp = await mkdtemp(join(tmpdir(), "fabric-span-tmp-"));
-  let exported: { destroy(): void } | undefined;
-  const release = () => {
-    exported?.destroy();
+  let exported: { name: string; response: { destroy(): void } } | undefined;
+  // The provider has withdrawn the export when this resolves, so no member can reach the directory it then removes.
+  const release = async () => {
+    if (exported) {
+      await withdrawExport(home, exported.name).catch(() => {});
+      exported.response.destroy();
+    }
     return removeScratch(tmp);
   };
   try {
     const name = parseExportName(`span-tmp-${randomBytes(6).toString("hex")}`);
     if (!name.ok) throw new Error("The span's /tmp export name is invalid.");
-    exported = (await publishExport(home, { name: name.value, directory: tmp, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs })).response;
+    const { response } = await publishExport(home, { name: name.value, directory: tmp, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs });
+    exported = { name: name.value, response };
     const span = memberSpan(fleet, binaries, providers, origin, request,
       { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend }, io);
-    return { ...span, close: () => span.close().then(async report => {
-      const cleanup = await release();
+    // Released once, when every member job has settled, whether the span closed, failed or was cancelled, and
+    // whether or not anyone holds it.
+    const released = span.ended().then(release);
+    return { ...span, ended: () => released.then(() => {}), close: () => span.close().then(async report => {
+      const cleanup = await released;
       return cleanup ? { ...report, cleanup } : report;
     }, async error => {
-      await release();
+      await released;
       throw error;
     }) };
   } catch (error) {

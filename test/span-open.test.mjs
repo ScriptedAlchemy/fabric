@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
-import { prepareSpanMembers } from "../packages/cli/src/span.ts";
+import { withdrawExport } from "../packages/cli/src/share.ts";
+import { openFleetSpan, prepareSpanMembers } from "../packages/cli/src/span.ts";
 import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -23,6 +27,51 @@ test("an unpinned span member on a non-ARM64 native provider runs in Wasm, and a
   const agent = new Uint8Array(1);
   assert.deepEqual([...(await prepareSpanMembers(fleet, selected, undefined, agent)).wasmOnly], ["X64"]);
   await assert.rejects(prepareSpanMembers(fleet, selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 reports x64/);
+});
+
+test("a span's export and scratch directory go once its member jobs settle, with or without a close", { skip: built }, async t => {
+  await using fleet = await startLoopbackFleet(t.signal);
+  // The span makes its scratch directory under TMPDIR, so the test can see it.
+  const scratch = await mkdtemp(join(tmpdir(), "fabric-span-scratch-"));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = scratch;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    await rm(scratch, { recursive: true, force: true });
+  });
+  const providers = [{ id: `SHA256:${"a".repeat(64)}`, name: "alpha" }, { id: `SHA256:${"b".repeat(64)}`, name: "beta" }];
+  const open = async (closeEarly) => {
+    const outer = new AbortController();
+    const scheduled = [];
+    const settle = Promise.withResolvers();
+    // Each member job sees its cancel but settles only when the test lets it, as a guest still detaching its mounts does.
+    const scripted = { schedule: async (request, { signal, mounts }) => {
+      scheduled.push(mounts.at(-1).export);
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      await settle.promise;
+      return { outcome: { status: "killed", signal: 9 } };
+    } };
+    const span = await openFleetSpan(scripted, { agent: new Uint8Array(1), wasmOnly: new Set() }, providers, providers[0].id,
+      { size: { cpus: 1, memoryMiB: 256 } }, { home: fleet.home, mounts: [], deadlineMs: 60_000, backend: undefined }, { signal: outer.signal });
+    const ready = span.ready();
+    assert.equal((await readdir(scratch)).length, 1);
+    outer.abort(new Error("caller stopped"));
+    await assert.rejects(ready, /caller stopped/);
+    const closed = closeEarly ? span.close() : undefined;
+    closed?.catch(() => {});
+    await new Promise(setImmediate);
+    assert.equal((await readdir(scratch)).length, 1, "nothing is released while a member job runs");
+    settle.resolve();
+    if (closed) await assert.rejects(closed, /caller stopped/);
+    await span.ended();
+    assert.deepEqual(await readdir(scratch), []);
+    assert.equal(await withdrawExport(fleet.home, scheduled[0]), false, "the provider no longer exports the span's directory");
+  };
+  // An open aborted before hello leaves the caller no handle to close.
+  await open(false);
+  // A close after the abort waits for the member jobs before it releases anything.
+  await open(true);
 });
 
 for (const backend of ["wasm", "native-vm"]) {

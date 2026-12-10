@@ -155,18 +155,23 @@ export async function shareCommand(args: readonly string[], log = console.log, s
   return 0;
 }
 
+/** Withdraw an export this provider publishes. Resolves once the provider has removed it, or false when it had none. */
+export async function withdrawExport(home: string, name: string) {
+  const response = await control(home, "DELETE", `/exports/${encodeURIComponent(name)}`);
+  const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
+  if (response.statusCode === 404) return false;
+  if (response.statusCode !== 200 || body === null || typeof body !== "object" || !("removed" in body) || body.removed !== true) {
+    throw new UsageError(`The provider refused to remove ${JSON.stringify(name)}.`);
+  }
+  return true;
+}
+
 export async function unshareCommand(args: readonly string[]) {
   const { positionals } = parseArgs({ args: [...args], allowPositionals: true, options: {} });
   if (positionals.length !== 1 || !positionals[0]) throw new UsageError("Usage: fabric unshare NAME");
   const name = parseExportName(positionals[0]);
   if (!name.ok) throw new UsageError(name.error.message);
-  const home = fabricHome();
-  const response = await control(home, "DELETE", `/exports/${encodeURIComponent(name.value)}`);
-  const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
-  if (response.statusCode === 404) throw new UsageError(`No export ${JSON.stringify(name.value)} on this provider.`);
-  if (response.statusCode !== 200 || body === null || typeof body !== "object" || !("removed" in body) || body.removed !== true) {
-    throw new UsageError(`The provider refused to remove ${JSON.stringify(name.value)}.`);
-  }
+  if (!await withdrawExport(fabricHome(), name.value)) throw new UsageError(`No export ${JSON.stringify(name.value)} on this provider.`);
   console.log(`Stopped exporting ${JSON.stringify(name.value)}.`);
   return 0;
 }
