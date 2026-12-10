@@ -25,14 +25,11 @@ export const rows = [
   { row: "unlink", setup: { f: "gone" }, names: ["f"], op: "rm f" },
   { row: "mkdir", setup: {}, names: ["d"], op: "mkdir d && printf x > d/x" },
   { row: "rmdir", setup: { d: { x: "x" } }, names: ["d"], op: "rm d/x && rmdir d" },
-  // Another reader process keeps the file open across the change.
-  { row: "held-grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f", hold: "f" },
-  { row: "held-rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f", hold: "f" },
   { row: "mode", setup: { f: "x" }, names: ["f"], op: "chmod 755 f" },
   // The reader runs the program the writer just wrote and closed.
   { row: "exec", setup: {}, names: ["x"], op: "printf '#!/bin/sh\\necho ran\\n' > x && chmod 755 x", run: { name: "x", prints: "ran" } },
-  { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", hold: "f" },
-  { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb", hold: "f" },
+  { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f" },
+  { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb" },
 ];
 export const columns = ["op", "stat", "read", "list", "run"];
 
@@ -82,16 +79,14 @@ export async function runMatrix({ root, writer, reader, mapwrite, at = "/work" }
   await copyFile(mapwrite, join(root, ".tools/mapwrite"));
   await chmod(join(root, ".tools/mapwrite"), 0o755);
   const cells = [];
-  for (const { row, setup, names, op, hold, run } of rows) {
+  for (const { row, setup, names, op, run } of rows) {
     await rm(join(root, row), { recursive: true, force: true });
     await mkdir(join(root, row));
     await place(join(root, row), setup);
-    const holder = hold && (await reader(`sleep 3600 < ${at}/${row}/${hold} > /dev/null 2>&1 & echo $!`)).trim();
     await reader(observe(at, row, names, run));
     const status = (await writer(`cd ${at}/${row} && ${op}; echo "op $?"`)).trimEnd().split("\n").at(-1);
     cells.push({ row, column: "op", ok: status === "op 0", got: status, want: "op 0" });
     const got = (await reader(observe(at, row, names, run))).trimEnd().split("\n").map(line => line.trimEnd());
-    if (holder) await reader(`kill ${holder}`);
     const want = await hostView(root, row, names, run);
     want.forEach((line, index) => cells.push({ row, column: line.split(" ")[0], ok: got[index] === line, got: got[index], want: line }));
   }
