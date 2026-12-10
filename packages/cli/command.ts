@@ -6,7 +6,7 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
-  fabric bench span --workload mix [--tier base|real] [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] ${benchFlags}
+  fabric bench span --workload mix [--tier base|real] [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] [--wait-while FILE] ${benchFlags}
   fabric bench span [--workload hash] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
   fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] -- COMMAND [ARG ...]
   ${workspaceBenchUsage}
@@ -19,7 +19,7 @@ and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 fabric bench span --workload mix runs concurrent programs from a native tools image and checks each against its solo baseline.
-Use --tier base for the BusyBox smoke workload on either backend.
+Use --tier base for the BusyBox smoke workload on either backend. --wait-while FILE holds each arm and solo job while FILE exists.
 It compares one guest, one guest with the span's total vCPUs, a span, a staggered span and independent fleet guest jobs.
 The hash workload runs 80 jobs that each hash --job-mib MiB, 64 by default, and verifies their 80 files. Command workloads write below FABRIC_SPAN_OUTPUT, with
 FABRIC_SPAN_SHARD_INDEX and FABRIC_SPAN_SHARD_COUNT set for each invocation.

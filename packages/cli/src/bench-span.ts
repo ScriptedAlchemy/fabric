@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { SpanBenchAttempt, SpanBenchOptionsBase, SpanBenchRun } from "@fabric/bench/span";
 import { fabricHome } from "@fabric/provider/provider-identity";
@@ -26,7 +27,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
     options: { ...guestOptions, cpus: { type: "string", default: "5" }, "memory-mib": { type: "string" },
       timeout: { type: "string" }, rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
-      "output-dir": { type: "string" }, manifest: { type: "string" },
+      "output-dir": { type: "string" }, manifest: { type: "string" }, "wait-while": { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -66,6 +67,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const requested = parseGuestArguments({ ...values, "memory-mib": values["memory-mib"] ?? (tier === "real" ? "4096" : "256") }, "fleet", mode === "command" ? command : ["/bin/sh"]);
   if (requested.mounts.some(mount => mount.at === spanMount)) throw new UsageError(`The benchmark reserves the guest mount path ${spanMount}.`);
   const output = values["output-dir"] && spanOutputPath(values["output-dir"]);
+  const holdFile = values["wait-while"] && resolve(values["wait-while"]);
   const manifest = values.manifest && parseSpanManifest(await readFile(values.manifest, "utf8"));
   const { request, image, container } = await resolveGuestRequest(requested.request, requested.image, signal);
   await using fixture = count === undefined ? undefined : await startLoopbackFleet(signal);
@@ -125,6 +127,12 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
           rounds, cpus, root: localRoot, backend, providers, physicalHosts: physical.map(p => p.identity), signal,
           exporter: { providerId: published.exporter, host: clientHost.identity }, clientHost: clientHost.identity,
           method: ["fabric", "bench", "span", ...args].map(value => value.replaceAll("'", "'\\''")).map(value => /[^\w./=-]/.test(value) ? `'${value}'` : value).join(" "),
+          ...(holdFile && { async waitForTurn() {
+            while (await access(holdFile).then(() => true, (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return false;
+              throw error;
+            })) await setTimeout(5_000, undefined, { signal });
+          } }),
           async sampleLoad() {
             const observed = await sample();
             return [...new Map(observed.map(({ identity: { id }, loadAverage }) => [id, { hostId: id, loadAverage }])).values()];

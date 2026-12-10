@@ -143,6 +143,8 @@ export interface SpanBenchOptionsBase {
   exporter: { providerId: string; host: MachineIdentity };
   clientHost: MachineIdentity;
   sampleLoad(): Promise<SpanHostLoad[]>;
+  /** Resolves when the client may start guests, so a run never starts inside another measurement's window. */
+  waitForTurn?(): Promise<void>;
   run(request: SpanBenchRun & { providers: SpanProvider[]; supervise: boolean }): Promise<SpanBenchAttempt>;
   signal: AbortSignal;
 }
@@ -226,6 +228,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
       const supervise = arm === "span" || arm === "span-staggered";
       await mkdir(output, { recursive: true });
       try {
+        await options.waitForTurn?.();
         const loadBefore = await options.sampleLoad();
         const start = performance.now();
         const env = { FABRIC_SPAN_OUTPUT: `${guestDirectory}/${work.output}`,
@@ -252,6 +255,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
           attempts = [];
           for (const job of mix.jobs) {
             signal.throwIfAborted();
+            await options.waitForTurn?.();
             const loadBefore = await options.sampleLoad();
             const [attempt] = await Promise.allSettled([run([origin], cpus, mixJobCommand(job.id))]);
             attempts.push(attempt);
@@ -380,6 +384,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
       "Work medians exclude the warm-up and invalid runs. Each speedup divides the one work median by the arm's work median.",
       "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
       "Before and after each arm, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",
+      ...(options.waitForTurn ? ["Before each arm and each solo job, the client waits while the --wait-while file exists."] : []),
       ...(workload === "mix" ? [mixStartMethod,
         "Each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations. The mix makespan includes setup.",
         mix?.tier === "real" ? "Real programs run in native guests with an offline tools image. Guest project setup creates the checkout and copies prepared dependencies onto the shared tree." : "The BusyBox fixture is a smoke test for the mix record and runs unchanged on both backends.",

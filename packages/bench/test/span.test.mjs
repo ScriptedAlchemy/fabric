@@ -132,13 +132,23 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   });
   let together = 0;
   let staggered = 0;
-  const record = await runSpanBenchmark({
+  const held = Promise.withResolvers();
+  const holding = Promise.withResolvers();
+  let turns = 0;
+  const pending = runSpanBenchmark({
     root, providers, physicalHosts, rounds: 2, cpus: 5, backend: "wasm", workload: "mix",
     work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), package: digest("package") } },
     method: "fabric bench span --workload mix",
     exporter: { providerId: "a", host: physicalHosts[0] }, clientHost: physicalHosts[0],
     sampleLoad: async () => physicalHosts.map(({ id }) => ({ hostId: id, loadAverage: [1, 2, 3] })),
     signal: t.signal,
+    async waitForTurn() {
+      calls.push("turn");
+      if (++turns === 1) {
+        holding.resolve();
+        await held.promise;
+      }
+    },
     async run({ command, cpus, providers: members, env, supervise }) {
       const solo = mixJobs.find(({ id }) => command[0] === `${spanMount}/mix-input/${id}`);
       const alone = solo !== undefined;
@@ -165,6 +175,17 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
       }));
     },
   });
+  await holding.promise;
+  assert.deepEqual(calls, ["turn"]);
+  held.resolve();
+  const record = await pending;
+  // Each solo job and each later arm waits for its turn before it starts guests.
+  assert.deepEqual(calls.slice(0, 2), ["turn", "turn"]);
+  assert.equal(calls[2].alone, true);
+  assert.equal(calls[3], "turn");
+  assert.equal(calls.filter(call => call === "turn").length, 1 + 7 + 15);
+  assert.ok(record.method.some(line => line.includes("--wait-while")));
+  calls.splice(0, calls.length, ...calls.filter(call => call !== "turn"));
   for (const call of calls.slice(0, 7)) assert.deepEqual(call, { alone: true, spaced: false, cpus: 5, members: ["a"] });
   assert.equal(calls[7].alone, false);
   assert.equal(record.mix.alone.jobs.length, 7);
