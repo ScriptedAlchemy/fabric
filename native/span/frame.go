@@ -1,0 +1,224 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+)
+
+// Frame is one line of the member protocol. The "t" field names the concrete type.
+type Frame interface{ kind() string }
+
+type Hello struct {
+	Member string `json:"member"`
+	CPUs   int    `json:"cpus"`
+	Kernel string `json:"kernel"`
+	Arch   string `json:"arch"`
+}
+
+type Capacity struct {
+	Remote int `json:"remote"`
+}
+
+type Spawn struct {
+	ID        string   `json:"id"`
+	Path      string   `json:"path"`
+	Argv      []string `json:"argv"`
+	Env       []string `json:"env"`
+	Cwd       string   `json:"cwd"`
+	Supervise bool     `json:"supervise,omitempty"`
+}
+
+type In struct {
+	ID   string `json:"id"`
+	Data []byte `json:"data"`
+}
+
+type InEnd struct {
+	ID string `json:"id"`
+}
+
+type Out struct {
+	ID   string `json:"id"`
+	FD   int    `json:"fd"`
+	Data []byte `json:"data"`
+}
+
+type Signal struct {
+	ID     string `json:"id"`
+	Signal int    `json:"signal"`
+}
+
+// Exit carries exactly one of Status, Signal and Error.
+type Exit struct {
+	ID     string  `json:"id"`
+	Status *int    `json:"status,omitempty"`
+	Signal *int    `json:"signal,omitempty"`
+	Error  *string `json:"error,omitempty"`
+}
+
+type Stats struct {
+	ID        string  `json:"id"`
+	UserMs    float64 `json:"userMs"`
+	SystemMs  float64 `json:"systemMs"`
+	MaxRssKiB float64 `json:"maxRssKiB"`
+}
+
+func (Hello) kind() string    { return "hello" }
+func (Capacity) kind() string { return "capacity" }
+func (Spawn) kind() string    { return "spawn" }
+func (In) kind() string       { return "in" }
+func (InEnd) kind() string    { return "in-end" }
+func (Out) kind() string      { return "out" }
+func (Signal) kind() string   { return "signal" }
+func (Exit) kind() string     { return "exit" }
+func (Stats) kind() string    { return "stats" }
+
+type shape struct {
+	required, optional []string
+	decode             func([]byte) (Frame, error)
+}
+
+func decodeInto[T Frame](line []byte) (Frame, error) {
+	var v T
+	err := json.Unmarshal(line, &v)
+	return v, err
+}
+
+var shapes = map[string]shape{
+	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, decodeInto[Hello]},
+	"capacity": {[]string{"remote"}, nil, decodeInto[Capacity]},
+	"spawn":    {[]string{"id", "path", "argv", "env", "cwd"}, []string{"supervise"}, decodeInto[Spawn]},
+	"in":       {[]string{"id", "data"}, nil, decodeInto[In]},
+	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
+	"out":      {[]string{"id", "fd", "data"}, nil, decodeInto[Out]},
+	"signal":   {[]string{"id", "signal"}, nil, decodeInto[Signal]},
+	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, decodeInto[Exit]},
+	"stats":    {[]string{"id", "userMs", "systemMs", "maxRssKiB"}, nil, decodeInto[Stats]},
+}
+
+// Encode returns one frame as a JSON line without its newline.
+func Encode(f Frame) []byte {
+	body, err := json.Marshal(f)
+	if err != nil {
+		panic(err)
+	}
+	line := append([]byte(`{"t":"`+f.kind()+`"`), ',')
+	return append(line, body[1:]...)
+}
+
+// Decode parses one line. A missing, null, unknown or invalid field is a protocol error.
+func Decode(line []byte) (Frame, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(line, &fields); err != nil {
+		return nil, err
+	}
+	var t string
+	if raw, ok := fields["t"]; !ok || json.Unmarshal(raw, &t) != nil {
+		return nil, fmt.Errorf("frame has no string t")
+	}
+	s, ok := shapes[t]
+	if !ok {
+		return nil, fmt.Errorf("unknown frame type %q", t)
+	}
+	allowed := map[string]bool{"t": true}
+	for _, name := range s.required {
+		raw, present := fields[name]
+		if !present || bytes.Equal(raw, []byte("null")) {
+			return nil, fmt.Errorf("%s frame lacks %s", t, name)
+		}
+		allowed[name] = true
+	}
+	for _, name := range s.optional {
+		if bytes.Equal(fields[name], []byte("null")) {
+			return nil, fmt.Errorf("%s frame has null %s", t, name)
+		}
+		allowed[name] = true
+	}
+	for name := range fields {
+		if !allowed[name] {
+			return nil, fmt.Errorf("%s frame has unknown field %s", t, name)
+		}
+	}
+	if raw, present := fields["supervise"]; present && !bytes.Equal(raw, []byte("true")) {
+		return nil, fmt.Errorf("spawn supervise must be true when present")
+	}
+	f, err := s.decode(line)
+	if err != nil {
+		return nil, fmt.Errorf("%s frame: %w", t, err)
+	}
+	if err := validate(f); err != nil {
+		return nil, fmt.Errorf("%s frame: %w", t, err)
+	}
+	return f, nil
+}
+
+func validSignal(n int) bool { return n >= 1 && n <= 64 }
+
+func validate(f Frame) error {
+	id := func(id string) error {
+		if id == "" {
+			return fmt.Errorf("empty id")
+		}
+		return nil
+	}
+	switch v := f.(type) {
+	case Hello:
+		if v.Member == "" || v.Kernel == "" || v.Arch == "" || v.CPUs < 1 {
+			return fmt.Errorf("member, kernel and arch must be set and cpus at least 1")
+		}
+	case Capacity:
+		if v.Remote < 0 {
+			return fmt.Errorf("negative remote capacity")
+		}
+	case Spawn:
+		if v.Path == "" || v.Cwd == "" {
+			return fmt.Errorf("empty path or cwd")
+		}
+		return id(v.ID)
+	case In:
+		return id(v.ID)
+	case InEnd:
+		return id(v.ID)
+	case Out:
+		if v.FD != 1 && v.FD != 2 {
+			return fmt.Errorf("fd %d is not 1 or 2", v.FD)
+		}
+		return id(v.ID)
+	case Signal:
+		if !validSignal(v.Signal) {
+			return fmt.Errorf("signal %d out of range", v.Signal)
+		}
+		return id(v.ID)
+	case Exit:
+		set := 0
+		if v.Status != nil {
+			set++
+			if *v.Status < 0 || *v.Status > 255 {
+				return fmt.Errorf("status %d out of range", *v.Status)
+			}
+		}
+		if v.Signal != nil {
+			set++
+			if !validSignal(*v.Signal) {
+				return fmt.Errorf("signal %d out of range", *v.Signal)
+			}
+		}
+		if v.Error != nil {
+			set++
+		}
+		if set != 1 {
+			return fmt.Errorf("exit needs exactly one of status, signal and error")
+		}
+		return id(v.ID)
+	case Stats:
+		for _, n := range []float64{v.UserMs, v.SystemMs, v.MaxRssKiB} {
+			if n < 0 || math.IsInf(n, 0) || math.IsNaN(n) {
+				return fmt.Errorf("stats must be finite and not negative")
+			}
+		}
+		return id(v.ID)
+	}
+	return nil
+}
