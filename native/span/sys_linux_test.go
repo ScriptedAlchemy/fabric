@@ -6,6 +6,32 @@ import (
 	"testing"
 )
 
+func TestPlacedInputRejectsNullDescriptorsWithDifferentSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags int
+		want  StdinMode
+	}{
+		{"read-only", syscall.O_RDONLY, StdinNull},
+		{"write-only", syscall.O_WRONLY, ""},
+		{"read-write", syscall.O_RDWR, ""},
+		{"nonblocking", syscall.O_NONBLOCK, ""},
+		{"close-on-exec", syscall.O_CLOEXEC, ""},
+		{"path only", 0x200000, ""}, // Linux O_PATH
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fd, err := syscall.Open("/dev/null", tc.flags, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer syscall.Close(fd)
+			if mode := placedInputFD(syscall.Gettid(), fd); mode != tc.want {
+				t.Errorf("placement mode = %q; want %q", mode, tc.want)
+			}
+		})
+	}
+}
+
 func TestDrainedPipeIsAnEmptyPipeWithoutWriters(t *testing.T) {
 	self := syscall.Gettid()
 	probe, err := pidfdOpen(self, pidfdThread)

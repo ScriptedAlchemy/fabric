@@ -234,9 +234,14 @@ func drainedPipe(tid, fd int) bool {
 // placedStdin reports the only input descriptors a placed process can reproduce without consuming another
 // process's input or sharing a file offset. A pipe with data, a pipe with a writer, and a regular file stay local.
 func placedStdin(tid int) StdinMode {
+	return placedInputFD(tid, 0)
+}
+
+func placedInputFD(tid, fd int) StdinMode {
 	task := "/proc/" + strconv.Itoa(tid)
+	num := strconv.Itoa(fd)
 	var st syscall.Stat_t
-	if syscall.Stat(task+"/fd/0", &st) != nil {
+	if syscall.Stat(task+"/fd/"+num, &st) != nil {
 		return ""
 	}
 	switch st.Mode & syscall.S_IFMT {
@@ -249,7 +254,7 @@ func placedStdin(tid int) StdinMode {
 	default:
 		return ""
 	}
-	info, err := os.ReadFile(task + "/fdinfo/0")
+	info, err := os.ReadFile(task + "/fdinfo/" + num)
 	if err != nil {
 		return ""
 	}
@@ -269,7 +274,7 @@ func placedStdin(tid int) StdinMode {
 			if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {
 				return StdinNull
 			}
-			if name, err := os.Readlink(task + "/fd/0"); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, 0) {
+			if name, err := os.Readlink(task + "/fd/" + num); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, fd) {
 				return StdinEOF
 			}
 			return ""

@@ -1,6 +1,6 @@
 {
-  "scope": "Linux ARM64 KVM Span stdin and output probes on two physical DGX Sparks. This tests forced placements and one orphan-output workload, not general throughput, default placement or POSIX transparency.",
-  "method": "Run the same four default probes with scripts/span-two-host.mjs, alternating the fixed and edd677d2 builds three times. Run plain, local Span and remote Span arms with five vCPUs and 4096 MiB per member, verify the two host fingerprints and matched artifacts, and check guest boot IDs, provider process receipts and direct wired endpoints. Observe guest elapsed time through /proc/uptime; timings are not pass/fail thresholds.",
+  "scope": "Linux ARM64 KVM Span stdin, output, default load placement and stub teardown probes on two physical DGX Sparks. This is not a claim of general throughput or POSIX transparency.",
+  "method": "Run the same four stdin and output probes with scripts/span-two-host.mjs, alternating the fixed and edd677d2 builds three times. Run plain, local Span and remote Span arms with five vCPUs and 4096 MiB per member, verify the two host fingerprints and matched artifacts, and check guest boot IDs, provider process receipts and direct wired endpoints. Observe guest elapsed time through /proc/uptime; timings are not pass/fail thresholds. Follow up using all six probes as described below.",
   "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
   "nativeImageManifestSha256": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47",
   "hosts": [
@@ -23,5 +23,18 @@
     "probeExits": {"passed": 36, "failed": 0},
     "lineSeconds": {"plain": [0.17, 0.14, 0.16], "local": [0.19, 0.14, 0.15], "remote": [0.17, 0.22, 0.14]},
     "remoteNextCommandSeconds": {"beforeFlood": [0.05, 0.05, 0.05], "duringFlood": [0.03, 0.02, 0.02]}
+  },
+  "followup": {
+    "method": "Run all six default probes once with the output-credit fix. Pin the arm64 image and match CLI, agent, image and Linux ARM64 helper hashes. Exercise load-based placement with twelve simultaneously live shell workers and test stub teardown separately from orphan-output timing.",
+    "cliSha256": "aa033dd4f7cd073817aadb66bb73862d7d426247bf23e8d6a0b41528b3990579",
+    "agentSha256": "93898cc24025226a2b05e543298c802adb2e5e3f655cc9e85d1696d8a8db050a",
+    "rdmaHelperSha256": "8de22844002b6396fa7f315f7477549e08c27f762e80eba44d33c2e9ddb401a1",
+    "peerLinkSha256": "8c0e2143c27502d1ef2c87e8f9986bb26b804f6d8dd8c85a7f8f18b0a03550c7",
+    "probeExits": {"passed": 18, "failed": 0},
+    "defaultPlacementWorkers": {"origin": 6, "peer": 6},
+    "stubTeardown": {"targetSignal": 9, "confirmedReapedOnPeer": true},
+    "remoteLineSeconds": 0.24,
+    "remoteNextCommandSeconds": {"beforeFlood": 0.06, "duringFlood": 0.02},
+    "cleanup": {"escalated": [], "peerClean": true}
   }
 }

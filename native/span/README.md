@@ -89,7 +89,9 @@ node scripts/span-two-host.mjs --build "$PWD" --listen "$ORIGIN_IPV4" \
   --out ./span-two-host-run
 ```
 
-Use non-loopback addresses on a shared wired link. SSH from the origin to the peer must work without a prompt; `--peer-node` can name the peer's Node executable when it is not on the noninteractive PATH. The script starts temporary providers and stops them without changing the installed services. It checks both physical host fingerprints and build hashes, records guest placement and transfer endpoints, then compares plain, local Span and cross-host Span. The probes check stdin ownership and descriptor type, next-command progress during orphaned output, and the SHA-256 of 200,000 flushed lines. Timings are observations, not pass/fail thresholds.
+Use non-loopback addresses on a shared wired link. SSH from the origin to the peer must work without a prompt; `--peer-node` can name the peer's Node executable when it is not on the noninteractive PATH. The harness pins the `arm64` image on both hosts; use `--image-variant arm64-64k` to test that image instead. It hashes the selected image, CLI, agent and Linux ARM64 transport helpers on both hosts. It starts temporary providers, records guest placement and transfer endpoints, and reports cleanup separately without changing installed services.
+
+The probes check stdin ownership and descriptor type, next-command progress during orphaned output, and the SHA-256 of 200,000 flushed lines. A separate teardown probe kills one origin stub and checks its peer's process exit and reaping. The default placement probe keeps a burst of workers live together and checks placement by load without forcing it. Timings are observations, not pass/fail thresholds.
 
 ## What it does not do
 

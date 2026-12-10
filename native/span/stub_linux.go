@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -57,14 +58,7 @@ func runStub() int {
 			if v.FD == 2 {
 				out = os.Stderr
 			}
-			if _, err := out.Write(v.Data); errors.Is(err, syscall.EPIPE) {
-				// The reader is gone: the real process's next write to this descriptor must fail too.
-				closed[v.FD] = true
-				toSupervisor.push(Closed{ID: v.ID, FD: v.FD})
-			} else if len(v.Data) > 0 {
-				// The bytes have left: the other member may send as many more.
-				toSupervisor.push(Credit{ID: v.ID, FD: v.FD, Bytes: int64(len(v.Data))})
-			}
+			closed[v.FD] = deliverOutput(out, v, toSupervisor.push)
 		case Exit:
 			select {
 			case ended <- v:
@@ -82,6 +76,20 @@ func runStub() int {
 	}
 	fmt.Fprintln(os.Stderr, "fabric-span: stub:", err)
 	return 255
+}
+
+// Credit only the bytes the destination accepted. A terminal write failure closes
+// this route; a later frame must not keep sending into the failed destination.
+func deliverOutput(out io.Writer, frame Out, send func(Frame)) bool {
+	n, err := out.Write(frame.Data)
+	if n > 0 {
+		send(Credit{ID: frame.ID, FD: frame.FD, Bytes: int64(n)})
+	}
+	if err != nil || n != len(frame.Data) {
+		send(Closed{ID: frame.ID, FD: frame.FD})
+		return true
+	}
+	return false
 }
 
 func truncate(s string, n int) string {

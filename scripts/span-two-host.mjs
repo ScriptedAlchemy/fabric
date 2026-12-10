@@ -15,6 +15,7 @@ const exec = promisify(execFile);
 const { values: args } = parseArgs({ options: {
   build: { type: "string" }, "peer-build": { type: "string" }, peer: { type: "string" },
   "peer-node": { type: "string", default: "node" }, "peer-listen": { type: "string" },
+  "image-variant": { type: "string", default: "arm64" },
   listen: { type: "string" }, probes: {
     type: "string", default: fileURLToPath(new URL("../native/span/test/two-host", import.meta.url)),
   }, out: { type: "string" },
@@ -28,6 +29,7 @@ for (const endpoint of [args.listen, args["peer-listen"]]) {
     `Expected a specific non-loopback IPv4 address, got ${endpoint}`);
 }
 assert.notEqual(args.listen, args["peer-listen"]);
+assert.ok(["arm64", "arm64-64k"].includes(args["image-variant"]), "Expected --image-variant arm64 or arm64-64k");
 
 const out = resolve(args.out);
 await mkdir(out);
@@ -35,18 +37,21 @@ const scratch = await mkdtemp(join(tmpdir(), "fabric-span-two-host-"));
 const shared = join(scratch, "share");
 const home = join(scratch, "home");
 const cliPath = "packages/cli/dist/cli/main.mjs";
-const artifacts = [cliPath, "dist/span/linux-arm64/fabric-span",
-  "build/native-vm/arm64/Image", "build/native-vm/arm64/initramfs.cpio.gz", "build/native-vm/arm64/manifest.json"];
+const imageDir = `build/native-vm/${args["image-variant"]}`;
+const nativeDir = "dist/node/native";
+const artifacts = [cliPath, "dist/span/linux-arm64/fabric-span", "dist/span/manifest.json",
+  `${nativeDir}/manifest.json`, `${nativeDir}/linux-arm64/fabric-rdma`, `${nativeDir}/linux-arm64/fabric-peer-link.node`,
+  `${imageDir}/Image`, `${imageDir}/initramfs.cpio.gz`, `${imageDir}/manifest.json`];
 const bootIdPath = "/proc/sys/kernel/random/boot_id";
 const physicalArm64 = 'test "$(uname -sm)" = "Linux aarch64"; test "$(systemd-detect-virt || :)" = none';
 const cli = join(resolve(args.build), cliPath);
 const id = randomUUID().slice(0, 8);
 const origin = `span-a-${id}`, peer = `span-b-${id}`, share = `span-check-${id}`;
-const sshArgs = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", args.peer];
+const sshArgs = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5",
+  "-o", "ServerAliveCountMax=2", args.peer];
 const sh = value => `'${value.replaceAll("'", "'\\''")}'`;
 const remote = command => exec("ssh", [...sshArgs, command]);
-const env = { ...process.env, FABRIC_HOME: home };
-delete env.FABRIC_NATIVE_IMAGE_DIR;
+const env = { ...process.env, FABRIC_HOME: home, FABRIC_NATIVE_IMAGE_DIR: imageDir };
 delete env.UNKERNEL_BUILD_DIR;
 const children = [];
 const completions = [];
@@ -103,8 +108,12 @@ async function run(arm, file) {
   const command = ["--", "/bin/sh", `/work/${file}`];
   const argv = arm === "plain" ? ["run", "--preset", "fleet", ...common, ...command] :
     ["span", "--provider", origin, "--provider", peer, "--origin", origin, "--backend", "native-vm",
-      "--record", `${dest}.processes.jsonl`, ...common, "--env", "FABRIC_SPAN=local", "--env", `SPAN_CASE=${arm}`, ...command];
-  const result = await fabric(argv).done;
+      "--record", `${dest}.processes.jsonl`, ...common, "--env", `FABRIC_SPAN=${arm === "auto" ? "" : "local"}`,
+      "--env", `SPAN_CASE=${arm}`, ...command];
+  const invocation = fabric(argv);
+  // An incomplete probe has no verdict. Bound its resource use independently of the measurements.
+  const watchdog = setTimeout(() => invocation.child.kill("SIGKILL"), 180_000);
+  const result = await invocation.done.finally(() => clearTimeout(watchdog));
   await writeFile(`${dest}.out`, result.stdout);
   await writeFile(`${dest}.err`, result.stderr);
   const line = result.stderr.split("\n").find(line => line.startsWith("fabric: receipt "));
@@ -122,7 +131,16 @@ async function run(arm, file) {
     const processes = (await readFile(`${dest}.processes.jsonl`, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
     const placed = processes.filter(process => process.provider.name === peer);
     if (result.code === 0) {
-      assert.equal(placed.length > 0, arm === "remote", `${file}: unexpected placement for the ${arm} arm`);
+      assert.equal(placed.length > 0, arm !== "local", `${file}: unexpected placement for the ${arm} arm`);
+      if (arm === "auto") {
+        const usedLoad = /(?:^|,)busy:[1-9]/.test(
+          result.stderr.match(new RegExp(`member=${origin} .* reasons=(\\S+)`))?.[1] ?? "");
+        assert.ok(usedLoad, `${file}: no placement by load reported`);
+      }
+      if (file === "stub-teardown.sh" && arm === "remote") {
+        assert.ok(placed.some(process => process.argv0 === "/bin/sh" && process.exit.signal === 9),
+          "The process receipt must report SIGKILL on the peer after killing its origin stub");
+      }
     }
   }
   for (const entry of receipt.members ?? [receipt]) {
@@ -162,7 +180,7 @@ try {
   assert.notEqual(local.boot, other.boot, "Both endpoints report the same running host kernel");
   assert.deepEqual(local.artifacts, other.artifacts, "The hosts must run the same build");
   imageHash = local.artifacts.at(-1);
-  await writeFile(join(out, "hosts.json"), JSON.stringify({ artifacts, probes, origin: { ...local, listen: args.listen, provider: origin },
+  await writeFile(join(out, "hosts.json"), JSON.stringify({ artifacts, probes, imageDir, origin: { ...local, listen: args.listen, provider: origin },
     peer: { ...other, listen: args["peer-listen"], provider: peer } }, null, 2) + "\n");
   const up = fabric(["up", "--fabric-name", share, "--name", origin, "--listen", `${args.listen}:0`, "--no-announce"], readiness);
   await up.waitReady();
@@ -181,15 +199,24 @@ umask 077
 dir=$(mktemp -d)
 pid=
 cleanup() {
-  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || :; wait "$pid" || :; fi
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || :
+    for ((i=0; i<50; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "peer provider needed SIGKILL" >&2
+      kill -KILL "$pid" 2>/dev/null || :
+    fi
+    wait "$pid" || :
+  fi
   rm -rf -- "$dir"
+  echo "peer cleanup complete"
 }
 trap cleanup EXIT
 trap 'exit 143' INT TERM HUP
 IFS= read -r invite
 printf %s "$invite" | base64 -d > "$dir/invite"
-export FABRIC_HOME="$dir/home"
-unset FABRIC_NATIVE_IMAGE_DIR UNKERNEL_BUILD_DIR
+export FABRIC_HOME="$dir/home" FABRIC_NATIVE_IMAGE_DIR=${sh(imageDir)}
+unset UNKERNEL_BUILD_DIR
 cd ${sh(args["peer-build"])}
 ${sh(args["peer-node"])} ${sh(cliPath)} join --invite-file "$dir/invite" --name ${sh(peer)} --listen ${sh(`${args["peer-listen"]}:0`)} --no-announce </dev/null &
 pid=$!
@@ -207,11 +234,26 @@ done
   assert.equal(membership.code, 0, membership.stderr);
   assert.ok(hasNames(membership.stdout, origin, peer), membership.stdout);
   await writeFile(join(out, "membership.txt"), membership.stdout);
-  for (const file of files) for (const arm of ["local", "remote"]) records.push(await run(arm, file));
+  for (const file of files) {
+    for (const arm of file === "auto-placement.sh" ? ["local", "auto"] : ["local", "remote"]) records.push(await run(arm, file));
+  }
   await writeFile(join(out, "runs.json"), JSON.stringify(records, null, 2) + "\n");
   if (records.some(record => record.code !== 0)) process.exitCode = 1;
 } finally {
   interrupt();
-  await Promise.allSettled(completions);
+  const escalated = [];
+  const timer = setTimeout(() => {
+    for (const child of children) {
+      if (child.exitCode !== null || child.signalCode !== null || !child.pid) continue;
+      escalated.push(child.pid);
+      child.kill("SIGKILL");
+    }
+  }, 20_000);
+  const settled = await Promise.allSettled(completions).finally(() => clearTimeout(timer));
+  const peerExit = joining && await joining.done.catch(() => undefined);
+  const peerClean = peerExit?.code === 0 && peerExit.stdout.split("\n").includes("peer cleanup complete")
+    && !peerExit.stderr.includes("peer provider needed SIGKILL");
+  await writeFile(join(out, "cleanup.json"), JSON.stringify({ escalated, peerClean: joining ? !!peerClean : null }) + "\n");
   await rm(scratch, { recursive: true, force: true });
+  if (escalated.length || (joining && !peerClean) || settled.some(item => item.status === "rejected")) process.exitCode = 1;
 }
