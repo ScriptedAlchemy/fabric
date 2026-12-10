@@ -239,7 +239,7 @@ CPU milliseconds and mount transfers. If a member dies, the command fails and th
 are cancelled.
 
 `fabric bench span --rounds 2` compares one member, one member with twice the vCPUs, two span
-members and two independent jobs. The default hash workload verifies 80 files for each arm.
+members and two independent jobs. The default hash workload runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and verifies their 80 files for each arm.
 For a build benchmark, use `--workload command --image REF --output-dir DIR --manifest FILE`
 and pass the command after `--`. Set DIR relative to the benchmark export mounted at `/span-bench`.
 The manifest maps paths relative to the output directory to

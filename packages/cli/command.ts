@@ -6,7 +6,7 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
-  fabric bench span [--workload hash|command] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
+  fabric bench span [--workload hash|command] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
   fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] -- COMMAND [ARG ...]
   ${workspaceBenchUsage}
   ${speedBenchUsage}`;
@@ -18,7 +18,7 @@ and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
 fabric bench span compares one guest, twice its vCPUs, two span members and two independent shards.
-The hash workload verifies 80 files. Command workloads write below FABRIC_SPAN_OUTPUT, with
+The hash workload runs 80 jobs that each hash --job-mib MiB, 64 by default, and verifies their 80 files. Command workloads write below FABRIC_SPAN_OUTPUT, with
 FABRIC_SPAN_SHARD_INDEX and FABRIC_SPAN_SHARD_COUNT set for each invocation.
 Fleet jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs

@@ -12,10 +12,11 @@ const digest = value => createHash("sha256").update(value).digest("hex");
 test("span benchmark rotates arms, splits work, verifies actual files and records every attempt", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-bench-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const prepared = await prepareSpanHashes(root);
+  const prepared = prepareSpanHashes(2);
   assert.equal(prepared.expected.size, hashJobs);
-  const payload = await readFile(join(root, "inputs/12"));
-  assert.equal(prepared.expected.get("12.sha256"), digest(`${digest(payload)}  ${spanMount}/inputs/12\n`));
+  assert.equal(prepared.command.at(-1), String(2 << 20));
+  const stream = digest(Buffer.concat([Buffer.from("12\n"), Buffer.alloc(2 << 20)]));
+  assert.equal(prepared.expected.get("12.sha256"), digest(`${stream}  -\n`));
   assert.throws(() => parseSpanManifest(JSON.stringify({ "../escape": "a".repeat(64) })), /relative span output path/);
   assert.throws(() => parseSpanManifest('{"a":"no hash"}'), /Invalid SHA-256/);
 
@@ -59,7 +60,7 @@ test("span benchmark rotates arms, splits work, verifies actual files and record
   assert.deepEqual(split.hashes, [...expected].map(([path, sha256]) => ({ path, sha256 })));
   assert.deepEqual(record.summary.map(({ files, errors }) => [files, errors]), [[4, 0], [0, 2], [4, 0], [4, 0]]);
   assert.equal(record.summary[1].medianMs, null);
-  assert.deepEqual(await readdir(root), ["inputs"]);
+  assert.deepEqual(await readdir(root), []);
   const saved = membershipWire.document(await readFile(await writeSpanRecord(record, root)));
   assert.equal(saved.mode, "span");
   assert.ok(saved.scope);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { SpanMemberReceipt, SpanProvider, SpanResult } from "@fabric/client/span";
 import { membershipWire } from "@fabric/contract/membership";
@@ -22,12 +22,15 @@ export interface SpanWork {
   output: string;
 }
 
+// Each job is one exec of /bin/sh, which the span supervisor can place. It hashes its own stream of zeros behind a
+// line naming the job, so CPU time is the work and every output differs.
+const hashJob = '{ echo "$1"; head -c "$2" /dev/zero; } | sha256sum > "$FABRIC_SPAN_OUTPUT/$1.sha256"';
 const hashCommand = `i=1
 pids=
 failed=0
 while [ "$i" -le "$1" ]; do
   if [ "$(( (i - 1) % FABRIC_SPAN_SHARD_COUNT ))" -eq "$FABRIC_SPAN_SHARD_INDEX" ]; then
-    /bin/sha256sum "${spanMount}/inputs/$i" > "$FABRIC_SPAN_OUTPUT/$i.sha256" &
+    /bin/sh -ec '${hashJob}' fabric-span-job "$i" "$2" &
     pids="$pids $!"
   fi
   i=$((i + 1))
@@ -35,17 +38,15 @@ done
 for pid in $pids; do wait "$pid" || failed=1; done
 exit "$failed"`;
 
-export async function prepareSpanHashes(root: string): Promise<SpanWork> {
-  const inputs = join(root, "inputs");
-  await mkdir(inputs);
+export function prepareSpanHashes(jobMiB: number): SpanWork {
   const expected = new Map<string, string>();
-  const payload = Buffer.alloc(256 * 1024);
+  const zeros = Buffer.alloc(1 << 20);
   for (let i = 1; i <= hashJobs; i++) {
-    payload.writeUInt32LE(i);
-    await writeFile(join(inputs, String(i)), payload);
-    expected.set(`${i}.sha256`, hash(`${hash(payload)}  ${spanMount}/inputs/${i}\n`));
+    const stream = createHash("sha256").update(`${i}\n`);
+    for (let written = 0; written < jobMiB; written++) stream.update(zeros);
+    expected.set(`${i}.sha256`, hash(`${stream.digest("hex")}  -\n`));
   }
-  return { command: ["/bin/sh", "-ec", hashCommand, "fabric-span-hash", String(hashJobs)], expected, output: "out" };
+  return { command: ["/bin/sh", "-ec", hashCommand, "fabric-span-hash", String(hashJobs), String(jobMiB << 20)], expected, output: "out" };
 }
 
 export function spanOutputPath(value: string) {

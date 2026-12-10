@@ -22,7 +22,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
     args: delimiter < 0 ? args : args.slice(0, delimiter),
     options: { ...guestOptions, cpus: { type: "string", default: "5" }, "memory-mib": { type: "string", default: "256" },
       rounds: { type: "string", default: "3" }, out: { type: "string" }, json: { type: "boolean" },
-      workload: { type: "string", default: "hash" }, "output-dir": { type: "string" }, manifest: { type: "string" },
+      workload: { type: "string", default: "hash" }, "job-mib": { type: "string", default: "64" },
+      "output-dir": { type: "string" }, manifest: { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -31,6 +32,8 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const backend = spanBackend(values.backend) ?? (mode === "hash" ? "wasm" : "native-vm");
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
+  const jobMiB = Number(values["job-mib"]);
+  if (!/^\d+$/.test(values["job-mib"]) || jobMiB < 1 || jobMiB > 4096) throw new UsageError("--job-mib must be an integer from 1 to 4096");
   const count = values["local-providers"];
   if (count !== undefined && count !== "2") throw new UsageError("--local-providers needs two providers.");
   if (values.provider && values.provider.length !== 2) throw new UsageError("Pass --provider twice, or use the two ready providers with the most cores.");
@@ -52,7 +55,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const cpus = requested.request.size.cpus!;
   const localRoot = await mkdtemp(join(tmpdir(), "fabric-span-bench-"));
   try {
-    const work = output && manifest ? { command: request.command, output, expected: manifest } : await prepareSpanHashes(localRoot);
+    const work = output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB);
     const run = async (archive: string | undefined) => {
       const fleet = await prepareFleetGuest(archive, { home, signal });
       let selected = await selectSpanProviders(fleet, values.provider);
