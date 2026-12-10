@@ -142,6 +142,39 @@ test("a protocol 3 agent or image is refused before a job is dispatched", async 
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
 });
 
+// The host's one frame reader used to wait for each output callback, so an acknowledgement already in the pipe
+// never reached a callback that was waiting for it, and the job timed out.
+test("an output callback can wait for its own stdin write", async () => {
+  const vm = simulatedVm();
+  let writer;
+  const ran = simulate(vm, {
+    onStdin: value => { writer = value; },
+    async onStdout() { await writer.write(Buffer.from("ok\n")); },
+  });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["1", Buffer.from("ready\n")]);
+  assert.deepEqual(await vm.next(), ["I", Buffer.from("ok\n")]);
+  vm.send(["A", Buffer.of(1)]);
+  assert.deepEqual(await vm.next(), ["O", Buffer.from("1")]);
+  vm.send(["X", exited]);
+  assert.equal((await ran).exitCode, 0);
+});
+
+test("one-shot input goes one acknowledged frame at a time and stops when the command closes stdin", async () => {
+  const vm = simulatedVm();
+  const ran = simulate(vm, { input: Buffer.alloc(80 * 1024, 1) });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest]);
+  assert.deepEqual((await vm.next()).map(value => typeof value === "string" ? value : value.length), ["I", 32768]);
+  vm.send(["A", Buffer.of(1)]);
+  assert.deepEqual((await vm.next()).map(value => typeof value === "string" ? value : value.length), ["I", 32768]);
+  // The command read a prefix and exited; the agent refuses the rest.
+  vm.send(["A", Buffer.of(0)], ["X", exited]);
+  assert.equal((await ran).exitCode, 0);
+});
+
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
   assert.deepEqual(await Array.fromAsync(frames(Readable.from([...packet].map(byte => Buffer.of(byte))))),

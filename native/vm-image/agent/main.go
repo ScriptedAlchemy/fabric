@@ -7,7 +7,8 @@
 //	guest to host: H hello (JSON), S what the guest observed and the pid of
 //	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
 //	               F failure before the command ran (JSON)
-//	host to guest: J job (JSON), I stdin bytes, E end of stdin
+//	host to guest: J job (JSON), I stdin bytes, E end of stdin, O the host took
+//	               the last frame of the output stream its one byte names
 //	guest to host: A acknowledges an I or E frame, 1 on success or 0 on close
 package main
 
@@ -640,6 +641,9 @@ func run(control *port, work job) {
 	}
 	control.sendJSON('S', started{Pid: command.Process.Pid, Observed: seen, RootMs: rootMs})
 
+	// A stream sends its next frame once the host has taken the last one. The host's reader then never waits
+	// on output, so it reads an acknowledgement that one of its output callbacks is waiting for.
+	took := map[byte]chan struct{}{'1': make(chan struct{}, 1), '2': make(chan struct{}, 1)}
 	var streams sync.WaitGroup
 	for kind, stream := range map[byte]*os.File{'1': stdout, '2': stderr} {
 		streams.Add(1)
@@ -648,8 +652,11 @@ func run(control *port, work job) {
 			buffer := make([]byte, chunk)
 			for {
 				n, err := stream.Read(buffer)
-				if n > 0 && control.send(kind, buffer[:n]) != nil {
-					return
+				if n > 0 {
+					if control.send(kind, buffer[:n]) != nil {
+						return
+					}
+					<-took[kind]
 				}
 				if err != nil {
 					return
@@ -657,29 +664,42 @@ func run(control *port, work job) {
 			}
 		}()
 	}
+	// Input waits for pipe space on its own goroutine, so a command that writes and does not read still gets credit.
+	type input struct {
+		data []byte
+		end  bool
+	}
+	inputs := make(chan input, 1)
+	if stdin != nil {
+		go func() {
+			for frame := range inputs {
+				if frame.end {
+					control.endStdin(stdin)
+					return
+				}
+				accepted := byte(1)
+				if _, err := stdin.Write(frame.data); err != nil {
+					accepted = 0
+				}
+				if control.send('A', []byte{accepted}) != nil {
+					return
+				}
+			}
+		}()
+	}
 	go func() {
-		if stdin == nil {
-			return
-		}
 		for {
 			kind, payload, err := control.receive()
 			if err != nil {
 				return
 			}
-			switch kind {
-			case 'I':
-				_, err = stdin.Write(payload)
-			case 'E':
-				control.endStdin(stdin)
-				return
+			switch {
+			case kind == 'O' && len(payload) == 1 && took[payload[0]] != nil:
+				took[payload[0]] <- struct{}{}
+			case (kind == 'I' || kind == 'E') && stdin != nil:
+				inputs <- input{payload, kind == 'E'}
 			default:
-				return
-			}
-			accepted := byte(1)
-			if err != nil {
-				accepted = 0
-			}
-			if control.send('A', []byte{accepted}) != nil || err != nil {
+				logf("unexpected %c frame from the host", kind)
 				return
 			}
 		}

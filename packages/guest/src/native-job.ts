@@ -135,6 +135,8 @@ interface Output {
   size: number;
   truncated: boolean;
   callback: ((data: Buffer) => unknown) | undefined;
+  /** The agent sends this stream's next frame after the host takes this one. */
+  taking: boolean;
 }
 import { resolveNative } from "./native.ts";
 
@@ -539,11 +541,15 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   const reader = vz ? child.stdio[4] as Duplex : writer;
   const stdin = onStdin || input !== undefined ? nativeStdin(writer) : undefined;
   writer.on("error", error => { if (!sending) stop(error); });
+  // A write that fails once the agent has reported or the VM has gone does not fail the job.
+  const post = (kind: string, data?: Buffer) => void sendFrame(writer, frame(kind, data)).catch(error => {
+    if (!report && child.exitCode === null && child.signalCode === null) stop(error);
+  });
   const closeMounts = exports.map(({ fs, path, readOnly }, index) =>
     serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly,
       debugBoot.enabled ? message => debugBoot("vm=%s mount=%s %s", child.pid, path, message) : undefined));
-  const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout },
-    "2": { chunks: [], size: 0, truncated: false, callback: onStderr } };
+  const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout, taking: false },
+    "2": { chunks: [], size: 0, truncated: false, callback: onStderr, taking: false } };
   let stopStarted;
   try {
     for await (const [kind, data] of frames(reader)) {
@@ -560,7 +566,7 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
         emit("booted", { bootMs });
         emit("exec", { command, args });
         sending = true;
-        sendFrame(writer, frame("J", payload)).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
+        post("J", payload);
       } else if (!hello) throw new Error("Expected native VM readiness frame");
       else if (kind === "S") {
         emit("started", started = startedFrame(data));
@@ -576,15 +582,19 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
         break;
       } else if (kind === "1" || kind === "2") {
         const stream = output[kind];
+        if (stream.taking) throw new Error(`Native VM sent stream ${kind} output before the host took its last frame`);
         const take = Math.min(data.length, maxOutputBytes - stream.size);
         if (take) stream.chunks.push(Buffer.from(data.subarray(0, take)));
         stream.size += take;
         stream.truncated ||= take < data.length;
-        if (stream.callback) {
-          const stopped = Promise.withResolvers<never>();
-          using listener = addAbortListener(stopping.signal, () => stopped.reject(stopping.signal.reason));
-          await Promise.race([stopped.promise, stream.callback(Buffer.from(data))]);
-        }
+        // The reader goes on while a callback runs, so a callback can wait for its own stdin acknowledgement.
+        stream.taking = true;
+        const took = () => {
+          stream.taking = false;
+          if (!stopping.signal.aborted) post("O", Buffer.from(kind));
+        };
+        if (stream.callback) Promise.resolve(stream.callback(Buffer.from(data))).then(took, stop);
+        else took();
       } else throw new Error(`Unexpected native VM frame ${kind}`);
     }
   } catch (error) {
