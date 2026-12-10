@@ -168,9 +168,12 @@ func (m *member) stop() {
 	m.mu.Lock()
 	for p := range m.procs {
 		syscall.Kill(-p.pid, syscall.SIGKILL)
-		// No receiver will grant more, so output still in the pipes is dropped.
-		p.out[1].close()
-		p.out[2].close()
+		// No receiver will read more. A descendant in another process group may still hold the pipes open, so
+		// this member closes its own ends rather than wait for end of file.
+		for fd := 1; fd <= 2; fd++ {
+			p.out[fd].close()
+			p.outputs[fd].Close()
+		}
 	}
 	m.mu.Unlock()
 	m.running.Wait()

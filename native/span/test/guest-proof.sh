@@ -157,6 +157,13 @@ cp /bin/busybox tb.bin
 hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & /bin/sleep 1; FABRIC_SPAN=remote $DIR/tb.bin true; echo rc=\$?; kill \$! 2> /dev/null"
 expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 1 ]' "$(tr '\n' ' ' < etxtbsy.out)"
 
+# A member stops when its hub goes, even while a descendant in its own session holds the root's output.
+( printf '%s\n' '{"t":"capacity","remote":0}' '{"t":"spawn","id":"root","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started"],"env":[],"cwd":"","supervise":true}'
+  /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
+left=$(pgrep -f "^/bin/sleep 30" | wc -l)
+pkill -f "^/bin/sleep 30"
+expect stophang '[ "$left" = 1 ] && grep -q "\"t\":\"exit\",\"id\":\"root\"" stophang.out' "descendant-alive-at-member-exit=$left"
+
 # A span started inside a span runs its commands here and leaves the outer one placing processes.
 hub nested -- /bin/sh -c "FABRIC_SPAN=local $SPAN hub-local --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
 expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"
