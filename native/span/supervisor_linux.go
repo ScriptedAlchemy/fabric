@@ -27,20 +27,18 @@ const (
 	phaseStarted
 )
 
-// redirect is one exec the supervisor sent to the stub.
+// redirect is one exec the supervisor sent to the stub. It is keyed on a pidfd taken when the exec notified: the
+// thread's own while the stub path is in its memory, then its process's until the stub checks in. The caller's memory
+// is written only while that thread is alive and blocked in the exec, so no write reaches memory another task reuses.
 type redirect struct {
 	phase     phase
 	tid, tgid int
+	pidfd     int
+	watch     int32 // the exit watch on pidfd
 	mem       taskMemory
 	addr      uint64
 	saved     []byte
 	spawn     Spawn // the original exec; the id is assigned when the stub checks in
-}
-
-// restore puts back the bytes the stub path replaced.
-func (r *redirect) restore() {
-	r.mem.f.WriteAt(r.saved, int64(r.addr))
-	r.mem.Close()
 }
 
 // supervisor places the execs of supervised processes. One per member; one listener per supervised process.
@@ -58,15 +56,23 @@ type supervisor struct {
 	pending   int               // redirected processes that have not exited
 	seq       int
 	rootStdio map[string]bool // fd 0, 1 and 2 of each root command, as /proc names them
-	local     map[int]int     // pidfd of each process kept here by load, by tgid
-	byPidfd   map[int]int     // the inverse of local
-	exits     int             // epoll instance that reports when a process in local exits; open for the member's life
+	local     map[int]int32   // the exit watch of each process kept here by load, by tgid
+	watches   map[int32]exitWatch
+	nextWatch int32
+	exits     int // epoll instance that reports when a watched task exits; open for the member's life
+}
+
+// exitWatch runs gone, with m.mu held, once the task behind pidfd exits. It closes pidfd when it owns it.
+type exitWatch struct {
+	pidfd int
+	owned bool
+	gone  func()
 }
 
 func newSupervisor(m *member) (*supervisor, error) {
 	s := &supervisor{m: m, launchers: map[int]bool{}, stubs: map[int]bool{},
 		rewritten: map[int]*redirect{}, started: map[int]*redirect{}, rootStdio: map[string]bool{},
-		local: map[int]int{}, byPidfd: map[int]int{}}
+		local: map[int]int32{}, watches: map[int32]exitWatch{}}
 	exits, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
 		return nil, err
@@ -91,7 +97,7 @@ func newSupervisor(m *member) (*supervisor, error) {
 		return nil, err
 	}
 	go s.acceptStubs()
-	go s.reapLocal()
+	go s.reapExits()
 	return s, nil
 }
 
@@ -105,41 +111,38 @@ func (s *supervisor) close() {
 	s.m.mu.Unlock()
 }
 
-// track counts a process kept here by load until it exits. The caller holds m.mu.
-func (s *supervisor) track(tgid int) {
-	if fd, ok := s.local[tgid]; ok {
-		if !exited(fd) {
-			return
+// onExit runs gone with m.mu held when the task behind pidfd exits, and returns 0 when it cannot watch it. With owned
+// the watch closes pidfd when it ends, or at once when it cannot start. The caller holds m.mu.
+func (s *supervisor) onExit(pidfd int, owned bool, gone func()) int32 {
+	s.nextWatch++
+	token := s.nextWatch
+	event := syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: token}
+	if syscall.EpollCtl(s.exits, syscall.EPOLL_CTL_ADD, pidfd, &event) != nil {
+		if owned {
+			syscall.Close(pidfd)
 		}
-		// The counted process exited and its pid now names another.
-		s.untrack(tgid)
+		return 0
 	}
-	fd, err := pidfdOpen(tgid)
-	if err != nil {
-		return
-	}
-	event := syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(fd)}
-	if syscall.EpollCtl(s.exits, syscall.EPOLL_CTL_ADD, fd, &event) != nil {
-		syscall.Close(fd)
-		return
-	}
-	s.local[tgid] = fd
-	s.byPidfd[fd] = tgid
+	s.watches[token] = exitWatch{pidfd, owned, gone}
+	return token
 }
 
-// untrack stops counting a process. The caller holds m.mu.
-func (s *supervisor) untrack(tgid int) {
-	fd, ok := s.local[tgid]
+// forget ends a watch without running it. The caller holds m.mu.
+func (s *supervisor) forget(token int32) {
+	w, ok := s.watches[token]
 	if !ok {
 		return
 	}
-	delete(s.local, tgid)
-	delete(s.byPidfd, fd)
-	syscall.Close(fd)
+	delete(s.watches, token)
+	if w.owned {
+		syscall.Close(w.pidfd)
+	} else {
+		syscall.EpollCtl(s.exits, syscall.EPOLL_CTL_DEL, w.pidfd, nil)
+	}
 }
 
-// reapLocal stops counting each process kept here by load when it exits.
-func (s *supervisor) reapLocal() {
+// reapExits runs each watch whose task has exited.
+func (s *supervisor) reapExits() {
 	events := make([]syscall.EpollEvent, 64)
 	for {
 		n, err := syscall.EpollWait(s.exits, events, -1)
@@ -151,12 +154,56 @@ func (s *supervisor) reapLocal() {
 		}
 		s.m.mu.Lock()
 		for _, e := range events[:n] {
-			if tgid, ok := s.byPidfd[int(e.Fd)]; ok {
-				s.untrack(tgid)
+			if w, ok := s.watches[e.Fd]; ok {
+				s.forget(e.Fd)
+				w.gone()
 			}
 		}
 		s.m.mu.Unlock()
 	}
+}
+
+// track counts a process kept here by load until it exits. The caller holds m.mu.
+func (s *supervisor) track(tgid int) {
+	if token, ok := s.local[tgid]; ok {
+		if w, ok := s.watches[token]; ok && !exited(w.pidfd) {
+			return
+		}
+		// The counted process exited and its pid now names another.
+		s.untrack(tgid)
+	}
+	fd, err := pidfdOpen(tgid, 0)
+	if err != nil {
+		return
+	}
+	if token := s.onExit(fd, true, func() { delete(s.local, tgid) }); token != 0 {
+		s.local[tgid] = token
+	}
+}
+
+// untrack stops counting a process. The caller holds m.mu.
+func (s *supervisor) untrack(tgid int) {
+	if token, ok := s.local[tgid]; ok {
+		delete(s.local, tgid)
+		s.forget(token)
+	}
+}
+
+// drop forgets a redirect whose exec will not run the stub, without writing to its caller. The caller holds m.mu.
+func (s *supervisor) drop(r *redirect) {
+	switch {
+	case r.phase == phaseRewritten && s.rewritten[r.tid] == r:
+		delete(s.rewritten, r.tid)
+		s.forget(r.watch)
+		syscall.Close(r.pidfd)
+		r.mem.Close()
+	case r.phase == phaseStarted && s.started[r.tgid] == r:
+		delete(s.started, r.tgid)
+		s.forget(r.watch)
+	default:
+		return
+	}
+	s.pending--
 }
 
 // startSupervised runs a root command under the exec filter through the launcher role.
@@ -300,19 +347,16 @@ func (s *supervisor) answer(listener int, n *seccompNotif) {
 		s.rewritten[tid] = r
 		s.pending++
 		s.untrack(tgid)
+		r.watch = s.onExit(r.pidfd, false, func() { s.drop(r) })
 	} else if countsAsLoad(d.Reason) {
 		s.track(tgid)
 	}
 	m.mu.Unlock()
 	resp := seccompResp{ID: n.ID, Flags: notifFlagContinue}
 	if e := ioctlPtr(listener, ioctlNotifSend, unsafe.Pointer(&resp)); e != 0 && r != nil {
-		// The caller left the syscall before it was continued: it never saw the stub path run.
+		// A fatal signal ended the caller before the exec was continued. Its memory is no longer its own to write.
 		m.mu.Lock()
-		if s.rewritten[tid] == r {
-			delete(s.rewritten, tid)
-			s.pending--
-			r.restore()
-		}
+		s.drop(r)
 		m.mu.Unlock()
 	}
 }
@@ -328,11 +372,13 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 		return local(ReasonUnreadable)
 	}
 	m.mu.Lock()
+	// A redirect still waiting for this thread or process belongs to an exec that failed. Its bytes stay as they are:
+	// the caller has run on since, so a write now would land in memory it may have reused.
 	if old := s.rewritten[tid]; old != nil {
-		// This task execs again, so its earlier redirected exec failed before it opened the stub.
-		delete(s.rewritten, tid)
-		s.pending--
-		old.restore()
+		s.drop(old)
+	}
+	if old := s.started[tgid]; old != nil {
+		s.drop(old)
 	}
 	agent := s.launchers[tgid] || s.stubs[tgid]
 	delete(s.launchers, tgid)
@@ -359,8 +405,14 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
-	if n.Nr == nrExecveat && (n.Args[4]&atEmptyPath != 0 || (int32(n.Args[0]) != atFdcwd && !path.IsAbs(file))) {
+	// Every execveat flag fails the stub's exec, or answers for the stub file, before the kernel opens it: unknown flags
+	// give EINVAL on 6.12, AT_EXECVE_CHECK returns after the open on 7.3, and AT_SYMLINK_NOFOLLOW judges the wrong file.
+	if n.Nr == nrExecveat && (n.Args[4] != 0 || (int32(n.Args[0]) != atFdcwd && !path.IsAbs(file))) {
 		return local(ReasonExecAt)
+	}
+	// An exec after setuid past RLIMIT_NPROC fails with EAGAIN before the open.
+	if flags, err := taskFlags(tid); err != nil || flags&pfNprocExceeded != 0 {
+		return local(ReasonNproc)
 	}
 	facts.PathLen = len(file)
 	env, err := mem.stringArray(envArg)
@@ -400,11 +452,16 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if _, err := mem.f.ReadAt(r.saved, int64(pathArg)); err != nil {
 		return local(ReasonUnreadable)
 	}
-	// The task may have died and its pid been reused since the notification; the memory must be its own.
+	if r.pidfd, err = pidfdOpen(tid, pidfdThread); err != nil {
+		return local(ReasonUnreadable)
+	}
+	// The task may have died and its pid been reused since the notification; the memory and pidfd must be its own.
 	if ioctlPtr(listener, ioctlNotifIDValid, unsafe.Pointer(&n.ID)) != 0 {
+		syscall.Close(r.pidfd)
 		return local(ReasonUnreadable)
 	}
 	if _, err := mem.f.WriteAt(append([]byte(stubPath), 0), int64(pathArg)); err != nil {
+		syscall.Close(r.pidfd)
 		return local(ReasonUnreadable)
 	}
 	keep = true
@@ -484,10 +541,24 @@ func (s *supervisor) opened(tid int) {
 	if r == nil {
 		return
 	}
+	if exited(r.pidfd) {
+		// The thread that wrote this tid is gone, and another task opens the stub.
+		s.drop(r)
+		return
+	}
+	// The thread is alive and blocked in this open, so its memory is the memory the exec read.
+	r.mem.f.WriteAt(r.saved, int64(r.addr))
+	r.mem.Close()
 	delete(s.rewritten, tid)
-	r.restore()
+	s.forget(r.watch)
+	syscall.Close(r.pidfd)
 	r.phase = phaseStarted
 	s.started[r.tgid] = r
+	// The stub path is gone from the caller. Until the stub checks in, the redirect lasts as long as its process.
+	r.watch = 0
+	if fd, err := pidfdOpen(r.tgid, 0); err == nil {
+		r.watch = s.onExit(fd, true, func() { s.drop(r) })
+	}
 }
 
 func (s *supervisor) acceptStubs() {
@@ -553,6 +624,7 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 		return
 	}
 	delete(s.started, pid)
+	s.forget(r.watch)
 	s.seq++
 	r.spawn.ID = m.name + "." + strconv.Itoa(s.seq)
 	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame]()}

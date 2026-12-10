@@ -17,7 +17,8 @@ const (
 	// Facts the supervisor found that keep an exec local whatever the load.
 	ReasonAgent       Reason = "agent"        // the root command's own exec, or a stub that runs its process here
 	ReasonNotRunnable Reason = "not-runnable" // missing, not executable, neither ELF nor #!, or outside the stub's root
-	ReasonExecAt      Reason = "execveat"     // a descriptor-relative or AT_EMPTY_PATH exec
+	ReasonExecAt      Reason = "execveat"     // an execveat with flags or relative to a descriptor
+	ReasonNproc       Reason = "nproc"        // the caller is past RLIMIT_NPROC, so its exec fails before the open
 	ReasonNotText     Reason = "not-utf8"     // path, argv, env or cwd that JSON cannot carry
 	ReasonUnreadable  Reason = "unreadable"   // the caller's memory could not be read or written
 

@@ -177,11 +177,16 @@ func (m taskMemory) stringArray(addr uint64) ([]string, error) {
 	}
 }
 
-const sysPidfdOpen = 434
+const (
+	sysPidfdOpen    = 434
+	pidfdThread     = syscall.O_EXCL // PIDFD_THREAD, Linux 6.9
+	pfNprocExceeded = 0x1000
+)
 
-// pidfdOpen returns a close-on-exec descriptor that becomes readable when the process exits.
-func pidfdOpen(pid int) (int, error) {
-	fd, _, e := syscall.RawSyscall(sysPidfdOpen, uintptr(pid), 0, 0)
+// pidfdOpen returns a close-on-exec descriptor that becomes readable when the process, or with pidfdThread the
+// thread, exits.
+func pidfdOpen(pid, flags int) (int, error) {
+	fd, _, e := syscall.RawSyscall(sysPidfdOpen, uintptr(pid), uintptr(flags), 0)
 	if e != 0 {
 		return -1, e
 	}
@@ -197,6 +202,19 @@ func exited(pidfd int) bool {
 	var zero syscall.Timespec
 	n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(unsafe.Pointer(&zero)), 0, 0, 0)
 	return e == 0 && n == 1
+}
+
+// taskFlags reads a task's PF_* flags, the ninth field of /proc/TID/stat.
+func taskFlags(tid int) (uint64, error) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(tid) + "/stat")
+	if err != nil {
+		return 0, err
+	}
+	fields := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+	if len(fields) < 7 {
+		return 0, fmt.Errorf("short stat for %d", tid)
+	}
+	return strconv.ParseUint(fields[6], 10, 64)
 }
 
 func taskStatusField(tid int, field string) (int, error) {

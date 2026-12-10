@@ -92,7 +92,11 @@ func runMember(args []string) int {
 func (m *member) tallyString() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.tally.String()
+	outstanding := 0
+	if m.sup != nil {
+		outstanding = m.sup.pending
+	}
+	return fmt.Sprintf("%s outstanding=%d", m.tally.String(), outstanding)
 }
 
 func (m *member) handle(f Frame) {

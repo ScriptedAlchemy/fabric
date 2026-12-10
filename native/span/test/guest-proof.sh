@@ -1,14 +1,15 @@
 #!/bin/sh
 # Runs inside a guest: proves fabric-span on one kernel through hub-local.
-#   sh guest-proof.sh SPAN DIR [SPAWN_CALLER]
-# SPAN is the fabric-span binary, DIR an empty writable directory and SPAWN_CALLER the optional
-# static build of spawn-caller.c. LOOPS sets the busy loop of each fan-out process.
+#   sh guest-proof.sh SPAN DIR [SPAWN_CALLER [EXEC_CALLER]]
+# SPAN is the fabric-span binary, DIR an empty writable directory, and SPAWN_CALLER and EXEC_CALLER the optional
+# static builds of spawn-caller.c and exec-caller.c. LOOPS sets the busy loop of each fan-out process.
 # Prints "ok NAME ..." or "not ok NAME ..." per case and "proof failures=N" last.
 # Commands meant to run on the other member are named by path: BusyBox ash runs some applets,
 # such as sleep and cat, inside the shell without an exec when they are named bare.
 SPAN=$1
 DIR=$2
 CALLER=$3
+EXEC=$4
 LOOPS=${LOOPS:-200000}
 failures=0
 cd "$DIR" || exit 2
@@ -124,6 +125,22 @@ if [ -n "$CALLER" ]; then
     expect "caller-$mode" '[ "$(cat caller-$mode.rc)" = 0 ] && [ "$(tally caller-$mode b spawned)" = 1000 ]' \
       "$(cat caller-$mode.out) remote=$(tally caller-$mode b spawned)"
   done
+fi
+
+if [ -n "$EXEC" ]; then
+  # An exec that fails leaves the caller's path as it was, and its slot is free when the member stops.
+  for mode in badflag execcheck eagain e2big e2big2; do
+    hub "exec-$mode" --cpus 5,1 -- /bin/sh -c "$EXEC $mode"
+    expect "exec-$mode" 'grep -q "buf-after=\"/bin/true\"" exec-$mode.out && [ "$(tally exec-$mode a outstanding)" = 0 ]' \
+      "$(cat exec-$mode.out) outstanding=$(tally exec-$mode a outstanding)"
+  done
+  # A vfork child's failed exec, then its pid reused: the parent's memory is never written. Lowers pid_max, so last.
+  max=$(cat /proc/sys/kernel/pid_max)
+  echo 4096 > /proc/sys/kernel/pid_max
+  hub exec-reuse --cpus 5,1 -- /bin/sh -c "$EXEC reuse"
+  echo "$max" > /proc/sys/kernel/pid_max
+  expect exec-reuse 'grep -q "buf-after-failed-exec=\"/bin/true\"" exec-reuse.out && grep -q "parent buf now \"CLOBBERME-parent-data\"" exec-reuse.out' \
+    "$(tr '\n' ' ' < exec-reuse.out)"
 fi
 
 echo "proof failures=$failures"

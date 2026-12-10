@@ -10,7 +10,9 @@ It decides at each exec whether a process starts in this guest or on another mem
 
 The supervisor installs a seccomp filter that sends `execve` and `execveat` to the member as user notifications. For each exec it applies the placement rule below. A local exec continues unchanged. A remote exec gets the stub path `/.s` written over its path in the caller's memory and then continues, so the kernel runs the stub.
 
-`/.s` is a FUSE filesystem whose root is one regular file holding this binary. The kernel opens that file after it has copied the path and before it lets a vfork parent run again. The supervisor writes the caller's original bytes back while it answers that open. A caller that shares its memory with its parent, such as `posix_spawn`, `vfork` or Go's `os/exec`, finds its path intact when the call returns. A thread that reads the path while the exec is in flight can still see `/.s` for that short time.
+`/.s` is a FUSE filesystem whose root is one regular file holding this binary. The kernel opens that file after it has copied the path and before it lets a vfork parent run again. The supervisor writes the caller's original bytes back while it answers that open. It takes a pidfd of the exec'ing thread at the notification and writes only while that thread is alive and blocked in the open. A redirect whose thread exits, or execs again, is dropped without a write, and its slot is freed. So is a redirect whose process exits before its stub checks in.
+
+An exec that fails before the kernel opens `/.s` returns to its caller with `/.s` in its memory, and seccomp says nothing when it returns. The supervisor therefore keeps local every exec it can see will fail that way: an `execveat` with any flag, and a caller whose `PF_NPROC_EXCEEDED` flag is set. Two causes remain that it cannot foresee: a kernel allocation failure in `alloc_bprm`, and a fatal signal between the continue and the open. Either leaves `/.s` in the caller's path buffer, and in a vfork parent's memory. Only a mechanism that sees the syscall return, such as ptrace, or one that never writes the caller's memory, would close them. A caller that shares its memory with its parent, such as `posix_spawn`, `vfork` or Go's `os/exec`, finds its path intact when the call returns. A thread that reads the path while the exec is in flight can still see `/.s` for that short time.
 
 The stub is this binary started as `/.s`. It asks the supervisor over the abstract socket `@fabric-span.stub` what it stands in for. The supervisor finds the stub by its pid, gives it an id and sends a `spawn` to the hub. The stub then sets its name to the original command, forwards fds 0, 1 and 2 and catchable signals, and ends as the real process ended, with the same exit status or killed by the same signal. Its command line is the original one, because the bytes are back before the kernel copies `argv`. If the other member could not start the process, the stub execs it here.
 
@@ -26,7 +28,8 @@ An exec stays local when any of these hold:
 
 - the exec is the root command's own exec, or a stub running its process here;
 - the file is missing, not executable, neither ELF nor `#!`, or under a root that does not see `/.s`;
-- it is an `execveat` relative to a descriptor or with `AT_EMPTY_PATH`;
+- it is an `execveat` with any flag or relative to a descriptor;
+- the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;
 - fd 0 is a terminal;
 - a descriptor above 2 without close-on-exec is a pipe or a socket;
@@ -54,5 +57,4 @@ The rule does not read `procs_running`. It counts each runnable task, so a job's
 - A remote process starts with default signal dispositions. The stub does not forward a signal that its own process started with ignored.
 - `/proc/PID/exe` of a stub names `/.s`.
 - There is no flow control. Frames queue in memory.
-- An exec that fails after it opened `/.s` and before the stub checks in leaves one outstanding slot counted until the member stops.
 - The supervisor needs root in the guest to mount `/.s`. Without it every exec runs locally.

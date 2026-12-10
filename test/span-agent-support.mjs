@@ -11,8 +11,11 @@ export const spanBuildUnavailable = buildUnavailable();
 /** The proof cases every guest must report as ok. The spawn-caller cases run when a static C build is possible. */
 export const spanCases = ["fanout-one", "fanout-two", "burst", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "spawn-loop"];
 
+const spawnCallerCases = ["caller-posix", "caller-clone", "caller-literal"];
+const execCallerCases = ["exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];
+
 /**
- * Build fabric-span, the proof script and, when the host can link a static ARM64 program, the spawn caller
+ * Build fabric-span, the proof script and, when the host can link static ARM64 programs, the spawn and exec callers
  * into a fresh directory the guest mounts. Returns the directory and the arguments for /bin/sh in the guest.
  */
 export function prepareSpanProof(guestDir) {
@@ -22,10 +25,13 @@ export function prepareSpanProof(guestDir) {
   copyFileSync(join(dist, "span/linux-arm64/fabric-span"), join(dir, "fabric-span"));
   copyFileSync(join(root, "native/span/test/guest-proof.sh"), join(dir, "guest-proof.sh"));
   mkdirSync(join(dir, "proof"));
-  const caller = process.platform === "linux" && process.arch === "arm64" && spawnSync("cc", ["-static", "-O2", "-pthread",
-    "-o", join(dir, "spawn-caller"), join(root, "native/span/test/spawn-caller.c")], { stdio: "inherit" }).status === 0;
-  const args = [`${guestDir}/guest-proof.sh`, `${guestDir}/fabric-span`, `${guestDir}/proof`, ...(caller ? [`${guestDir}/spawn-caller`] : [])];
-  return { dir, args, cases: caller ? [...spanCases, "caller-posix", "caller-clone", "caller-literal"] : spanCases };
+  const linkStatic = (name, extra = []) => process.platform === "linux" && process.arch === "arm64" &&
+    spawnSync("cc", ["-static", "-O2", ...extra, "-o", join(dir, name), join(root, `native/span/test/${name}.c`)], { stdio: "inherit" }).status === 0;
+  const caller = linkStatic("spawn-caller", ["-pthread"]);
+  const exec = caller && linkStatic("exec-caller");
+  const args = [`${guestDir}/guest-proof.sh`, `${guestDir}/fabric-span`, `${guestDir}/proof`,
+    ...(caller ? [`${guestDir}/spawn-caller`] : []), ...(exec ? [`${guestDir}/exec-caller`] : [])];
+  return { dir, args, cases: [...spanCases, ...(caller ? spawnCallerCases : []), ...(exec ? execCallerCases : [])] };
 }
 
 /** The proof's per-case lines, keyed by case name, and its failure count. */
