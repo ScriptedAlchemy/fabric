@@ -192,6 +192,33 @@ test("output that arrives with the start frame is not delivered after the caller
   assert.deepEqual(delivered, []);
 });
 
+// A job used to resolve while an export's backend was still closing, and a failed close went only to a log.
+test("a native job settles after its exports' backends close, and a failed close fails the job", async () => {
+  for (const failure of [undefined, new Error("the export could not close")]) {
+    const vm = simulatedVm(1);
+    const asked = Promise.withResolvers();
+    const closing = Promise.withResolvers();
+    const fs = { getattr: () => ({ type: "dir" }), readdir: () => [], open: () => assert.fail("nothing opens a file"),
+      close() { asked.resolve(); return closing.promise; } };
+    let settled = false;
+    const ran = simulate(vm, {}, [{ fs, guest: "/work" }]);
+    void ran.then(() => { settled = true; }, () => { settled = true; });
+    vm.send(["H", hello]);
+    assert.equal((await vm.next())?.[0], "J");
+    vm.send(["S", startedGuest], ["X", exited]);
+    await asked.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    if (failure) {
+      closing.reject(failure);
+      await assert.rejects(ran, { message: failure.message });
+    } else {
+      closing.resolve();
+      assert.equal((await ran).exitCode, 0);
+    }
+  }
+});
+
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
   assert.deepEqual(await Array.fromAsync(frames(Readable.from([...packet].map(byte => Buffer.of(byte))))),

@@ -610,7 +610,9 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
     emit("stop");
     stop();
     await closed;
-    for (const close of closeMounts) close();
+    for (const unmounted of await Promise.allSettled(closeMounts.map(close => close()))) {
+      if (unmounted.status === "rejected") failure ??= unmounted.reason;
+    }
     signal?.removeEventListener("abort", abort);
   }
   signal?.throwIfAborted();
