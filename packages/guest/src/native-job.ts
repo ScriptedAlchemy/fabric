@@ -109,6 +109,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   mounts?: readonly Mount[];
   exportMounts?: readonly { fs: Fs; guest: string; readOnly?: boolean }[];
   disks?: readonly Disk[];
+  /** Not called once the job stops: after its signal aborts, its deadline passes or it fails. Output already read is dropped. */
   onStdout?: (data: Buffer) => unknown;
   onStderr?: (data: Buffer) => unknown;
   onConsole?: (data: Buffer) => void;
@@ -553,6 +554,8 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   let stopStarted;
   try {
     for await (const [kind, data] of frames(reader)) {
+      // A stop can come between two frames of one read. Nothing after it reaches a callback.
+      if (stopping.signal.aborted) break;
       if (kind === "H" && !hello) {
         bootProgress("agent hello received");
         const readiness = json(data);

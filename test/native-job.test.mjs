@@ -175,6 +175,23 @@ test("one-shot input goes one acknowledged frame at a time and stops when the co
   assert.equal((await ran).exitCode, 0);
 });
 
+// The host's contract: no output callback runs after the caller aborts, even for output it had already read.
+test("output that arrives with the start frame is not delivered after the caller aborts from the start event", async () => {
+  const vm = simulatedVm();
+  const controller = new AbortController();
+  const delivered = [];
+  const ran = simulate(vm, {
+    signal: controller.signal,
+    onEvent: ({ type }) => { if (type === "started") controller.abort(); },
+    onStdout: data => { delivered.push(data); },
+  });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["1", Buffer.from("late")]);
+  await assert.rejects(ran, { name: "AbortError" });
+  assert.deepEqual(delivered, []);
+});
+
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
   assert.deepEqual(await Array.fromAsync(frames(Readable.from([...packet].map(byte => Buffer.of(byte))))),
