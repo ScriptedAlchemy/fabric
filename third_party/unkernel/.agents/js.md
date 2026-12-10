@@ -1599,7 +1599,9 @@ parts that are easy to get wrong.
 - Known limits of this mode:
   - Shared writable mmap fails with EINVAL (`v9fs_file_mmap_prepare`
     allows it only with CACHE_WRITEBACK), so sqlite in WAL mode and LMDB
-    do not work on a mount.
+    do not work on a cached mount. An uncached mount (`cache: "none"`)
+    uses `cache=mmap,directio`, which allows it and writes the mapping to
+    the host when it is synced or unmapped.
   - Files the guest creates get the backend's gid, not the guest's.
 - Benchmark: `node test/9p-bench.ts [--worker] [--no-jit] [--node]
   [--quick]` (MemoryFs or nodeFs, tmpfs as baseline, 16 MiB files, a
