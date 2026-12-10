@@ -3,9 +3,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import type { SpanBenchAttempt } from "@fabric/bench/span";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { resultsDir } from "./build-dir.ts";
-import { prepareFleetGuest } from "./fleet.ts";
+import { describe, prepareFleetGuest } from "./fleet.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
@@ -21,7 +22,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter),
     options: { ...guestOptions, cpus: { type: "string", default: "5" }, "memory-mib": { type: "string", default: "256" },
-      rounds: { type: "string", default: "3" }, out: { type: "string" }, json: { type: "boolean" },
+      rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
       workload: { type: "string", default: "hash" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
@@ -69,21 +70,62 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       const providers = [first, second].map(({ capabilities: { id, name } }) => ({ id, name }));
       const a = providers[0]!, b = providers[1]!;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
-      const sample = () => Promise.all([fleet.pool.sampleHost(a.id), fleet.pool.sampleHost(b.id)] as const);
-      const [hostA, hostB] = await sample();
+      const { sampleFleetHost } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
+      const sample = () => Promise.all([fleet.pool.sampleHost(a.id), fleet.pool.sampleHost(b.id), sampleFleetHost()] as const);
+      const [hostA, hostB, clientHost] = await sample();
       const name = `span-bench-${randomUUID()}`;
-      const { response } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: [a.id, b.id], ttlMs: 3_600_000 });
+      const { response, published } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: [a.id, b.id], ttlMs: 3_600_000 });
       try {
+        const mounts = [...requested.mounts, parseMountArgument(`${name}:${spanMount}`)];
+        const { deadlineMs } = requested;
         return await runSpanBenchmark({ rounds, cpus, root: localRoot, backend, providers: [a, b],
           physicalHosts: [hostA.identity, hostB.identity], workload: mode, work, signal,
+          exporter: { providerId: published.exporter, host: clientHost.identity }, clientHost: clientHost.identity,
           method: ["fabric", "bench", "span", ...args].map(value => value.replaceAll("'", "'\\''")).map(value => /[^\w./=-]/.test(value) ? `'${value}'` : value).join(" "),
-          async sampleLoad() { const [a, b] = await sample(); return [a.loadAverage, b.loadAverage]; },
-          run: ({ providers, cpus, command, env, supervise }) => runFleetSpan(fleet, binaries, providers, providers[0]!.id,
-            { ...request, command, size: { ...request.size, cpus }, env: { ...request.env, ...env }, ...(archive && { root: archive }) },
-            { mounts: [...requested.mounts, parseMountArgument(`${name}:${spanMount}`)], backend, deadlineMs: requested.deadlineMs },
-            { signal, ...(supervise ? {} : { supervise: false }), diagnostic: (provider, bytes) => {
-              process.stderr.write(`[${provider.name}] ${bytes.toString()}`);
-            } }),
+          async sampleLoad() {
+            const observed = await sample();
+            return [...new Map(observed.map(({ identity: { id }, loadAverage }) => [id, { hostId: id, loadAverage }])).values()];
+          },
+          async run({ providers, cpus, command, env, supervise }): Promise<SpanBenchAttempt> {
+            const guest = { ...request, command, size: { ...request.size, cpus }, env: { ...request.env, ...env }, ...(archive && { root: archive }) };
+            const origin = providers[0]!;
+            if (supervise) {
+              const diagnostics = new Map<string, Buffer[]>();
+              const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest, { mounts, backend, deadlineMs }, {
+                signal, diagnostic(provider, bytes) {
+                  if (!diagnostics.has(provider.id)) diagnostics.set(provider.id, []);
+                  diagnostics.get(provider.id)!.push(bytes);
+                  process.stderr.write(`[${provider.name}] ${bytes.toString()}`);
+                },
+              });
+              const root = result.records.find(({ provider }) => provider.id === origin.id);
+              const agentDiagnostics = providers.flatMap(provider => Buffer.concat(diagnostics.get(provider.id) ?? []).toString().split("\n")
+                .filter(line => line.startsWith("fabric-span: member=")).map(text => ({ provider, text })));
+              return { ...result, agentDiagnostics, ...(root && { work: { start: root.start, end: root.end } }) };
+            }
+            const submitted = performance.now();
+            let accepted: number | undefined, booted: number | undefined;
+            const job = await fleet.schedule(guest, { signal, provider: origin.id, backend, mounts, deadlineMs,
+              onEvent(event) {
+                if (event.type === "accepted") accepted = performance.now();
+                if (event.type === "booted") booted = performance.now();
+              },
+            });
+            const { outcome } = job;
+            if ((outcome.status !== "done" && outcome.status !== "killed") || outcome.receipt.kind !== "guest") {
+              return { exit: { error: describe(job) }, records: [], members: [], agentDiagnostics: [] };
+            }
+            const { receipt } = outcome;
+            const start = booted === undefined ? undefined : performance.timeOrigin + booted;
+            return { exit: outcome.status === "done" ? { status: outcome.exitCode } : { error: describe(job) }, records: [], agentDiagnostics: [],
+              ...(start !== undefined && { work: { start, end: start + receipt.timings.execMs } }),
+              members: [{ provider: origin, onlineCpus: receipt.placement.onlineCpus, backend: receipt.backend, processes: 1, cpuMs: null,
+                transfers: receipt.transfers, timings: {
+                  ...(accepted !== undefined && { admissionMs: accepted - submitted }),
+                  ...(booted !== undefined && { bootedMs: booted - submitted }), guest: receipt.timings,
+                } }],
+            };
+          },
         });
       } finally {
         response.destroy();
@@ -98,7 +140,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       console.log(formatSpanReport(record));
       console.log(`Record written to ${path}`);
     }
-    return record.summary.some(item => item.errors) ? 1 : 0;
+    return record.summary.some(item => item.errors) || record.warmup.some(run => run.errors.length) ? 1 : 0;
   } finally {
     await rm(localRoot, { recursive: true, force: true });
   }

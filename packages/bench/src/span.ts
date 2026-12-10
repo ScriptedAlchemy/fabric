@@ -7,6 +7,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
 import { armOrder, hash, isSha256 } from "./derive.ts";
 import { writeBenchmarkFile } from "./record.ts";
+import type { HostLoad, MachineIdentity } from "./types.ts";
 
 const arms = ["one", "double", "span", "split"] as const;
 type Arm = typeof arms[number];
@@ -46,7 +47,7 @@ export function prepareSpanHashes(jobMiB: number): SpanWork {
     for (let written = 0; written < jobMiB; written++) stream.update(zeros);
     expected.set(`${i}.sha256`, hash(`${stream.digest("hex")}  -\n`));
   }
-  return { command: ["/bin/sh", "-ec", hashCommand, "fabric-span-hash", String(hashJobs), String(jobMiB << 20)], expected, output: "out" };
+  return { command: ["/bin/sh", "-ec", hashCommand, "fabric-span-hash", String(hashJobs), String(jobMiB * 2 ** 20)], expected, output: "out" };
 }
 
 export function spanOutputPath(value: string) {
@@ -108,24 +109,38 @@ interface SpanBenchOptions {
   workload: "hash" | "command";
   work: SpanWork;
   method: string;
-  physicalHosts: Pair<{ id: string; hardwareModel: string }>;
-  sampleLoad(): Promise<Pair<readonly number[]>>;
-  run(request: { providers: SpanProvider[]; cpus: number; command: SpanWork["command"]; env: Record<string, string>; supervise: boolean }): Promise<SpanResult>;
+  physicalHosts: Pair<MachineIdentity>;
+  exporter: { providerId: string; host: MachineIdentity };
+  clientHost: MachineIdentity;
+  sampleLoad(): Promise<SpanHostLoad[]>;
+  run(request: { providers: SpanProvider[]; cpus: number; command: SpanWork["command"]; env: Record<string, string>; supervise: boolean }): Promise<SpanBenchAttempt>;
   signal: AbortSignal;
+}
+
+interface SpanHostLoad extends HostLoad {
+  hostId: string;
+}
+
+export interface SpanBenchAttempt extends SpanResult {
+  work?: { start: number; end: number };
+  agentDiagnostics: { provider: SpanProvider; text: string }[];
 }
 
 interface SpanMeasurement {
   round: number;
   arm: Arm;
   wallMs: number;
+  workMs: number | null;
+  workIntervals: NonNullable<SpanBenchAttempt["work"]>[];
   exitCode: number;
   roots: SpanResult["exit"][];
   records: SpanResult["records"];
   memberReceipts: SpanMemberReceipt[];
+  agentDiagnostics: SpanBenchAttempt["agentDiagnostics"];
   hashes: Awaited<ReturnType<typeof verify>>["hashes"];
   errors: string[];
-  loadBefore: Pair<readonly number[]>;
-  loadAfter: Pair<readonly number[]>;
+  loadBefore: SpanHostLoad[];
+  loadAfter: SpanHostLoad[];
 }
 
 function median(samples: number[]) {
@@ -136,14 +151,14 @@ function median(samples: number[]) {
 }
 
 export async function runSpanBenchmark(options: SpanBenchOptions) {
-  const { rounds, backend, cpus, root, work, workload, physicalHosts, providers, signal } = options;
+  const { rounds, backend, cpus, root, work, workload, physicalHosts, providers, exporter, clientHost, signal } = options;
   const startedAt = new Date().toISOString();
   const distinct = new Set(physicalHosts.map(host => host.id)).size;
   const scope = `One ${backend} guest per participating provider on ${distinct} physical host${distinct === 1 ? "" : "s"}. The ${workload} workload writes and verifies ${work.expected.size} files through a shared Fabric export.`;
-  const orders = Array.from({ length: rounds }, (_, index) => armOrder(arms, index + 1));
+  const orders = Array.from({ length: rounds }, (_, index) => armOrder(arms, index + 2));
   const kernels = new Set<string>();
-  const runs: SpanMeasurement[] = [];
-  for (const [index, order] of orders.entries()) {
+  async function runRound(order: readonly Arm[], round: number) {
+    const runs: SpanMeasurement[] = [];
     for (const arm of order) {
       signal.throwIfAborted();
       const runDirectory = randomUUID();
@@ -153,7 +168,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
         const loadBefore = await options.sampleLoad();
         const start = performance.now();
         const run = (providers: SpanProvider[], count: number, shardIndex: number, shardCount: number) => options.run({
-          providers, cpus: count, command: work.command, supervise: arm !== "split",
+          providers, cpus: count, command: work.command, supervise: arm === "span",
           env: { FABRIC_SPAN_OUTPUT: `${spanMount}/${runDirectory}/${work.output}`,
             FABRIC_SPAN_SHARD_INDEX: String(shardIndex), FABRIC_SPAN_SHARD_COUNT: String(shardCount) },
         });
@@ -167,36 +182,59 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
         const roots = attempts.map(attempt => attempt.status === "fulfilled" ? attempt.value.exit : { error: String(attempt.reason) });
         const errors = roots.flatMap(exit => spanExitCode(exit) === 0 ? [] : ["error" in exit ? exit.error : `Guest exit ${spanExitCode(exit)}`]);
         const members = results.flatMap(result => result.members);
+        const workIntervals = results.flatMap(result => result.work && result.work.end >= result.work.start ? [result.work] : []);
+        const workMs = workIntervals.length === attempts.length
+          ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
+        if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
+        if (arm === "span" && !members.some(member => member.provider.id === providers[1].id && member.processes > 0)) {
+          errors.push(`No process ran on ${providers[1].name}`);
+        }
         for (const member of members) {
           const image = member.backend;
           if (image) kernels.add(image.kind === "native-vm" ? image.nativeLinuxImage : image.wasmKernel);
         }
         const proof = await verify(output, work.expected);
-        runs.push({ round: index + 1, arm, wallMs, roots, exitCode: roots.map(spanExitCode).find(code => code !== 0) ?? 0,
+        runs.push({ round, arm, wallMs, workMs, workIntervals, roots, exitCode: roots.map(spanExitCode).find(code => code !== 0) ?? 0,
           records: results.flatMap(result => result.records), memberReceipts: members,
+          agentDiagnostics: results.flatMap(result => result.agentDiagnostics),
           hashes: proof.hashes, errors: [...errors, ...proof.errors], loadBefore, loadAfter });
       } finally {
         await rm(join(root, runDirectory), { recursive: true, force: true });
       }
     }
+    return runs;
   }
+  const warmup = await runRound(arms, 0);
+  const runs: SpanMeasurement[] = [];
+  for (const [index, order] of orders.entries()) runs.push(...await runRound(order, index + 1));
   const counts = arms.map(arm => {
     const group = runs.filter(run => run.arm === arm);
     const passed = group.filter(run => !run.errors.length);
-    return { arm, medianMs: median(passed.map(run => run.wallMs)),
+    const samples = passed.flatMap(run => run.workMs === null ? [] : [run.workMs]);
+    return { arm, medianMs: median(samples), rangeMs: samples.length ? [Math.min(...samples), Math.max(...samples)] : null,
       files: passed.reduce((total, run) => total + run.hashes.length, 0), errors: group.reduce((total, run) => total + run.errors.length, 0) };
   });
   const one = counts[0]!.medianMs;
   const summary = counts.map(count => ({ ...count,
     speedupOverOne: one === null || !count.medianMs ? null : one / count.medianMs }));
+  const armMeasurements = {
+    one: `The provider measures command execution in one ordinary ${cpus}-vCPU fleet guest on ${providers[0].name}.`,
+    double: `The provider measures command execution in one ordinary ${cpus * 2}-vCPU fleet guest on ${providers[0].name}.`,
+    span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and stream relay through ${providers[1].name}.`,
+    split: "Two ordinary fleet guests run static shards independently, measured from the first observed booted event to the latest estimated end of either shard using its observed boot and provider-measured command duration.",
+  };
   return { schema: 1, mode: "span", startedAt, scope, network: distinct === 1 ? "local-socket" : "hardware", kernels: [...kernels].sort(), backend, workload, cpus, providers, physicalHosts,
-    method: [options.method, `Order rotates by one arm per round: ${orders.map(order => order.join(", ")).join("; ")}.`,
-      "Time includes guest admission, boot, execution and teardown. Host preparation and file verification are outside the measured interval.",
-      "One and double use the first provider. Span uses both. Split runs two independent guest commands without exec supervision, with each command assigned a shard.",
+    exporter, clientHost, armMeasurements,
+    method: [options.method, `One warm-up per arm precedes the rotated measured orders (${orders.map(order => order.join(", ")).join(" / ")}).`,
+      "Work medians exclude the warm-up and invalid runs. Each speedup divides the one work median by the arm's work median.",
+      "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
+      "Before and after each arm, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",
+      "Split assigns fixed shards without supervision or output relay. Span uses coherent mounts and shares one root process tree.",
       "Files are hashed on the export owner and compared against the expected manifest in each arm."],
     doesNotShow: ["Other workloads or backends.", "A physical network comparison when both providers are on the same host.",
-      "Individual process statistics for commands that the origin executed directly."],
-    runs, summary };
+      "Short bursts of competing host work and the cause of any performance gap across the different execution paths.",
+      "The process records enumerate the span root and routed processes. Processes the origin executed directly appear only in the agent's own diagnostic, when available."],
+    warmup, runs, summary };
 }
 
 export type SpanBenchmarkRecord = Awaited<ReturnType<typeof runSpanBenchmark>>;
@@ -206,7 +244,12 @@ export function writeSpanRecord(record: SpanBenchmarkRecord, directory: string) 
 }
 
 export function formatSpanReport(record: SpanBenchmarkRecord) {
-  return record.summary.map(({ arm, medianMs, speedupOverOne, files, errors }) =>
-    `${arm}  ${medianMs === null ? "no passing runs" : `${medianMs.toFixed(2)} ms median · ${speedupOverOne?.toFixed(2)}x over one`} · ${files} verified files · ${errors} errors`)
-    .join("\n");
+  const arms = record.summary.map(({ arm, medianMs, rangeMs, speedupOverOne, files, errors }) => {
+    const work = medianMs === null ? "no passing runs" : `${medianMs.toFixed(2)} ms work median · ${rangeMs!.map(ms => ms.toFixed(2)).join(" to ")} ms range`;
+    const ratio = speedupOverOne === null ? "" : ` · ${speedupOverOne.toFixed(2)}x over one`;
+    return `${arm}  ${work}${ratio} · ${files} verified files · ${errors} errors`;
+  });
+  const warmupErrors = record.warmup.reduce((total, run) => total + run.errors.length, 0);
+  if (warmupErrors) arms.push(`Warm-up recorded ${warmupErrors} errors`);
+  return arms.join("\n");
 }

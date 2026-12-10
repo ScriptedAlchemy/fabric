@@ -29,8 +29,14 @@ export interface SpanMemberReceipt {
   onlineCpus?: number;
   backend?: GuestReceipt["backend"];
   processes: number;
-  cpuMs: number;
+  cpuMs: number | null;
   transfers: GuestReceipt["transfers"];
+  timings: {
+    admissionMs?: number;
+    bootedMs?: number;
+    agentDeliveryMs?: number;
+    guest?: GuestReceipt["timings"];
+  };
 }
 
 export interface SpanResult {
@@ -52,6 +58,10 @@ interface Member {
   receipt?: GuestReceipt;
   backend?: GuestReceipt["backend"];
   ended: boolean;
+  admissionMs?: number;
+  bootedMs?: number;
+  deliveryAt?: number;
+  helloAt?: number;
 }
 
 interface Process {
@@ -67,6 +77,7 @@ interface Process {
 
 export type SpanSubmit = (provider: SpanProvider, io: {
   signal: AbortSignal;
+  admitted(): void;
   booted(backend: GuestReceipt["backend"]): void;
   onStdin(writer: PeerJobWriter): void;
   stdout(bytes: Buffer): Promise<void>;
@@ -78,7 +89,6 @@ export interface SpanOptions {
   origin: ProviderId;
   agent: (provider: SpanProvider) => Uint8Array;
   command: Pick<SpanSpawn, "path" | "argv" | "env" | "cwd">;
-  supervise?: false;
   submit: SpanSubmit;
   signal: AbortSignal;
   startupMs: number;
@@ -212,6 +222,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     if (!member.hello) {
       if (frame.t !== "hello") throw new Error("expected hello first");
       member.hello = frame;
+      member.helloAt = now();
       if ([...members.values()].some(peer => !peer.hello)) return;
       clearTimeout(startupTimer);
       phase = "running";
@@ -220,7 +231,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       void (async () => {
         await send(origin, { t: "capacity", remote });
         if (phase !== "running") return;
-        await start({ t: "spawn", id: rootId, ...options.command, ...(options.supervise !== false && { supervise: true }) }, origin, origin);
+        await start({ t: "spawn", id: rootId, ...options.command, supervise: true }, origin, origin);
         if (phase !== "running") return;
         const root = processes.get(rootId)!;
         for await (const bytes of input?.(inputSignal) ?? []) {
@@ -334,13 +345,18 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
   });
   const jobs = [...members.values()].map(async member => {
     try {
+      const submittedAt = now();
       const result = await submit(member.provider, {
         signal,
-        booted(backend) { member.backend = backend; },
+        admitted() { member.admissionMs = now() - submittedAt; },
+        booted(backend) { member.backend = backend; member.bootedMs = now() - submittedAt; },
         onStdin(writer) {
           if (member.writer) return fail(member, "duplicate input stream");
           member.writer = writer;
-          void write(member, stream => stream.write(agent(member.provider))).catch(error => fail(member, message(error)));
+          void write(member, stream => {
+            member.deliveryAt = now();
+            return stream.write(agent(member.provider));
+          }).catch(error => fail(member, message(error)));
         },
         async stdout(bytes) {
           try {
@@ -407,7 +423,12 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
         ...(backend && { backend }), processes: used.length,
         cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),
-        transfers: member.receipt?.transfers ?? [] };
+        transfers: member.receipt?.transfers ?? [], timings: {
+          ...(member.admissionMs !== undefined && { admissionMs: member.admissionMs }),
+          ...(member.bootedMs !== undefined && { bootedMs: member.bootedMs }),
+          ...(member.helloAt !== undefined && member.deliveryAt !== undefined && { agentDeliveryMs: member.helloAt - member.deliveryAt }),
+          ...(member.receipt && { guest: member.receipt.timings }),
+        } };
     }) };
   } finally {
     clearTimeout(startupTimer);

@@ -71,16 +71,15 @@ export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyP
 
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
-type FleetSpanIo = Pick<SpanOptions, "signal" | "input" | "output" | "diagnostic" | "listenForSignals" | "supervise">;
+type FleetSpanIo = Pick<SpanOptions, "signal" | "input" | "output" | "diagnostic" | "listenForSignals">;
 
 export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: GuestRequest, { mounts, deadlineMs, backend }: { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined },
   io: FleetSpanIo) {
   const { agent, wasmOnly } = binaries;
-  const env = io.supervise === false ? { PATH: request.root ? basePath : "/bin", ...request.env } : request.env;
   return runSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
-    command: { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? (io.supervise === false ? "/" : ""),
-      env: Object.entries(env ?? {}).map(([key, value]) => `${key}=${value}`) },
+    command: { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? "",
+      env: Object.entries(request.env ?? {}).map(([key, value]) => `${key}=${value}`) },
     async submit(provider, member) {
       const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
       const job = await fleet.schedule({ ...request,
@@ -90,6 +89,7 @@ export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, provider
         mounts: mounts.map(mount => ({ ...mount, coherent: true as const })),
         onStdin: member.onStdin,
         onEvent: event => {
+          if (event.type === "accepted") member.admitted();
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);
           if (event.type === "output") return (event.stream === "stdout" ? member.stdout : member.stderr)(Buffer.from(event.data));
         },
