@@ -1,0 +1,215 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+)
+
+// hubMember is one member process started by hub-local and the frames queued for it.
+type hubMember struct {
+	name  string
+	cmd   *exec.Cmd
+	to    *outbox[Frame]
+	hello chan Hello
+}
+
+// runHubLocal is a test-only hub: it starts members in this guest connected by pipes, runs the
+// root command on the first with supervise, relays frames between them and prints the root's output.
+func runHubLocal(args []string) int {
+	flags := flag.NewFlagSet("hub-local", flag.ExitOnError)
+	count := flags.Int("members", 2, "members to start, 1 or 2")
+	cpus := flags.String("cpus", "", "vCPUs each member offers, comma separated")
+	flags.Parse(args)
+	command := flags.Args()
+	if len(command) == 0 || *count < 1 || *count > 2 {
+		fmt.Fprintln(os.Stderr, "usage: fabric-span hub-local [--members 1|2] [--cpus A,B] -- COMMAND [ARG ...]")
+		return 2
+	}
+	file, err := exec.LookPath(command[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fabric-span:", err)
+		return 127
+	}
+	cwd, _ := os.Getwd()
+	self, _ := os.Executable()
+	shares := strings.Split(*cpus, ",")
+
+	var mu sync.Mutex
+	owner := map[string]*hubMember{} // id of a redirected process -> the member that runs it
+	rootExit := make(chan Exit, 1)
+	members := make([]*hubMember, *count)
+	var reading sync.WaitGroup
+	for i := range members {
+		name := string(rune('a' + i))
+		argv := []string{"member", "--name", name}
+		if i < len(shares) && shares[i] != "" {
+			argv = append(argv, "--cpus", shares[i])
+		}
+		hm := &hubMember{name: name, cmd: exec.Command(self, argv...), to: newOutbox[Frame](), hello: make(chan Hello, 1)}
+		hm.cmd.Stderr = os.Stderr
+		hm.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		stdin, _ := hm.cmd.StdinPipe()
+		stdout, _ := hm.cmd.StdoutPipe()
+		if err := hm.cmd.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "fabric-span:", err)
+			return 1
+		}
+		go func() { frameWriter(hm.to, stdin); stdin.Close() }()
+		members[i] = hm
+		reading.Add(1)
+		go func() {
+			defer reading.Done()
+			err := frameReader(stdout, func(f Frame) {
+				switch v := f.(type) {
+				case Hello:
+					hm.hello <- v
+				case Spawn:
+					if len(members) < 2 || hm != members[0] {
+						msg := "no member to place it on"
+						hm.to.push(Exit{ID: v.ID, Error: &msg})
+						return
+					}
+					mu.Lock()
+					owner[v.ID] = members[1]
+					mu.Unlock()
+					members[1].to.push(v)
+				case In, InEnd, Signal:
+					mu.Lock()
+					target := owner[frameID(f)]
+					mu.Unlock()
+					if target != nil {
+						target.to.push(f)
+					}
+				case Out:
+					if v.ID == "root" {
+						out := os.Stdout
+						if v.FD == 2 {
+							out = os.Stderr
+						}
+						out.Write(v.Data)
+						return
+					}
+					members[0].to.push(f)
+				case Stats:
+					if v.ID != "root" {
+						members[0].to.push(f)
+					}
+				case Exit:
+					if v.ID == "root" {
+						rootExit <- v
+						return
+					}
+					mu.Lock()
+					delete(owner, v.ID)
+					mu.Unlock()
+					members[0].to.push(f)
+				}
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fabric-span: hub-local: member %s: %v\n", hm.name, err)
+				os.Exit(2)
+			}
+		}()
+	}
+	var hellos []Hello
+	for _, hm := range members {
+		hellos = append(hellos, <-hm.hello)
+	}
+	remote := 0
+	if len(hellos) == 2 {
+		remote = hellos[1].CPUs
+	}
+	origin := members[0]
+	origin.to.push(Capacity{Remote: remote})
+	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: os.Environ(), Cwd: cwd, Supervise: true})
+
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		for sig := range signals {
+			origin.to.push(Signal{ID: "root", Signal: int(sig.(syscall.Signal))})
+		}
+	}()
+	go forwardStdin(origin.to, "root")
+
+	e := <-rootExit
+	for _, hm := range members {
+		hm.to.close()
+	}
+	reading.Wait()
+	for _, hm := range members {
+		hm.cmd.Wait()
+	}
+	switch {
+	case e.Status != nil:
+		fmt.Fprintf(os.Stderr, "fabric-span: hub-local: root exited with status %d\n", *e.Status)
+		return *e.Status
+	case e.Signal != nil:
+		fmt.Fprintf(os.Stderr, "fabric-span: hub-local: root was killed by signal %d\n", *e.Signal)
+		return 128 + *e.Signal
+	}
+	fmt.Fprintf(os.Stderr, "fabric-span: hub-local: root did not start: %s\n", *e.Error)
+	return 127
+}
+
+// runWaitStatus is a test helper: it starts a command with extra environment entries and prints how it ended.
+//
+//	fabric-span wait-status [KEY=VALUE ...] -- PATH [ARG ...]
+func runWaitStatus(args []string) int {
+	env := os.Environ()
+	for len(args) > 0 && args[0] != "--" {
+		env = append([]string{args[0]}, env...)
+		args = args[1:]
+	}
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: fabric-span wait-status [KEY=VALUE ...] -- PATH [ARG ...]")
+		return 2
+	}
+	process, err := os.StartProcess(args[1], args[1:], &os.ProcAttr{Env: env, Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}})
+	if err != nil {
+		var errno syscall.Errno
+		if pe, ok := err.(*os.PathError); ok {
+			errno, _ = pe.Err.(syscall.Errno)
+		}
+		fmt.Printf("start-error %d %v\n", int(errno), err)
+		return 0
+	}
+	state, _ := process.Wait()
+	ws := state.Sys().(syscall.WaitStatus)
+	if ws.Signaled() {
+		fmt.Printf("signaled %d\n", int(ws.Signal()))
+	} else {
+		fmt.Printf("exited %d\n", ws.ExitStatus())
+	}
+	return 0
+}
+
+// runSpawnLoop is a test helper: it starts PATH N times through os/exec, which uses CLONE_VM, with
+// FABRIC_SPAN=remote in the child's environment, and fails on the first child that does not exit 0.
+func runSpawnLoop(args []string) int {
+	if len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: fabric-span spawn-loop N PATH")
+		return 2
+	}
+	n, _ := strconv.Atoi(args[0])
+	// os/exec keeps the last of duplicate entries.
+	env := append(os.Environ(), "FABRIC_SPAN=remote")
+	for i := range n {
+		cmd := exec.Command(args[1])
+		cmd.Path = args[1]
+		cmd.Env = env
+		if err := cmd.Run(); err != nil {
+			fmt.Printf("spawn-loop failed at %d: %v\n", i, err)
+			return 1
+		}
+	}
+	fmt.Printf("spawn-loop ok %d\n", n)
+	return 0
+}

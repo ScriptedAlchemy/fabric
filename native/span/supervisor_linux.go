@@ -1,0 +1,491 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"net"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+	"unsafe"
+)
+
+// stubSocket is where a stub asks the supervisor what it stands in for.
+const stubSocket = "@fabric-span.stub"
+
+// phase is where a redirected exec stands.
+type phase int
+
+const (
+	// The stub path is in the caller's memory and the exec has been continued.
+	phaseRewritten phase = iota
+	// The exec opened the stub file and the original bytes are back. The stub has not checked in.
+	phaseStarted
+)
+
+// redirect is one exec the supervisor sent to the stub.
+type redirect struct {
+	phase     phase
+	tid, tgid int
+	mem       taskMemory
+	addr      uint64
+	saved     []byte
+	spawn     Spawn // the original exec; the id is assigned when the stub checks in
+}
+
+// restore puts back the bytes the stub path replaced.
+func (r *redirect) restore() {
+	r.mem.f.WriteAt(r.saved, int64(r.addr))
+	r.mem.Close()
+}
+
+// supervisor places the execs of supervised processes. One per member; one listener per supervised process.
+type supervisor struct {
+	m      *member
+	stub   *stubFile
+	stubID [2]uint64 // device and inode of the stub file, as a caller must see it
+	sock   net.Listener
+
+	// Guarded by m.mu.
+	launchers map[int]bool      // tgids whose next exec is the root command's own
+	stubs     map[int]bool      // tgids of stubs that have checked in; their exec is local
+	rewritten map[int]*redirect // by the exec's tid
+	started   map[int]*redirect // by tgid, which the stub's pid becomes
+	pending   int               // redirected processes that have not exited
+	seq       int
+}
+
+func newSupervisor(m *member) (*supervisor, error) {
+	s := &supervisor{m: m, launchers: map[int]bool{}, stubs: map[int]bool{},
+		rewritten: map[int]*redirect{}, started: map[int]*redirect{}}
+	stub, err := mountStubFile(s.opened)
+	if err != nil {
+		return nil, err
+	}
+	s.stub = stub
+	var st syscall.Stat_t
+	if err := syscall.Stat(stubPath, &st); err != nil {
+		stub.unmount()
+		return nil, err
+	}
+	s.stubID = [2]uint64{st.Dev, st.Ino}
+	if s.sock, err = net.Listen("unix", stubSocket); err != nil {
+		stub.unmount()
+		return nil, err
+	}
+	go s.acceptStubs()
+	return s, nil
+}
+
+func (s *supervisor) close() {
+	s.sock.Close()
+	s.stub.unmount()
+}
+
+// startSupervised runs a root command under the exec filter through the launcher role.
+func (m *member) startSupervised(sp Spawn) {
+	m.mu.Lock()
+	m.tally.supervised++
+	if m.sup == nil {
+		sup, err := newSupervisor(m)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fabric-span: member %s cannot redirect execs: %v\n", m.name, err)
+		}
+		m.sup = sup
+	}
+	sup := m.sup
+	m.mu.Unlock()
+	if sup == nil {
+		m.startPlain(sp)
+		return
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		m.toHub.push(exitError(sp.ID, err))
+		return
+	}
+	ours, theirs := os.NewFile(uintptr(pair[0]), "launch"), os.NewFile(uintptr(pair[1]), "launch")
+	defer ours.Close()
+	fds, err := newPipes()
+	if err != nil {
+		theirs.Close()
+		m.toHub.push(exitError(sp.ID, err))
+		return
+	}
+	self, _ := os.Executable()
+	m.mu.Lock()
+	process, err := os.StartProcess(self, []string{"fabric-span", "__launch"}, &os.ProcAttr{Dir: sp.Cwd,
+		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true}})
+	if err == nil {
+		sup.launchers[process.Pid] = true
+	}
+	m.mu.Unlock()
+	theirs.Close()
+	if err != nil {
+		fds.closeAll()
+		m.toHub.push(exitError(sp.ID, err))
+		return
+	}
+	ours.Write(append(Encode(sp), '\n'))
+	listener, err := receiveFD(int(ours.Fd()))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fabric-span: launcher for %s sent no listener: %v\n", sp.ID, err)
+	} else {
+		go sup.watch(listener)
+	}
+	m.run(sp.ID, process, fds)
+}
+
+// runLauncher is the child that installs the filter, hands its listener to the member and execs the root command.
+func runLauncher() int {
+	sock := os.NewFile(3, "launch")
+	line, err := bufio.NewReader(sock).ReadBytes('\n')
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fabric-span: launcher:", err)
+		return 126
+	}
+	f, err := Decode(bytes.TrimSuffix(line, []byte("\n")))
+	sp, ok := f.(Spawn)
+	if err != nil || !ok {
+		fmt.Fprintln(os.Stderr, "fabric-span: launcher got no spawn frame:", err)
+		return 126
+	}
+	listener, err := installExecFilter()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fabric-span: launcher:", err)
+		return 126
+	}
+	if err := syscall.Sendmsg(3, []byte{0}, syscall.UnixRights(listener), nil, 0); err != nil {
+		fmt.Fprintln(os.Stderr, "fabric-span: launcher:", err)
+		return 126
+	}
+	syscall.Close(listener)
+	sock.Close()
+	err = syscall.Exec(sp.Path, sp.Argv, sp.Env)
+	fmt.Fprintf(os.Stderr, "fabric-span: %s: %v\n", sp.Path, err)
+	if err == syscall.ENOENT {
+		return 127
+	}
+	return 126
+}
+
+func receiveFD(sock int) (int, error) {
+	oob := make([]byte, syscall.CmsgSpace(4))
+	_, oobn, _, _, err := syscall.Recvmsg(sock, make([]byte, 1), oob, 0)
+	if err != nil {
+		return -1, err
+	}
+	msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
+	if err != nil || len(msgs) != 1 {
+		return -1, fmt.Errorf("no descriptor in the message")
+	}
+	fds, err := syscall.ParseUnixRights(&msgs[0])
+	if err != nil || len(fds) != 1 {
+		return -1, fmt.Errorf("no descriptor in the message")
+	}
+	syscall.CloseOnExec(fds[0])
+	return fds[0], nil
+}
+
+// watch answers the exec notifications of one supervised process tree until no task uses its filter.
+func (s *supervisor) watch(listener int) {
+	defer syscall.Close(listener)
+	for {
+		if hup, err := pollIn(listener); err != nil || hup {
+			return
+		}
+		var n seccompNotif
+		if e := ioctlPtr(listener, ioctlNotifRecv, unsafe.Pointer(&n)); e != 0 {
+			if e == syscall.EINTR || e == syscall.ENOENT {
+				continue
+			}
+			return
+		}
+		s.answer(listener, &n)
+	}
+}
+
+func (s *supervisor) answer(listener int, n *seccompNotif) {
+	tid := int(n.Pid)
+	r, d := s.decide(listener, n, tid)
+	m := s.m
+	m.mu.Lock()
+	m.tally.decisions[d.Reason]++
+	if r != nil {
+		s.rewritten[tid] = r
+		s.pending++
+	}
+	m.mu.Unlock()
+	resp := seccompResp{ID: n.ID, Flags: notifFlagContinue}
+	if e := ioctlPtr(listener, ioctlNotifSend, unsafe.Pointer(&resp)); e != 0 && r != nil {
+		// The caller left the syscall before it was continued: it never saw the stub path run.
+		m.mu.Lock()
+		if s.rewritten[tid] == r {
+			delete(s.rewritten, tid)
+			s.pending--
+			r.restore()
+		}
+		m.mu.Unlock()
+	}
+}
+
+// decide gathers the facts for one exec and, for a remote placement, writes the stub path into the caller.
+// It stops gathering as soon as a gathered fact keeps the exec local; Place treats ungathered facts as allowing remote.
+func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, Decision) {
+	m := s.m
+	// Running starts at the vCPU count so that the free-vCPU rule waits until the load is read.
+	facts := ExecFacts{StubPathLen: len(stubPath), CPUs: m.cpus, Running: m.cpus}
+	local := func(r Reason) (*redirect, Decision) { facts.Blocked = r; return nil, Place(facts) }
+	tgid, err := taskStatusField(tid, "Tgid")
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	m.mu.Lock()
+	if old := s.rewritten[tid]; old != nil {
+		// This task execs again, so its earlier redirected exec failed before it opened the stub.
+		delete(s.rewritten, tid)
+		s.pending--
+		old.restore()
+	}
+	agent := s.launchers[tgid] || s.stubs[tgid]
+	delete(s.launchers, tgid)
+	facts.Outstanding, facts.RemoteCapacity = s.pending, m.capacity
+	m.mu.Unlock()
+	if agent {
+		return local(ReasonAgent)
+	}
+	pathArg, argvArg, envArg := n.Args[0], n.Args[1], n.Args[2]
+	if n.Nr == nrExecveat {
+		pathArg, argvArg, envArg = n.Args[1], n.Args[2], n.Args[3]
+	}
+	mem, err := openTaskMemory(tid)
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	r := &redirect{tid: tid, tgid: tgid, mem: mem, addr: pathArg}
+	keep := false
+	defer func() {
+		if !keep {
+			mem.Close()
+		}
+	}()
+	file, err := mem.cString(pathArg)
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	if n.Nr == nrExecveat && (n.Args[4]&atEmptyPath != 0 || (int32(n.Args[0]) != atFdcwd && !path.IsAbs(file))) {
+		return local(ReasonExecAt)
+	}
+	facts.PathLen = len(file)
+	if d := Place(facts); d.Where == Local {
+		return nil, d
+	}
+	env, err := mem.stringArray(envArg)
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	facts.Preference = preferenceFromEnv(env)
+	facts.Running = procsRunning() - 1
+	if d := Place(facts); d.Where == Local {
+		return nil, d
+	}
+	facts.StdinTTY = stdinIsTerminal(tid)
+	facts.InheritsPipeOrSocket = inheritsPipeOrSocket(tid)
+	if d := Place(facts); d.Where == Local {
+		return nil, d
+	}
+	program, ok := s.program(tid, file)
+	if !ok {
+		return local(ReasonNotRunnable)
+	}
+	argv, err := mem.stringArray(argvArg)
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	cwd, err := os.Readlink("/proc/" + strconv.Itoa(tid) + "/cwd")
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
+		return local(ReasonNotText)
+	}
+	r.spawn = Spawn{Path: program, Argv: argv, Env: env, Cwd: cwd}
+	r.saved = make([]byte, len(stubPath)+1)
+	if _, err := mem.f.ReadAt(r.saved, int64(pathArg)); err != nil {
+		return local(ReasonUnreadable)
+	}
+	// The task may have died and its pid been reused since the notification; the memory must be its own.
+	if ioctlPtr(listener, ioctlNotifIDValid, unsafe.Pointer(&n.ID)) != 0 {
+		return local(ReasonUnreadable)
+	}
+	if _, err := mem.f.WriteAt(append([]byte(stubPath), 0), int64(pathArg)); err != nil {
+		return local(ReasonUnreadable)
+	}
+	keep = true
+	return r, Place(facts)
+}
+
+func allText(values ...string) bool {
+	for _, v := range values {
+		if !utf8.ValidString(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// program returns the path another member should exec for file, or false when the caller would not
+// exec a program another member can start: a regular executable file that begins with an ELF header or #!,
+// under a root where the stub path is the stub. BusyBox runs its applets through /proc/self/exe, which
+// names the caller's own executable.
+func (s *supervisor) program(tid int, file string) (string, bool) {
+	task := "/proc/" + strconv.Itoa(tid)
+	var st syscall.Stat_t
+	if syscall.Stat(task+"/root"+stubPath, &st) != nil || st.Dev != s.stubID[0] || st.Ino != s.stubID[1] {
+		return "", false
+	}
+	if file == "/proc/self/exe" {
+		exe, err := os.Readlink(task + "/exe")
+		if err != nil {
+			return "", false
+		}
+		file = exe
+	} else if strings.HasPrefix(path.Clean(file), "/proc/") {
+		return "", false
+	}
+	full := task + "/root" + file
+	if !path.IsAbs(file) {
+		full = task + "/cwd/" + file
+	}
+	if syscall.Stat(full, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0o111 == 0 {
+		return "", false
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	head := make([]byte, 4)
+	if n, _ := f.Read(head); n < 2 {
+		return "", false
+	}
+	return file, bytes.Equal(head, []byte("\x7fELF")) || bytes.HasPrefix(head, []byte("#!"))
+}
+
+// opened runs when an exec opens the stub file, after the kernel has copied the path.
+func (s *supervisor) opened(tid int) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	r := s.rewritten[tid]
+	if r == nil {
+		return
+	}
+	delete(s.rewritten, tid)
+	r.restore()
+	r.phase = phaseStarted
+	s.started[r.tgid] = r
+}
+
+func (s *supervisor) acceptStubs() {
+	for {
+		conn, err := s.sock.Accept()
+		if err != nil {
+			return
+		}
+		go s.serveStub(conn.(*net.UnixConn))
+	}
+}
+
+func peerPid(conn *net.UnixConn) int {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	pid := 0
+	raw.Control(func(fd uintptr) {
+		if cred, err := syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED); err == nil {
+			pid = int(cred.Pid)
+		}
+	})
+	return pid
+}
+
+// stubLink relays the frames of one redirected process between its stub and the hub.
+type stubLink struct {
+	s      *supervisor
+	id     string
+	toStub *outbox[Frame]
+	exited bool
+}
+
+func (l *stubLink) deliver(f Frame) {
+	switch f.(type) {
+	case Out, Stats:
+		l.toStub.push(f)
+	case Exit:
+		m := l.s.m
+		m.mu.Lock()
+		if !l.exited {
+			l.exited = true
+			l.s.pending--
+			delete(m.routes, l.id)
+		}
+		m.mu.Unlock()
+		l.toStub.push(f)
+		l.toStub.close()
+	}
+}
+
+func (s *supervisor) serveStub(conn *net.UnixConn) {
+	defer conn.Close()
+	pid := peerPid(conn)
+	m := s.m
+	m.mu.Lock()
+	r := s.started[pid]
+	if r == nil || r.phase != phaseStarted {
+		m.mu.Unlock()
+		msg := "no redirected exec for this stub"
+		conn.Write(append(Encode(Exit{ID: "unknown", Error: &msg}), '\n'))
+		return
+	}
+	delete(s.started, pid)
+	s.seq++
+	r.spawn.ID = m.name + "." + strconv.Itoa(s.seq)
+	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame]()}
+	s.stubs[pid] = true
+	m.routes[link.id] = link
+	m.tally.redirected++
+	m.mu.Unlock()
+	go func() {
+		// The writer returns after the exit frame; the stub reads to end of file and then ends.
+		frameWriter(link.toStub, conn)
+		conn.CloseWrite()
+	}()
+	link.toStub.push(r.spawn)
+	m.toHub.push(r.spawn)
+	err := frameReader(conn, func(f Frame) {
+		switch v := f.(type) {
+		case In:
+			m.toHub.push(In{ID: link.id, Data: v.Data})
+		case InEnd:
+			m.toHub.push(InEnd{ID: link.id})
+		case Signal:
+			m.toHub.push(Signal{ID: link.id, Signal: v.Signal})
+		}
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fabric-span: stub %d: %v\n", pid, err)
+	}
+	m.mu.Lock()
+	delete(s.stubs, pid)
+	gone := !link.exited
+	m.mu.Unlock()
+	if gone {
+		// The stub died before its process ended. Its process must not outlive it.
+		m.toHub.push(Signal{ID: link.id, Signal: int(syscall.SIGKILL)})
+	}
+}

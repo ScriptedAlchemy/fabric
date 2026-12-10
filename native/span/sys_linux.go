@@ -1,0 +1,334 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"unsafe"
+)
+
+// The arm64 user ABI, which the Wasm kernel also reports to seccomp.
+const (
+	sysSeccomp       = 277
+	nrExecve         = 221
+	nrExecveat       = 281
+	auditArchAarch64 = 0xC00000B7
+
+	seccompSetModeFilter   = 1
+	filterFlagNewListener  = 1 << 3
+	filterFlagWaitKillable = 1 << 5
+	retAllow               = 0x7fff0000
+	retUserNotif           = 0x7fc00000
+
+	ioctlNotifRecv    = 0xC0502100
+	ioctlNotifSend    = 0xC0182101
+	ioctlNotifIDValid = 0x40082102
+	notifFlagContinue = 1
+
+	atFdcwd     = -100
+	atEmptyPath = 0x1000
+)
+
+type sockFilter struct {
+	Code   uint16
+	Jt, Jf uint8
+	K      uint32
+}
+
+type sockFprog struct {
+	Len    uint16
+	_      [6]byte
+	Filter *sockFilter
+}
+
+type seccompNotif struct {
+	ID    uint64
+	Pid   uint32
+	Flags uint32
+	Nr    int32
+	Arch  uint32
+	IP    uint64
+	Args  [6]uint64
+}
+
+type seccompResp struct {
+	ID    uint64
+	Val   int64
+	Error int32
+	Flags uint32
+}
+
+// execFilter sends execve and execveat to the listener and allows everything else.
+func execFilter() []sockFilter {
+	const ldAbs, jeq, ret = 0x20, 0x15, 0x06
+	return []sockFilter{
+		{ldAbs, 0, 0, 4}, // seccomp_data.arch
+		{jeq, 1, 0, auditArchAarch64},
+		{ret, 0, 0, retAllow},
+		{ldAbs, 0, 0, 0}, // seccomp_data.nr
+		{jeq, 2, 0, nrExecve},
+		{jeq, 1, 0, nrExecveat},
+		{ret, 0, 0, retAllow},
+		{ret, 0, 0, retUserNotif},
+	}
+}
+
+// installExecFilter applies the filter to the calling thread and returns the listener.
+func installExecFilter() (int, error) {
+	if os.Geteuid() != 0 {
+		if _, _, e := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NO_NEW_PRIVS, 1, 0); e != 0 {
+			return -1, fmt.Errorf("no_new_privs: %w", e)
+		}
+	}
+	f := execFilter()
+	prog := sockFprog{Len: uint16(len(f)), Filter: &f[0]}
+	fd, _, e := syscall.RawSyscall(sysSeccomp, seccompSetModeFilter, filterFlagNewListener|filterFlagWaitKillable, uintptr(unsafe.Pointer(&prog)))
+	if e == syscall.EINVAL {
+		fd, _, e = syscall.RawSyscall(sysSeccomp, seccompSetModeFilter, filterFlagNewListener, uintptr(unsafe.Pointer(&prog)))
+	}
+	if e != 0 {
+		return -1, fmt.Errorf("seccomp: %w", e)
+	}
+	return int(fd), nil
+}
+
+func ioctlPtr(fd int, req uintptr, p unsafe.Pointer) syscall.Errno {
+	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(p))
+	return e
+}
+
+// pollIn waits until fd is readable and reports whether it hung up instead.
+func pollIn(fd int) (hup bool, err error) {
+	pfd := struct {
+		fd             int32
+		events, revent int16
+	}{int32(fd), 0x1, 0}
+	for {
+		_, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, 0, 0, 0, 0)
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != 0 {
+			return false, e
+		}
+		return pfd.revent&0x1 == 0 && pfd.revent&(0x10|0x8) != 0, nil
+	}
+}
+
+// taskMemory reads and writes a task's address space through /proc/PID/mem.
+type taskMemory struct{ f *os.File }
+
+func openTaskMemory(tid int) (taskMemory, error) {
+	f, err := os.OpenFile("/proc/"+strconv.Itoa(tid)+"/mem", os.O_RDWR|syscall.O_CLOEXEC, 0)
+	return taskMemory{f}, err
+}
+
+func (m taskMemory) Close() { m.f.Close() }
+
+const maxString = 1 << 17
+
+func (m taskMemory) cString(addr uint64) (string, error) {
+	var out []byte
+	buf := make([]byte, 256)
+	for len(out) < maxString {
+		n, err := m.f.ReadAt(buf, int64(addr)+int64(len(out)))
+		if n == 0 {
+			if err == nil {
+				err = errors.New("short read")
+			}
+			return "", err
+		}
+		if k := bytes.IndexByte(buf[:n], 0); k >= 0 {
+			return string(append(out, buf[:k]...)), nil
+		}
+		out = append(out, buf[:n]...)
+	}
+	return "", errors.New("string too long")
+}
+
+// stringArray reads a NULL-terminated array of string pointers such as argv or envp.
+func (m taskMemory) stringArray(addr uint64) ([]string, error) {
+	out := []string{}
+	if addr == 0 {
+		return out, nil
+	}
+	var word [8]byte
+	for i := uint64(0); ; i++ {
+		if i > 1<<16 {
+			return nil, errors.New("array too long")
+		}
+		if _, err := m.f.ReadAt(word[:], int64(addr+8*i)); err != nil {
+			return nil, err
+		}
+		p := binary.LittleEndian.Uint64(word[:])
+		if p == 0 {
+			return out, nil
+		}
+		s, err := m.cString(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+}
+
+// procsRunning reads the runnable task count from /proc/stat.
+func procsRunning() int {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0
+	}
+	_, rest, ok := bytes.Cut(b, []byte("\nprocs_running "))
+	if !ok {
+		return 0
+	}
+	line, _, _ := bytes.Cut(rest, []byte("\n"))
+	n, _ := strconv.Atoi(string(line))
+	return n
+}
+
+func taskStatusField(tid int, field string) (int, error) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(tid) + "/status")
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, field+":"); ok {
+			return strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	return 0, fmt.Errorf("no %s in status", field)
+}
+
+const (
+	tcgets = 0x5401
+	tcsets = 0x5402
+)
+
+func isTerminal(fd int) bool {
+	var t syscall.Termios
+	return ioctlPtr(fd, tcgets, unsafe.Pointer(&t)) == 0
+}
+
+// stdinIsTerminal opens the caller's fd 0 and asks whether it is a terminal.
+func stdinIsTerminal(tid int) bool {
+	var st syscall.Stat_t
+	path := "/proc/" + strconv.Itoa(tid) + "/fd/0"
+	if syscall.Stat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFCHR {
+		return false
+	}
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer syscall.Close(fd)
+	return isTerminal(fd)
+}
+
+// inheritsPipeOrSocket reports a descriptor above 2 without close-on-exec that is a pipe or a socket.
+func inheritsPipeOrSocket(tid int) bool {
+	dir := "/proc/" + strconv.Itoa(tid)
+	entries, err := os.ReadDir(dir + "/fd")
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		n, err := strconv.Atoi(e.Name())
+		if err != nil || n <= 2 {
+			continue
+		}
+		target, err := os.Readlink(dir + "/fd/" + e.Name())
+		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
+			continue
+		}
+		info, err := os.ReadFile(dir + "/fdinfo/" + e.Name())
+		if err != nil {
+			return true
+		}
+		for _, line := range strings.Split(string(info), "\n") {
+			if v, ok := strings.CutPrefix(line, "flags:"); ok {
+				flags, _ := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+				if flags&syscall.O_CLOEXEC == 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// makeRaw puts a terminal in raw mode with echo off.
+func makeRaw(fd int) {
+	var t syscall.Termios
+	if ioctlPtr(fd, tcgets, unsafe.Pointer(&t)) != 0 {
+		return
+	}
+	t.Iflag &^= syscall.IGNBRK | syscall.BRKINT | syscall.PARMRK | syscall.ISTRIP | syscall.INLCR | syscall.IGNCR | syscall.ICRNL | syscall.IXON
+	t.Oflag &^= syscall.OPOST
+	t.Lflag &^= syscall.ECHO | syscall.ECHONL | syscall.ICANON | syscall.ISIG | syscall.IEXTEN
+	t.Cflag &^= syscall.CSIZE | syscall.PARENB
+	t.Cflag |= syscall.CS8
+	t.Cc[syscall.VMIN] = 1
+	t.Cc[syscall.VTIME] = 0
+	ioctlPtr(fd, tcsets, unsafe.Pointer(&t))
+}
+
+// dieBySignal ends the process with sig's default action, or with 128+sig if that does not end it.
+func dieBySignal(sig int) {
+	type sigaction struct {
+		handler  uintptr
+		flags    uint64
+		restorer uintptr
+		mask     uint64
+	}
+	act := sigaction{}
+	syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(sig), uintptr(unsafe.Pointer(&act)), 0, 8, 0, 0)
+	set := uint64(1) << (sig - 1)
+	syscall.RawSyscall6(syscall.SYS_RT_SIGPROCMASK, 1 /* SIG_UNBLOCK */, uintptr(unsafe.Pointer(&set)), 0, 8, 0, 0)
+	tid := syscall.Gettid()
+	syscall.Tgkill(syscall.Getpid(), tid, syscall.Signal(sig))
+	os.Exit(128 + sig)
+}
+
+// execFn returns AT_EXECFN, the path this process was started with.
+func execFn() string {
+	aux, err := os.ReadFile("/proc/self/auxv")
+	if err != nil {
+		return ""
+	}
+	for i := 0; i+16 <= len(aux); i += 16 {
+		if binary.LittleEndian.Uint64(aux[i:]) != 31 {
+			continue
+		}
+		p := binary.LittleEndian.Uint64(aux[i+8:])
+		mem, err := os.Open("/proc/self/mem")
+		if err != nil {
+			return ""
+		}
+		defer mem.Close()
+		s, _ := taskMemory{mem}.cString(p)
+		return s
+	}
+	return ""
+}
+
+func uname() (release, machine string) {
+	var u syscall.Utsname
+	syscall.Uname(&u)
+	str := func(b [65]int8) string {
+		out := make([]byte, 0, len(b))
+		for _, c := range b {
+			if c == 0 {
+				break
+			}
+			out = append(out, byte(c))
+		}
+		return string(out)
+	}
+	return str(u.Release), str(u.Machine)
+}

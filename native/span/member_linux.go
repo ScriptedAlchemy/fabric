@@ -1,0 +1,299 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+)
+
+// route receives the frames the hub sends for one process id.
+type route interface{ deliver(Frame) }
+
+// member serves the wire protocol on stdin and stdout.
+type member struct {
+	name  string
+	cpus  int
+	toHub *outbox[Frame]
+
+	mu       sync.Mutex
+	routes   map[string]route
+	procs    map[*proc]struct{}
+	capacity int
+	sup      *supervisor
+	tally    tally
+	running  sync.WaitGroup
+}
+
+// tally is the member's own accounting, printed to stderr when it stops.
+type tally struct {
+	spawned, supervised int
+	decisions           map[Reason]int
+	redirected          int
+}
+
+func (t *tally) String() string {
+	local := 0
+	reasons := []string{}
+	for r, n := range t.decisions {
+		reasons = append(reasons, fmt.Sprintf("%s:%d", r, n))
+		if r != ReasonBusy && r != ReasonOptIn {
+			local += n
+		}
+	}
+	sort.Strings(reasons)
+	return fmt.Sprintf("spawned=%d supervised=%d exec-local=%d exec-remote=%d reasons=%s",
+		t.spawned, t.supervised, local, t.redirected, strings.Join(reasons, ","))
+}
+
+func runMember(args []string) int {
+	flags := flag.NewFlagSet("member", flag.ExitOnError)
+	name := flags.String("name", "", "member name")
+	cpus := flags.Int("cpus", runtime.NumCPU(), "vCPUs this member offers")
+	flags.Parse(args)
+	if *name == "" || *cpus < 1 {
+		fmt.Fprintln(os.Stderr, "usage: fabric-span member --name NAME [--cpus N]")
+		return 2
+	}
+	for _, fd := range []int{0, 1} {
+		if isTerminal(fd) {
+			makeRaw(fd)
+		}
+	}
+	// A member may itself start with these ignored, as a shell's background job does. Handling them here
+	// gives every process it starts the default action, as a new job has.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
+	m := &member{name: *name, cpus: *cpus, toHub: newOutbox[Frame](), routes: map[string]route{},
+		procs: map[*proc]struct{}{}, tally: tally{decisions: map[Reason]int{}}}
+	written := make(chan error, 1)
+	go func() { written <- frameWriter(m.toHub, os.Stdout) }()
+	kernel, arch := uname()
+	m.toHub.push(Hello{Member: m.name, CPUs: m.cpus, Kernel: kernel, Arch: arch})
+	err := frameReader(os.Stdin, m.handle)
+	m.stop()
+	m.toHub.close()
+	<-written
+	fmt.Fprintf(os.Stderr, "fabric-span: member=%s %s\n", m.name, m.tallyString())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fabric-span:", err)
+		return 2
+	}
+	return 0
+}
+
+func (m *member) tallyString() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tally.String()
+}
+
+func (m *member) handle(f Frame) {
+	switch v := f.(type) {
+	case Capacity:
+		m.mu.Lock()
+		m.capacity = v.Remote
+		m.mu.Unlock()
+	case Spawn:
+		if v.Supervise {
+			m.startSupervised(v)
+		} else {
+			m.startPlain(v)
+		}
+	case In, InEnd, Signal, Out, Exit, Stats:
+		m.mu.Lock()
+		r := m.routes[frameID(f)]
+		m.mu.Unlock()
+		if r != nil {
+			r.deliver(f)
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "fabric-span: member %s ignores a %s frame from the hub\n", m.name, f.kind())
+	}
+}
+
+func frameID(f Frame) string {
+	switch v := f.(type) {
+	case Spawn:
+		return v.ID
+	case In:
+		return v.ID
+	case InEnd:
+		return v.ID
+	case Out:
+		return v.ID
+	case Signal:
+		return v.ID
+	case Exit:
+		return v.ID
+	case Stats:
+		return v.ID
+	}
+	return ""
+}
+
+// stop ends every process this member runs and waits for them, so no supervised exec is left without a listener.
+func (m *member) stop() {
+	m.mu.Lock()
+	for p := range m.procs {
+		syscall.Kill(-p.pid, syscall.SIGKILL)
+	}
+	m.mu.Unlock()
+	m.running.Wait()
+	if m.sup != nil {
+		m.sup.close()
+	}
+}
+
+// proc is a process this member runs: the root command, or one placed here by another member.
+type proc struct {
+	m     *member
+	id    string
+	pid   int
+	stdin *outbox[[]byte]
+}
+
+func (p *proc) deliver(f Frame) {
+	switch v := f.(type) {
+	case In:
+		p.stdin.push(v.Data)
+	case InEnd:
+		p.stdin.close()
+	case Signal:
+		syscall.Kill(-p.pid, syscall.Signal(v.Signal))
+	}
+}
+
+type pipes struct{ child, parent [3]*os.File }
+
+func newPipes() (*pipes, error) {
+	p := &pipes{}
+	for i := range 3 {
+		r, w, err := os.Pipe()
+		if err != nil {
+			p.closeAll()
+			return nil, err
+		}
+		if i == 0 {
+			p.child[i], p.parent[i] = r, w
+		} else {
+			p.child[i], p.parent[i] = w, r
+		}
+	}
+	return p, nil
+}
+
+func (p *pipes) closeAll() {
+	for _, f := range append(p.child[:], p.parent[:]...) {
+		if f != nil {
+			f.Close()
+		}
+	}
+}
+
+func exitError(id string, err error) Exit {
+	msg := err.Error()
+	return Exit{ID: id, Error: &msg}
+}
+
+func (m *member) startPlain(s Spawn) {
+	m.mu.Lock()
+	m.tally.spawned++
+	m.mu.Unlock()
+	fds, err := newPipes()
+	if err != nil {
+		m.toHub.push(exitError(s.ID, err))
+		return
+	}
+	process, err := os.StartProcess(s.Path, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:],
+		Sys: &syscall.SysProcAttr{Setpgid: true}})
+	if err != nil {
+		fds.closeAll()
+		m.toHub.push(exitError(s.ID, err))
+		return
+	}
+	m.run(s.ID, process, fds)
+}
+
+// run streams a started process's descriptors and reports its exit once both outputs reach end of file.
+func (m *member) run(id string, process *os.Process, fds *pipes) {
+	for _, f := range fds.child {
+		f.Close()
+	}
+	p := &proc{m: m, id: id, pid: process.Pid, stdin: newOutbox[[]byte]()}
+	m.mu.Lock()
+	m.routes[id] = p
+	m.procs[p] = struct{}{}
+	m.mu.Unlock()
+	m.running.Add(1)
+	go func() {
+		stdin := fds.parent[0]
+		failed := false
+		p.stdin.drain(func(batch [][]byte) error {
+			for _, b := range batch {
+				if !failed {
+					_, err := stdin.Write(b)
+					failed = err != nil
+				}
+			}
+			return nil
+		})
+		stdin.Close()
+	}()
+	var outputs sync.WaitGroup
+	for fd := 1; fd <= 2; fd++ {
+		outputs.Add(1)
+		go func() {
+			defer outputs.Done()
+			pump(fds.parent[fd], func(b []byte) { m.toHub.push(Out{ID: id, FD: fd, Data: b}) })
+		}()
+	}
+	go func() {
+		defer m.running.Done()
+		state, err := process.Wait()
+		outputs.Wait()
+		p.stdin.close()
+		m.mu.Lock()
+		delete(m.routes, id)
+		delete(m.procs, p)
+		m.mu.Unlock()
+		if err != nil {
+			m.toHub.push(exitError(id, err))
+			return
+		}
+		if usage, ok := state.SysUsage().(*syscall.Rusage); ok {
+			ms := func(t syscall.Timeval) float64 { return float64(t.Sec)*1000 + float64(t.Usec)/1000 }
+			m.toHub.push(Stats{ID: id, UserMs: ms(usage.Utime), SystemMs: ms(usage.Stime), MaxRssKiB: float64(usage.Maxrss)})
+		}
+		m.toHub.push(exitFrame(id, state.Sys().(syscall.WaitStatus)))
+	}()
+}
+
+func exitFrame(id string, ws syscall.WaitStatus) Exit {
+	if ws.Signaled() {
+		sig := int(ws.Signal())
+		return Exit{ID: id, Signal: &sig}
+	}
+	status := ws.ExitStatus()
+	return Exit{ID: id, Status: &status}
+}
+
+// pump reads r until end of file and hands each chunk to emit.
+func pump(r io.ReadCloser, emit func([]byte)) {
+	defer r.Close()
+	for {
+		buf := make([]byte, 32<<10)
+		n, err := r.Read(buf)
+		if n > 0 {
+			emit(buf[:n])
+		}
+		if err != nil {
+			return
+		}
+	}
+}
