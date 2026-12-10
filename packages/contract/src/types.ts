@@ -65,6 +65,8 @@ export interface Mount {
   readonly export: ExportName;
   readonly at: `/${string}`;
   readonly mode: "ro" | "rw";
+  /** The guest sees a change that another guest finished on this export at its next lookup, stat or read. */
+  readonly coherent?: true;
 }
 
 export type GuestPlacement = CloseUnion<

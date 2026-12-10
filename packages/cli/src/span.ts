@@ -84,7 +84,9 @@ export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, provider
       const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
       const job = await fleet.schedule({ ...request,
         command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name] }, {
-        signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs, mounts,
+        // Members share one file tree, so each must see the others' finished changes at once.
+        signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
+        mounts: mounts.map(mount => ({ ...mount, coherent: true as const })),
         onStdin: member.onStdin,
         onEvent: event => {
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);

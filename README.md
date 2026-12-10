@@ -228,7 +228,9 @@ hello from span
 Span starts one Linux guest on each selected provider. The command starts in the origin guest.
 When the origin is busy, eligible child processes can start in another member. The origin keeps
 their place in the process tree and relays their input, output, signals and status. Use the same
-Fabric export in every member to share files the processes need.
+Fabric export in every member to share files the processes need. Every member mounts it uncached,
+so a file one member's process finished writing reads in full on another member at its next open.
+A Wasm guest outside a span caches names, attributes and pages of a mount for up to a second.
 
 Native span members use ARM64 guests. Images need a POSIX shell, the bootstrap utilities and a writable `/tmp`.
 Remote placement needs the guest agent to run as root.

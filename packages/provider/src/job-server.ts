@@ -33,7 +33,7 @@ export interface GuestExecutionJob {
   user?: GuestJob["user"];
   backend?: GuestJob["backend"];
   root?: { image: string };
-  mounts?: readonly { at: Mount["at"]; mode: "ro" | "rw"; grant: MountGrant }[];
+  mounts?: readonly { at: Mount["at"]; mode: "ro" | "rw"; coherent?: true; grant: MountGrant }[];
 }
 
 /** Local adapter output, converted to a parsed contract receipt before it leaves the provider. */
@@ -159,7 +159,7 @@ function grantedMounts(grants: readonly MountGrant[], mounts: readonly Mount[], 
     if (grant.export !== mount.export || grant.mode !== mount.mode || grant.job !== job) {
       throw bad("The mount grant does not match this guest job");
     }
-    return { at: mount.at, mode: mount.mode, grant };
+    return { at: mount.at, mode: mount.mode, ...(mount.coherent && { coherent: true as const }), grant };
   });
 }
 

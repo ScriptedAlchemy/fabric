@@ -18,9 +18,17 @@ const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 const native = kvm ? await checkNative() : undefined;
 
+// The origin looks up and reads two names, a process on the other member writes them, and the origin reads them back at once.
 const script = `
 IFS= read -r line
 printf '%s\\n' "$line"
+[ ! -e /work/fresh ] || exit 3
+IFS= read -r old < /work/grown
+/bin/cp /work/note /work/fresh
+/bin/cp /work/note /work/grown
+IFS= read -r fresh < /work/fresh
+IFS= read -r grown < /work/grown
+printf 'read-back %s|%s|%s\\n' "$old" "$fresh" "$grown" >&2
 i=1
 while [ "$i" -le 40 ]; do
   /bin/sha256sum /work/input > "/work/$OUT/$i"
@@ -39,6 +47,8 @@ for (const backend of ["wasm", "native-vm"]) {
     const input = Buffer.alloc(256 * 1024, 108);
     await mkdir(join(root, "span"), { recursive: true });
     await writeFile(join(root, "input"), input);
+    await writeFile(join(root, "note"), "written on fleet-2\n");
+    await writeFile(join(root, "grown"), "old\n");
     const digest = createHash("sha256").update(input).digest("hex");
     const { response } = await publishExport(fleet.home, { name: "span-proof", directory: root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
     try {
@@ -53,6 +63,7 @@ for (const backend of ["wasm", "native-vm"]) {
       assert.equal(code, 19, stderr.toString());
       assert.equal(stdout.toString(), "stdin reached the origin\n");
       assert.match(stderr.toString(), /^records-verified$/m);
+      assert.match(stderr.toString(), /^read-back old\|written on fleet-2\|written on fleet-2$/m);
       const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr.toString())?.[1] ?? assert.fail(stderr.toString()));
       assert.deepEqual(receipt.exit, { status: 19 });
       assert.equal(receipt.members.length, 2);
@@ -68,7 +79,8 @@ for (const backend of ["wasm", "native-vm"]) {
       assert.equal(records.length, receipt.members.reduce((total, member) => total + member.processes, 0));
       const workers = records.filter(entry => entry.provider.name === "fleet-2" && entry.argv0 === "/bin/sha256sum");
       assert.equal(workers.length, 40);
-      assert.equal(records.length, 41);
+      assert.equal(records.filter(entry => entry.provider.name === "fleet-2" && entry.argv0 === "/bin/cp").length, 2);
+      assert.equal(records.length, 43);
       assert.ok(records.every(entry => typeof entry.userMs === "number" && entry.maxRssKiB >= 0 && entry.end >= entry.start));
       const outputs = await readdir(join(root, "span"));
       assert.equal(outputs.length, 40);

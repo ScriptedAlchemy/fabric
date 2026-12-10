@@ -81,6 +81,13 @@ test("mount destinations normalize before uniqueness checks", () => {
   assert.equal(job.mounts?.[0]?.at, "/mnt/cache");
 });
 
+test("a mount may ask for coherent reads and nothing else", () => {
+  const mount = { export: "one", at: "/work", mode: "rw" };
+  assert.equal(parsed(contract.parseJob({ ...guestJob, mounts: [{ ...mount, coherent: true }] })).mounts?.[0]?.coherent, true);
+  assert.equal(Object.hasOwn(parsed(contract.parseJob({ ...guestJob, mounts: [mount] })).mounts?.[0] ?? {}, "coherent"), false);
+  for (const coherent of [false, "yes", 1]) rejects(contract.parseJob({ ...guestJob, mounts: [{ ...mount, coherent }] }), "$.mounts[0].coherent");
+});
+
 test("mount destinations reject paths the SDK cannot mount", () => {
   for (const at of ["/", "///", "/mnt/a,b", "/mnt/./a", "/mnt/../a", "/mnt/a\0b"]) {
     rejects(contract.parseJob({

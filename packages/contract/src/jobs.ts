@@ -156,7 +156,7 @@ export function parseBackendAt(value: unknown, path: string): ParseResult<Backen
 function parseMount(value: unknown, path: string): ParseResult<Mount> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["export", "at", "mode"], path);
+  const unexpected = onlyFields(record.value, ["export", "at", "mode", "coherent"], path);
   if (unexpected) return unexpected;
   const exportField = fieldAt(record.value, "export", path);
   if (!exportField.ok) return exportField;
@@ -174,7 +174,9 @@ function parseMount(value: unknown, path: string): ParseResult<Mount> {
   if (!modeField.ok) return modeField;
   const mode = literalAt(modeField.value, ["ro", "rw"] as const, child(path, "mode"));
   if (!mode.ok) return mode;
-  return ok({ export: exportName.value, at: normalized as `/${string}`, mode: mode.value });
+  const coherent = Object.hasOwn(record.value, "coherent");
+  if (coherent && record.value.coherent !== true) return fail(child(path, "coherent"), "invalid-value", "Expected true or no field.");
+  return ok({ export: exportName.value, at: normalized as `/${string}`, mode: mode.value, ...(coherent && { coherent: true as const }) });
 }
 
 function binaryInputAt(value: unknown, path: string): ParseResult<BinaryInput> {
