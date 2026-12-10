@@ -28,8 +28,9 @@ func TestFrameRoundTrip(t *testing.T) {
 		Credit{ID: "x", FD: 0, Bytes: 1},
 		Credit{ID: "x", FD: 2, Bytes: maxCredit},
 		Closed{ID: "x", FD: 1},
+		Spawn{ID: "a.2", Path: "/bin/sh", Argv: []string{}, Env: []string{}, Cwd: "/", UID: ptr[uint32](1), Groups: &[]uint32{}},
 		Spawn{ID: "a.1", Path: "/bin/sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "/",
-			UID: ptr[uint32](65534), GID: ptr[uint32](0), Groups: []uint32{1, 4294967295}, Umask: ptr(0o77),
+			UID: ptr[uint32](65534), GID: ptr[uint32](0), Groups: &[]uint32{1, 4294967295}, Umask: ptr(0o77),
 			Rlimits: []Rlimit{{Resource: 7, Soft: ptr[uint64](1024), Hard: nil}, {Resource: 0, Soft: ptr[uint64](maxLimit), Hard: ptr[uint64](maxLimit)}}},
 	}
 	for _, f := range frames {
@@ -195,9 +196,6 @@ func normalize(f Frame) Frame {
 		}
 		return v
 	case Spawn:
-		if len(v.Groups) == 0 {
-			v.Groups = nil
-		}
 		if len(v.Rlimits) == 0 {
 			v.Rlimits = nil
 		}

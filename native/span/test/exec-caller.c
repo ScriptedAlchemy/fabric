@@ -5,7 +5,7 @@
 //   nproc         RLIMIT_NPROC=0, setuid(65534), execve(buf): runs, since the new user owns no process yet
 //   eagain        a child already runs as 65534; RLIMIT_NPROC=0, setuid(65534), execve(buf): EAGAIN before the open
 //   e2big         execve(buf) with 3 MiB of argv: E2BIG after the open
-//   asuser PATH ARG...   umask 077, setgid/setuid 65534, then exec PATH (stays one process)
+//   asuser PATH ARG...   RLIMIT_NOFILE 77, umask 077, no groups, setgid/setuid 65534, then exec PATH
 //   nonblock PATH ARG... set O_NONBLOCK on fd 0, then exec PATH
 //   bare NAME     execve(NAME) with no slash, as the kernel resolves it against the cwd
 //   e2big2        execve(buf) with 31 arguments of 100 KiB: E2BIG after the open
@@ -152,6 +152,8 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (!strcmp(mode, "asuser") && argc >= 3) {
+    struct rlimit nofile = {77, 77};
+    setrlimit(RLIMIT_NOFILE, &nofile);
     umask(077);
     if (setgroups(0, NULL) || setgid(65534) || setuid(65534)) perror("setuid");
     execve(argv[2], argv + 2, remote_env());

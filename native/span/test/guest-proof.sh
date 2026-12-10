@@ -153,6 +153,14 @@ if [ -n "$CALLER" ]; then
 fi
 
 if [ -n "$EXEC" ]; then
+  # A remote process starts with its caller's uid, gid, groups, umask and limits.
+  creds=$(mktemp -d /tmp/creds.XXXXXX)
+  chmod 1777 "$creds"
+  show='echo uid=$(id -u) gid=$(id -g) groups=$(id -G) umask=$(umask) nofile=$(ulimit -n); : > "$0"; stat -c "file=%a:%u:%g" "$0"'
+  M=local "$EXEC" asuser /bin/sh -c "$show" "$creds/local" > creds-local.out 2>&1
+  hub creds --cpus 5,1 -- /bin/sh -c "$EXEC asuser /bin/sh -c '$show' $creds/remote"
+  expect creds '[ -s creds.out ] && cmp -s creds-local.out creds.out && [ "$(tally creds b spawned)" = 1 ]' "$(tr '\n' ' ' < creds.out)"
+  rm -rf "$creds"
 
   # An exec that fails leaves the caller's path as it was, and its slot is free when the member stops.
   for mode in badflag execcheck eagain e2big e2big2; do

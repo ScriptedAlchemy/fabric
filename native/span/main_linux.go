@@ -28,6 +28,8 @@ func main() {
 		os.Exit(runHubLocal(args))
 	case "__launch":
 		os.Exit(runLauncher())
+	case "__start":
+		os.Exit(runStart())
 	case "wait-status":
 		os.Exit(runWaitStatus(args))
 	case "spawn-loop":

@@ -32,11 +32,11 @@ type Spawn struct {
 	Cwd       string   `json:"cwd"`
 	Supervise bool     `json:"supervise,omitempty"`
 	// The caller's credentials for a redirected process. Absent means the member's own.
-	UID     *uint32  `json:"uid,omitempty"`
-	GID     *uint32  `json:"gid,omitempty"`
-	Groups  []uint32 `json:"groups,omitempty"`
-	Umask   *int     `json:"umask,omitempty"`
-	Rlimits []Rlimit `json:"rlimits,omitempty"`
+	UID     *uint32   `json:"uid,omitempty"`
+	GID     *uint32   `json:"gid,omitempty"`
+	Groups  *[]uint32 `json:"groups,omitempty"`
+	Umask   *int      `json:"umask,omitempty"`
+	Rlimits []Rlimit  `json:"rlimits,omitempty"`
 }
 
 // Rlimit is one resource limit. A nil Soft or Hard is RLIM_INFINITY.
@@ -234,8 +234,8 @@ func validate(f Frame) error {
 		if v.Path == "" || (v.Cwd == "" && !v.Supervise) || (v.Cwd != "" && !strings.HasPrefix(v.Cwd, "/")) {
 			return fmt.Errorf("empty path, or a cwd that is not absolute")
 		}
-		if len(v.Groups) > 64 {
-			return fmt.Errorf("%d supplementary groups, more than 64", len(v.Groups))
+		if v.Groups != nil && len(*v.Groups) > 64 {
+			return fmt.Errorf("%d supplementary groups, more than 64", len(*v.Groups))
 		}
 		if v.Umask != nil && (*v.Umask < 0 || *v.Umask > 0o777) {
 			return fmt.Errorf("umask %d out of range", *v.Umask)

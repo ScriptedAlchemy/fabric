@@ -286,8 +286,13 @@ func (m *member) startPlain(s Spawn) {
 		m.toHub.push(exitError(s.ID, err))
 		return
 	}
-	process, err := os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:],
-		Sys: &syscall.SysProcAttr{Setpgid: true}})
+	var process *os.Process
+	if s.hasCredentials() {
+		process, err = startAs(file, s, fds.child[:])
+	} else {
+		process, err = os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:],
+			Sys: &syscall.SysProcAttr{Setpgid: true}})
+	}
 	if err != nil {
 		fds.closeAll()
 		m.toHub.push(exitError(s.ID, err))

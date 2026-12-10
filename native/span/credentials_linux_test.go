@@ -1,0 +1,59 @@
+package main
+
+import (
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+// TestMain lets startAs run this test binary in its __start role.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "__start" {
+		os.Exit(runStart())
+	}
+	os.Exit(m.Run())
+}
+
+func TestCallerCredentialsReadsTheTask(t *testing.T) {
+	old := syscall.Umask(0o27)
+	defer syscall.Umask(old)
+	c, err := callerCredentials(syscall.Gettid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, _ := syscall.Getgroups()
+	if int(*c.UID) != os.Geteuid() || int(*c.GID) != os.Getegid() || len(*c.Groups) != len(groups) || *c.Umask != 0o27 {
+		t.Errorf("got uid %d gid %d groups %v umask %o", *c.UID, *c.GID, *c.Groups, *c.Umask)
+	}
+	var nofile syscall.Rlimit
+	syscall.Getrlimit(syscall.RLIMIT_NOFILE, &nofile)
+	if len(c.Rlimits) != rlimResources || c.Rlimits[syscall.RLIMIT_NOFILE].Soft == nil || *c.Rlimits[syscall.RLIMIT_NOFILE].Soft != nofile.Cur {
+		t.Errorf("got rlimits %+v, want NOFILE soft %d", c.Rlimits, nofile.Cur)
+	}
+}
+
+func TestStartAsAppliesUmaskAndLimits(t *testing.T) {
+	r, w, _ := os.Pipe()
+	defer r.Close()
+	devnull, _ := os.Open(os.DevNull)
+	defer devnull.Close()
+	s := Spawn{ID: "t", Argv: []string{"sh", "-c", "umask; ulimit -n; id -u"}, Env: []string{"PATH=/usr/bin:/bin"}, Cwd: "/",
+		UID: ptrTo(uint32(os.Geteuid())), Umask: ptrTo(0o27), Rlimits: []Rlimit{{Resource: syscall.RLIMIT_NOFILE, Soft: ptrTo[uint64](123), Hard: ptrTo[uint64](123)}}}
+	process, err := startAs("/bin/sh", s, []*os.File{devnull, w, w})
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(r)
+	process.Wait()
+	got := strings.Fields(string(out))
+	if len(got) != 3 || !strings.HasSuffix(got[0], "027") || got[1] != "123" || got[2] != strconv.Itoa(os.Geteuid()) {
+		t.Errorf("got %q, want umask 027, 123 descriptors and uid %d", out, os.Geteuid())
+	}
+	if _, err := startAs("/nonexistent", s, []*os.File{devnull, devnull, devnull}); !strings.Contains(err.Error(), "no such file") {
+		t.Errorf("a missing program: %v", err)
+	}
+}

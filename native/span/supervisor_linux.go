@@ -447,7 +447,12 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
 		return local(ReasonNotText)
 	}
-	r.spawn = Spawn{Path: program, Argv: argv, Env: env, Cwd: cwd}
+	creds, err := callerCredentials(tid)
+	if err != nil {
+		return local(ReasonUnreadable)
+	}
+	r.spawn = creds
+	r.spawn.Path, r.spawn.Argv, r.spawn.Env, r.spawn.Cwd = program, argv, env, cwd
 	r.saved = make([]byte, len(stubPath)+1)
 	if _, err := mem.f.ReadAt(r.saved, int64(pathArg)); err != nil {
 		return local(ReasonUnreadable)
