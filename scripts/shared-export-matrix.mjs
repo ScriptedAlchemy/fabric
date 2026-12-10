@@ -16,22 +16,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// `host` is what each name must hold on the host after the change: its bytes, or null when it must not exist.
 export const rows = [
-  { row: "create", setup: {}, names: ["new"], op: "printf hello > new" },
-  { row: "grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f" },
-  { row: "truncate", setup: { f: "updated" }, names: ["f"], op: "truncate -s 3 f" },
-  { row: "rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f" },
-  { row: "rename", setup: { a: "moved" }, names: ["a", "b"], op: "mv a b" },
-  { row: "unlink", setup: { f: "gone" }, names: ["f"], op: "rm f" },
-  { row: "mkdir", setup: {}, names: ["d"], op: "mkdir d && printf x > d/x" },
-  { row: "rmdir", setup: { d: { x: "x" } }, names: ["d"], op: "rm d/x && rmdir d" },
-  { row: "mode", setup: { f: "x" }, names: ["f"], op: "chmod 755 f" },
+  { row: "create", setup: {}, names: ["new"], op: "printf hello > new", host: { new: "hello" } },
+  { row: "grow", setup: { f: "upd" }, names: ["f"], op: "printf updated > f", host: { f: "updated" } },
+  { row: "truncate", setup: { f: "updated" }, names: ["f"], op: "truncate -s 3 f", host: { f: "upd" } },
+  { row: "rewrite", setup: { f: "aaaa" }, names: ["f"], op: "printf bbbb > f", host: { f: "bbbb" } },
+  { row: "rename", setup: { a: "moved" }, names: ["a", "b"], op: "mv a b", host: { a: null, b: "moved" } },
+  { row: "unlink", setup: { f: "gone" }, names: ["f"], op: "rm f", host: { f: null } },
+  { row: "mkdir", setup: {}, names: ["d"], op: "mkdir d && printf x > d/x", host: { "d/x": "x" } },
+  { row: "rmdir", setup: { d: { x: "x" } }, names: ["d"], op: "rm d/x && rmdir d", host: { d: null } },
+  { row: "mode", setup: { f: "x" }, names: ["f"], op: "chmod 755 f", host: { f: "x" } },
   // The reader runs the program the writer just wrote and closed.
-  { row: "exec", setup: {}, names: ["x"], op: "printf '#!/bin/sh\\necho ran\\n' > x && chmod 755 x", run: { name: "x", prints: "ran" } },
-  { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f" },
-  { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb" },
+  { row: "exec", setup: {}, names: ["x"], op: "printf '#!/bin/sh\\necho ran\\n' > x && chmod 755 x", run: { name: "x", prints: "ran" },
+    host: { x: "#!/bin/sh\necho ran\n" } },
+  { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", host: { f: "new", ".f.new": null } },
+  { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb", host: { f: "bbbbaaaa" } },
 ];
-export const columns = ["op", "stat", "read", "list", "run"];
+export const columns = ["op", "host", "stat", "read", "list", "run"];
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex").slice(0, 12);
 
@@ -79,13 +81,17 @@ export async function runMatrix({ root, writer, reader, mapwrite, at = "/work" }
   await copyFile(mapwrite, join(root, ".tools/mapwrite"));
   await chmod(join(root, ".tools/mapwrite"), 0o755);
   const cells = [];
-  for (const { row, setup, names, op, run } of rows) {
+  for (const { row, setup, names, op, run, host } of rows) {
     await rm(join(root, row), { recursive: true, force: true });
     await mkdir(join(root, row));
     await place(join(root, row), setup);
     await reader(observe(at, row, names, run));
     const status = (await writer(`cd ${at}/${row} && ${op}; echo "op $?"`)).trimEnd().split("\n").at(-1);
     cells.push({ row, column: "op", ok: status === "op 0", got: status, want: "op 0" });
+    for (const [name, bytes] of Object.entries(host)) {
+      const held = await readFile(join(root, row, name), "utf8").catch(error => error.code === "ENOENT" ? null : Promise.reject(error));
+      cells.push({ row, column: "host", ok: held === bytes, got: `${name} ${JSON.stringify(held)}`, want: `${name} ${JSON.stringify(bytes)}` });
+    }
     const got = (await reader(observe(at, row, names, run))).trimEnd().split("\n").map(line => line.trimEnd());
     const want = await hostView(root, row, names, run);
     want.forEach((line, index) => cells.push({ row, column: line.split(" ")[0], ok: got[index] === line, got: got[index], want: line }));
@@ -131,28 +137,41 @@ export async function nativeGuests(root) {
   const { runNativeJob } = await import("../packages/guest/src/native-job.ts");
   const { nodeFs } = await import("../packages/guest/src/filesystem.ts");
   const guests = [];
+  const close = async () => {
+    for (const { end } of guests) await end();
+    await Promise.allSettled(guests.map(({ run }) => run));
+  };
   const guest = async () => {
     const marker = "\n__fabric_matrix_done__\n";
-    let output = "", input, ready, done;
+    let output = "", input, ready, pending;
     const started = new Promise(resolve => { ready = resolve; });
     const run = runNativeJob("sh", [], { cpus: 1, memoryMiB: 512, exportMounts: [{ fs: nodeFs(root), guest: "/work" }],
       onStdin(writer) { input = writer; ready(); },
       onStdout(data) {
         output += data;
         const end = output.indexOf(marker);
-        if (end >= 0 && done) { const resolve = done; done = undefined; resolve(output.slice(0, end + 1)); output = output.slice(end + marker.length); }
+        if (end >= 0 && pending) { const { resolve } = pending; pending = undefined; resolve(output.slice(0, end + 1)); output = output.slice(end + marker.length); }
       },
       onStderr(data) { process.stderr.write(data); } });
-    guests.push({ run, end: () => input.end() });
-    await Promise.race([started, run.then(() => { throw new Error("The native guest exited before reading commands"); })]);
+    // A guest that exits settles the command it was running, so a caller never waits on a reply that cannot come.
+    let gone;
+    const exited = run.then(result => new Error(`The native guest exited with status ${result.exitCode}`), error => error)
+      .then(error => { gone = error; pending?.reject(error); pending = undefined; });
+    guests.push({ run: exited, end: () => input?.end() });
+    await Promise.race([started, exited.then(() => { throw gone; })]);
     return async command => {
-      const reply = new Promise(resolve => { done = resolve; });
+      if (gone) throw gone;
+      const reply = new Promise((resolve, reject) => { pending = { resolve, reject }; });
       await input.write(Buffer.from(`${command}; printf '\\n__fabric_matrix_done__\\n'\n`));
       return reply;
     };
   };
-  return { writer: await guest(), reader: await guest(),
-    close: async () => { for (const { end } of guests) await end(); await Promise.all(guests.map(({ run }) => run)); } };
+  try {
+    return { writer: await guest(), reader: await guest(), close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
