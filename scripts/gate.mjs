@@ -66,6 +66,7 @@ async function main() {
   const filesystem = () => [process.execPath, "scripts/filesystem-smoke.mjs", ...(capabilities.chromium ? [] : ["--node-only"])];
   const steps = [
     ["build", cleanBuild],
+    ["images", () => [process.execPath, "scripts/build-native-vm-images.mjs"]],
     ["test", () => [npm, "test"]],
     ["demos", () => [npm, "run", "test:demos"]],
     ["filesystem", filesystem],

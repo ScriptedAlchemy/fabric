@@ -22,6 +22,8 @@ test("test:demos runs all demo smokes that need only the build", () => {
   assert.equal(scripts.gate, "node scripts/gate.mjs");
   const gate = readFileSync(new URL("../scripts/gate.mjs", import.meta.url), "utf8");
   assert.match(gate, /\[npm, "run", "test:demos"\]/, "the gate uses the full demo command");
+  // On 2026-12-09 the gate host and every deployed build still carried a native VM image built on 2026-12-08.
+  assert.match(gate, /\["images", \(\) => \[process\.execPath, "scripts\/build-native-vm-images\.mjs"\]\]/, "the gate rebuilds the native VM images");
 });
 
 test("npm test rebuilds what its tests run before it runs them", () => {
