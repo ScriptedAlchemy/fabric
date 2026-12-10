@@ -3,14 +3,15 @@ import test from "node:test";
 import { parseSpanFrame, spanDataBytes, spanFrameBytes } from "../src/span.ts";
 
 const parse = (frame: object) => parseSpanFrame(Buffer.from(JSON.stringify(frame)));
-const spawn = { t: "spawn", id: "p", path: "cat", argv: ["cat"], cwd: "/", env: [] };
+const spawn = { t: "spawn", id: "p", root: "r", path: "cat", argv: ["cat"], cwd: "/", env: [] };
+const { root: _, ...rootSpawn } = spawn;
 
 test("span parses strict stream controls and preserves spawn credentials", () => {
   for (const frame of [
     { t: "credit", id: "p", fd: 0, bytes: 1 },
     { t: "credit", id: "p", fd: 2, bytes: 0x7fffffff },
     { t: "closed", id: "p", fd: 1 },
-    { ...spawn, supervise: true, cwd: "", env: ["PATH=/bin"] },
+    { ...rootSpawn, supervise: true, cwd: "", env: ["PATH=/bin"] },
     { ...spawn, uid: 0, gid: 0xffffffff, groups: [10, 0xffffffff], umask: 0o777,
       rlimits: [{ resource: 15, soft: 0, hard: null }, { resource: 0, soft: 0, hard: Number.MAX_SAFE_INTEGER }] },
     { ...spawn, uid: 0, gid: 0, groups: [], umask: 0, rlimits: [] },
@@ -23,7 +24,8 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
     { t: "credit", id: "p", fd: 0, bytes: 0x80000000 },
     { t: "closed", id: "p", fd: 0 },
     { t: "closed", id: "p", fd: 2, bytes: 1 },
-    { ...spawn, cwd: "" }, { ...spawn, supervise: true, cwd: "relative" },
+    { ...spawn, cwd: "" }, { ...rootSpawn, supervise: true, cwd: "relative" },
+    rootSpawn, { ...spawn, root: "" }, { ...spawn, root: null }, { ...spawn, supervise: true },
     { ...spawn, uid: null }, { ...spawn, gid: 0x100000000 },
     { ...spawn, groups: Array(65).fill(0) }, { ...spawn, groups: [-1] }, { ...spawn, umask: 0o1000 },
     { ...spawn, rlimits: [{ resource: 16, soft: 0, hard: 1 }] },

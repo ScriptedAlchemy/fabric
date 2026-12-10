@@ -245,6 +245,7 @@ func (m *member) startSupervised(sp Spawn) {
 		return
 	}
 	self, _ := os.Executable()
+	cgroup, cgroupFD := m.cgroupFor(sp)
 	m.mu.Lock()
 	for _, f := range fds.child {
 		if target, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil {
@@ -252,13 +253,17 @@ func (m *member) startSupervised(sp Spawn) {
 		}
 	}
 	process, err := os.StartProcess(self, []string{"fabric-span", "__launch"}, &os.ProcAttr{Dir: sp.Cwd,
-		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true, Credential: m.user.cred}})
+		Files: append(fds.child[:], theirs), Sys: m.procAttr(cgroupFD, m.user.cred)})
 	if err == nil {
 		sup.launchers[process.Pid] = true
 	}
 	m.mu.Unlock()
 	theirs.Close()
+	if cgroupFD >= 0 {
+		syscall.Close(cgroupFD)
+	}
 	if err != nil {
+		m.discardCgroup(sp, cgroup)
 		fds.closeAll()
 		m.toHub.push(exitError(sp.ID, err))
 		return
@@ -268,9 +273,9 @@ func (m *member) startSupervised(sp Spawn) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fabric-span: launcher for %s sent no listener: %v\n", sp.ID, err)
 	} else {
-		go sup.watch(listener)
+		go sup.watch(listener, sp.ID)
 	}
-	m.run(sp.ID, process, fds)
+	m.run(sp, process, fds, cgroup)
 }
 
 // runLauncher is the child that installs the filter, hands its listener to the member and execs the root command.
@@ -334,8 +339,8 @@ func receiveFD(sock int) (int, error) {
 	return fds[0], nil
 }
 
-// watch answers the exec notifications of one supervised process tree until no task uses its filter.
-func (s *supervisor) watch(listener int) {
+// watch answers the exec notifications of one root command's process tree until no task uses its filter.
+func (s *supervisor) watch(listener int, root string) {
 	defer syscall.Close(listener)
 	for {
 		if hup, err := pollIn(listener); err != nil || hup {
@@ -348,13 +353,16 @@ func (s *supervisor) watch(listener int) {
 			}
 			return
 		}
-		s.answer(listener, &n)
+		s.answer(listener, &n, root)
 	}
 }
 
-func (s *supervisor) answer(listener int, n *seccompNotif) {
+func (s *supervisor) answer(listener int, n *seccompNotif, root string) {
 	tid := int(n.Pid)
 	r, d, tgid := s.decide(listener, n, tid)
+	if r != nil {
+		r.spawn.Root = root
+	}
 	m := s.m
 	m.mu.Lock()
 	m.tally.decisions[d.Reason]++

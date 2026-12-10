@@ -1,3 +1,7 @@
+//go:build linux && spanproof
+
+// The proof build adds test-only roles to the agent: a hub that starts members of a shipped agent in this guest, and
+// two callers. The shipped binary is built without the spanproof tag and has none of them.
 package main
 
 import (
@@ -13,6 +17,10 @@ import (
 	"syscall"
 )
 
+func init() {
+	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus, "spawn-loop": runSpawnLoop}
+}
+
 // hubMember is one member process started by hub-local and the frames queued for it.
 type hubMember struct {
 	name  string
@@ -21,16 +29,18 @@ type hubMember struct {
 	hello chan Hello
 }
 
-// runHubLocal is a test-only hub: it starts members in this guest connected by pipes, runs the
-// root command on the first with supervise, relays frames between them and prints the root's output.
+// runHubLocal is a test-only hub: it starts members of the agent at --agent in this guest connected by pipes, runs the
+// root command on the first with supervise, relays frames between them and prints the root's output. SIGUSR1 aborts
+// the command.
 func runHubLocal(args []string) int {
 	flags := flag.NewFlagSet("hub-local", flag.ExitOnError)
+	agent := flags.String("agent", "", "the fabric-span binary the members run")
 	count := flags.Int("members", 2, "members to start, 1 or 2")
 	cpus := flags.String("cpus", "", "vCPUs each member offers, comma separated")
 	flags.Parse(args)
 	command := flags.Args()
-	if len(command) == 0 || *count < 1 || *count > 2 {
-		fmt.Fprintln(os.Stderr, "usage: fabric-span hub-local [--members 1|2] [--cpus A,B] -- COMMAND [ARG ...]")
+	if len(command) == 0 || *agent == "" || *count < 1 || *count > 2 {
+		fmt.Fprintln(os.Stderr, "usage: span-proof hub-local --agent PATH [--members 1|2] [--cpus A,B] -- COMMAND [ARG ...]")
 		return 2
 	}
 	file, err := exec.LookPath(command[0])
@@ -38,7 +48,6 @@ func runHubLocal(args []string) int {
 		fmt.Fprintln(os.Stderr, "fabric-span:", err)
 		return 127
 	}
-	self, _ := os.Executable()
 	shares := strings.Split(*cpus, ",")
 
 	var mu sync.Mutex
@@ -63,7 +72,7 @@ func runHubLocal(args []string) int {
 		if i < len(shares) && shares[i] != "" {
 			argv = append(argv, "--cpus", shares[i])
 		}
-		hm := &hubMember{name: name, cmd: exec.Command(self, argv...), to: newOutbox[Frame](), hello: make(chan Hello, 1)}
+		hm := &hubMember{name: name, cmd: exec.Command(*agent, argv...), to: newOutbox[Frame](), hello: make(chan Hello, 1)}
 		hm.cmd.Stderr = os.Stderr
 		hm.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		stdin, _ := hm.cmd.StdinPipe()
@@ -82,6 +91,10 @@ func runHubLocal(args []string) int {
 				case Hello:
 					hm.hello <- v
 				case Spawn:
+					if v.Root != "root" {
+						fmt.Fprintf(os.Stderr, "fabric-span: hub-local: spawn %s names root %q\n", v.ID, v.Root)
+						os.Exit(2)
+					}
 					if len(members) < 2 || hm != members[0] {
 						msg := "no member to place it on"
 						hm.to.push(Exit{ID: v.ID, Error: &msg})
@@ -164,6 +177,23 @@ func runHubLocal(args []string) int {
 		}
 	}()
 	go forwardStdin(origin.to, "root", rootStdin)
+	// SIGUSR1 aborts the command as the client's hub does: SIGKILL to the root and to every process it placed, and
+	// to the root's id on the other member for what its placed processes left behind.
+	abort := make(chan os.Signal, 1)
+	signal.Notify(abort, syscall.SIGUSR1)
+	go func() {
+		for range abort {
+			origin.to.push(Signal{ID: "root", Signal: int(syscall.SIGKILL)})
+			mu.Lock()
+			for id, hm := range owner {
+				hm.to.push(Signal{ID: id, Signal: int(syscall.SIGKILL)})
+			}
+			mu.Unlock()
+			for _, hm := range members[1:] {
+				hm.to.push(Signal{ID: "root", Signal: int(syscall.SIGKILL)})
+			}
+		}
+	}()
 
 	e := <-rootExit
 	for _, hm := range members {
@@ -187,7 +217,7 @@ func runHubLocal(args []string) int {
 
 // runWaitStatus is a test helper: it starts a command with extra environment entries and prints how it ended.
 //
-//	fabric-span wait-status [KEY=VALUE ...] -- PATH [ARG ...]
+//	span-proof wait-status [KEY=VALUE ...] -- PATH [ARG ...]
 func runWaitStatus(args []string) int {
 	env := os.Environ()
 	for len(args) > 0 && args[0] != "--" {
@@ -195,7 +225,7 @@ func runWaitStatus(args []string) int {
 		args = args[1:]
 	}
 	if len(args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: fabric-span wait-status [KEY=VALUE ...] -- PATH [ARG ...]")
+		fmt.Fprintln(os.Stderr, "usage: span-proof wait-status [KEY=VALUE ...] -- PATH [ARG ...]")
 		return 2
 	}
 	process, err := os.StartProcess(args[1], args[1:], &os.ProcAttr{Env: env, Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}})
@@ -221,7 +251,7 @@ func runWaitStatus(args []string) int {
 // FABRIC_SPAN=remote in the child's environment, and fails on the first child that does not exit 0.
 func runSpawnLoop(args []string) int {
 	if len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: fabric-span spawn-loop N PATH")
+		fmt.Fprintln(os.Stderr, "usage: span-proof spawn-loop N PATH")
 		return 2
 	}
 	n, _ := strconv.Atoi(args[0])

@@ -30,8 +30,7 @@ const (
 	ioctlNotifIDValid = 0x40082102
 	notifFlagContinue = 1
 
-	atFdcwd     = -100
-	atEmptyPath = 0x1000
+	atFdcwd = -100
 )
 
 type sockFilter struct {

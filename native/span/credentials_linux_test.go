@@ -40,9 +40,9 @@ func TestStartAsAppliesUmaskAndLimits(t *testing.T) {
 	defer r.Close()
 	devnull, _ := os.Open(os.DevNull)
 	defer devnull.Close()
-	s := Spawn{ID: "t", Argv: []string{"sh", "-c", "umask; ulimit -n; id -u"}, Env: []string{"PATH=/usr/bin:/bin"}, Cwd: "/",
+	s := Spawn{ID: "t", Root: "r", Argv: []string{"sh", "-c", "umask; ulimit -n; id -u"}, Env: []string{"PATH=/usr/bin:/bin"}, Cwd: "/",
 		UID: ptrTo(uint32(os.Geteuid())), Umask: ptrTo(0o27), Rlimits: []Rlimit{{Resource: syscall.RLIMIT_NOFILE, Soft: ptrTo[uint64](123), Hard: ptrTo[uint64](123)}}}
-	process, err := startAs("/bin/sh", s, []*os.File{devnull, w, w})
+	process, err := startAs("/bin/sh", s, []*os.File{devnull, w, w}, &syscall.SysProcAttr{Setpgid: true})
 	w.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestStartAsAppliesUmaskAndLimits(t *testing.T) {
 	if len(got) != 3 || !strings.HasSuffix(got[0], "027") || got[1] != "123" || got[2] != strconv.Itoa(os.Geteuid()) {
 		t.Errorf("got %q, want umask 027, 123 descriptors and uid %d", out, os.Geteuid())
 	}
-	if _, err := startAs("/nonexistent", s, []*os.File{devnull, devnull, devnull}); !strings.Contains(err.Error(), "no such file") {
+	if _, err := startAs("/nonexistent", s, []*os.File{devnull, devnull, devnull}, &syscall.SysProcAttr{Setpgid: true}); !strings.Contains(err.Error(), "no such file") {
 		t.Errorf("a missing program: %v", err)
 	}
 }

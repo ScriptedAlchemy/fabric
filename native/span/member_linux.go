@@ -30,6 +30,7 @@ type member struct {
 	procs    map[*proc]struct{}
 	capacity int
 	sup      *supervisor
+	cg       *cgroups // nil without cgroup v2 or the right to make a cgroup
 	tally    tally
 	running  sync.WaitGroup
 }
@@ -86,7 +87,7 @@ func runMember(args []string) int {
 	// gives every process it starts the default action, as a new job has.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
 	m := &member{name: *name, cpus: *cpus, user: user, toHub: newOutbox[Frame](), routes: map[string]route{},
-		procs: map[*proc]struct{}{}, tally: tally{decisions: map[Reason]int{}}}
+		procs: map[*proc]struct{}{}, cg: newCgroups(), tally: tally{decisions: map[Reason]int{}}}
 	written := make(chan error, 1)
 	go func() { written <- frameWriter(m.toHub, os.Stdout) }()
 	kernel, arch := uname()
@@ -128,6 +129,10 @@ func (m *member) handle(f Frame) {
 	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
 		r := m.routes[frameID(f)]
+		if s, ok := f.(Signal); ok && r == nil && s.Signal == int(syscall.SIGKILL) && m.cg != nil {
+			// A root that has exited here, or whose processes this member runs, may have left processes behind.
+			m.cg.end(s.ID)
+		}
 		m.mu.Unlock()
 		if r != nil {
 			r.deliver(f)
@@ -193,6 +198,9 @@ func frameID(f Frame) string {
 // stop ends every process this member runs and waits for them, so no supervised exec is left without a listener.
 func (m *member) stop() {
 	m.mu.Lock()
+	if m.cg != nil {
+		killCgroup(m.cg.base)
+	}
 	for p := range m.procs {
 		syscall.Kill(-p.pid, syscall.SIGKILL)
 		// No receiver will read more. A descendant in another process group may still hold the pipes open, so
@@ -207,12 +215,70 @@ func (m *member) stop() {
 	if m.sup != nil {
 		m.sup.close()
 	}
+	if m.cg != nil {
+		// Nothing of a command outlives its member, a descendant that left its session included.
+		m.mu.Lock()
+		m.cg.close()
+		m.mu.Unlock()
+	}
+}
+
+// cgroupFor makes the cgroup a process starts in: its root's own for a root command, a new one inside its root's for
+// a process placed here. It returns the cgroup and a descriptor to start the process in it, or "" and -1.
+func (m *member) cgroupFor(s Spawn) (string, int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cg == nil {
+		return "", -1
+	}
+	dir := ""
+	if s.Supervise {
+		if g, err := m.cg.root(s.ID); err == nil {
+			dir = g.dir
+		}
+	} else if d, err := m.cg.place(s.Root); err == nil {
+		dir = d
+	}
+	if dir == "" {
+		return "", -1
+	}
+	fd, err := openCgroup(dir)
+	if err != nil {
+		m.cg.exited(rootOf(s), dir)
+		return "", -1
+	}
+	return dir, fd
+}
+
+// discardCgroup removes the cgroup of a process that did not start.
+func (m *member) discardCgroup(s Spawn, dir string) {
+	if dir == "" {
+		return
+	}
+	m.mu.Lock()
+	m.cg.exited(rootOf(s), dir)
+	m.mu.Unlock()
+}
+
+// rootOf is the id of the root command a spawn belongs to.
+func rootOf(s Spawn) string {
+	if s.Supervise {
+		return s.ID
+	}
+	return s.Root
+}
+
+// procAttr starts a process in a process group of its own, in the cgroup behind cgroupFD when there is one.
+func (m *member) procAttr(cgroupFD int, cred *syscall.Credential) *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setpgid: true, Credential: cred, UseCgroupFD: cgroupFD >= 0, CgroupFD: cgroupFD}
 }
 
 // proc is a process this member runs: the root command, or one placed here by another member.
 type proc struct {
 	m       *member
 	id      string
+	root    string // the root command this process belongs to
+	cgroup  string // the cgroup it runs in, or "" without one
 	pid     int
 	stdin   *outbox[[]byte] // holds at most the credit this member granted for fd 0
 	out     [3]*allowance   // what this member may still send of fds 1 and 2
@@ -226,6 +292,10 @@ func (p *proc) deliver(f Frame) {
 	case InEnd:
 		p.stdin.close()
 	case Signal:
+		// SIGKILL ends the process with everything it started, as ending its command does.
+		if v.Signal == int(syscall.SIGKILL) && p.cgroup != "" && killCgroup(p.cgroup) == nil {
+			return
+		}
 		syscall.Kill(-p.pid, syscall.Signal(v.Signal))
 	case Credit:
 		if v.FD != 0 {
@@ -321,30 +391,36 @@ func (m *member) startPlain(s Spawn) {
 		m.toHub.push(exitError(s.ID, err))
 		return
 	}
+	cgroup, cgroupFD := m.cgroupFor(s)
 	var process *os.Process
 	if s.hasCredentials() {
-		process, err = startAs(file, s, fds.child[:])
+		process, err = startAs(file, s, fds.child[:], m.procAttr(cgroupFD, nil))
 	} else {
-		sys := &syscall.SysProcAttr{Setpgid: true}
+		var cred *syscall.Credential
 		if s.Supervise {
-			sys.Credential = m.user.cred
+			cred = m.user.cred
 		}
-		process, err = os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:], Sys: sys})
+		process, err = os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:], Sys: m.procAttr(cgroupFD, cred)})
+	}
+	if cgroupFD >= 0 {
+		syscall.Close(cgroupFD)
 	}
 	if err != nil {
+		m.discardCgroup(s, cgroup)
 		fds.closeAll()
 		m.toHub.push(exitError(s.ID, err))
 		return
 	}
-	m.run(s.ID, process, fds)
+	m.run(s, process, fds, cgroup)
 }
 
 // run streams a started process's descriptors and reports its exit once both outputs reach end of file.
-func (m *member) run(id string, process *os.Process, fds *pipes) {
+func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
 	for _, f := range fds.child {
 		f.Close()
 	}
-	p := &proc{m: m, id: id, pid: process.Pid, stdin: newOutbox[[]byte](), out: [3]*allowance{nil, newAllowance(), newAllowance()},
+	id := s.ID
+	p := &proc{m: m, id: id, root: rootOf(s), cgroup: cgroup, pid: process.Pid, stdin: newOutbox[[]byte](), out: [3]*allowance{nil, newAllowance(), newAllowance()},
 		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}}
 	m.mu.Lock()
 	m.routes[id] = p
@@ -385,6 +461,9 @@ func (m *member) run(id string, process *os.Process, fds *pipes) {
 		m.mu.Lock()
 		delete(m.routes, id)
 		delete(m.procs, p)
+		if p.cgroup != "" {
+			m.cg.exited(p.root, p.cgroup)
+		}
 		m.mu.Unlock()
 		if err != nil {
 			m.toHub.push(exitError(id, err))

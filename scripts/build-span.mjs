@@ -41,10 +41,10 @@ export function testSpanGo() {
 }
 
 /** Build the package at `pkg`, relative to native/span, as a static Linux ARM64 program at `out/name`. */
-function goBuild(pkg, out, name) {
+function goBuild(pkg, out, name, tags = []) {
   const tool = toolchain();
   if (!tool) throw new Error(spanBuildUnavailable());
-  const flags = ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid="];
+  const flags = ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", ...tags.map(tag => `-tags=${tag}`)];
   mkdirSync(out, { recursive: true });
   if (tool === "docker") return dockerGo([...flags, "-o", `/output/${name}`, pkg], { out, encoding: "utf8" }).trim();
   const env = { ...agentEnv, CGO_ENABLED: "0", GOOS: "linux", GOARCH: "arm64" };
@@ -56,6 +56,12 @@ function goBuild(pkg, out, name) {
 export function buildMapwrite(out) {
   goBuild("./test/mapwrite", out, "mapwrite");
   return join(out, "mapwrite");
+}
+
+/** Build the agent with the proof's test-only roles, hub-local, wait-status and spawn-loop, into `out/span-proof`. */
+export function buildSpanProof(out) {
+  goBuild(".", out, "span-proof", ["spanproof"]);
+  return join(out, "span-proof");
 }
 
 /** Build the span agent and the mixed benchmark's helper as static Linux ARM64 programs for Wasm and native ARM64 guests. */
