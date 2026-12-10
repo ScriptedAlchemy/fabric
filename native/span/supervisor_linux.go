@@ -649,6 +649,8 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 			m.toHub.push(Signal{ID: link.id, Signal: v.Signal})
 		case Credit:
 			m.toHub.push(Credit{ID: link.id, FD: v.FD, Bytes: v.Bytes})
+		case Closed:
+			m.toHub.push(Closed{ID: link.id, FD: v.FD})
 		}
 	})
 	if err != nil {
@@ -659,7 +661,9 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 	gone := !link.exited
 	m.mu.Unlock()
 	if gone {
-		// The stub died before its process ended. Its process must not outlive it.
+		// The stub died before its process ended. Its process must not outlive it, and no one reads its output.
 		m.toHub.push(Signal{ID: link.id, Signal: int(syscall.SIGKILL)})
+		m.toHub.push(Closed{ID: link.id, FD: 1})
+		m.toHub.push(Closed{ID: link.id, FD: 2})
 	}
 }

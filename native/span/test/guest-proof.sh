@@ -134,6 +134,12 @@ flood() {
 flood flood-stdin '/bin/cat /dev/zero | FABRIC_SPAN=remote /bin/sleep 5'
 flood flood-stdout 'FABRIC_SPAN=remote /bin/cat /dev/zero | /bin/sleep 5'
 
+# A remote producer whose reader goes away: one that ignores SIGPIPE sees EPIPE, one that does not dies by it.
+hub epipe-ignored -- /bin/sh -c 'FABRIC_SPAN=remote /bin/sh -c "trap \"\" PIPE; n=0; while echo y; do n=\$((n + 1)); [ \$n -ge 200000 ] && exit 9; done; echo producer-saw-epipe >&2" | /bin/head -n1 > /dev/null'
+expect epipe-ignored 'grep -q producer-saw-epipe epipe-ignored.err && [ "$(tally epipe-ignored b spawned)" = 1 ]' "$(grep -c producer-saw-epipe epipe-ignored.err) rc=$(cat epipe-ignored.rc)"
+hub epipe-default -- /bin/sh -c 'set -o pipefail; FABRIC_SPAN=remote /bin/sh -c "while echo y; do :; done" | /bin/head -n1 > /dev/null; echo rc=$?'
+expect epipe-default '[ "$(cat epipe-default.out)" = rc=141 ] && [ "$(tally epipe-default b spawned)" = 1 ]' "$(cat epipe-default.out)"
+
 hub spawn-loop -- /bin/sh -c "FABRIC_SPAN=local $SPAN spawn-loop 1000 /bin/true"
 expect spawn-loop '[ "$(cat spawn-loop.out)" = "spawn-loop ok 1000" ] && [ "$(tally spawn-loop b spawned)" = 1000 ]' \
   "$(cat spawn-loop.out) remote=$(tally spawn-loop b spawned)"
@@ -147,6 +153,7 @@ if [ -n "$CALLER" ]; then
 fi
 
 if [ -n "$EXEC" ]; then
+
   # An exec that fails leaves the caller's path as it was, and its slot is free when the member stops.
   for mode in badflag execcheck eagain e2big e2big2; do
     hub "exec-$mode" --cpus 5,1 -- /bin/sh -c "$EXEC $mode"

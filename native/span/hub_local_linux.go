@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -44,6 +45,7 @@ func runHubLocal(args []string) int {
 	owner := map[string]*hubMember{} // id of a redirected process -> the member that runs it
 	rootExit := make(chan Exit, 1)
 	rootStdin := newAllowance()
+	var rootClosed [3]bool // read only by the origin's reader
 	members := make([]*hubMember, *count)
 	// toOwner passes a frame from the origin to the member that runs its process.
 	toOwner := func(f Frame) {
@@ -98,7 +100,7 @@ func runHubLocal(args []string) int {
 					default:
 						members[0].to.push(f)
 					}
-				case In, InEnd, Signal:
+				case In, InEnd, Signal, Closed:
 					toOwner(f)
 				case Out:
 					if v.ID == "root" {
@@ -106,8 +108,13 @@ func runHubLocal(args []string) int {
 						if v.FD == 2 {
 							out = os.Stderr
 						}
-						out.Write(v.Data)
-						if len(v.Data) > 0 {
+						if rootClosed[v.FD] {
+							return
+						}
+						if _, err := out.Write(v.Data); errors.Is(err, syscall.EPIPE) {
+							rootClosed[v.FD] = true
+							hm.to.push(Closed{ID: "root", FD: v.FD})
+						} else if len(v.Data) > 0 {
 							hm.to.push(Credit{ID: "root", FD: v.FD, Bytes: int64(len(v.Data))})
 						}
 						return
@@ -147,6 +154,8 @@ func runHubLocal(args []string) int {
 	// The members inherit this process's environment and directory, so the root command leaves both to them.
 	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: []string{}, Cwd: "", Supervise: true})
 
+	// A closed stdout or stderr is reported to the root command as EPIPE.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {

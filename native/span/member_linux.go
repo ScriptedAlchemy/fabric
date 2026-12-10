@@ -181,11 +181,12 @@ func (m *member) stop() {
 
 // proc is a process this member runs: the root command, or one placed here by another member.
 type proc struct {
-	m     *member
-	id    string
-	pid   int
-	stdin *outbox[[]byte] // holds at most the credit this member granted for fd 0
-	out   [3]*allowance   // what this member may still send of fds 1 and 2
+	m       *member
+	id      string
+	pid     int
+	stdin   *outbox[[]byte] // holds at most the credit this member granted for fd 0
+	out     [3]*allowance   // what this member may still send of fds 1 and 2
+	outputs [3]*os.File     // this member's ends of the process's fds 1 and 2
 }
 
 func (p *proc) deliver(f Frame) {
@@ -200,6 +201,10 @@ func (p *proc) deliver(f Frame) {
 		if v.FD != 0 {
 			p.out[v.FD].grant(v.Bytes)
 		}
+	case Closed:
+		// The process's next write to this descriptor fails with EPIPE, as on a pipe whose reader closed.
+		p.out[v.FD].close()
+		p.outputs[v.FD].Close()
 	}
 }
 
@@ -296,7 +301,8 @@ func (m *member) run(id string, process *os.Process, fds *pipes) {
 	for _, f := range fds.child {
 		f.Close()
 	}
-	p := &proc{m: m, id: id, pid: process.Pid, stdin: newOutbox[[]byte](), out: [3]*allowance{nil, newAllowance(), newAllowance()}}
+	p := &proc{m: m, id: id, pid: process.Pid, stdin: newOutbox[[]byte](), out: [3]*allowance{nil, newAllowance(), newAllowance()},
+		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}}
 	m.mu.Lock()
 	m.routes[id] = p
 	m.procs[p] = struct{}{}

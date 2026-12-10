@@ -24,7 +24,7 @@ One JSON object per line on the member's stdin and stdout. The frames are in `fr
 
 ## Flow control
 
-Each stream of a process, fd 0 toward it and fds 1 and 2 from it, has an allowance that starts at 1 MiB. Its sender reads from the process, or from the stub's own fd 0, only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream.
+Each stream of a process, fd 0 toward it and fds 1 and 2 from it, has an allowance that starts at 1 MiB. Its sender reads from the process, or from the stub's own fd 0, only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream. When a stub cannot write a remote process's output because its reader is gone, it sends `closed`, and the member closes that descriptor of the process. Its next write fails with `EPIPE`, or kills it with `SIGPIPE`, as it would locally.
 
 ## Placement rule
 

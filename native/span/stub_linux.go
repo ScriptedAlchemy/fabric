@@ -36,7 +36,7 @@ func runStub() int {
 
 	var self Spawn
 	ended := make(chan Exit, 1)
-	brokenPipe := false
+	var closed [3]bool
 	stdin := newAllowance()
 	err = frameReader(conn, func(f Frame) {
 		switch v := f.(type) {
@@ -46,25 +46,25 @@ func runStub() int {
 			go forwardStdin(toSupervisor, v.ID, stdin)
 			go func() {
 				for sig := range signals {
-					n := int(sig.(syscall.Signal))
-					if sig == syscall.SIGPIPE {
-						continue
+					if sig != syscall.SIGPIPE {
+						toSupervisor.push(Signal{ID: v.ID, Signal: int(sig.(syscall.Signal))})
 					}
-					toSupervisor.push(Signal{ID: v.ID, Signal: n})
 				}
 			}()
 		case Out:
+			if closed[v.FD] {
+				return
+			}
 			out := os.Stdout
 			if v.FD == 2 {
 				out = os.Stderr
 			}
-			if _, err := out.Write(v.Data); errors.Is(err, syscall.EPIPE) && !brokenPipe {
-				// The real process would have died writing to a closed pipe.
-				brokenPipe = true
-				toSupervisor.push(Signal{ID: v.ID, Signal: int(syscall.SIGPIPE)})
-			}
-			// The bytes have left: the other member may send as many more.
-			if len(v.Data) > 0 {
+			if _, err := out.Write(v.Data); errors.Is(err, syscall.EPIPE) {
+				// The reader is gone: the real process's next write to this descriptor must fail too.
+				closed[v.FD] = true
+				toSupervisor.push(Closed{ID: v.ID, FD: v.FD})
+			} else if len(v.Data) > 0 {
+				// The bytes have left: the other member may send as many more.
 				toSupervisor.push(Credit{ID: v.ID, FD: v.FD, Bytes: int64(len(v.Data))})
 			}
 		case Credit:
