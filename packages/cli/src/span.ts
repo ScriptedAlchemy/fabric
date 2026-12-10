@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { startSpan } from "@fabric/client/span";
-import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanResult, SpanRunIo } from "@fabric/client/span";
+import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanReport, SpanResult, SpanRunIo } from "@fabric/client/span";
 import { parseExportName } from "@fabric/contract";
 import type { GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { spanExitCode } from "@fabric/contract/span";
@@ -39,7 +39,7 @@ test "$(wc -c < "$agent")" -eq "$bytes"
 chmod 700 "$agent"
 export PATH="$saved_path"
 unset PWD OLDPWD SHLVL _
-exec "$agent" member --name "$2" --shared ${sharedDir}`;
+exec "$agent" member --name "$2" --shared ${sharedDir} \${3:+--user "$3"}`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
   if (value === "wasm" || value === "native-vm" || value === undefined) return value;
@@ -89,6 +89,8 @@ type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
 type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic"> & SpanRunIo;
 type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined };
+/** A span's report, with why its scratch directory could not be removed when that failed. */
+type FleetSpanReport = SpanReport & { cleanup?: string };
 
 /** The root command of a span: the request's own command, with its environment and directory applied over the member's. */
 export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env">): SpanCommand {
@@ -103,12 +105,17 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
  */
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
-  io: Pick<SpanOptions, "signal" | "diagnostic">): Promise<Span> {
+  io: Pick<SpanOptions, "signal" | "diagnostic">): Promise<Span & { close(): Promise<FleetSpanReport> }> {
+  // A mount there would be hidden by the span's own directory, and writes to it would vanish.
+  for (const { export: name, at } of mounts) {
+    const shared = ["/tmp", "/var/tmp", "/run/fabric-span"].find(dir => at === dir || at.startsWith(`${dir}/`));
+    if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
+  }
   const tmp = await mkdtemp(join(tmpdir(), "fabric-span-tmp-"));
   let exported: { destroy(): void } | undefined;
-  const release = async () => {
+  const release = () => {
     exported?.destroy();
-    await rm(tmp, { recursive: true, force: true });
+    return removeScratch(tmp);
   };
   try {
     const name = parseExportName(`span-tmp-${randomBytes(6).toString("hex")}`);
@@ -116,10 +123,33 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     exported = (await publishExport(home, { name: name.value, directory: tmp, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs })).response;
     const span = memberSpan(fleet, binaries, providers, origin, request,
       { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend }, io);
-    return { ...span, close: () => span.close().finally(release) };
+    return { ...span, close: () => span.close().then(async report => {
+      const cleanup = await release();
+      return cleanup ? { ...report, cleanup } : report;
+    }, async error => {
+      await release();
+      throw error;
+    }) };
   } catch (error) {
     await release();
     throw error;
+  }
+}
+
+/** Remove the span's scratch directory, or say why not. A failure here never replaces the command's outcome. */
+async function removeScratch(dir: string): Promise<string | undefined> {
+  if (await rm(dir, { recursive: true, force: true }).then(() => true, () => false)) return undefined;
+  // A command can leave a directory without write or search permission, which blocks removal. Give it back first.
+  const permit = async (path: string): Promise<void> => {
+    await chmod(path, 0o700);
+    for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await permit(join(path, entry.name));
+  };
+  try {
+    await permit(dir).catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+    return undefined;
+  } catch (error) {
+    return `could not remove the span's scratch directory ${dir}: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
 
@@ -130,8 +160,10 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
   return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
-      const job = await fleet.schedule({ ...request,
-        command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name] }, {
+      // The member seals its file tree as root and then runs the root command as the requested user.
+      const { user, ...asRoot } = request;
+      const job = await fleet.schedule({ ...asRoot,
+        command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name, user ?? ""] }, {
         // Members share one file tree, so each must see the others' finished changes at once.
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
         mounts: mounts.map(mount => ({ ...mount, coherent: true as const })),
@@ -151,7 +183,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
 
 /** Run the request's command on a span opened for it, and close the span when the command exits. */
 export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, ...io }: FleetSpanIo): Promise<SpanResult> {
+  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, ...io }: FleetSpanIo): Promise<SpanResult & { cleanup?: string }> {
   const span = await openFleetSpan(fleet, binaries, providers, origin, request, options, { signal, ...(diagnostic && { diagnostic }) });
   const [{ exit }, report] = await Promise.all([span.run(rootCommand(request), io), span.close()]);
   return { exit, ...report };
@@ -232,7 +264,7 @@ export async function spanCommand(args: string[], help: () => void) {
       : await execute(request.root);
     signal.throwIfAborted();
     if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
-    for (const { warning } of result.members) if (warning) {
+    for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) {
       await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: warning: ${warning}\n`));
     }
     if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
