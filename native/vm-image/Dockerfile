@@ -80,12 +80,14 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
     esac && \
     digest() { sha256sum "$1" | cut -d' ' -f1; } && \
     version() { dpkg-query -W -f '${Version}' "$1"; } && \
+    agent_protocol="$(sed -n -E 's/^[[:space:]]*protocol[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' sources/main.go)" && \
+    { [ -n "$agent_protocol" ] || { echo "agent/main.go declares no protocol" >&2; exit 1; }; } && \
     { \
       echo '{'; \
       echo '  "format": 1,'; \
       echo "  \"architecture\": \"$TARGETARCH\","; \
       echo "  \"pageSize\": $page_size,"; \
-      echo '  "agentProtocol": 4,'; \
+      echo "  \"agentProtocol\": $agent_protocol,"; \
       echo "  \"kernel\": \"$kernel\","; \
       echo '  "initramfs": "initramfs.cpio.gz",'; \
       echo '  "files": {'; \

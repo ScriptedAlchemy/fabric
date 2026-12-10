@@ -10,7 +10,7 @@ import { Readable } from "node:stream";
 import test from "node:test";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
-import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
+import { frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 readCurrentNativeImage();
@@ -115,6 +115,14 @@ vm("native output holds at most one 32 KiB frame while its reader pauses", async
   assert.equal(received, size);
   assert.ok(peak > 0 && peak <= 32 * 1024, `${peak} peak pending bytes`);
   t.diagnostic(`${received} output bytes, ${peak} peak callback bytes`);
+});
+
+// The agent's source declares its protocol. The image recipe reads it from there; the host states what it expects.
+test("the host expects the protocol the agent source declares, and the image recipe copies it from there", async () => {
+  const source = await readFile(new URL("../native/vm-image/agent/main.go", import.meta.url), "utf8");
+  assert.equal(Number(/^\s*protocol\s*=\s*(\d+)$/m.exec(source)?.[1]), nativeJobProtocol);
+  const recipe = await readFile(new URL("../native/vm-image/Dockerfile", import.meta.url), "utf8");
+  assert.match(recipe, /\\"agentProtocol\\": \$agent_protocol,/);
 });
 
 test("native validation considers guest paths and preserves raw argv", async () => {
