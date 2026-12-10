@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { join } from "node:path";
@@ -118,18 +117,22 @@ export async function spanCommand(args: string[], help: () => void) {
   const pinnedBackend = requested.image !== undefined || requested.request.root !== undefined ? "native-vm" : backend;
   const stop = new AbortController();
   const { signal } = stop;
-  let send: ((number: number) => void) | undefined;
+  let send: ((number: number) => boolean) | undefined;
   let exitingOn: number | undefined;
   const listeners = (["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const).map(name => [name, () => {
     const number = constants.signals[name];
-    if (send && exitingOn === undefined) send(number);
-    else stop.abort(new Error(`Span interrupted by ${name}`));
+    const forwarded = exitingOn === undefined && send?.(number);
+    if (!forwarded) stop.abort(new Error(`Span interrupted by ${name}`));
     exitingOn = number;
   }] as const);
   for (const [name, listener] of listeners) process.on(name, listener);
-  const write = async (stream: Writable, bytes: Uint8Array) => {
-    if (!stream.write(bytes)) await once(stream, "drain", { signal });
-  };
+  const write = (stream: Writable, bytes: Uint8Array) => new Promise<void>((resolve, reject) => {
+    stream.write(bytes, error => error ? reject(error) : resolve());
+  });
+  // Every write observes its callback. Node also emits errors on the stream itself.
+  const onStreamError = () => {};
+  process.stdout.on("error", onStreamError);
+  process.stderr.on("error", onStreamError);
   let stderrMidLine = false;
   const stderr = (bytes: Buffer) => {
     if (bytes.length) stderrMidLine = bytes.at(-1) !== 10;
@@ -159,6 +162,7 @@ export async function spanCommand(args: string[], help: () => void) {
     const result = image && container
       ? await container.withImageArchive(image, signal, execute)
       : await execute(request.root);
+    signal.throwIfAborted();
     if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
     if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
     await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify({ kind: "span", members: result.members, exit: result.exit })}\n`));
@@ -168,5 +172,11 @@ export async function spanCommand(args: string[], help: () => void) {
     throw error;
   } finally {
     for (const [name, listener] of listeners) process.removeListener(name, listener);
+    // Pending writes to Node's standard streams keep the process alive after the jobs have been cancelled.
+    if (signal.aborted && exitingOn !== undefined && (process.stdout.writableLength || process.stderr.writableLength)) {
+      process.exit(128 + exitingOn);
+    }
+    process.stdout.removeListener("error", onStreamError);
+    process.stderr.removeListener("error", onStreamError);
   }
 }

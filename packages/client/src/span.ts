@@ -85,7 +85,7 @@ export interface SpanOptions {
   input?: (signal: AbortSignal) => AsyncIterable<Uint8Array>;
   output?: (fd: 1 | 2, bytes: Buffer) => boolean | void | Promise<boolean | void>;
   diagnostic?: (provider: SpanProvider, bytes: Buffer) => void | Promise<void>;
-  listenForSignals?: (send: (signal: number) => void) => () => void;
+  listenForSignals?: (send: (signal: number) => boolean) => () => void;
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -329,7 +329,8 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       void send(origin, { t: "signal", id: rootId, signal: number }).catch(error => {
         if (!stopInput.signal.aborted) fail(origin, message(error));
       });
-    }
+    } else return false;
+    return true;
   });
   const jobs = [...members.values()].map(async member => {
     try {

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
@@ -86,6 +87,40 @@ for (const backend of ["wasm", "native-vm"]) {
       assert.equal(outputs.length, 40);
       for (const name of outputs) assert.equal(await readFile(join(root, "span", name), "utf8"), `${digest}  /work/input\n`);
       t.diagnostic(`root exit ${code}; ${workers.length} remote process records; ${outputs.length} verified outputs`);
+
+      await t.test("Ctrl-C cancels a span blocked on CLI stdout", async t => {
+        const child = spawn(process.execPath, [bin, "span", "--origin", "fleet-1", "--backend", backend, "--cpus", "1",
+          "--memory-mib", "256", "--env", "FABRIC_SPAN=local", "--", "sh", "-c", `
+trap 'echo span-interrupted >&2; exit 130' INT
+/bin/head -c 1048576 /dev/zero
+echo span-stdout-full >&2
+(/bin/head -c 1000000000 /dev/zero) &
+wait`], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
+        const closed = once(child, "exit");
+        const full = Promise.withResolvers();
+        const interrupted = Promise.withResolvers();
+        const lines = createInterface({ input: child.stderr });
+        let errors = "";
+        lines.on("line", line => {
+          errors += line + "\n";
+          if (line === "span-stdout-full") full.resolve();
+          if (line === "span-interrupted") interrupted.resolve();
+        });
+        child.stdin.end();
+        try {
+          await Promise.race([full.promise, closed.then(() => assert.fail(errors))]);
+          assert.ok(child.kill("SIGINT"));
+          await Promise.race([interrupted.promise, closed.then(() => assert.fail(errors))]);
+          assert.ok(child.kill("SIGINT"));
+          const [status, signal] = await closed;
+          assert.equal(signal, null);
+          assert.equal(status, 130, errors);
+          assert.doesNotMatch(errors, /Unhandled 'error'|EPIPE/);
+        } finally {
+          child.stdout.destroy();
+          lines.close();
+        }
+      });
     } finally {
       response.destroy();
     }

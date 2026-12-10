@@ -250,12 +250,31 @@ test("a blocked root output grants no credit and does not stop signals from reac
   const root = await alpha.next();
   await alpha.next();
   await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
-  signalRoot(2);
+  assert.ok(signalRoot(2));
   assert.deepEqual(await alpha.next(), { t: "signal", id: root.id, signal: 2 });
   written.resolve();
   assert.deepEqual(await alpha.next(), { t: "credit", id: root.id, fd: 1, bytes: 1 });
   await alpha.exit(root.id, { signal: 2 });
   assert.deepEqual((await result).exit, { signal: 2 });
+});
+
+test("the first interrupt during draining belongs to the CLI", async t => {
+  const written = Promise.withResolvers();
+  let signalRoot;
+  const { members, result } = scripted(t, { alpha: 1 }, {
+    output: () => written.promise,
+    listenForSignals(send) { signalRoot = send; return () => {}; },
+  });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "YQ==" });
+  await alpha.exit(root.id, { status: 0 });
+  assert.equal(signalRoot(2), false);
+  written.resolve();
+  assert.deepEqual((await result).exit, { status: 0 });
 });
 
 test("a lost span member fails every outstanding process on it and cancels the run", async t => {
