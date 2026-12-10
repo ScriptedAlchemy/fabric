@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 )
 
 // Frame is one line of the member protocol. The "t" field names the concrete type.
@@ -21,6 +22,8 @@ type Capacity struct {
 	Remote int `json:"remote"`
 }
 
+// Spawn starts a process. For the root command, marked by Supervise, Env lists overrides of the member's own
+// environment and an empty Cwd is the member's own directory. Otherwise Env and Cwd are exact.
 type Spawn struct {
 	ID        string   `json:"id"`
 	Path      string   `json:"path"`
@@ -173,8 +176,9 @@ func validate(f Frame) error {
 			return fmt.Errorf("negative remote capacity")
 		}
 	case Spawn:
-		if v.Path == "" || v.Cwd == "" {
-			return fmt.Errorf("empty path or cwd")
+		// Only the root command may leave its directory to the member: an empty cwd is the member's own.
+		if v.Path == "" || (v.Cwd == "" && !v.Supervise) || (v.Cwd != "" && !strings.HasPrefix(v.Cwd, "/")) {
+			return fmt.Errorf("empty path, or a cwd that is not absolute")
 		}
 		return id(v.ID)
 	case In:

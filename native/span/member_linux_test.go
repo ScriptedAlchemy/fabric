@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 )
@@ -36,5 +37,26 @@ func TestSpawnExecutableUsesGuestPathAndWorkingDirectory(t *testing.T) {
 		if got != tc.want || err != tc.err {
 			t.Errorf("%q on %q: got %q, %v; want %q, %v", tc.command, tc.path, got, err, tc.want, tc.err)
 		}
+	}
+}
+
+func TestRootSpawnAppliesOverridesToTheMembersEnvironment(t *testing.T) {
+	own := []string{"PATH=/bin", "HOME=/root", "LANG=C"}
+	got := rootSpawn(Spawn{ID: "root", Path: "sh", Env: []string{"HOME=/work", "X=1", "PATH=/usr/bin:/bin", "X=2"},
+		Cwd: "/work", Supervise: true}, own)
+	want := []string{"LANG=C", "HOME=/work", "PATH=/usr/bin:/bin", "X=2"}
+	if !slices.Equal(got.Env, want) || got.Cwd != "/work" {
+		t.Errorf("got env %q cwd %q, want %q and /work", got.Env, got.Cwd, want)
+	}
+	if !slices.Equal(own, []string{"PATH=/bin", "HOME=/root", "LANG=C"}) {
+		t.Errorf("the member's own environment changed: %q", own)
+	}
+	wd, _ := os.Getwd()
+	got = rootSpawn(Spawn{ID: "root", Path: "sh", Env: []string{}, Supervise: true}, own)
+	if !slices.Equal(got.Env, own) || got.Cwd != wd {
+		t.Errorf("no overrides and no cwd: got env %q cwd %q, want %q and %q", got.Env, got.Cwd, own, wd)
+	}
+	if file, err := spawnExecutable(rootSpawn(Spawn{Path: "sh", Env: []string{"PATH=/nowhere:/bin"}, Supervise: true}, own)); err != nil || file != "/bin/sh" {
+		t.Errorf("a bare path resolves on the resulting PATH: got %q, %v", file, err)
 	}
 }

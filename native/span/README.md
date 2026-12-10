@@ -18,7 +18,7 @@ The stub is this binary started as `/.s`. It asks the supervisor over the abstra
 
 ## Protocol
 
-One JSON object per line on the member's stdin and stdout. The frames are in `frame.go` and follow the shared brief: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit` and `stats`. Bytes travel as base64. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. The stub and the supervisor use the same frames on their socket.
+One JSON object per line on the member's stdin and stdout. The frames are in `frame.go` and follow the shared brief: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit` and `stats`. Bytes travel as base64. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket.
 
 ## Placement rule
 

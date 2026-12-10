@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -102,7 +103,7 @@ func (m *member) handle(f Frame) {
 		m.mu.Unlock()
 	case Spawn:
 		if v.Supervise {
-			m.startSupervised(v)
+			m.startSupervised(rootSpawn(v, os.Environ()))
 		} else {
 			m.startPlain(v)
 		}
@@ -116,6 +117,22 @@ func (m *member) handle(f Frame) {
 	default:
 		fmt.Fprintf(os.Stderr, "fabric-span: member %s ignores a %s frame from the hub\n", m.name, f.kind())
 	}
+}
+
+// rootSpawn resolves the root command's environment and directory: its env entries are overrides applied in order
+// over the agent's own environment, and an empty cwd is the agent's own working directory.
+func rootSpawn(s Spawn, own []string) Spawn {
+	env := append([]string(nil), own...)
+	for _, entry := range s.Env {
+		key, _, _ := strings.Cut(entry, "=")
+		env = slices.DeleteFunc(env, func(e string) bool { k, _, _ := strings.Cut(e, "="); return k == key })
+		env = append(env, entry)
+	}
+	s.Env = env
+	if s.Cwd == "" {
+		s.Cwd, _ = os.Getwd()
+	}
+	return s
 }
 
 func frameID(f Frame) string {

@@ -37,7 +37,6 @@ func runHubLocal(args []string) int {
 		fmt.Fprintln(os.Stderr, "fabric-span:", err)
 		return 127
 	}
-	cwd, _ := os.Getwd()
 	self, _ := os.Executable()
 	shares := strings.Split(*cpus, ",")
 
@@ -128,7 +127,8 @@ func runHubLocal(args []string) int {
 	}
 	origin := members[0]
 	origin.to.push(Capacity{Remote: remote})
-	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: os.Environ(), Cwd: cwd, Supervise: true})
+	// The members inherit this process's environment and directory, so the root command leaves both to them.
+	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: []string{}, Cwd: "", Supervise: true})
 
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
