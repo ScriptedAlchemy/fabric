@@ -1,0 +1,91 @@
+import type { Span, SpanProcessRecord } from "./span.ts";
+
+/** Collected output keeps at most this many characters of each stream, the cap a fleet job outcome keeps. */
+export const spanOutputCap = 1_048_576;
+
+export interface SpanRunOptions {
+  /** Bytes for the command's stdin. Without it the command reads end of file. */
+  stdin?: string | Uint8Array | AsyncIterable<Uint8Array>;
+  /** Variables set over the member's environment for this command. */
+  env?: Record<string, string>;
+  /** An absolute directory. The member's own directory when absent. */
+  cwd?: string;
+  /**
+   * Called with each chunk of stdout. The command's writes wait while the returned promise is pending, as on a full
+   * pipe. With a callback the stream is not collected.
+   */
+  onStdout?: (chunk: Uint8Array) => void | Promise<void>;
+  onStderr?: (chunk: Uint8Array) => void | Promise<void>;
+  /** Kills the command, the processes it placed on other members and the stubs that stand for them. */
+  signal?: AbortSignal;
+}
+
+export interface SpanCommandResult {
+  exitCode: number | null;
+  signal: number | null;
+  /** Set when the span failed or the command could not start. */
+  error?: string;
+  stdout: string;
+  stderr: string;
+  /** Whether collected output reached the cap and was cut. */
+  truncated: { stdout: boolean; stderr: boolean };
+  /** The command's root process and the processes placed on other members while it ran. */
+  processes: SpanProcessRecord[];
+}
+
+function collector() {
+  const decoder = new TextDecoder();
+  let text = "";
+  let truncated = false;
+  return {
+    add(bytes: Uint8Array) {
+      if (truncated) return;
+      text += decoder.decode(bytes, { stream: true });
+      if (text.length > spanOutputCap) {
+        text = text.slice(0, spanOutputCap);
+        truncated = true;
+      }
+    },
+    finish() {
+      if (!truncated) {
+        text += decoder.decode();
+        if (text.length > spanOutputCap) [text, truncated] = [text.slice(0, spanOutputCap), true];
+      }
+      return { text, truncated };
+    },
+  };
+}
+
+async function* chunks(stdin: NonNullable<SpanRunOptions["stdin"]>, signal: AbortSignal) {
+  if (typeof stdin === "string") yield new TextEncoder().encode(stdin);
+  else if (stdin instanceof Uint8Array) yield stdin;
+  else {
+    for await (const chunk of stdin) {
+      signal.throwIfAborted();
+      yield chunk;
+    }
+  }
+}
+
+/** Run one command in the span's origin, as machine.run runs one in a guest, and wait for it to end. */
+export async function runOnSpan(span: Span, command: string, args: readonly string[] = [], options: SpanRunOptions = {}): Promise<SpanCommandResult> {
+  const { stdin, env = {}, cwd = "", onStdout, onStderr, signal } = options;
+  signal?.throwIfAborted();
+  const collected = { 1: collector(), 2: collector() };
+  const callbacks = { 1: onStdout, 2: onStderr };
+  const { exit, records } = await span.run({ path: command, argv: [command, ...args], cwd,
+    env: Object.entries(env).map(([key, value]) => `${key}=${value}`) }, {
+    ...(stdin !== undefined && { input: (stop: AbortSignal) => chunks(stdin, stop) }),
+    async output(fd, bytes) {
+      const callback = callbacks[fd];
+      if (callback) await callback(bytes);
+      else collected[fd].add(bytes);
+    },
+    ...(signal && { signal }),
+  });
+  signal?.throwIfAborted();
+  const stdout = collected[1].finish(), stderr = collected[2].finish();
+  return { exitCode: "status" in exit ? exit.status : null, signal: "signal" in exit ? exit.signal : null,
+    ...("error" in exit && { error: exit.error }), stdout: stdout.text, stderr: stderr.text,
+    truncated: { stdout: stdout.truncated, stderr: stderr.truncated }, processes: records };
+}

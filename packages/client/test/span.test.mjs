@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runSpan } from "@fabric/client/span";
+import { startSpan } from "@fabric/client/span";
+import { runOnSpan, spanOutputCap } from "@fabric/client/span-run";
 import { parseSpanFrame, spanDataBytes, spanFrameBytes, spanWindowBytes } from "@fabric/contract/span";
 
 const agent = Buffer.of(127, 69, 76, 70, 0, 255);
@@ -73,12 +74,16 @@ function scripted(t, cpus, options) {
     }];
   }));
   const providers = [...members.values()].map(member => member.provider);
-  const result = runSpan({
-    providers, origin: providers[0].id, command, agent: () => agent,
+  const { input, output, listenForSignals, session, ...rest } = options ?? {};
+  const span = startSpan({
+    providers, origin: providers[0].id, agent: () => agent,
     submit: (provider, io) => members.get(provider.name).start(io),
-    signal: t.signal, startupMs: 60_000, ...options,
+    signal: t.signal, startupMs: 60_000, ...rest,
   });
-  return { members, result };
+  // The single-command shape fabric span uses: run one command, and close as soon as it exits.
+  const result = session ? undefined : Promise.all([span.run(command, { input, output, listenForSignals }), span.close()])
+    .then(([{ exit }, report]) => ({ exit, ...report }));
+  return { members, result, span };
 }
 
 function spawn(id) {
@@ -172,6 +177,171 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   assert.equal(unlistened, true);
   assert.ok(done.records.every(record => record.start <= record.end && record.maxRssKiB === stats.maxRssKiB));
   assert.deepEqual([alpha.endCount, beta.endCount, gamma.endCount], [1, 1, 1]);
+});
+
+test("one span runs commands in turn on the same members and reports each command's processes", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  const [alpha, beta] = members.values();
+  const outputs = [];
+  const first = span.run(command, { output: (fd, bytes) => { outputs.push(["first", fd, bytes.toString()]); } });
+  const second = span.run({ ...command, argv: ["/bin/sh", "-ec", "exit 3"] },
+    { output: (fd, bytes) => { outputs.push(["second", fd, bytes.toString()]); } });
+  await Promise.all([alpha.hello(), beta.hello()]);
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 1 });
+  const root = await alpha.next();
+  assert.deepEqual(root, { t: "spawn", id: root.id, ...command, supervise: true });
+  assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
+  await alpha.emit(spawn("child"));
+  assert.deepEqual(await beta.next(), spawn("child"));
+  await beta.emit({ t: "out", id: "child", fd: 1, data: "YQ==" });
+  assert.deepEqual(await alpha.next(), { t: "out", id: "child", fd: 1, data: "YQ==" });
+  await beta.exit("child", { status: 0 });
+  await alpha.next();
+  await alpha.next();
+  assert.equal(alpha.pending, 0, "the second command waits for the first");
+  await alpha.emit({ t: "out", id: root.id, fd: 1, data: "b25l" });
+  await alpha.exit(root.id, { status: 7 });
+  const one = await first;
+  assert.deepEqual(one.exit, { status: 7 });
+  assert.deepEqual(one.records.map(record => [record.id, record.provider.name]), [["child", "beta"], [root.id, "alpha"]]);
+  assert.deepEqual(await alpha.next(), { t: "credit", id: root.id, fd: 1, bytes: 3 });
+
+  const next = await alpha.next();
+  assert.equal(next.t, "spawn");
+  assert.notEqual(next.id, root.id);
+  assert.equal(next.supervise, true);
+  assert.deepEqual(await alpha.next(), { t: "in-end", id: next.id });
+  const closed = span.close();
+  await assert.rejects(span.run(command), /The span is closed/);
+  await alpha.emit({ t: "out", id: next.id, fd: 2, data: "dHdv" });
+  await alpha.exit(next.id, { status: 3 });
+  const two = await second;
+  assert.deepEqual(two.exit, { status: 3 });
+  assert.deepEqual(two.records.map(record => record.id), [next.id]);
+  const report = await closed;
+  assert.equal(report.error, undefined);
+  assert.deepEqual(report.records.map(record => record.id), ["child", root.id, next.id]);
+  assert.deepEqual(outputs, [["first", 1, "one"], ["second", 2, "two"]]);
+  assert.deepEqual([alpha.endCount, beta.endCount], [1, 1], "each member's input ends once, at close");
+});
+
+test("aborting a command kills its root and every process placed while it ran, and leaves an earlier command's process alone", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 2 }, { session: true });
+  const [alpha, beta] = members.values();
+  const outputs = [];
+  const first = span.run(command, { output: (fd, bytes) => { outputs.push(["first", bytes.toString()]); } });
+  await Promise.all([alpha.hello(), beta.hello()]);
+  const ready = await span.ready();
+  assert.deepEqual(ready.map(({ provider, member, cpus }) => [provider.name, member, cpus]), [["alpha", "alpha-linux", 1], ["beta", "beta-linux", 2]]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  // The first command leaves a background process on beta and exits.
+  await alpha.emit(spawn("left"));
+  assert.equal((await beta.next()).id, "left");
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await first).records.map(record => record.id), [root.id]);
+
+  const abort = new AbortController();
+  const second = span.run(command, { signal: abort.signal, output: (fd, bytes) => { outputs.push(["second", bytes.toString()]); } });
+  const next = await alpha.next();
+  assert.equal(next.supervise, true);
+  await alpha.next();
+  await alpha.emit(spawn("placed"));
+  assert.equal((await beta.next()).id, "placed");
+  // The earlier command's process still runs. Its output goes to its stub, never to the running command.
+  await beta.emit({ t: "out", id: "left", fd: 1, data: "bGVmdA==" });
+  assert.deepEqual(await alpha.next(), { t: "out", id: "left", fd: 1, data: "bGVmdA==" });
+  abort.abort(new Error("stop"));
+  assert.deepEqual(await alpha.next(), { t: "signal", id: next.id, signal: 9 });
+  assert.deepEqual(await beta.next(), { t: "signal", id: "placed", signal: 9 });
+  assert.equal(beta.pending, 0, "the earlier command's process is not signalled");
+  await beta.exit("placed", { signal: 9 });
+  await alpha.next();
+  await alpha.next();
+  await alpha.exit(next.id, { signal: 9 });
+  const killed = await second;
+  assert.deepEqual(killed.exit, { signal: 9 });
+  assert.deepEqual(killed.records.map(record => record.id), ["placed", next.id]);
+  assert.deepEqual(outputs, []);
+  await beta.exit("left", { status: 0 });
+  const report = await span.close();
+  assert.deepEqual(report.records.map(record => record.id), [root.id, "placed", next.id, "left"]);
+});
+
+test("a command passed to run while another runs starts when the first ends", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const first = span.run(command);
+  const second = span.run({ ...command, argv: ["/bin/true"] });
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await new Promise(setImmediate);
+  assert.equal(alpha.pending, 0, "no second spawn while the first command runs");
+  await alpha.exit(root.id, { status: 0 });
+  await first;
+  const next = await alpha.next();
+  assert.deepEqual(next, { t: "spawn", id: next.id, ...command, argv: ["/bin/true"], supervise: true });
+  await alpha.next();
+  await alpha.exit(next.id, { status: 0 });
+  assert.deepEqual((await second).exit, { status: 0 });
+  await span.close();
+});
+
+test("a command's collected output stops at the cap and says so, and a slow callback holds the writer", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const chunk = Buffer.alloc(spanDataBytes, 120).toString("base64");
+  const frames = spanWindowBytes / spanDataBytes + 2;
+  const collected = runOnSpan(span, "/bin/sh", ["-c", "big"]);
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  assert.deepEqual(root.argv, ["/bin/sh", "-c", "big"]);
+  assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
+  for (let sent = 0; sent < frames; sent++) {
+    await alpha.emit({ t: "out", id: root.id, fd: 1, data: chunk });
+    assert.deepEqual(await alpha.next(), { t: "credit", id: root.id, fd: 1, bytes: spanDataBytes });
+  }
+  await alpha.exit(root.id, { status: 0 });
+  const result = await collected;
+  assert.equal(result.stdout.length, spanOutputCap);
+  assert.deepEqual(result.truncated, { stdout: true, stderr: false });
+  assert.equal(result.exitCode, 0);
+
+  const release = Promise.withResolvers();
+  let received = 0;
+  const streamed = runOnSpan(span, "/bin/sh", ["-c", "slow"], { stdin: "in", async onStderr(bytes) { received += bytes.length; await release.promise; } });
+  const next = await alpha.next();
+  assert.deepEqual(await alpha.next(), { t: "in", id: next.id, data: Buffer.from("in").toString("base64") });
+  assert.deepEqual(await alpha.next(), { t: "in-end", id: next.id });
+  for (let sent = 0; sent < spanWindowBytes / spanDataBytes; sent++) await alpha.emit({ t: "out", id: next.id, fd: 2, data: chunk });
+  await new Promise(setImmediate);
+  assert.equal(alpha.pending, 0, "no credit while the callback is pending");
+  assert.equal(received, spanDataBytes);
+  release.resolve();
+  for (let granted = 0; granted < spanWindowBytes; granted += spanDataBytes) {
+    assert.deepEqual(await alpha.next(), { t: "credit", id: next.id, fd: 2, bytes: spanDataBytes });
+  }
+  await alpha.emit({ t: "out", id: next.id, fd: 2, data: chunk });
+  assert.deepEqual(await alpha.next(), { t: "credit", id: next.id, fd: 2, bytes: spanDataBytes });
+  await alpha.exit(next.id, { status: 5 });
+  const slow = await streamed;
+  assert.equal(received, spanWindowBytes + spanDataBytes);
+  assert.deepEqual([slow.exitCode, slow.stdout, slow.stderr, slow.truncated], [5, "", "", { stdout: false, stderr: false }]);
+  await span.close();
+});
+
+test("a span that fails to start fails each command passed to it", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  const run = span.run(command);
+  members.get("beta").finish({ error: "no fit" });
+  const { exit, records } = await run;
+  assert.match(exit.error, /provider beta.*no fit/);
+  assert.deepEqual(records, []);
+  assert.match((await span.close()).error, /no fit/);
 });
 
 test("a fast remote writer waits for the stub to return credit after delivery", async t => {
@@ -395,7 +565,7 @@ test("span fails when a member sends a malformed frame or exits before the root"
       const fragment = Buffer.alloc(spanFrameBytes / 4, 65);
       for (let at = 0; at < spanFrameBytes; at += fragment.length) await member.raw(fragment);
     }, /Span frame exceeds 4194304 bytes/],
-    [member => member.finish(), /guest job ended before the root process exited/],
+    [member => member.finish(), /guest job ended before the span closed/],
   ]) {
     const { members, result } = scripted(t, { alpha: 1, beta: 1 });
     const [alpha, beta] = members.values();

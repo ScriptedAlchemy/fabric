@@ -52,4 +52,3 @@ export async function discoverMembership(home = fabricHome(), probe?: TransportP
   await registry.refresh();
   return { registry, client, enrollment, self };
 }
-

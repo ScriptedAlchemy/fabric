@@ -40,10 +40,22 @@ export interface SpanMemberReceipt {
   };
 }
 
-export interface SpanResult {
-  exit: SpanStatus;
+/** What a span reports when it closes: every process it ran and what each member did. */
+export interface SpanReport {
+  error?: string;
   records: SpanProcessRecord[];
   members: SpanMemberReceipt[];
+}
+
+/** A span opened for one command: that command's exit and the span's report. */
+export interface SpanResult extends SpanReport {
+  exit: SpanStatus;
+}
+
+/** One command's exit, with its root and the processes placed on other members while it ran. */
+export interface SpanRun {
+  exit: SpanStatus;
+  records: SpanProcessRecord[];
 }
 
 type Phase = "starting" | "running" | "draining" | "failed";
@@ -75,6 +87,18 @@ interface Process {
   available: [number, number, number];
   closed: [boolean, boolean, boolean];
   usage?: SpanUsage;
+  root?: Root;
+}
+
+/** A command passed to run() and the state of its root process. */
+interface Root {
+  id: string;
+  io: SpanRunIo;
+  input: AbortController;
+  inputCredit: PromiseWithResolvers<void>;
+  output: { 1: Promise<void>; 2: Promise<void> };
+  records: SpanProcessRecord[];
+  exit: PromiseWithResolvers<SpanStatus>;
 }
 
 export type SpanSubmit = (provider: SpanProvider, io: {
@@ -90,24 +114,47 @@ export interface SpanOptions {
   providers: readonly SpanProvider[];
   origin: ProviderId;
   agent: (provider: SpanProvider) => Uint8Array;
-  command: Pick<SpanSpawn, "path" | "argv" | "env" | "cwd">;
   submit: SpanSubmit;
   signal: AbortSignal;
   startupMs: number;
+  diagnostic?: (provider: SpanProvider, bytes: Buffer) => void | Promise<void>;
+}
+
+export interface SpanMember extends Omit<SpanHello, "t"> {
+  provider: SpanProvider;
+}
+
+export type SpanCommand = Pick<SpanSpawn, "path" | "argv" | "env" | "cwd">;
+
+export interface SpanRunIo {
+  /**
+   * Kills the command: SIGKILL to the root's process group in the origin, whose stubs then end the processes they
+   * stand for, and to every process the hub placed on another member while the command ran.
+   */
+  signal?: AbortSignal;
   input?: (signal: AbortSignal) => AsyncIterable<Uint8Array>;
   output?: (fd: 1 | 2, bytes: Buffer) => boolean | void | Promise<boolean | void>;
-  diagnostic?: (provider: SpanProvider, bytes: Buffer) => void | Promise<void>;
   listenForSignals?: (send: (signal: number) => boolean) => () => void;
+}
+
+/**
+ * A span whose members stay booted between commands. Commands run one at a time in the origin. close() lets the
+ * commands already passed to run() finish, then ends every member and reports.
+ */
+export interface Span {
+  /** Settles when every member has sent hello, or when the span fails first. */
+  ready(): Promise<SpanMember[] | { error: string }>;
+  run(command: SpanCommand, io?: SpanRunIo): Promise<SpanRun>;
+  close(): Promise<SpanReport>;
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const now = () => performance.timeOrigin + performance.now();
 const label = (member: Member) => `member ${member.hello?.member ?? member.provider.name} on provider ${member.provider.name} (${member.provider.id})`;
 
-export async function runSpan(options: SpanOptions): Promise<SpanResult> {
-  const { providers, agent, submit, input, output, diagnostic } = options;
+export function startSpan(options: SpanOptions): Span {
+  const { providers, agent, submit, diagnostic } = options;
   const cancelled = new AbortController();
-  const stopInput = new AbortController();
   const signal = AbortSignal.any([options.signal, cancelled.signal]);
   signal.throwIfAborted();
   const members = new Map(providers.map((provider): [ProviderId, Member] =>
@@ -117,19 +164,24 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
   const origin = selectedOrigin;
   const processes = new Map<string, Process>();
   const records: SpanProcessRecord[] = [];
-  const rootId = randomUUID();
-  const inputSignal = AbortSignal.any([signal, stopInput.signal]);
-  let rootInputCredit = Promise.withResolvers<void>();
-  const rootOutput = { 1: Promise.resolve(), 2: Promise.resolve() };
-  let rootExit: SpanStatus | undefined;
+  const roots = new Map<string, Root>();
+  // Roots passed to run() that have not exited. The span drains when close() was called and this is empty.
+  const pending = new Set<Root>();
+  const ready = Promise.withResolvers<void>();
+  const failing = Promise.withResolvers<SpanStatus>();
   let failure: Promise<SpanStatus> | undefined;
   let draining: Promise<void> | undefined;
+  let closing = false;
+  let active: Root | undefined;
+  let turn = Promise.resolve();
   let phase: Phase = "starting";
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const startupTimer = setTimeout(() => {
     const waiting = [...members.values()].filter(member => !member.hello).map(label).join(", ");
     fail(undefined, `Span timed out waiting for ${waiting} to send hello`);
   }, options.startupMs);
+  const stopTimers = () => { clearTimeout(startupTimer); clearTimeout(drainTimer); };
+  signal.addEventListener("abort", stopTimers, { once: true });
 
   function write(member: Member, operation: (writer: PeerJobWriter) => Promise<void>) {
     const pending = member.sending.then(() => {
@@ -153,9 +205,9 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     void send(member, frame).catch(error => { if (phase !== "draining") fail(member, message(error)); });
   }
 
-  function start(frame: SpanSpawn, from: Member, target: Member) {
+  function start(frame: SpanSpawn, from: Member, target: Member, root: Root | undefined) {
     processes.set(frame.id, { origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running",
-      available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false] });
+      available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
     return send(target, frame);
   }
@@ -170,17 +222,17 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     process.available[fd] += bytes;
   }
 
-  function writeRootOutput(process: Process, fd: 1 | 2, data: string, size: number) {
-    rootOutput[fd] = rootOutput[fd].then(async () => {
+  function writeRootOutput(root: Root, process: Process, fd: 1 | 2, data: string, size: number) {
+    root.output[fd] = root.output[fd].then(async () => {
       if (signal.aborted || process.closed[fd]) return;
-      const open = await output?.(fd, Buffer.from(data, "base64"));
+      const open = await root.io.output?.(fd, Buffer.from(data, "base64"));
       if (process.state === "exited" || phase !== "running") return;
       if (open === false) {
         process.closed[fd] = true;
-        relay(origin, { t: "closed", id: rootId, fd });
+        relay(origin, { t: "closed", id: root.id, fd });
       } else {
         grant(process, fd, size);
-        relay(origin, { t: "credit", id: rootId, fd, bytes: size });
+        relay(origin, { t: "credit", id: root.id, fd, bytes: size });
       }
     }).catch(error => fail(origin, message(error)));
   }
@@ -188,15 +240,26 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
   function end(id: string, process: Process, exit: SpanStatus) {
     process.state = "exited";
     process.target.outstanding--;
-    records.push({ id, member: process.target.hello?.member ?? process.target.provider.name, provider: process.target.provider,
+    const record = { id, member: process.target.hello?.member ?? process.target.provider.name, provider: process.target.provider,
       argv0: process.argv0, start: process.start, end: now(), userMs: process.usage?.userMs ?? null,
-      systemMs: process.usage?.systemMs ?? null, maxRssKiB: process.usage?.maxRssKiB ?? null, exit });
+      systemMs: process.usage?.systemMs ?? null, maxRssKiB: process.usage?.maxRssKiB ?? null, exit };
+    records.push(record);
+    process.root?.records.push(record);
+    roots.get(id)?.exit.resolve(exit);
+  }
+
+  function drain() {
+    if (phase !== "running") return;
+    phase = "draining";
+    drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the span closed"), 60_000);
+    // A member can close stdin while stopping. Its job outcome reports why it stopped.
+    draining = Promise.allSettled([...members.values()].map(peer => write(peer, writer => writer.end()))).then(() => {});
   }
 
   function fail(member: Member | undefined, detail: string) {
     if (phase === "failed" || signal.aborted) return;
     phase = "failed";
-    stopInput.abort();
+    for (const root of roots.values()) root.input.abort();
     const error = member ? `Span ${label(member)}: ${detail}` : detail;
     const notices: Promise<void>[] = [];
     for (const [id, process] of processes) {
@@ -217,6 +280,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       for (const [id, process] of processes) if (process.state === "running") end(id, process, { error });
       return { error };
     })();
+    failing.resolve(failure);
   }
 
   function memberEndedWithError(member: Member, detail: string) {
@@ -238,26 +302,8 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       clearTimeout(startupTimer);
       phase = "running";
       const remote = [...members.values()].reduce((total, peer) => total + (peer === origin ? 0 : peer.hello!.cpus), 0);
-      // Dispatch outside the hello callback so its peer can acknowledge the event immediately.
-      void (async () => {
-        await send(origin, { t: "capacity", remote });
-        if (phase !== "running") return;
-        await start({ t: "spawn", id: rootId, ...options.command, supervise: true }, origin, origin);
-        if (phase !== "running") return;
-        const root = processes.get(rootId)!;
-        for await (const bytes of input?.(inputSignal) ?? []) {
-          let at = 0;
-          while (at < bytes.byteLength && phase === "running") {
-            const take = Math.min(bytes.byteLength - at, spanDataBytes, root.available[0]);
-            consume(root, 0, take);
-            await send(origin, { t: "in", id: rootId, data: Buffer.from(bytes.subarray(at, at + take)).toString("base64") });
-            at += take;
-            if (root.available[0] === 0) await untilAbort(() => rootInputCredit.promise, inputSignal);
-          }
-          if (phase !== "running") return;
-        }
-        if (phase === "running") await send(origin, { t: "in-end", id: rootId });
-      })().catch(error => { if (!stopInput.signal.aborted) fail(origin, message(error)); });
+      relay(origin, { t: "capacity", remote });
+      ready.resolve();
       return;
     }
     if (frame.t === "hello" || frame.t === "capacity" || phase === "starting") throw new Error(`unexpected ${frame.t}`);
@@ -271,7 +317,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
         if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
       }
       if (!target) throw new Error("spawn without another member");
-      void start(frame, member, target).catch(error => { if (phase !== "draining") fail(target, message(error)); });
+      void start(frame, member, target, active).catch(error => { if (phase !== "draining") fail(target, message(error)); });
       return;
     }
 
@@ -279,10 +325,11 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
         (frame.t === "in" || frame.t === "in-end" || frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
     const process = processes.get(frame.id);
     if (!process) throw new Error(`unknown process ${frame.id}`);
+    const root = roots.get(frame.id);
     if (frame.t === "closed" || frame.t === "credit") {
       const { fd } = frame;
       if (process.state === "exited" || phase === "draining") return;
-      if (fd === 0 ? member !== process.target : member !== process.origin || frame.id === rootId) {
+      if (fd === 0 ? member !== process.target : member !== process.origin || root) {
         throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
       }
       if (frame.t === "closed") {
@@ -291,16 +338,16 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
         relay(process.target, frame);
       } else if (!process.closed[fd]) {
         grant(process, fd, frame.bytes);
-        if (frame.id !== rootId) relay(fd === 0 ? process.origin : process.target, frame);
+        if (!root) relay(fd === 0 ? process.origin : process.target, frame);
         else {
-          rootInputCredit.resolve();
-          rootInputCredit = Promise.withResolvers<void>();
+          root.inputCredit.resolve();
+          root.inputCredit = Promise.withResolvers<void>();
         }
       }
       return;
     }
     if (frame.t === "in" || frame.t === "in-end" || frame.t === "signal") {
-      if (member !== process.origin || frame.id === rootId) throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
+      if (member !== process.origin || root) throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
       // A stub can send its last input before the peer's exit gets back to it.
       if (process.state === "running" && phase === "running") {
         if (frame.t === "in") {
@@ -316,7 +363,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     if (frame.t === "stats") {
       if (process.usage) throw new Error(`duplicate stats for process ${frame.id}`);
       process.usage = frame;
-      if (frame.id !== rootId && phase === "running") relay(process.origin, frame);
+      if (!root && phase === "running") relay(process.origin, frame);
       return;
     }
     if (frame.t === "out") {
@@ -324,34 +371,23 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       if (size === 0 || phase === "draining") return;
       consume(process, frame.fd, size);
       if (process.closed[frame.fd]) return;
-      if (frame.id === rootId) writeRootOutput(process, frame.fd, frame.data, size);
+      if (root) writeRootOutput(root, process, frame.fd, frame.data, size);
       else relay(process.origin, frame);
       return;
     }
     const exit = "status" in frame ? { status: frame.status } : "signal" in frame ? { signal: frame.signal } : { error: frame.error };
     if (!("error" in exit) && !process.usage) throw new Error(`missing stats for process ${frame.id}`);
     end(frame.id, process, exit);
-    if (frame.id === rootId) {
-      phase = "draining";
-      rootExit = exit;
-      stopInput.abort();
-      drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the root exited"), 60_000);
-      // A member can close stdin while stopping. Its job outcome reports why it stopped.
-      draining = Promise.allSettled([...members.values()].map(peer => write(peer, writer => writer.end()))).then(() => {});
+    if (root) {
+      root.input.abort();
+      pending.delete(root);
+      // A close() waiting on this command drains at once, so an exec the root left behind is never dispatched.
+      if (closing && !pending.size) drain();
     } else if (phase === "running") {
       relay(process.origin, frame);
     }
   }
 
-  const unlisten = options.listenForSignals?.(number => {
-    if (phase === "starting") fail(undefined, `Span interrupted by signal ${number} during startup`);
-    else if (phase === "running" && processes.has(rootId)) {
-      void send(origin, { t: "signal", id: rootId, signal: number }).catch(error => {
-        if (!stopInput.signal.aborted) fail(origin, message(error));
-      });
-    } else return false;
-    return true;
-  });
   const jobs = [...members.values()].map(async member => {
     try {
       const submittedAt = now();
@@ -404,7 +440,7 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       member.ended = true;
       if ("receipt" in result) member.receipt = result.receipt;
       if ("error" in result) memberEndedWithError(member, result.error);
-      else if (phase === "starting" || phase === "running") fail(member, "guest job ended before the root process exited");
+      else if (phase === "starting" || phase === "running") fail(member, "guest job ended before the span closed");
       else if (member.pendingBytes) fail(member, "guest job ended mid-frame");
       else if (member.outstanding) fail(member, "guest job ended with outstanding processes");
     } catch (error) {
@@ -412,37 +448,125 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       memberEndedWithError(member, message(error));
     }
   });
-  try {
+
+  async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
+    if (closing) throw new Error("The span is closed");
+    const root: Root = { id: randomUUID(), io, input: new AbortController(), inputCredit: Promise.withResolvers<void>(),
+      output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>() };
+    pending.add(root);
+    const previous = turn;
+    const done = Promise.withResolvers<void>();
+    turn = done.promise;
+    const unlisten = io.listenForSignals?.(number => {
+      const process = processes.get(root.id);
+      if (phase === "starting") fail(undefined, `Span interrupted by signal ${number} during startup`);
+      else if (phase === "running" && process?.state === "running") {
+        void send(origin, { t: "signal", id: root.id, signal: number }).catch(error => {
+          if (!root.input.signal.aborted) fail(origin, message(error));
+        });
+      } else return false;
+      return true;
+    });
+    const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
+    const kill = () => {
+      root.input.abort();
+      if (phase !== "running") return;
+      for (const [id, process] of processes) {
+        if (process.root === root && process.state === "running") relay(process.target, { t: "signal", id, signal: 9 });
+      }
+    };
     try {
-      await untilAbort(async () => {
-        await Promise.all(jobs);
-        await draining;
-        await Promise.all(Object.values(rootOutput));
-      }, signal);
-    } catch (error) {
-      options.signal.throwIfAborted();
-      if (!failure) throw error;
-      await Promise.all(jobs);
+      await untilAbort(() => previous, waiting);
+      await untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
+      if (phase !== "running") return { exit: await failure!, records: [] };
+      active = root;
+      roots.set(root.id, root);
+      io.signal?.addEventListener("abort", kill, { once: true });
+      void (async () => {
+        await start({ t: "spawn", id: root.id, ...command, supervise: true }, origin, origin, root);
+        if (io.signal?.aborted) kill();
+        const process = processes.get(root.id)!;
+        const input = AbortSignal.any([signal, root.input.signal]);
+        for await (const bytes of io.input?.(input) ?? []) {
+          let at = 0;
+          while (at < bytes.byteLength && process.state === "running" && phase === "running") {
+            const take = Math.min(bytes.byteLength - at, spanDataBytes, process.available[0]);
+            consume(process, 0, take);
+            await send(origin, { t: "in", id: root.id, data: Buffer.from(bytes.subarray(at, at + take)).toString("base64") });
+            at += take;
+            if (process.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
+          }
+          if (process.state !== "running" || phase !== "running") return;
+        }
+        if (process.state === "running" && phase === "running") await send(origin, { t: "in-end", id: root.id });
+      })().catch(error => { if (!root.input.signal.aborted) fail(origin, message(error)); });
+      const exit = await untilAbort(() => root.exit.promise, options.signal);
+      try {
+        await untilAbort(() => Promise.all([root.output[1], root.output[2]]), signal);
+      } catch (error) {
+        options.signal.throwIfAborted();
+        if (!failure) throw error;
+      }
+      return { exit: failure ? await failure : exit, records: root.records };
+    } finally {
+      io.signal?.removeEventListener("abort", kill);
+      unlisten?.();
+      root.input.abort();
+      pending.delete(root);
+      if (active === root) active = undefined;
+      done.resolve();
+      if (closing && !pending.size) drain();
     }
-    const exit = await failure ?? rootExit;
-    if (!exit) throw new Error("Span ended without a root exit");
-    return { exit, records, members: [...members.values()].map(member => {
-      const used = records.filter(record => record.provider.id === member.provider.id);
-      const backend = member.receipt?.backend ?? member.backend;
-      return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
-        ...(backend && { backend }), ...(member.warning && { warning: member.warning }), processes: used.length,
-        cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),
-        transfers: member.receipt?.transfers ?? [], timings: {
-          ...(member.admissionMs !== undefined && { admissionMs: member.admissionMs }),
-          ...(member.bootedMs !== undefined && { bootedMs: member.bootedMs }),
-          ...(member.helloAt !== undefined && member.deliveryAt !== undefined && { agentDeliveryMs: member.helloAt - member.deliveryAt }),
-          ...(member.receipt && { guest: member.receipt.timings }),
-        } };
-    }) };
-  } finally {
-    clearTimeout(startupTimer);
-    clearTimeout(drainTimer);
-    stopInput.abort();
-    unlisten?.();
   }
+
+  async function close(): Promise<SpanReport> {
+    closing = true;
+    try {
+      if (!pending.size) {
+        await untilAbort(() => Promise.race([ready.promise, failing.promise]), options.signal);
+        drain();
+      }
+      try {
+        await untilAbort(async () => {
+          await Promise.all(jobs);
+          await draining;
+        }, signal);
+      } catch (error) {
+        options.signal.throwIfAborted();
+        if (!failure) throw error;
+        await Promise.all(jobs);
+      }
+      const failed = failure && await failure;
+      return { ...(failed && "error" in failed && { error: failed.error }), records, members: [...members.values()].map(member => {
+        const used = records.filter(record => record.provider.id === member.provider.id);
+        const backend = member.receipt?.backend ?? member.backend;
+        return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
+          ...(backend && { backend }), ...(member.warning && { warning: member.warning }), processes: used.length,
+          cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),
+          transfers: member.receipt?.transfers ?? [], timings: {
+            ...(member.admissionMs !== undefined && { admissionMs: member.admissionMs }),
+            ...(member.bootedMs !== undefined && { bootedMs: member.bootedMs }),
+            ...(member.helloAt !== undefined && member.deliveryAt !== undefined && { agentDeliveryMs: member.helloAt - member.deliveryAt }),
+            ...(member.receipt && { guest: member.receipt.timings }),
+          } };
+      }) };
+    } finally {
+      stopTimers();
+      for (const root of roots.values()) root.input.abort();
+    }
+  }
+
+  async function started() {
+    await untilAbort(() => Promise.race([ready.promise, failing.promise]), options.signal);
+    if (failure) {
+      const failed = await failure;
+      return { error: "error" in failed ? failed.error : "The span failed" };
+    }
+    return [...members.values()].map(({ provider, hello }) => {
+      const { t: _, ...rest } = hello!;
+      return { provider, ...rest };
+    });
+  }
+
+  return { ready: started, run, close };
 }

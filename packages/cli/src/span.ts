@@ -4,11 +4,10 @@ import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
-import { runSpan } from "@fabric/client/span";
-import type { SpanOptions, SpanProvider } from "@fabric/client/span";
+import { startSpan } from "@fabric/client/span";
+import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanResult, SpanRunIo } from "@fabric/client/span";
 import type { GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { spanExitCode } from "@fabric/contract/span";
-import { buildDir } from "./build-dir.ts";
 import { describe, prepareFleetGuest } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
@@ -51,7 +50,16 @@ export async function selectSpanProviders({ pool }: Fleet, names: readonly strin
   return selected;
 }
 
-export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyProviderView[], backend: Backend | undefined) {
+async function readAgent() {
+  // Loaded on first use, so a program that supplies its own agent never locates a build directory.
+  const { buildDir } = await import("./build-dir.ts");
+  const path = join(buildDir, "span", "linux-arm64", "fabric-span");
+  return readFile(path).catch(error => {
+    throw new Error(`Could not load the span agent at ${path}. Run npm run build:native.`, { cause: error });
+  });
+}
+
+export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyProviderView[], backend: Backend | undefined, agent?: Uint8Array) {
   const wasmOnly = new Set<ProviderId>();
   await Promise.all(selected.map(async ({ capabilities: { id, name, backends } }) => {
     if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
@@ -62,24 +70,26 @@ export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyP
       wasmOnly.add(id);
     }
   }));
-  const path = join(buildDir, "span", "linux-arm64", "fabric-span");
-  const agent = await readFile(path).catch(error => {
-    throw new Error(`Could not load the span agent at ${path}. Run npm run build:native.`, { cause: error });
-  });
-  return { agent, wasmOnly };
+  return { agent: agent ?? await readAgent(), wasmOnly };
 }
 
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
-type FleetSpanIo = Pick<SpanOptions, "signal" | "input" | "output" | "diagnostic" | "listenForSignals">;
+type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic"> & SpanRunIo;
+type FleetSpanOptions = { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined };
 
-export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: GuestRequest, { mounts, deadlineMs, backend }: { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined },
-  io: FleetSpanIo) {
+/** The root command of a span: the request's own command, with its environment and directory applied over the member's. */
+export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env">): SpanCommand {
+  return { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? "",
+    env: Object.entries(request.env ?? {}).map(([key, value]) => `${key}=${value}`) };
+}
+
+/** Start one member guest job per provider. The members stay booted for every command until the span closes. */
+export function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
+  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend }: FleetSpanOptions,
+  io: Pick<SpanOptions, "signal" | "diagnostic">): Span {
   const { agent, wasmOnly } = binaries;
-  return runSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
-    command: { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? "",
-      env: Object.entries(request.env ?? {}).map(([key, value]) => `${key}=${value}`) },
+  return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
       const job = await fleet.schedule({ ...request,
@@ -99,6 +109,14 @@ export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, provider
       return { error: describe(job) };
     },
   });
+}
+
+/** Run the request's command on a span opened for it, and close the span when the command exits. */
+export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
+  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, ...io }: FleetSpanIo): Promise<SpanResult> {
+  const span = openFleetSpan(fleet, binaries, providers, origin, request, options, { signal, ...(diagnostic && { diagnostic }) });
+  const [{ exit }, report] = await Promise.all([span.run(rootCommand(request), io), span.close()]);
+  return { exit, ...report };
 }
 
 export async function spanCommand(args: string[], help: () => void) {
