@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "@rstest/core";
 import { bootNodeMachine, loadNodeRemote } from "@fabric/client/node";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
+import { buildMapwrite, spanBuildUnavailable } from "../../../scripts/build-span.mjs";
 import { matrixTable, runMatrix } from "../../../scripts/shared-export-matrix.mjs";
 import { skipReason } from "../capability-test.ts";
 import { kernelMissing, remoteBuild } from "./build.ts";
@@ -35,10 +36,14 @@ async function twoGuests(onTestFinished, cache) {
   return { root, writer: await guest(), reader: await guest() };
 }
 
-test.skipIf(Boolean(kernelMissing))("Wasm guests with uncached mounts see each other's finished changes and programs at their next command", skipReason(kernelMissing), async ({ onTestFinished }) => {
+const matrixUnavailable = kernelMissing || spanBuildUnavailable();
+test.skipIf(Boolean(matrixUnavailable))("Wasm guests with uncached mounts see each other's finished changes, mapped writes and programs at their next command", skipReason(matrixUnavailable), async ({ onTestFinished }) => {
   const { root, writer, reader } = await twoGuests(onTestFinished, "none");
+  const tools = await mkdtemp(join(tmpdir(), "fabric-shared-export-tools-"));
+  onTestFinished(() => rm(tools, { recursive: true, force: true }));
+  const mapwrite = buildMapwrite(tools);
   for (const [first, second] of [[writer, reader], [reader, writer]]) {
-    const cells = await runMatrix({ root, writer: first, reader: second });
+    const cells = await runMatrix({ root, writer: first, reader: second, mapwrite });
     assert.deepEqual(cells.filter(cell => !cell.ok), [], matrixTable(cells));
   }
 });

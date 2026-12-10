@@ -398,7 +398,12 @@ func mountExport(entry mount, flags uintptr) (func(), error) {
 	}
 	go copyStream(bridge, device)
 	go copyStream(device, bridge)
-	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=%d,aname=fs1,cache=none,noxattr,access=client", pair[0], pair[0], entry.Msize)
+	// cache=none refuses a shared writable mmap, which the kernel build's
+	// relacheck needs. cache=mmap allows it and flushes the mapping when it
+	// is unmapped. directio keeps read and write unbuffered, and lookups and
+	// stats still ask the host, so a guest sees another guest's finished
+	// change at its next command, as with cache=none.
+	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=%d,aname=fs1,cache=mmap,directio,noxattr,access=client", pair[0], pair[0], entry.Msize)
 	if err := syscall.Mount(entry.Tag, entry.Path, "9p", flags, data); err != nil {
 		closeBridge()
 		return nil, err

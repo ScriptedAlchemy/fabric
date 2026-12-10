@@ -7,9 +7,11 @@
 // positive and negative, and their pages, before the change. Its next command after the writer's
 // command returned is compared with the host's view of the directory. The writer's command must exit 0.
 // Exit 1 if any cell differs.
+// The mapped row writes through a shared writable mapping, as the kernel build's relacheck does,
+// with the static linux/arm64 program `mapwrite` from native/span/test/mapwrite.
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,6 +32,7 @@ export const rows = [
   // The reader runs the program the writer just wrote and closed.
   { row: "exec", setup: {}, names: ["x"], op: "printf '#!/bin/sh\\necho ran\\n' > x && chmod 755 x", run: { name: "x", prints: "ran" } },
   { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", hold: "f" },
+  { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb", hold: "f" },
 ];
 export const columns = ["op", "stat", "read", "list", "run"];
 
@@ -70,8 +73,14 @@ async function hostView(root, row, names, run) {
   return lines;
 }
 
-/** `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. */
-export async function runMatrix({ root, writer, reader, at = "/work" }) {
+/**
+ * `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. `mapwrite` is the host
+ * path of the static linux/arm64 mapwrite program.
+ */
+export async function runMatrix({ root, writer, reader, mapwrite, at = "/work" }) {
+  await mkdir(join(root, ".tools"), { recursive: true });
+  await copyFile(mapwrite, join(root, ".tools/mapwrite"));
+  await chmod(join(root, ".tools/mapwrite"), 0o755);
   const cells = [];
   for (const { row, setup, names, op, hold, run } of rows) {
     await rm(join(root, row), { recursive: true, force: true });
@@ -156,15 +165,18 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (!["wasm", "native"].includes(backend) || !["timed", "none"].includes(cache)) {
     throw new Error("Usage: node scripts/shared-export-matrix.mjs wasm [timed|none] | native");
   }
+  const { buildMapwrite } = await import("./build-span.mjs");
   const root = await mkdtemp(join(tmpdir(), "fabric-matrix-"));
+  const tools = await mkdtemp(join(tmpdir(), "fabric-matrix-tools-"));
   const guests = backend === "wasm" ? await wasmGuests(root, cache) : await nativeGuests(root);
   try {
-    const cells = await runMatrix({ root, writer: guests.writer, reader: guests.reader });
+    const cells = await runMatrix({ root, writer: guests.writer, reader: guests.reader, mapwrite: buildMapwrite(tools) });
     for (const cell of cells.filter(cell => !cell.ok)) console.log(`${cell.row} ${cell.column}: got ${JSON.stringify(cell.got)}, host ${JSON.stringify(cell.want)}`);
     console.log(`${backend}${backend === "wasm" ? ` cache=${cache}` : ""}\n${matrixTable(cells)}`);
     process.exitCode = cells.every(cell => cell.ok) ? 0 : 1;
   } finally {
     await guests.close();
     await rm(root, { recursive: true, force: true });
+    await rm(tools, { recursive: true, force: true });
   }
 }
