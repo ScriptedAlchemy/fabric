@@ -496,8 +496,9 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   const reader = vz ? child.stdio[4] as Duplex : writer;
   const stdin = onStdin && nativeStdin(writer);
   writer.on("error", error => { if (!sending) stop(error); });
-  const closeMounts = exports.map(({ fs, readOnly }, index) =>
-    serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly, debugBoot));
+  const closeMounts = exports.map(({ fs, path, readOnly }, index) =>
+    serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly,
+      debugBoot.enabled ? message => debugBoot("vm=%s mount=%s %s", child.pid, path, message) : undefined));
   const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout },
     "2": { chunks: [], size: 0, truncated: false, callback: onStderr } };
   let stopStarted;

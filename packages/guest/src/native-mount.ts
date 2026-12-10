@@ -13,6 +13,9 @@ export function serveNativeMount(socket: Duplex, fs: Fs, readOnly: boolean, log?
       return { close };
     },
   }, log);
-  server.add(fs, { readOnly });
-  return () => server.close();
+  const mount = server.add(fs, { readOnly });
+  return () => {
+    server.close();
+    if (log) log(`9p totals ${JSON.stringify(mount.stats)}`);
+  };
 }
