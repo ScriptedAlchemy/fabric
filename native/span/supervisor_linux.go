@@ -165,7 +165,10 @@ func runLauncher() int {
 	}
 	syscall.Close(listener)
 	sock.Close()
-	err = syscall.Exec(sp.Path, sp.Argv, sp.Env)
+	file, err := spawnExecutable(sp)
+	if err == nil {
+		err = syscall.Exec(file, sp.Argv, sp.Env)
+	}
 	fmt.Fprintf(os.Stderr, "fabric-span: %s: %v\n", sp.Path, err)
 	if err == syscall.ENOENT {
 		return 127

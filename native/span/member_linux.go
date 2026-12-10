@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -201,16 +202,53 @@ func exitError(id string, err error) Exit {
 	return Exit{ID: id, Error: &msg}
 }
 
+func spawnExecutable(s Spawn) (string, error) {
+	if strings.Contains(s.Path, "/") {
+		return s.Path, nil
+	}
+	path := ""
+	for _, entry := range s.Env {
+		if value, found := strings.CutPrefix(entry, "PATH="); found {
+			path = value
+			break
+		}
+	}
+	result := syscall.ENOENT
+	for _, dir := range strings.Split(path, ":") {
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(s.Cwd, dir)
+		}
+		file := filepath.Join(dir, s.Path)
+		info, err := os.Stat(file)
+		if err != nil {
+			if os.IsPermission(err) {
+				result = syscall.EACCES
+			}
+			continue
+		}
+		if info.Mode().IsRegular() && syscall.Access(file, 1) == nil {
+			return file, nil
+		}
+		result = syscall.EACCES
+	}
+	return "", result
+}
+
 func (m *member) startPlain(s Spawn) {
 	m.mu.Lock()
 	m.tally.spawned++
 	m.mu.Unlock()
+	file, err := spawnExecutable(s)
+	if err != nil {
+		m.toHub.push(exitError(s.ID, &os.PathError{Op: "exec", Path: s.Path, Err: err}))
+		return
+	}
 	fds, err := newPipes()
 	if err != nil {
 		m.toHub.push(exitError(s.ID, err))
 		return
 	}
-	process, err := os.StartProcess(s.Path, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:],
+	process, err := os.StartProcess(file, s.Argv, &os.ProcAttr{Dir: s.Cwd, Env: s.Env, Files: fds.child[:],
 		Sys: &syscall.SysProcAttr{Setpgid: true}})
 	if err != nil {
 		fds.closeAll()
