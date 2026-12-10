@@ -456,7 +456,14 @@ export function startSpan(options: SpanOptions): Span {
 
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
-    const root: Root = { id: randomUUID(), io, input: new AbortController(), inputCredit: Promise.withResolvers<void>(),
+    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), ...command, supervise: true };
+    // The agent ends the span on a frame it cannot parse, so a command it would refuse fails only this call.
+    try {
+      parseSpanFrame(Buffer.from(JSON.stringify(spawn)));
+    } catch (error) {
+      throw new TypeError(`Invalid span command: ${message(error)}`);
+    }
+    const root: Root = { id: spawn.id, io, input: new AbortController(), inputCredit: Promise.withResolvers<void>(),
       output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>() };
     pending.add(root);
     const previous = turn;
@@ -488,7 +495,7 @@ export function startSpan(options: SpanOptions): Span {
       roots.set(root.id, root);
       io.signal?.addEventListener("abort", kill, { once: true });
       void (async () => {
-        await start({ t: "spawn", id: root.id, ...command, supervise: true }, origin, origin, root);
+        await start(spawn, origin, origin, root);
         if (io.signal?.aborted) kill();
         const process = processes.get(root.id)!;
         const input = AbortSignal.any([signal, root.input.signal]);

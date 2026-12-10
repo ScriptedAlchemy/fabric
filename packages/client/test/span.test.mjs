@@ -582,3 +582,19 @@ test("span fails when a member sends a malformed frame or exits before the root"
     assert.deepEqual(await alpha.stopped, { error: "cancelled by hub" });
   }
 });
+
+test("a command the agent would refuse is rejected by its own run, and the span runs the next one", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  await assert.rejects(runOnSpan(span, "/bin/true", [], { cwd: "relative" }), { name: "TypeError", message: /Invalid span command/ });
+  await assert.rejects(span.run({ ...command, argv: [] }), { name: "TypeError", message: /Invalid span command/ });
+  const ran = runOnSpan(span, "/bin/true");
+  const root = await alpha.next();
+  assert.deepEqual(root, { t: "spawn", id: root.id, path: "/bin/true", argv: ["/bin/true"], env: [], cwd: "", supervise: true });
+  await alpha.next();
+  await alpha.exit(root.id, { status: 0 });
+  assert.equal((await ran).exitCode, 0);
+  assert.equal((await span.close()).error, undefined);
+});
