@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { queryObjects } from "node:v8";
 import { startSpan } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
 import { parseSpanFrame, spanDataBytes, spanFrameBytes, spanWindowBytes } from "@fabric/contract/span";
@@ -792,4 +793,29 @@ test("a stdin source stalled in next is returned when its command ends, is abort
   assert.match((await failing).error, /connection reset/);
   await settledTurn();
   assert.equal(lost.returned, true);
+});
+
+class Payload extends Uint8Array {}
+class Listener {}
+
+test("a span keeps no command's input, callbacks or output once the command has settled", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const once = async () => {
+    const listener = new Listener();
+    const ran = runOnSpan(span, "/bin/cat", [], { stdin: new Payload(4096), onStderr: () => void listener });
+    const root = await alpha.next();
+    await alpha.next();
+    await alpha.next();
+    await alpha.emit({ t: "out", id: root.id, fd: 2, data: "YQ==" });
+    await alpha.next();
+    await alpha.exit(root.id, { status: 0 });
+    assert.equal((await ran).exitCode, 0);
+  };
+  for (let command = 0; command < 3; command++) await once();
+  // queryObjects collects garbage before it counts, so the counts do not depend on when a collection runs.
+  assert.deepEqual([queryObjects(Payload, { format: "count" }), queryObjects(Listener, { format: "count" })], [0, 0]);
+  assert.equal((await span.close()).records.length, 3);
 });

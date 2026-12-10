@@ -92,6 +92,9 @@ interface Process {
   available: [number, number, number];
   closed: [boolean, boolean, boolean];
   usage?: SpanUsage;
+  /** Whether this is a command's root process, which runs in the origin. */
+  supervised: boolean;
+  /** The command that placed or started this process, until the process exits or the command settles. */
   root?: Root;
 }
 
@@ -185,10 +188,9 @@ export function startSpan(options: SpanOptions): Span {
   const origin = selectedOrigin;
   const processes = new Map<string, Process>();
   const records: SpanProcessRecord[] = [];
-  const roots = new Map<string, Root>();
   // Placements asked for while their command was being killed. The origin's stub may still send frames for them.
   const refused = new Set<string>();
-  // Roots passed to run() that have not exited. The span drains when close() was called and this is empty.
+  // Commands passed to run() whose roots have not exited. The span drains when close() was called and this is empty.
   const pending = new Set<Root>();
   const ready = Promise.withResolvers<void>();
   const failing = Promise.withResolvers<SpanStatus>();
@@ -230,7 +232,7 @@ export function startSpan(options: SpanOptions): Span {
 
   function start(frame: SpanSpawn, from: Member, target: Member, root: Root | undefined) {
     const label = options.processLabel?.(frame.env);
-    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running",
+    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running", supervised: frame.supervise === true,
       available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
     root?.running.add(frame.id);
@@ -268,12 +270,13 @@ export function startSpan(options: SpanOptions): Span {
       systemMs: process.usage?.systemMs ?? null, maxRssKiB: process.usage?.maxRssKiB ?? null, exit };
     records.push(record);
     const owner = process.root;
+    delete process.root;
     if (owner) {
       owner.records.push(record);
       owner.running.delete(id);
       if (!owner.running.size) owner.quiet.resolve();
+      if (process.supervised) owner.exit.resolve(exit);
     }
-    roots.get(id)?.exit.resolve(exit);
   }
 
   function kill(root: Root, reason: unknown) {
@@ -308,7 +311,7 @@ export function startSpan(options: SpanOptions): Span {
   function fail(member: Member | undefined, detail: string) {
     if (phase === "failed" || signal.aborted) return;
     phase = "failed";
-    for (const root of roots.values()) root.input.abort();
+    for (const root of pending) root.input.abort();
     const error = member ? `Span ${label(member)}: ${detail}` : detail;
     const notices: Promise<void>[] = [];
     for (const [id, process] of processes) {
@@ -381,11 +384,12 @@ export function startSpan(options: SpanOptions): Span {
     if (refused.has(frame.id) && member === origin) return;
     const process = processes.get(frame.id);
     if (!process) throw new Error(`unknown process ${frame.id}`);
-    const root = roots.get(frame.id);
+    // A root's frames are its command's while the command waits for it.
+    const root = process.supervised ? process.root : undefined;
     if (frame.t === "closed" || frame.t === "credit") {
       const { fd } = frame;
       if (process.state === "exited" || phase === "draining") return;
-      if (fd === 0 ? member !== process.target : member !== process.origin || root) {
+      if (fd === 0 ? member !== process.target : member !== process.origin || process.supervised) {
         throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
       }
       if (frame.t === "closed") {
@@ -394,8 +398,8 @@ export function startSpan(options: SpanOptions): Span {
         relay(process.target, frame);
       } else if (!process.closed[fd]) {
         grant(process, fd, frame.bytes);
-        if (!root) relay(fd === 0 ? process.origin : process.target, frame);
-        else {
+        if (!process.supervised) relay(fd === 0 ? process.origin : process.target, frame);
+        else if (root) {
           root.inputCredit.resolve();
           root.inputCredit = Promise.withResolvers<void>();
         }
@@ -403,7 +407,7 @@ export function startSpan(options: SpanOptions): Span {
       return;
     }
     if (frame.t === "in" || frame.t === "in-end" || frame.t === "signal") {
-      if (member !== process.origin || root) throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
+      if (member !== process.origin || process.supervised) throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
       // A stub can send its last input before the peer's exit gets back to it.
       if (process.state === "running" && phase === "running") {
         if (frame.t === "in") {
@@ -419,7 +423,7 @@ export function startSpan(options: SpanOptions): Span {
     if (frame.t === "stats") {
       if (process.usage) throw new Error(`duplicate stats for process ${frame.id}`);
       process.usage = frame;
-      if (!root && phase === "running") relay(process.origin, frame);
+      if (!process.supervised && phase === "running") relay(process.origin, frame);
       return;
     }
     if (frame.t === "out") {
@@ -427,15 +431,16 @@ export function startSpan(options: SpanOptions): Span {
       if (size === 0 || phase === "draining") return;
       consume(process, frame.fd, size);
       if (process.closed[frame.fd]) return;
-      if (root?.killed) returnCredit(root, process, frame.fd, size);
+      if (!process.supervised) relay(process.origin, frame);
+      else if (root?.killed) returnCredit(root, process, frame.fd, size);
       else if (root) writeRootOutput(root, process, frame.fd, frame.data, size);
-      else relay(process.origin, frame);
       return;
     }
     const exit = "status" in frame ? { status: frame.status } : "signal" in frame ? { signal: frame.signal } : { error: frame.error };
     if (!("error" in exit) && !process.usage) throw new Error(`missing stats for process ${frame.id}`);
     end(frame.id, process, exit);
-    if (root) {
+    if (process.supervised) {
+      if (!root) return;
       root.input.abort();
       pending.delete(root);
       // A close() waiting on this command drains at once, so an exec the root left behind is never dispatched.
@@ -539,7 +544,6 @@ export function startSpan(options: SpanOptions): Span {
       await untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
       active = root;
-      roots.set(root.id, root);
       const started = start(spawn, origin, origin, root);
       io.signal?.addEventListener("abort", abort, { once: true });
       if (io.signal?.aborted) abort();
@@ -624,7 +628,7 @@ export function startSpan(options: SpanOptions): Span {
       }) };
     } finally {
       stopTimers();
-      for (const root of roots.values()) root.input.abort();
+      for (const root of pending) root.input.abort();
     }
   }
 
