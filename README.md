@@ -304,8 +304,7 @@ A span sample with no remote placement fails validation. A failed job keeps its
 error and the record retains the other jobs' evidence. The summary gives each
 job's solo time and, for each arm, its median time, slowdown with range, the
 members it ran on and its failures, with the probe's median p50, p95 and p99.
-On a host shared with other measurements, `--wait-while FILE` holds each arm and
-solo job until FILE is gone. The record is rewritten as each run ends. Running the
+The record is rewritten as each run ends. Running the
 same command with the same `--out` directory continues that record with the runs
 it lacks, and does nothing once it holds them all. `--max-runs N` stops after N
 runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-ups.

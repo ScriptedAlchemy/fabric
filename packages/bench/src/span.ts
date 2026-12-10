@@ -141,8 +141,6 @@ export interface SpanBenchOptionsBase {
   exporter: { providerId: string; host: MachineIdentity };
   clientHost: MachineIdentity;
   sampleLoad(): Promise<SpanHostLoad[]>;
-  /** Resolves when the client may start guests, so a run never starts inside another measurement's window. */
-  waitForTurn?(): Promise<void>;
   run(request: SpanBenchRun & { providers: SpanProvider[]; supervise: boolean }): Promise<SpanBenchAttempt>;
   signal: AbortSignal;
 }
@@ -302,7 +300,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const measured = mix && (solo ? mix.jobs.filter(job => job.id === solo) : mix.jobs);
     await mkdir(output, { recursive: true });
     try {
-      await options.waitForTurn?.();
       const loadBefore = await options.sampleLoad();
       const start = performance.now();
       const env = { FABRIC_SPAN_OUTPUT: `${guestDirectory}/${work.output}`,
@@ -443,7 +440,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
         "Before and after each arm and each solo job, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",
         "The record is rewritten after every run. A rerun with the same plan and output directory keeps the finished runs and measures the missing ones, so runs in one record may come from several client sessions.",
-        ...(options.waitForTurn ? ["Before each arm and each solo job, the client waits while the --wait-while file exists."] : []),
         ...(workload === "mix" ? [mixStartMethod,
           "Each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations. The mix makespan includes setup.",
           mix?.tier === "real" ? "Real programs run in native guests with an offline tools image. Guest project setup creates the checkout and copies prepared dependencies onto the shared tree." : "The BusyBox fixture is a smoke test for the mix record and runs unchanged on both backends.",

@@ -122,23 +122,13 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
     members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })),
   });
   let spans = 0;
-  const held = Promise.withResolvers();
-  const holding = Promise.withResolvers();
-  let turns = 0;
-  const pending = runSpanBenchmark({
+  const record = await runSpanBenchmark({
     root, providers, physicalHosts, rounds: 2, batchRounds: 1, cpus: 5, backend: "wasm", workload: "mix",
     work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), package: digest("package") } },
     method: "fabric bench span --workload mix",
     exporter: { providerId: "a", host: physicalHosts[0] }, clientHost: physicalHosts[0],
     sampleLoad: async () => physicalHosts.map(({ id }) => ({ hostId: id, loadAverage: [1, 2, 3] })),
     signal: t.signal,
-    async waitForTurn() {
-      calls.push("turn");
-      if (++turns === 1) {
-        holding.resolve();
-        await held.promise;
-      }
-    },
     async run({ command, cpus, providers: members, env, supervise }) {
       const solo = mixJobs.find(({ id }) => command[0] === `${spanMount}/mix-input/${id}`);
       const alone = solo !== undefined;
@@ -165,17 +155,6 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
       }));
     },
   });
-  await holding.promise;
-  assert.deepEqual(calls, ["turn"]);
-  held.resolve();
-  const record = await pending;
-  // Each solo job and each later arm waits for its turn before it starts guests.
-  assert.equal(calls[0], "turn");
-  assert.equal(calls[1].alone, true);
-  assert.equal(calls[2], "turn");
-  assert.equal(calls.filter(call => call === "turn").length, 7 + 4 + 7);
-  assert.ok(record.method.some(line => line.includes("--wait-while")));
-  calls.splice(0, calls.length, ...calls.filter(call => call !== "turn"));
   for (const call of calls.slice(0, 7)) assert.deepEqual(call, { alone: true, cpus: 5, members: ["a"] });
   assert.equal(calls[7].alone, false);
   assert.deepEqual(record.mix.alone.map(run => [run.arm, run.job, run.jobs.length]), mixJobs.map(({ id }) => ["alone", id, 1]));
