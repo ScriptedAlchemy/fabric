@@ -1,5 +1,5 @@
 FROM docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56 AS go
-FROM docker.io/library/node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
+FROM docker.io/library/node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY --from=go /usr/local/go /usr/local/go
