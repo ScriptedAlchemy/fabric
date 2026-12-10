@@ -224,7 +224,7 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.deepEqual(await readdir(root), []);
 });
 
-test("a span benchmark writes each run as it ends and a rerun with the same plan measures only the missing runs", async t => {
+test("a span benchmark writes each run as it ends, and a rerun with the same plan measures only the missing runs, chosen arms first", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-resume-"));
   const out = await mkdtemp(join(tmpdir(), "test-span-records-"));
   t.after(() => Promise.all([root, out].map(dir => rm(dir, { recursive: true, force: true }))));
@@ -233,12 +233,12 @@ test("a span benchmark writes each run as it ends and a rerun with the same plan
   const expected = parseSpanManifest(JSON.stringify({ "a.txt": digest("a") }));
   const plan = { workload: "command", backend: "wasm", cpus: 5, providers: ["alpha", "beta"], rounds: 2, warmup: false };
   const arms = [];
-  async function session(maxRuns) {
+  async function session(maxRuns, only) {
     const found = await findSpanRecord(out, plan);
     let path = found?.path;
     const written = [];
     const record = await runSpanBenchmark({
-      root, providers, rounds: 2, cpus: 5, backend: "wasm", workload: "command", warmup: false, maxRuns,
+      root, providers, rounds: 2, cpus: 5, backend: "wasm", workload: "command", warmup: false, maxRuns, ...(only && { only }),
       ...(found && { previous: found.progress }),
       work: { expected, command: ["/bin/build"], output: "output" }, method: "fabric bench span --no-warmup",
       physicalHosts: [host("A"), host("B")], exporter: { providerId: "a", host: host("A") }, clientHost: host("A"),
@@ -259,7 +259,7 @@ test("a span benchmark writes each run as it ends and a rerun with the same plan
     return { record, written, path };
   }
 
-  const first = await session(3);
+  const first = await session(3, ["span", "one"]);
   assert.deepEqual(first.written, [1, 2, 3], "the record on disk grows after every run");
   assert.deepEqual([first.record.complete, first.record.remaining], [false, 5]);
   assert.match(formatSpanReport(first.record), /5 planned runs remain/);
@@ -267,12 +267,14 @@ test("a span benchmark writes each run as it ends and a rerun with the same plan
   assert.equal(second.path, first.path, "the rerun continues the same file");
   assert.deepEqual(second.written, [4, 5, 6, 7, 8]);
   assert.equal(arms.length, 10, "eight runs, two of them split into two shards, and none measured twice");
+  assert.deepEqual(first.record.runs.map(run => `${run.round} ${run.arm}`), ["1 span", "2 span", "1 one"], "--only takes its arms first, in its order");
   assert.deepEqual(second.record.runs.map(run => `${run.round} ${run.arm}`),
-    ["1 double", "1 span", "1 split", "1 one", "2 span", "2 split", "2 one", "2 double"]);
+    ["1 span", "2 span", "1 one", "1 double", "1 split", "2 split", "2 one", "2 double"]);
   assert.equal(second.record.startedAt, first.record.startedAt);
   assert.deepEqual([second.record.complete, second.record.remaining], [true, 0]);
   assert.match(second.record.method[1], /^No warm-up/);
   assert.equal((await findSpanRecord(out, plan)).complete, true);
+  await assert.rejects(session(1, ["wide"]), /Unknown arm wide\. This benchmark has one, double, span, split\./);
   assert.equal(await findSpanRecord(out, { ...plan, rounds: 3 }), undefined, "another plan starts its own record");
   assert.deepEqual((await readdir(out)).filter(name => name.endsWith(".json")).length, 1);
 });

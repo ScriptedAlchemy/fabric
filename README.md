@@ -271,6 +271,8 @@ solo job until FILE is gone. The record is rewritten as each run ends. Running t
 same command with the same `--out` directory continues that record with the runs
 it lacks, and does nothing once it holds them all. `--max-runs N` stops after N
 runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-ups.
+`--only one,span` measures only the missing runs of those arms, in that order; `alone`
+names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
 
 The hash workload runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
 verifies their 80 files in each of its four arms.

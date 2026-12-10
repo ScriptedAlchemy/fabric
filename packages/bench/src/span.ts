@@ -259,6 +259,8 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   previous?: SpanProgress;
   /** Stop after this many new runs. The record says how many remain. */
   maxRuns?: number;
+  /** Measure only the missing runs of these arms ("alone" for solo jobs), taking the arms in this order. */
+  only?: readonly string[];
   onRun?(record: SpanBenchmarkRecord): Promise<void>;
 }) {
   const { rounds, backend, cpus, root, work, workload, physicalHosts, providers, exporter, clientHost, signal, warmup: warm = true, previous } = options;
@@ -465,8 +467,12 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       warmup: done.warmup, runs, summary };
   }
 
+  const known = new Set<string>([...(mix ? ["alone"] : []), ...arms]);
+  const unknown = options.only?.filter(arm => !known.has(arm));
+  if (unknown?.length) throw new Error(`Unknown arm ${unknown.join(", ")}. This benchmark has ${[...known].join(", ")}.`);
+  const order = options.only ? options.only.flatMap(arm => steps.filter(step => step.arm === arm)) : steps;
   let budget = options.maxRuns ?? Infinity;
-  for (const step of steps) {
+  for (const step of order) {
     if (finished(step)) continue;
     if (budget-- <= 0) break;
     signal.throwIfAborted();

@@ -28,7 +28,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       timeout: { type: "string" }, rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" }, "wait-while": { type: "string" },
-      "no-warmup": { type: "boolean" }, "max-runs": { type: "string" },
+      "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -178,6 +178,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
           },
         };
         const progress = { warmup: !values["no-warmup"], ...(found && { previous: found.progress }), ...(maxRuns !== undefined && { maxRuns }),
+          ...(values.only !== undefined && { only: values.only.split(",") }),
           async onRun(record: SpanBenchmarkRecord) {
             path = await writeSpanRecord(record, directory, path);
             console.error(`Run ${record.runs.length + record.warmup.length + (record.mix?.alone.length ?? 0)} written to ${path}, ${record.remaining} remain`);
