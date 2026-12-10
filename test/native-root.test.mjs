@@ -11,6 +11,9 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { RootArchiveError, prepareRoot } from "@fabric/guest/root-image";
 import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
+import { readCurrentNativeImage } from "./native-image-check.mjs";
+
+readCurrentNativeImage();
 
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason, timeout: 300_000 }, run);

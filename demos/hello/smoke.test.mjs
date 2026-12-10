@@ -3,10 +3,11 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { gunzipSync } from "node:zlib";
 import { parseReceiptJson } from "@fabric/contract";
+import { federationDirectory, needsFederationBuild } from "../../test/built-checkout.mjs";
 
 function call(args, env = {}) {
   const child = spawnSync("fabric", args, {
@@ -20,7 +21,8 @@ function call(args, env = {}) {
 }
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-const dist = resolve(process.env.UNKERNEL_BUILD_DIR ?? "dist", "node");
+assert.equal(needsFederationBuild, false);
+const dist = join(federationDirectory, "node");
 const baseImage = readFileSync(join(dist, "unkernel.wasm"));
 const hasSmp = WebAssembly.Module.customSections(new WebAssembly.Module(baseImage), "unkernel.kernel.smp.kwpatch").length;
 const wasmImage = availableParallelism() > 1 && hasSmp

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
+import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 const execute = promisify(execFile);
 
@@ -41,17 +44,37 @@ touch "$destination/Image" "$destination/initramfs.cpio.gz"
   }
 });
 
+test("native image provenance rejects changed sources with the same agent protocol", async t => {
+  const scratch = await mkdtemp(join(tmpdir(), "fabric-image-sources-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await mkdir(join(scratch, "agent"));
+  const files = ["agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config"];
+  const sources = {};
+  for (const file of files) {
+    await writeFile(join(scratch, file), file);
+    sources[file] = createHash("sha256").update(file).digest("hex");
+  }
+  assert.equal(readCurrentNativeImage(scratch, scratch), undefined);
+  const manifest = { architecture: "arm64", pageSize: 65536, agentProtocol: 3, sources };
+  await writeFile(join(scratch, "manifest.json"), JSON.stringify(manifest));
+  assert.deepEqual(readCurrentNativeImage(scratch, scratch), manifest);
+  await writeFile(join(scratch, "kernel.arm64-64k.config"), "changed config");
+  assert.throws(() => readCurrentNativeImage(scratch, scratch),
+    /kernel\.arm64-64k\.config changed\. Run scripts\/build-native-vm-image\.sh arm64-64k/);
+  await writeFile(join(scratch, "agent/main.go"), "agent/main.go\n");
+  assert.throws(() => readCurrentNativeImage(scratch, scratch),
+    /agent\/main\.go changed\. Run scripts\/build-native-vm-image\.sh arm64-64k/);
+});
+
 test("the built arm64-64k image declares its architecture and guest page size", async t => {
-  const manifest = await readFile(new URL("../build/native-vm/arm64-64k/manifest.json", import.meta.url), "utf8").catch(error => {
-    if (error.code !== "ENOENT") throw error;
-    t.skip("arm64-64k image has not been built");
-  });
-  if (manifest === undefined) return;
-  const { agentProtocol, architecture, pageSize } = JSON.parse(manifest);
+  const directory = fileURLToPath(new URL("../build/native-vm/arm64-64k/", import.meta.url));
+  const manifest = readCurrentNativeImage(directory);
+  if (!manifest) return t.skip("arm64-64k image has not been built");
+  const { agentProtocol, architecture, pageSize } = manifest;
   assert.equal(architecture, "arm64");
   assert.equal(pageSize, 65536);
   assert.equal(agentProtocol, 3);
-  const kernel = await readFile(new URL("../build/native-vm/arm64-64k/Image", import.meta.url));
+  const kernel = await readFile(join(directory, "Image"));
   const start = kernel.indexOf("IKCFG_ST");
   const end = kernel.indexOf("IKCFG_ED", start + 8);
   assert.ok(start >= 0 && end > start, "embedded kernel config");
@@ -60,11 +83,9 @@ test("the built arm64-64k image declares its architecture and guest page size", 
 
 test("the initramfs supplies PID 1's console and fallback device before devtmpfs", async t => {
   const arch = process.arch === "x64" ? "x86_64" : process.arch;
-  const packed = await readFile(new URL(`../build/native-vm/${arch}/initramfs.cpio.gz`, import.meta.url)).catch(error => {
-    if (error.code !== "ENOENT") throw error;
-    t.skip("native image has not been built");
-  });
-  if (!packed) return;
+  const directory = fileURLToPath(new URL(`../build/native-vm/${arch}/`, import.meta.url));
+  if (!readCurrentNativeImage(directory)) return t.skip("native image has not been built");
+  const packed = await readFile(join(directory, "initramfs.cpio.gz"));
 
   const archive = gunzipSync(packed);
   const devices = new Map();

@@ -10,6 +10,9 @@ import { Readable } from "node:stream";
 import test from "node:test";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
+import { readCurrentNativeImage } from "./native-image-check.mjs";
+
+readCurrentNativeImage();
 
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);

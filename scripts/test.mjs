@@ -1,5 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
+import { readCurrentNativeImage } from "../test/native-image-check.mjs";
+
+readCurrentNativeImage();
 
 const files = globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], {
   exclude: ["test/rstest/**"],
