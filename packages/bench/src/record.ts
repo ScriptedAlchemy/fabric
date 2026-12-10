@@ -167,6 +167,10 @@ export function validateRecord(record: unknown): string[] {
 export async function writeRecord(record: BenchmarkRecord | SpeedRecord, directory: string): Promise<string> {
   const problems = validateRecord(record);
   if (problems.length) throw new TypeError(problems.join("\n"));
+  return writeBenchmarkFile(record, directory);
+}
+
+export async function writeBenchmarkFile(record: { mode: string; startedAt: string }, directory: string): Promise<string> {
   await mkdir(directory, { recursive: true });
   const stem = `${record.mode}-${new Date(record.startedAt).toISOString().replaceAll(":", "-")}-${randomUUID()}`;
   const path = join(directory, stem + ".json");

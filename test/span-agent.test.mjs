@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { testSpanGo } from "../scripts/build-span.mjs";
 import { rm } from "node:fs/promises";
 import test from "node:test";
 import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { prepareSpanProof, spanBuildUnavailable, spanResults } from "./span-agent-support.mjs";
 
 const probe = await probeNativeJob();
-const skip = spanBuildUnavailable ?? (probe.available ? false : probe.reason);
+const skip = spanBuildUnavailable || (process.arch === "arm64" ? !probe.available && probe.reason : "needs an ARM64 guest");
 
 test("fabric-span places processes on a second member in a native guest and keeps their semantics", { skip }, async t => {
   const { dir, args, cases } = prepareSpanProof("/work");
@@ -23,8 +23,5 @@ test("fabric-span places processes on a second member in a native guest and keep
 });
 
 test("the fabric-span frame codec and placement rule pass their Go tests", { skip: spanBuildUnavailable ?? false }, () => {
-  const result = spawnSync(process.env.GO ?? "go", ["test", "./..."], {
-    cwd: new URL("../native/span/", import.meta.url), encoding: "utf8", env: { ...process.env, GOFLAGS: "", GOTOOLCHAIN: "local" },
-  });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(testSpanGo(), /^ok\s+fabric-span\b/m);
 });

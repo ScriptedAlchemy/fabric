@@ -4,7 +4,7 @@ import test from "node:test";
 
 const callers = [
   ["packages/contract/src/membership-tls.ts", "connectProvider", "tcp"],
-  ["packages/cli/src/fleet.ts", "scheduleFleetGuest", "rocev2"],
+  ["packages/cli/src/fleet.ts", "prepareFleetGuest", "rocev2"],
 ];
 
 test("TLS, fleet roots and mounts get their transport order from the shared selector", () => {

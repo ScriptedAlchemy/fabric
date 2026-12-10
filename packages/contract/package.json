@@ -32,6 +32,10 @@
     "./transports": {
       "types": "./dist/src/transports.d.ts",
       "import": "./src/transports.ts"
+    },
+    "./span": {
+      "types": "./dist/src/span.d.ts",
+      "import": "./src/span.ts"
     }
   },
   "files": ["dist/src", "src"],

@@ -11,7 +11,7 @@ import { kernelMissing, remoteBuild } from "./build.ts";
 
 const unavailable = kernelMissing || spanBuildUnavailable;
 
-// The agent reaches the Wasm guest through a Fabric filesystem export, as a span member's files do.
+// This proof mounts the agent and fixtures so it can run both member roles inside one Wasm guest.
 test.skipIf(Boolean(unavailable))("fabric-span places processes on a second member in a Wasm guest and keeps their semantics", skipReason(unavailable), async ({ onTestFinished }) => {
   const { dir, args, cases } = prepareSpanProof("/work");
   onTestFinished(() => rm(dir, { recursive: true, force: true }));

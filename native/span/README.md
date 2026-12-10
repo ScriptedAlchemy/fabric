@@ -39,9 +39,9 @@ Otherwise it stays local while `procs_running` in `/proc/stat`, less the supervi
 
 ## Build and test
 
-`node scripts/build-span.mjs [dist]` builds `dist/span/linux-arm64/fabric-span` and records its SHA-256 and the Go version in `dist/span/manifest.json`. One Go version builds the same bytes on any host. The binary is not in the VM image. The hub delivers it through the shared mount.
+`node scripts/build-span.mjs [dist]` builds `dist/span/linux-arm64/fabric-span` and records its SHA-256 and the Go version in `dist/span/manifest.json`. One Go version builds the same bytes on any host. Linux hosts without Go use the pinned Go image from the native VM recipe when Docker is available. The binary is not in the VM image. The hub sends the binary over the member job's stdin before the first control frame.
 
-`go test ./...` checks the frame codec and the placement rule on any host. `test/span-agent.test.mjs` runs `test/guest-proof.sh` in a native guest, and `test/rstest/federation/span-agent-wasm.test.mjs` runs it in a Wasm guest. Both skip without Go, and the native test also skips without a usable native VM. The proof builds `test/spawn-caller.c` statically when the host can and then checks 1,000 redirected spawns each through `posix_spawn`, `clone(CLONE_VM)` and a path in read-only memory.
+`go test ./...` checks the frame codec and the placement rule on any host. `test/span-agent.test.mjs` runs `test/guest-proof.sh` in a native guest, and `test/rstest/federation/span-agent-wasm.test.mjs` runs it in a Wasm guest. Both need Go or Docker on Linux, and the native test also skips without a usable native VM. The proof builds `test/spawn-caller.c` statically when the host can and then checks 1,000 redirected spawns each through `posix_spawn`, `clone(CLONE_VM)` and a path in read-only memory.
 
 ## What it does not do
 

@@ -1,0 +1,170 @@
+import { once } from "node:events";
+import { readFile, writeFile } from "node:fs/promises";
+import { constants } from "node:os";
+import { join } from "node:path";
+import { addAbortSignal } from "node:stream";
+import type { Writable } from "node:stream";
+import { parseArgs } from "node:util";
+import { runSpan } from "@fabric/client/span";
+import type { SpanOptions, SpanProvider } from "@fabric/client/span";
+import type { GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
+import { spanExitCode } from "@fabric/contract/span";
+import { buildDir } from "./build-dir.ts";
+import { describe, prepareFleetGuest } from "./fleet.ts";
+import type { GuestRequest } from "./local.ts";
+import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
+import { UsageError } from "./usage.ts";
+
+type Backend = NonNullable<GuestJob["backend"]>;
+type Fleet = Awaited<ReturnType<typeof prepareFleetGuest>>;
+
+const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const bootstrap = `saved_path=$PATH
+PATH=${basePath}
+bytes=$1
+test "$bytes" -gt 0 || exit 1
+agent=$(mktemp /tmp/fabric-span.XXXXXX)
+head -c "$bytes" > "$agent"
+test "$(wc -c < "$agent")" -eq "$bytes"
+chmod 700 "$agent"
+export PATH="$saved_path"
+exec "$agent" member --name "$2"`;
+
+export function spanBackend(value: string | undefined): Backend | undefined {
+  if (value === "wasm" || value === "native-vm" || value === undefined) return value;
+  throw new UsageError("--backend must be wasm or native-vm.");
+}
+
+export async function selectSpanProviders({ pool }: Fleet, names: readonly string[] = []) {
+  await pool.registry.refresh();
+  const views = pool.registry.list();
+  const ready = views.filter((view): view is ReadyProviderView => view.state === "ready");
+  const matching = (name: string) => {
+    const matches = ready.filter(view => view.capabilities.name === name || view.capabilities.id === name);
+    if (!matches.length) throw new UsageError(`No ready provider named ${name}.`);
+    if (matches.length !== 1) throw new UsageError(`Multiple ready providers are named ${name}. Use their provider IDs.`);
+    return matches[0]!;
+  };
+  const selected = names.length ? names.map(matching) : ready;
+  if (!selected.length) throw new Error("No Fabric providers are ready.");
+  if (new Set(selected.map(view => view.capabilities.id)).size !== selected.length) throw new UsageError("Select each span provider once.");
+  return selected;
+}
+
+export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyProviderView[], backend: Backend | undefined) {
+  const wasmOnly = new Set<ProviderId>();
+  await Promise.all(selected.map(async ({ capabilities: { id, name, backends } }) => {
+    if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
+    if (backend !== "wasm" && backends.some(offer => offer.kind === "native-vm")) {
+      const { identity: { architecture } } = await fleet.pool.sampleHost(id);
+      if (architecture === "arm64" || architecture === "aarch64") return;
+      if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} reports ${architecture}.`);
+      wasmOnly.add(id);
+    }
+  }));
+  const path = join(buildDir, "span", "linux-arm64", "fabric-span");
+  const agent = await readFile(path).catch(error => {
+    throw new Error(`Could not load the span agent at ${path}. Run npm run build:native.`, { cause: error });
+  });
+  return { agent, wasmOnly };
+}
+
+type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
+
+type FleetSpanIo = Pick<SpanOptions, "signal" | "input" | "output" | "diagnostic" | "listenForSignals" | "supervise">;
+
+export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
+  request: GuestRequest, { mounts, deadlineMs, backend }: { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined },
+  io: FleetSpanIo) {
+  const { agent, wasmOnly } = binaries;
+  return runSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
+    command: { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? "/",
+      env: Object.entries({ PATH: request.root ? basePath : "/bin", ...request.env }).map(([key, value]) => `${key}=${value}`) },
+    async submit(provider, member) {
+      const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
+      const job = await fleet.schedule({ ...request,
+        command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name] }, {
+        signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs, mounts,
+        onStdin: member.onStdin,
+        onEvent: event => {
+          if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);
+          if (event.type === "output") return (event.stream === "stdout" ? member.stdout : member.stderr)(Buffer.from(event.data));
+        },
+      });
+      const { outcome } = job;
+      if (outcome.status === "done" && outcome.exitCode === 0 && outcome.receipt.kind === "guest") return { receipt: outcome.receipt };
+      return { error: describe(job) };
+    },
+  });
+}
+
+export async function spanCommand(args: string[], help: () => void) {
+  const delimiter = args.indexOf("--");
+  const { values } = parseArgs({
+    args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
+      provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
+      record: { type: "string" }, help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) { help(); return 0; }
+  if (delimiter < 0 || !args[delimiter + 1]) throw new UsageError("Pass a Linux command after --.");
+  const requested = parseGuestArguments(values, "fleet", args.slice(delimiter + 1));
+  const backend = spanBackend(values.backend);
+  if (backend === "wasm" && (requested.image !== undefined || requested.request.root !== undefined)) {
+    throw new UsageError("A span with --image or --root needs native-vm.");
+  }
+  const pinnedBackend = requested.image !== undefined || requested.request.root !== undefined ? "native-vm" : backend;
+  const stop = new AbortController();
+  const { signal } = stop;
+  let send: ((number: number) => void) | undefined;
+  let exitingOn: number | undefined;
+  const listeners = (["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const).map(name => [name, () => {
+    const number = constants.signals[name];
+    if (send && exitingOn === undefined) send(number);
+    else stop.abort(new Error(`Span interrupted by ${name}`));
+    exitingOn = number;
+  }] as const);
+  for (const [name, listener] of listeners) process.on(name, listener);
+  const write = async (stream: Writable, bytes: Uint8Array) => {
+    if (!stream.write(bytes)) await once(stream, "drain", { signal });
+  };
+  let stderrMidLine = false;
+  const stderr = (bytes: Buffer) => {
+    if (bytes.length) stderrMidLine = bytes.at(-1) !== 10;
+    return write(process.stderr, bytes);
+  };
+  try {
+    const { request, image, container } = await resolveGuestRequest(requested.request, requested.image, signal);
+    const execute = async (archive: string | undefined) => {
+      const fleet = await prepareFleetGuest(archive, { signal });
+      const selected = await selectSpanProviders(fleet, values.provider);
+      const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
+      const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
+      if (!origin) throw new UsageError("--origin must name one of the selected span providers.");
+      if (values.origin && providers.filter(({ name }) => values.origin === name).length > 1) {
+        throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
+      }
+      const binaries = await prepareSpanMembers(fleet, selected, pinnedBackend);
+      const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
+      return runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB }, ...(archive && { root: archive }) },
+        { mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
+          signal, input: stopInput => addAbortSignal(stopInput, process.stdin),
+          output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
+          diagnostic: (provider, bytes) => stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])),
+          listenForSignals(listener) { send = listener; return () => { send = undefined; }; },
+        });
+    };
+    const result = image && container
+      ? await container.withImageArchive(image, signal, execute)
+      : await execute(request.root);
+    if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
+    if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
+    await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify({ kind: "span", members: result.members, exit: result.exit })}\n`));
+    return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : spanExitCode(result.exit);
+  } catch (error) {
+    if (signal.aborted && exitingOn !== undefined) return 128 + exitingOn;
+    throw error;
+  } finally {
+    for (const [name, listener] of listeners) process.removeListener(name, listener);
+  }
+}

@@ -169,6 +169,15 @@ test("every command in README.md's Ways to drive it section runs as written", { 
   assert.equal(fleet.stdout, `Linux ${arch(fleetReceipt.backend)}\n`);
   quoted("Linux aarch64");
 
+  const span = seen.get("span");
+  assert.equal(span.stdout, "hello from span\n");
+  quoted("hello from span\n");
+  const spanReceipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(span.stderr)?.[1] ?? assert.fail(span.stderr));
+  assert.equal(spanReceipt.kind, "span");
+  assert.deepEqual(spanReceipt.exit, { status: 0 });
+  assert.deepEqual(spanReceipt.members.map(member => [member.provider.name, member.backend.kind, member.processes]),
+    [["alpha", "wasm", 1], ["beta", "wasm", 0]]);
+
   const batch = seen.get("batch");
   const lines = batch.stdout.trimEnd().split("\n");
   assert.equal(lines.length, 7, batch.stdout);

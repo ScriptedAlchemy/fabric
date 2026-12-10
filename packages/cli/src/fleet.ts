@@ -8,7 +8,7 @@ import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { nodeAssetBase } from "./build-dir.ts";
 import { parseArgs } from "node:util";
 import { parseFleetJobJson } from "@fabric/contract";
-import type { GuestJob, JobEvent, Mount } from "@fabric/contract";
+import type { GuestJob, JobEvent, Mount, ProviderId } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
@@ -105,12 +105,19 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
   return done === jobs.length ? 0 : 1;
 }
 
-/** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
 type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["onRootTransfer"]>;
+interface FleetGuestOptions {
+  signal: AbortSignal;
+  mounts?: readonly Mount[];
+  deadlineMs?: number;
+  provider?: ProviderId;
+  backend?: GuestJob["backend"];
+  onRootTransfer?: FleetRootTransfer;
+  onEvent?: (event: JobEvent) => void | Promise<void>;
+  onStdin?: GuestIo["onStdin"];
+}
 
-export async function scheduleFleetGuest({ command, size, cwd, env, user, timeoutMs, root: archive }: GuestRequest,
-  { signal, mounts, home, deadlineMs = 60_000, onRootTransfer, onEvent, onStdin }: { signal: AbortSignal; mounts?: readonly Mount[]; home?: string;
-    deadlineMs?: number; onRootTransfer?: FleetRootTransfer; onEvent?: (event: JobEvent) => void | Promise<void>; onStdin?: GuestIo["onStdin"] }) {
+export async function prepareFleetGuest(archive: string | undefined, { home, signal }: { home?: string; signal: AbortSignal }) {
   const helper = archive === undefined ? undefined : await rootRdmaHelper(nodeAssetBase, signal);
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
@@ -147,17 +154,30 @@ export async function scheduleFleetGuest({ command, size, cwd, env, user, timeou
         }];
       });
     };
-  const guest = { ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
-    ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }) };
-  const [job] = await pool.schedule([mounts?.length ? { ...guest, mounts } : guest], { signal, deadlineMs,
-    ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
-    ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
-    ...(onRootTransfer && { onRootTransfer }),
-    ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
-    ...(onStdin && { onStdin: (_index, writer) => onStdin(writer) }),
-  });
-  if (!job) throw new Error("The scheduler returned no outcome.");
-  return job;
+  return { pool, async schedule({ command, size, cwd, env, user, timeoutMs }: Omit<GuestRequest, "root">,
+    { signal, mounts, deadlineMs = 60_000, provider, backend, onRootTransfer, onEvent, onStdin }: FleetGuestOptions) {
+    const guest: GuestJob = {
+      ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
+      ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
+      ...(provider && { where: { kind: "provider", id: provider } }), ...(backend && { backend }), ...(mounts?.length && { mounts }),
+    };
+    const [job] = await pool.schedule([guest], { signal, deadlineMs,
+      ...(provider && { providers: new Set([provider]) }),
+      ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
+      ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
+      ...(onRootTransfer && { onRootTransfer }),
+      ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
+      ...(onStdin && { onStdin: (_index, writer) => onStdin(writer) }),
+    });
+    if (!job) throw new Error("The scheduler returned no outcome.");
+    return job;
+  } };
+}
+
+/** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
+export async function scheduleFleetGuest(request: GuestRequest, options: FleetGuestOptions & { home?: string }) {
+  const fleet = await prepareFleetGuest(request.root, options);
+  return fleet.schedule(request, options);
 }
 
 export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report, onStdin }: GuestIo,

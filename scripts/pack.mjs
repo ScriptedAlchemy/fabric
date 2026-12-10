@@ -113,7 +113,7 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
   const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {
     requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
-    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"]) requireFile(join(buildDir, file), "Run npm run build first.");
+    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/manifest.json"]) requireFile(join(buildDir, file), "Run npm run build first.");
   }
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
@@ -140,6 +140,7 @@ export function packPackages(out, { buildDir = join(root, "dist"), packages: req
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",
         });
+        cpSync(join(buildDir, "span"), join(stage, "remote/span"), { recursive: true });
         // The kernels' licences and source pointer travel with them.
         for (const notice of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) {
           cpSync(join(root, "third_party/unkernel", notice), join(stage, "remote/node", notice));

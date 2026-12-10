@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { launchChromium } from "../demos/consumer/chromium.mjs";
@@ -33,7 +34,8 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.ok(!paths.has("dist/src/command.js"), "the command runs only as the bundle");
   assert.ok(paths.has(bin));
   for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
-    "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md"]) {
+    "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md",
+    "remote/span/linux-arm64/fabric-span", "remote/span/manifest.json"]) {
     assert.ok(paths.has(file), file);
   }
   assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
@@ -125,6 +127,25 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
       });
     }
   }
+
+  await t.test("the installed span loads its agent and runs a Wasm guest", { skip: unixSocketUnavailable }, async t => {
+    const provider = spawn(process.execPath, [main, "up", "--name", "packed-span", "--listen", "127.0.0.1:0", "--no-announce"], {
+      cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stopped = once(provider, "close");
+    t.after(async () => { if (provider.exitCode === null && provider.signalCode === null) provider.kill("SIGTERM"); await stopped; });
+    const lines = createInterface({ input: provider.stdout });
+    let diagnostic = "";
+    provider.stderr.on("data", chunk => { diagnostic += chunk.toString(); });
+    await Promise.race([
+      once(lines, "line", { signal: t.signal }).then(([line]) => assert.match(line, /^Fabric .* provider packed-span /)),
+      stopped.then(([code, signal]) => assert.fail(`Provider stopped at ${code ?? signal}. ${diagnostic}`)),
+    ]);
+    const span = call("span", "--backend", "wasm", "--memory-mib", "128", "--", "sh", "-c", "echo packed span");
+    assert.equal(span.status, 0, span.stderr);
+    assert.equal(span.stdout, "packed span\n");
+    assert.match(span.stderr, /^fabric: receipt .*"name":"packed-span"/m);
+  });
 
   // Keep package and guest coverage when only the control-socket capability is unavailable.
   await t.test("the packed fabric open serves its page, web remote and kernel", { skip: unixSocketUnavailable, timeout: 30_000 }, async t => {

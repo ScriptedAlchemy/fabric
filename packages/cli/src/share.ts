@@ -102,7 +102,25 @@ function parseShareCommand(args: readonly string[]) {
     try { return membershipProviderId(id); }
     catch { throw new UsageError(`--allow needs a provider id. ${id} is not one.`); }
   });
-  return { root, name: name.value, mode: values.mode, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true };
+  return { root, name: name.value, mode: values.mode, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true } as const;
+}
+
+export async function publishExport(home: string, options: {
+  name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number;
+}) {
+  const response = await control(home, "POST", "/exports", options);
+  if (response.statusCode !== 200) {
+    const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
+    const message = body !== null && typeof body === "object" && "error" in body ? String(body.error) : `The provider refused the export (HTTP ${response.statusCode}).`;
+    throw new UsageError(message);
+  }
+  try {
+    const published = describedExport(membershipWire.document(new TextEncoder().encode(await firstLine(response))));
+    return { published, response };
+  } catch (error) {
+    response.destroy();
+    throw error;
+  }
 }
 
 export async function shareCommand(args: readonly string[], log = console.log, signal?: AbortSignal) {
@@ -116,13 +134,7 @@ export async function shareCommand(args: readonly string[], log = console.log, s
   const home = fabricHome();
   const { enrollment } = await controlDocument(home, "GET", "/", membershipWire.local);
   const allow = everyone ? "enrolled" : recipients?.length ? recipients : [enrollment.access.id];
-  const response = await control(home, "POST", "/exports", { name, directory: root, mode, allow, ttlMs });
-  if (response.statusCode !== 200) {
-    const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
-    const message = body !== null && typeof body === "object" && "error" in body ? String(body.error) : `The provider refused the export (HTTP ${response.statusCode}).`;
-    throw new UsageError(message);
-  }
-  const published = describedExport(membershipWire.document(new TextEncoder().encode(await firstLine(response))));
+  const { response, published } = await publishExport(home, { name, directory: root, mode, allow, ttlMs });
   log(`Exporting ${published.directory} as ${JSON.stringify(published.name)} from ${published.exporter}, ${published.mode === "rw" ? "read-write" : "read-only"}.`);
   log(`Mount grants are issued to ${audienceText(published.allow)}. Each job gets its own grant, valid for that job only.`);
   await new Promise<void>(resolve => {

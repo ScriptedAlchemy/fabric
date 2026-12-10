@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
+import test from "node:test";
+import { kvmUnavailable } from "@fabric/guest/linux-image";
+import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { publishExport } from "../packages/cli/src/share.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
+
+const built = unixSocketUnavailable || needsFederationBuild;
+const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
+const native = kvm ? await checkNative() : undefined;
+
+const script = `
+IFS= read -r line
+printf '%s\\n' "$line"
+i=1
+while [ "$i" -le 40 ]; do
+  /bin/sha256sum /work/input > "/work/$OUT/$i"
+  i=$((i + 1))
+done
+printf '%s\\n' records-verified >&2
+exit 19`;
+
+for (const backend of ["wasm", "native-vm"]) {
+  const skip = built || backend === "native-vm" && !kvm && "needs KVM";
+  test(`fabric span uses real ${backend} guests, a shared export and a streamed root command`, { skip }, async t => {
+    if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === "kvm", native?.reason);
+    await using fleet = await startLoopbackFleet(t.signal);
+    await fleet.join("fleet-2");
+    const root = join(fleet.directory, "shared");
+    const input = Buffer.alloc(256 * 1024, 108);
+    await mkdir(join(root, "span"), { recursive: true });
+    await writeFile(join(root, "input"), input);
+    const digest = createHash("sha256").update(input).digest("hex");
+    const { response } = await publishExport(fleet.home, { name: "span-proof", directory: root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+    try {
+      const record = join(fleet.directory, "span.jsonl");
+      const child = spawn(process.execPath, [bin, "span", "--origin", "fleet-1", "--backend", backend, "--cpus", "1",
+        "--memory-mib", "256", "--mount", "span-proof:/work", "--env", "OUT=span",
+        "--env", "FABRIC_SPAN=remote", "--record", record, "--",
+        "sh", "-ec", script], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
+      const closed = once(child, "close");
+      child.stdin.end("stdin reached the origin\n");
+      const [stdout, stderr, [code]] = await Promise.all([buffer(child.stdout), buffer(child.stderr), closed]);
+      assert.equal(code, 19, stderr.toString());
+      assert.equal(stdout.toString(), "stdin reached the origin\n");
+      assert.match(stderr.toString(), /^records-verified$/m);
+      const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr.toString())?.[1] ?? assert.fail(stderr.toString()));
+      assert.deepEqual(receipt.exit, { status: 19 });
+      assert.equal(receipt.members.length, 2);
+      for (const member of receipt.members) {
+        assert.equal(member.onlineCpus, 1);
+        assert.equal(member.backend.kind, backend);
+        assert.ok(member.processes >= 1, "each member ran at least one recorded process");
+        assert.ok(member.transfers.some(transfer => transfer.kind === "mount" && transfer.at === "/work"));
+      }
+      const records = (await readFile(record, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line));
+      assert.equal(records.length, receipt.members.reduce((total, member) => total + member.processes, 0));
+      const workers = records.filter(entry => entry.provider.name === "fleet-2" && entry.argv0 === "/bin/sha256sum");
+      assert.equal(workers.length, 40);
+      assert.equal(records.length, 41);
+      assert.ok(records.every(entry => typeof entry.userMs === "number" && entry.maxRssKiB >= 0 && entry.end >= entry.start));
+      const outputs = await readdir(join(root, "span"));
+      assert.equal(outputs.length, 40);
+      for (const name of outputs) assert.equal(await readFile(join(root, "span", name), "utf8"), `${digest}  /work/input\n`);
+      t.diagnostic(`root exit ${code}; ${workers.length} remote process records; ${outputs.length} verified outputs`);
+    } finally {
+      response.destroy();
+    }
+  });
+}

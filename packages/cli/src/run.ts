@@ -13,6 +13,17 @@ import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { duration, reportDescriptor, UsageError } from "./usage.ts";
 
+export const guestOptions = {
+  mount: { type: "string", multiple: true },
+  deadline: { type: "string" },
+  cpus: { type: "string" },
+  "memory-mib": { type: "string" },
+  root: { type: "string" },
+  image: { type: "string" },
+  cwd: { type: "string" },
+  env: { type: "string", multiple: true },
+} as const;
+
 function parseRunArgs(args: string[]) {
   const delimiter = args.indexOf("--");
   let flags;
@@ -20,16 +31,9 @@ function parseRunArgs(args: string[]) {
     flags = parseArgs({
       args: delimiter === -1 ? args : args.slice(0, delimiter),
       options: {
+        ...guestOptions,
         preset: { type: "string", default: "local" },
-        mount: { type: "string", multiple: true },
         "report-fd": { type: "string" },
-        deadline: { type: "string" },
-        cpus: { type: "string" },
-        "memory-mib": { type: "string" },
-        root: { type: "string" },
-        image: { type: "string" },
-        cwd: { type: "string" },
-        env: { type: "string", multiple: true },
         user: { type: "string" },
         timeout: { type: "string" },
         stdin: { type: "boolean" },
@@ -42,6 +46,15 @@ function parseRunArgs(args: string[]) {
   if (flags.help) return { help: true } as const;
   const preset = flags.preset;
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
+  return { help: false, preset, stdin: flags.stdin, reportFd: reportDescriptor(flags["report-fd"]) ?? 2,
+    ...parseGuestArguments(flags, preset, delimiter === -1 ? [] : args.slice(delimiter + 1)) } as const;
+}
+
+type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] extends { multiple: true } ? string[] : string }
+  & { user?: string; timeout?: string };
+type RequestedGuest = Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] };
+
+export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portable" | "fleet", [file, ...argv]: string[]) {
   const mounts = [];
   const localMounts = [];
   for (const argument of flags.mount ?? []) {
@@ -90,14 +103,27 @@ function parseRunArgs(args: string[]) {
   if (preset === "portable" && (size.memoryMiB ?? 0) > wasmGuestMaximumMiB) {
     throw new UsageError(`The portable preset runs a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB. Use the local or fleet preset for a larger guest.`);
   }
-  const [file, ...argv] = delimiter === -1 ? [] : args.slice(delimiter + 1);
   if (!file && (image === undefined || file === "")) throw new UsageError("Pass a Linux command after --.");
-  const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
-  const request: Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] } = {
+  const request: RequestedGuest = {
     ...(file && { command: [file, ...argv] }), size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
     ...(env && { env: Object.fromEntries(env) }), ...(user !== undefined && { user }),
     ...(flags.timeout !== undefined && { timeoutMs: duration("timeout", flags.timeout) }) };
-  return { help: false, preset, request, image, localMounts, reportFd, mounts, deadlineMs, stdin: flags.stdin } as const;
+  return { request, image, localMounts, mounts, deadlineMs };
+}
+
+export async function resolveGuestRequest(requested: RequestedGuest, reference: string | undefined, signal: AbortSignal) {
+  const container = reference === undefined ? undefined : await import("./container-image.ts");
+  const image = container && await container.inspectContainerImage(reference!, signal);
+  const command = requested.command ?? image?.command;
+  if (!command) throw new UsageError(`Image ${reference} has no default command. Pass a Linux command after --.`);
+  const request: GuestRequest = { ...requested, command };
+  if (image) {
+    if (!requested.cwd && image.cwd) request.cwd = image.cwd;
+    request.env = { ...image.env, ...requested.env };
+    const user = await container!.imageUser(image, requested.user ?? image.user, signal);
+    if (user !== undefined) request.user = user;
+  }
+  return { request, image, container };
 }
 
 export async function run(args: string[], cancelled: AbortSignal, help: () => void) {
@@ -150,17 +176,7 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
     signal.throwIfAborted();
-    const container = reference === undefined ? undefined : await import("./container-image.ts");
-    const image = container && await container.inspectContainerImage(reference!, signal);
-    const command = requested.command ?? image?.command;
-    if (!command) throw new UsageError(`Image ${reference} has no default command. Pass a Linux command after --.`);
-    const request: GuestRequest = { ...requested, command };
-    if (image) {
-      if (!requested.cwd && image.cwd) request.cwd = image.cwd;
-      request.env = { ...image.env, ...requested.env };
-      const user = await container!.imageUser(image, requested.user ?? image.user, signal);
-      if (user !== undefined) request.user = user;
-    }
+    const { request, image, container } = await resolveGuestRequest(requested, reference, signal);
     const imageReceipt = image && { reference: image.reference, identity: image.identity };
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");

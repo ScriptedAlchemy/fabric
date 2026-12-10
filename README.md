@@ -215,6 +215,37 @@ A fleet run prints `Linux aarch64` on an ARM64 guest and a receipt naming the pr
 
 On a provider without a usable native VM, the line says `wasm` and the receipt carries `fallback` with the reason. `--json` writes each job's outcome, including stdout and stderr, as one JSON line on stdout. Exit zero means every job finished successfully. A lost or unknown job is never replayed. The [fleet demo](demos/fleet/README.md) covers the file format and a provider joining mid-batch.
 
+### One command across guests
+
+```sh
+FABRIC_HOME=$PWD/.a fabric span --provider alpha --provider beta --origin alpha --backend wasm --memory-mib 128 -- sh -c 'printf "hello from span\n"'
+```
+
+```text
+hello from span
+```
+
+Span starts one Linux guest on each selected provider. The command starts in the origin guest.
+When the origin is busy, eligible child processes can start in another member. The origin keeps
+their place in the process tree and relays their input, output, signals and status. Use the same
+Fabric export in every member to share files the processes need.
+
+Native span members use ARM64 guests. Images need a POSIX shell, the bootstrap utilities and a writable `/tmp`.
+Remote placement needs the guest agent to run as root.
+
+The CLI forwards stdin and writes a receipt to stderr. Pass `--record FILE` for JSON Lines with
+the root and remotely started processes. The receipt includes observed vCPUs, process counts,
+CPU milliseconds and mount transfers. If a member dies, the command fails and the other guests
+are cancelled.
+
+`fabric bench span --rounds 2` compares one member, one member with twice the vCPUs, two span
+members and two independent jobs. The default hash workload verifies 80 files for each arm.
+For a build benchmark, use `--workload command --image REF --output-dir DIR --manifest FILE`
+and pass the command after `--`. Set DIR relative to the benchmark export mounted at `/span-bench`.
+The manifest maps paths relative to the output directory to
+expected SHA-256 hashes. The command writes to `FABRIC_SPAN_OUTPUT` and uses
+`FABRIC_SPAN_SHARD_INDEX` and `FABRIC_SPAN_SHARD_COUNT` to divide the work in the split arm.
+
 ### One shell across worktrees
 
 `fabric shell` is a line-based shell that sends each command line to the machine that owns the current workspace and runs it there as a native process under `/bin/sh`. It is not a distributed POSIX shell. It keeps the working directory and the job list, and variables, terminal state and files stay on each machine. Each destination's operator approves the caller first. A provider runs its own workspace commands without an approval, so here only beta approves alpha.
@@ -490,7 +521,7 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 | `@fabric/bench` | The `fabric bench` modes and their records |
 | `@fabric/cli` | The `fabric` command |
 
-The client and guest do not depend on each other or on the provider. The provider can import the guest. `npm run build` type-checks and emits declarations with TypeScript, emits package JavaScript and bundles the CLI with Rslib, bundles the remotes and browser app into `dist/` with Rsbuild, then builds native helpers for this platform. `npm run typecheck`, `npm run build:packages`, `npm run build:federation` and `npm run build:native` run one step each. `npm test` rebuilds the package JavaScript, declarations and CLI bundle. When a federation build exists, it refreshes the build if inputs changed, then rebuilds its native helpers. Direct tests that need the federation build refuse stale output. A checkout and an installed package run the same CLI bundle. In a checkout, `npm run build:cli` builds and links that command without building guest assets. `npm test` builds the command it exercises and uses package exports directly from source. The default kernel build produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle another compatible kernel.
+The client and guest do not depend on each other or on the provider. The provider can import the guest. `npm run build` type-checks and emits declarations with TypeScript, emits package JavaScript and bundles the CLI with Rslib, bundles the remotes and browser app into `dist/` with Rsbuild, then builds native helpers and the Linux ARM64 span agent. The span agent build needs Go or Docker on Linux. `npm run typecheck`, `npm run build:packages`, `npm run build:federation` and `npm run build:native` run one step each. `npm test` rebuilds the package JavaScript, declarations and CLI bundle. When a federation build exists, it refreshes the build if inputs changed, then rebuilds its native helpers. Direct tests that need the federation build refuse stale output. A checkout and an installed package run the same CLI bundle. In a checkout, `npm run build:cli` builds and links that command without building guest assets. `npm test` builds the command it exercises and uses package exports directly from source. The default kernel build produces `build/unkernel.wasm` and `build/unkernel-memory64.wasm`. Set `UNKERNEL_KERNEL_FILE` to bundle another compatible kernel.
 
 ## Test
 

@@ -3,13 +3,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spanBuildUnavailable as buildUnavailable } from "../scripts/build-span.mjs";
 
 const root = new URL("../", import.meta.url).pathname;
-const go = process.env.GO ?? "go";
-
-/** Why this host cannot build the agent, or undefined. */
-export const spanBuildUnavailable = spawnSync(go, ["env", "GOVERSION"], { encoding: "utf8" }).status === 0
-  ? undefined : "needs Go";
+export const spanBuildUnavailable = buildUnavailable();
 
 /** The proof cases every guest must report as ok. The spawn-caller cases run when a static C build is possible. */
 export const spanCases = ["fanout-one", "fanout-two", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "spawn-loop"];

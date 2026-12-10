@@ -6,6 +6,8 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
+  fabric bench span [--workload hash|command] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
+  fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] -- COMMAND [ARG ...]
   ${workspaceBenchUsage}
   ${speedBenchUsage}`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
@@ -15,7 +17,10 @@ fabric bench mount compares guest-here with guest-elsewhere on two providers on 
 and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
-Its jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
+fabric bench span compares one guest, twice its vCPUs, two span members and two independent shards.
+The hash workload verifies 80 files. Command workloads write below FABRIC_SPAN_OUTPUT, with
+FABRIC_SPAN_SHARD_INDEX and FABRIC_SPAN_SHARD_COUNT set for each invocation.
+Fleet jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs
 a Linux image and, on macOS, a separately built helper.
 Browser and mount find the checkout build or installed remote automatically.
@@ -29,6 +34,7 @@ The report gives the reason for a skip.`;
 
 const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--mount EXPORT:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -60,6 +66,10 @@ several variables. With --root, the user is looked up in the root's /etc/passwd 
 --timeout stops the command after a duration in ms, s, m or h. Without it a local native VM run is
 stopped after one hour.
 --deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
+fabric span starts one member guest per selected ready provider. It runs the command in the origin
+and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
+Every member receives the same mounts. --record writes the process records as JSON Lines.
+--deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
@@ -79,7 +89,7 @@ ${serviceNotes}
 // A note paragraph starts at a line naming its topic and runs until the next topic starts.
 // A note line also concerns any other command it names.
 const noteTopics: [prefix: string, command: string][] = [
-  ["local prefers ", "run"], ["Batch files ", "batch"], ["Run reports ", "run"],
+  ["local prefers ", "run"], ["fabric span ", "span"], ["Batch files ", "batch"], ["Run reports ", "run"],
   ["fabric open ", "open"], ["fabric share ", "share"], ["fabric bench ", "bench"],
   ["fabric service ", "service"],
 ];
@@ -189,6 +199,10 @@ async function bench(args: string[]) {
       const { fleetBenchCommand } = await import("./src/bench-fleet.ts");
       return await withJobSignals(signal => fleetBenchCommand(rest, signal));
     }
+    if (mode === "span") {
+      const { spanBenchCommand } = await import("./src/bench-span.ts");
+      return await withJobSignals(signal => spanBenchCommand(rest, signal));
+    }
     if (mode === "speed") {
       const { speedBenchCommand } = await import("./src/bench-speed.ts");
       return await withJobSignals(signal => speedBenchCommand(rest, signal));
@@ -219,7 +233,7 @@ Use fabric COMMAND --help for command details.
 `);
     return 0;
   }
-  const commands = ["run", "batch", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands];
+  const commands = ["run", "span", "batch", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands];
   if (command === "help") {
     const [topic] = args;
     if (!topic || args.length !== 1 || !commands.includes(topic)) throw new UsageError("Use fabric help COMMAND. See fabric --help for the command list.");
@@ -231,6 +245,7 @@ Use fabric COMMAND --help for command details.
     return 0;
   }
   if (command === "run") return withJobSignals(async signal => (await import("./src/run.ts")).run(args, signal, () => { process.stdout.write(commandUsage("run")); }));
+  if (command === "span") return (await import("./src/span.ts")).spanCommand(args, () => { process.stdout.write(commandUsage("span")); }).catch(usageFromArguments);
   if (command === "batch") return withJobSignals(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal).catch(usageFromArguments));
   if (command === "doctor") {
     if (args.length) throw new UsageError("fabric doctor takes no arguments.");

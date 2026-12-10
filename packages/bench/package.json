@@ -29,6 +29,10 @@
       "types": "./dist/src/speed-record.d.ts",
       "import": "./src/speed-record.ts"
     },
+    "./span": {
+      "types": "./dist/src/span.d.ts",
+      "import": "./src/span.ts"
+    },
     "./workspace": {
       "types": "./dist/src/workspace.d.ts",
       "import": "./src/workspace.ts"
