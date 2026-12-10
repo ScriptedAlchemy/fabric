@@ -848,3 +848,23 @@ test("collected output keeps a leading byte order mark and cuts at the cap on a 
   assert.deepEqual(result.truncated, { stdout: true, stderr: false });
   await span.close();
 });
+
+test("a span says when every member's guest has ended, whether it closed, failed or was cancelled", async t => {
+  const outer = new AbortController();
+  const cancelled = scripted(t, { alpha: 1, beta: 1 }, { session: true, signal: outer.signal });
+  await Promise.all([...cancelled.members.values()].map(member => member.hello()));
+  outer.abort(new Error("caller stopped"));
+  await cancelled.span.ended();
+  assert.deepEqual(await cancelled.members.get("beta").stopped, { error: "cancelled by hub" });
+
+  const lost = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  await Promise.all([...lost.members.values()].map(member => member.hello()));
+  lost.members.get("beta").finish({ error: "connection reset" });
+  await lost.span.ended();
+  assert.deepEqual(await lost.members.get("alpha").stopped, { error: "cancelled by hub" });
+
+  const closed = scripted(t, { alpha: 1 }, { session: true });
+  await closed.members.get("alpha").hello();
+  await closed.span.close();
+  await closed.span.ended();
+});

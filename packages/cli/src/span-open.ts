@@ -61,7 +61,6 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
     { command: ["/bin/sh"], size: { ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }) }, ...(root !== undefined && { root }) },
     image, signal);
   const opened = Promise.withResolvers<OpenSpan>();
-  const closed = Promise.withResolvers<void>();
   const start = async (archive: string | undefined) => {
     const fleet = await prepareFleetGuest(archive, { ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }) });
     const selected = await selectSpanProviders(fleet, names);
@@ -79,14 +78,11 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
       throw new Error(ready.error);
     }
     let report: Promise<SpanReport> | undefined;
-    const close = () => report ??= span.close().finally(() => closed.resolve()).then(async result => {
-      // The image archive is removed when the span no longer needs it.
-      await lifetime;
-      return result;
-    });
+    const close = () => report ??= span.close().finally(() => lifetime);
     opened.resolve({ run: (command, args, options) => runOnSpan(span, command, args, options), members: ready, close,
       async [Symbol.asyncDispose]() { await close(); } });
-    await closed.promise;
+    // The image archive is removed once every member's guest has ended, however the span ended.
+    await span.ended();
   };
   const lifetime: Promise<void> = inspected && container ? container.withImageArchive(inspected, signal, start) : start(request.root);
   lifetime.catch(error => opened.reject(error));

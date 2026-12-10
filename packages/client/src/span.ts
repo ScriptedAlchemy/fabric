@@ -170,6 +170,8 @@ export interface Span {
   ready(): Promise<SpanMember[] | { error: string }>;
   run(command: SpanCommand, io?: SpanRunIo): Promise<SpanRun>;
   close(): Promise<SpanReport>;
+  /** Settles when every member's guest job has ended, whether the span closed, failed or was cancelled. */
+  ended(): Promise<void>;
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -511,6 +513,8 @@ export function startSpan(options: SpanOptions): Span {
     }
   });
 
+  const ended = Promise.all(jobs).then(() => {});
+
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
     const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), ...command, supervise: true };
@@ -644,5 +648,5 @@ export function startSpan(options: SpanOptions): Span {
     });
   }
 
-  return { ready: started, run, close };
+  return { ready: started, run, close, ended: () => ended };
 }
