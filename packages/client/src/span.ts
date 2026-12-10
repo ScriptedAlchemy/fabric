@@ -191,7 +191,10 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       if (process.state !== "running" || process.target !== member) continue;
       const exit = { error };
       end(id, process, exit);
-      if (process.origin !== member && !process.origin.ended) notices.push(send(process.origin, { t: "exit", id, ...exit }));
+      if (process.origin !== member && !process.origin.ended) {
+        // A dispatch without an exit may already have run. Only a member can confirm it could not start.
+        notices.push(send(process.origin, { t: "exit", id, signal: 9 }));
+      }
     }
     // Give the origin a chance to unblock its stubs before cancelling their guest.
     failure = (async () => {

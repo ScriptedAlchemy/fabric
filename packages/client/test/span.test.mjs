@@ -272,11 +272,29 @@ test("a lost span member fails every outstanding process on it and cancels the r
   beta.finish({ error: "connection reset" });
   const failed = await result;
   assert.match(failed.exit.error, /beta-linux.*provider beta \(BETA\).*connection reset/);
-  assert.deepEqual(await alpha.next(), { t: "exit", id: "first", error: failed.exit.error });
-  assert.deepEqual(await alpha.next(), { t: "exit", id: "second", error: failed.exit.error });
+  assert.deepEqual(await alpha.next(), { t: "exit", id: "first", signal: 9 });
+  assert.deepEqual(await alpha.next(), { t: "exit", id: "second", signal: 9 });
   assert.deepEqual(failed.records.map(record => record.id), ["first", "second", root.id]);
+  assert.ok(failed.records.every(record => record.exit.error === failed.exit.error));
+  t.diagnostic("the origin gets a signal exit for each dispatched process; receipts retain connection reset");
   assert.deepEqual(await alpha.stopped, { error: "cancelled by hub" });
   assert.deepEqual(await gamma.stopped, { error: "cancelled by hub" });
+});
+
+test("a target's explicit could-not-start exit reaches the origin unchanged", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit(spawn("missing"));
+  await beta.next();
+  const refused = { t: "exit", id: "missing", error: "exec: no such file or directory" };
+  await beta.emit(refused);
+  assert.deepEqual(await alpha.next(), refused);
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
 });
 
 test("span fails when a member sends a malformed frame or exits before the root", async t => {
