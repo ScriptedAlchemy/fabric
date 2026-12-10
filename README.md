@@ -267,7 +267,8 @@ aarch64 alpha beta
 `openSpan` takes the options of `fabric span`: providers, origin, vCPUs and memory per member, backend,
 an image or root, and mounts. It resolves once every member has booted. `run` takes a command, its arguments,
 `stdin`, `env`, `cwd`, `onStdout`, `onStderr` and `signal`. It returns the exit code or signal, the output and a
-record for the root and for each process started on another member. Collected output keeps the first
+record for the root and for each process started on another member that had exited when the command ended.
+A process still running then appears only in the report `close` returns. Collected output keeps the first
 1,048,576 characters of each stream, and `truncated` says when it was cut. A callback's promise holds the
 command's writes until it settles. Commands run one at a time, because a process placed on another member
 does not name the command it came from. A command ends when its process has exited and nothing holds its output

@@ -661,3 +661,24 @@ test("an aborted command settles only once the processes it placed have exited, 
   assert.equal(report.error, undefined);
   assert.deepEqual(report.records.map(record => record.id), [root.id, "child", next.id]);
 });
+
+test("a settled command's process list stays as it was when the command settled", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  const [alpha, beta] = members.values();
+  const ran = runOnSpan(span, "/bin/sh", ["-c", "background"]);
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.emit(spawn("left"));
+  await beta.next();
+  await alpha.exit(root.id, { status: 0 });
+  const result = await ran;
+  const settled = JSON.stringify(result);
+  await beta.exit("left", { status: 0 });
+  await alpha.next();
+  await alpha.next();
+  assert.equal(JSON.stringify(result), settled);
+  assert.deepEqual(result.processes.map(record => record.id), [root.id]);
+  assert.deepEqual((await span.close()).records.map(record => record.id), [root.id, "left"]);
+});

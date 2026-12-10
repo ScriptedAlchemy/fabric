@@ -53,7 +53,10 @@ export interface SpanResult extends SpanReport {
   exit: SpanStatus;
 }
 
-/** One command's exit, with its root and the processes placed on other members while it ran. */
+/**
+ * One command's exit, with records for its root and for the processes placed on other members while it ran that had
+ * exited when the run settled. A process still running then is recorded only in the span's report.
+ */
 export interface SpanRun {
   exit: SpanStatus;
   records: SpanProcessRecord[];
@@ -553,6 +556,8 @@ export function startSpan(options: SpanOptions): Span {
       unlisten?.();
       root.input.abort();
       pending.delete(root);
+      // The result is what the command had when it settled. A process it left running reports only to the span.
+      for (const id of root.running) delete processes.get(id)!.root;
       if (active === root) active = undefined;
       // A command aborted while queued hands on its turn only when the command before it has ended.
       void previous.then(done.resolve);

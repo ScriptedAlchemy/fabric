@@ -29,7 +29,10 @@ export interface SpanCommandResult {
   stderr: string;
   /** Whether collected output reached the cap and was cut. */
   truncated: { stdout: boolean; stderr: boolean };
-  /** The command's root process and the processes placed on other members while it ran. */
+  /**
+   * The command's root process and the processes placed on other members while it ran that had exited when the
+   * command settled. A later exit appears only in the span's report.
+   */
   processes: SpanProcessRecord[];
 }
 
