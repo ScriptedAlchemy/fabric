@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	sysPrlimit64  = 261
 	rlimInfinity  = ^uint64(0)
 	rlimResources = 16
 )
@@ -69,7 +68,7 @@ func callerCredentials(tid int) (Spawn, error) {
 	c.Umask = ptrTo(int(umask))
 	for resource := range rlimResources {
 		var l syscall.Rlimit
-		if _, _, e := syscall.RawSyscall6(sysPrlimit64, uintptr(tid), uintptr(resource), 0, uintptr(unsafe.Pointer(&l)), 0, 0); e != 0 {
+		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRLIMIT64, uintptr(tid), uintptr(resource), 0, uintptr(unsafe.Pointer(&l)), 0, 0); e != 0 {
 			return c, e
 		}
 		soft, err := wireLimit(l.Cur)
@@ -158,7 +157,7 @@ func runStart() int {
 		if syscall.Getrlimit(l.Resource, &now) == nil && now == limit {
 			continue
 		}
-		if _, _, e := syscall.RawSyscall6(sysPrlimit64, 0, uintptr(l.Resource), uintptr(unsafe.Pointer(&limit)), 0, 0, 0); e != 0 {
+		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRLIMIT64, 0, uintptr(l.Resource), uintptr(unsafe.Pointer(&limit)), 0, 0, 0); e != 0 {
 			return fail(e)
 		}
 	}

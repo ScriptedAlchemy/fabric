@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -73,7 +74,10 @@ func runMember(args []string) int {
 		return 2
 	}
 	if *shared != "" {
-		if err := sealRoot(*shared, user.home); err != nil {
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
+		err := sealRoot(ctx, *shared, user.home)
+		cancel()
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)
 			return 2
 		}
