@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
@@ -111,10 +111,6 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     await rm(tmp, { recursive: true, force: true });
   };
   try {
-    for (const dir of ["tmp", "var-tmp", "home"]) {
-      await mkdir(join(tmp, dir));
-      await chmod(join(tmp, dir), 0o1777);
-    }
     const name = parseExportName(`span-tmp-${randomBytes(6).toString("hex")}`);
     if (!name.ok) throw new Error("The span's /tmp export name is invalid.");
     exported = (await publishExport(home, { name: name.value, directory: tmp, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs })).response;
