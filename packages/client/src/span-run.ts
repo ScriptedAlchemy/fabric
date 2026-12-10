@@ -4,7 +4,10 @@ import type { Span, SpanProcessRecord } from "./span.ts";
 const spanOutputCap = 1_048_576;
 
 export interface SpanRunOptions {
-  /** Bytes for the command's stdin. Without it the command reads end of file. */
+  /**
+   * Bytes for the command's stdin. Without it the command reads end of file. An async source that has not finished
+   * gets return() when the command ends, is aborted or loses its span, even while it waits in next().
+   */
   stdin?: string | Uint8Array | AsyncIterable<Uint8Array>;
   /** Variables set over the member's environment for this command. */
   env?: Record<string, string>;
@@ -61,15 +64,8 @@ function collector() {
   };
 }
 
-async function* chunks(stdin: NonNullable<SpanRunOptions["stdin"]>, signal: AbortSignal) {
-  if (typeof stdin === "string") yield new TextEncoder().encode(stdin);
-  else if (stdin instanceof Uint8Array) yield stdin;
-  else {
-    for await (const chunk of stdin) {
-      signal.throwIfAborted();
-      yield chunk;
-    }
-  }
+async function* once(bytes: Uint8Array) {
+  yield bytes;
 }
 
 /** Run one command in the span's origin, as machine.run runs one in a guest, and wait for it to end. */
@@ -80,7 +76,8 @@ export async function runOnSpan(span: Span, command: string, args: readonly stri
   const callbacks = { 1: onStdout, 2: onStderr };
   const { exit, records } = await span.run({ path: command, argv: [command, ...args], cwd,
     env: Object.entries(env).map(([key, value]) => `${key}=${value}`) }, {
-    ...(stdin !== undefined && { input: (stop: AbortSignal) => chunks(stdin, stop) }),
+    ...(stdin !== undefined && { input: () => typeof stdin === "string" ? once(new TextEncoder().encode(stdin))
+      : stdin instanceof Uint8Array ? once(stdin) : stdin }),
     async output(fd, bytes) {
       const callback = callbacks[fd];
       if (callback) await callback(bytes);

@@ -748,3 +748,48 @@ test("close does not wait for an output callback, and a callback that fails reje
   release.reject(new Error("late"));
   await assert.rejects(held, /late/);
 });
+
+function stalledSource() {
+  const source = {
+    returned: false,
+    [Symbol.asyncIterator]() { return this; },
+    next: () => new Promise(() => {}),
+    return() { source.returned = true; return Promise.resolve({ done: true, value: undefined }); },
+  };
+  return source;
+}
+
+const settledTurn = () => new Promise(setImmediate);
+
+test("a stdin source stalled in next is returned when its command ends, is aborted or loses its span", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+
+  const ended = stalledSource();
+  const exits = runOnSpan(span, "/bin/true", [], { stdin: ended });
+  const first = await alpha.next();
+  await alpha.exit(first.id, { status: 0 });
+  assert.equal((await exits).exitCode, 0);
+  await settledTurn();
+  assert.equal(ended.returned, true);
+
+  const aborted = stalledSource();
+  const abort = new AbortController();
+  const stopped = runOnSpan(span, "/bin/true", [], { stdin: aborted, signal: abort.signal });
+  const second = await alpha.next();
+  abort.abort(new Error("stop"));
+  await settledTurn();
+  assert.equal(aborted.returned, true);
+  await alpha.exit(second.id, { signal: 9 });
+  await assert.rejects(stopped, /stop/);
+
+  const lost = stalledSource();
+  const failing = runOnSpan(span, "/bin/true", [], { stdin: lost });
+  await sent(alpha);
+  beta.finish({ error: "connection reset" });
+  assert.match((await failing).error, /connection reset/);
+  await settledTurn();
+  assert.equal(lost.returned, true);
+});

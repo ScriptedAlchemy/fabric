@@ -147,6 +147,7 @@ export interface SpanRunIo {
    * asks for after that is refused with a kill. run() rejects with the signal's reason once all of them have exited.
    */
   signal?: AbortSignal;
+  /** The command's stdin. An iterator that has not finished gets return() when the signal it was given aborts. */
   input?: (signal: AbortSignal) => AsyncIterable<Uint8Array>;
   /**
    * Takes each chunk of output. The command's writes wait while its promise is pending, and run() waits for it. An
@@ -546,16 +547,25 @@ export function startSpan(options: SpanOptions): Span {
         await started;
         const process = processes.get(root.id)!;
         const input = AbortSignal.any([signal, root.input.signal]);
-        for await (const bytes of io.input?.(input) ?? []) {
-          let at = 0;
-          while (at < bytes.byteLength && process.state === "running" && phase === "running") {
-            const take = Math.min(bytes.byteLength - at, spanDataBytes, process.available[0]);
-            consume(process, 0, take);
-            await send(origin, { t: "in", id: root.id, data: Buffer.from(bytes.subarray(at, at + take)).toString("base64") });
-            at += take;
-            if (process.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
+        const source = io.input?.(input)[Symbol.asyncIterator]();
+        if (source) {
+          // A source stalled in next() is told to stop when the command ends, is killed or loses its span.
+          const stop = () => void (async () => source.return?.())().catch(() => {});
+          input.addEventListener("abort", stop, { once: true });
+          if (input.aborted) stop();
+          for (let step; !(step = await untilAbort(() => source.next(), input)).done;) {
+            const bytes = step.value;
+            let at = 0;
+            while (at < bytes.byteLength && process.state === "running" && phase === "running") {
+              const take = Math.min(bytes.byteLength - at, spanDataBytes, process.available[0]);
+              consume(process, 0, take);
+              await send(origin, { t: "in", id: root.id, data: Buffer.from(bytes.subarray(at, at + take)).toString("base64") });
+              at += take;
+              if (process.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
+            }
+            if (process.state !== "running" || phase !== "running") return;
           }
-          if (process.state !== "running" || phase !== "running") return;
+          input.removeEventListener("abort", stop);
         }
         if (process.state === "running" && phase === "running") await send(origin, { t: "in-end", id: root.id });
       })().catch(error => { if (!root.input.signal.aborted) fail(origin, message(error)); });
