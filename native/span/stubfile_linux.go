@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -40,7 +41,7 @@ func mountStubFile(opened func(tid int)) (*stubFile, error) {
 		return nil, err
 	}
 	syscall.Unmount(stubPath, syscall.MNT_DETACH)
-	if err := os.WriteFile(stubPath, nil, 0o755); err != nil {
+	if err := createStubMountPoint(); err != nil {
 		return nil, err
 	}
 	fd, err := syscall.Open("/dev/fuse", syscall.O_RDWR|syscall.O_CLOEXEC, 0)
@@ -55,6 +56,19 @@ func mountStubFile(opened func(tid int)) (*stubFile, error) {
 	s := &stubFile{fd: fd, data: data, opened: opened}
 	go s.serve()
 	return s, nil
+}
+
+// createStubMountPoint makes the file the stub file system mounts over. A member with a read-only root makes it
+// before it seals the root, so it may already exist.
+func createStubMountPoint() error {
+	file, err := os.OpenFile(stubPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func (s *stubFile) unmount() {

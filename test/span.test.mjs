@@ -88,6 +88,23 @@ for (const backend of ["wasm", "native-vm"]) {
       for (const name of outputs) assert.equal(await readFile(join(root, "span", name), "utf8"), `${digest}  /work/input\n`);
       t.diagnostic(`root exit ${code}; ${workers.length} remote process records; ${outputs.length} verified outputs`);
 
+      await t.test("a span's root is read-only on every member and its /tmp is one directory", async () => {
+        const span = (providers, script) => fleet.run(["span", ...providers.flatMap(name => ["--provider", name]), "--origin", "fleet-1",
+          "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--", "/bin/sh", "-c", script]).catch(error => error);
+        const write = '{ echo x > /span-root-probe; } 2>&1 || true';
+        const one = await span(["fleet-1"], write);
+        assert.match(one.stdout, /Read-only file system/, one.stderr);
+        const two = await span(["fleet-1", "fleet-2"], `${write}; FABRIC_SPAN=remote /bin/sh -c '${write}'`);
+        assert.equal(two.stdout.match(/Read-only file system/g)?.length, 2, two.stderr);
+        const shared = await span(["fleet-1", "fleet-2"],
+          "echo from-origin > /tmp/a; FABRIC_SPAN=remote /bin/sh -c 'cat /tmp/a; echo from-remote > /tmp/b'; cat /tmp/b");
+        assert.equal(shared.stdout, "from-origin\nfrom-remote\n", shared.stderr);
+        const records = shared.stderr.match(/^\[fleet-2\] fabric-span: member=fleet-2 spawned=(\d+)/m);
+        assert.equal(records?.[1], "1", shared.stderr);
+        // /tmp lives in its own export for the run, so the user's export holds only what the commands wrote there.
+        assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "note", "span"]);
+      });
+
       await t.test("Ctrl-C cancels a span blocked on CLI stdout", async t => {
         const child = spawn(process.execPath, [bin, "span", "--origin", "fleet-1", "--backend", backend, "--cpus", "1",
           "--memory-mib", "256", "--env", "FABRIC_SPAN=local", "--", "sh", "-c", `

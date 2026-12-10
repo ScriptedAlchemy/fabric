@@ -16,6 +16,12 @@ An exec that fails before the kernel opens `/.s` returns to its caller with `/.s
 
 The stub is this binary started as `/.s`. It asks the supervisor over the abstract socket `@fabric-span.stub` what it stands in for. The supervisor finds the stub by its pid, gives it an id and sends a `spawn` to the hub. The `spawn` carries the caller's effective uid and gid, its supplementary groups, umask and all 16 resource limits. The other member starts the process through `fabric-span __start`, which sets the limits, umask, groups, gid and uid, in that order, and then execs the program. The stub then sets its name to the original command, forwards fds 0, 1 and 2 and catchable signals, and ends as the real process ended, with the same exit status or killed by the same signal. Its command line is the original one, because the bytes are back before the kernel copies `argv`. If the other member could not start the process, the stub execs it here.
 
+`fabric-span member --read-only-root [--tmp DIR]` seals the member's file tree before it says hello. It binds DIR over `/tmp`, creates the stub's mount point `/.s`, and remounts the root and `/run` read-only. `fabric span` passes both: every member mounts the span's shared `/tmp` export at `/run/fabric-span/tmp`, and the bootstrap writes the agent to `/run/fabric-span/agent` while the root can still take it. A member that cannot seal its root, for example because it does not run as root in its guest, exits with status 2 and the reason on stderr.
+
+## File tree
+
+A span promises one file tree. Every member mounts the same exports, and `/tmp` is one directory that the client's provider exports to the members for the run only and removes afterwards. Everything else a program could write is private to its member, so the root and `/run` are read-only, and a write there fails with `EROFS` on every member, the origin included. A command that writes outside its mounts, such as a build that cleans its source tree first, fails instead of changing one member's files only. To make a path writable, mount a read-write export there. `/dev/shm` stays writable and private to each member, as POSIX shared memory cannot cross hosts.
+
 `fabric-span hub-local [--members 1|2] [--cpus A,B] -- COMMAND` is a test-only hub. It starts members in the same guest connected by pipes, runs COMMAND on the first member, relays frames, prints the command's output and exits with its status. Each member prints one accounting line to stderr when it stops.
 
 ## Protocol
@@ -67,3 +73,4 @@ The rule does not read `procs_running`. It counts each runnable task, so a job's
 - The stub is this Go binary. It holds about 7.5 MB and six threads, and it cannot start where the caller's `RLIMIT_NPROC` leaves no room for its threads. The program then does not run.
 - A remote process's stdout and stderr are separate pipes, so with `2>&1` their order across the two is lost.
 - A spawn has no deadline. A hub that never answers holds the caller until the member stops.
+- Two members appending to one file at once can lose lines.

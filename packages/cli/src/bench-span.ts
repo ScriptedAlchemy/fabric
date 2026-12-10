@@ -91,7 +91,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             const origin = providers[0]!;
             if (supervise) {
               const diagnostics = new Map<string, Buffer[]>();
-              const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest, { mounts, backend, deadlineMs }, {
+              const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest, { home, mounts, backend, deadlineMs }, {
                 signal, diagnostic(provider, bytes) {
                   if (!diagnostics.has(provider.id)) diagnostics.set(provider.id, []);
                   diagnostics.get(provider.id)!.push(bytes);
