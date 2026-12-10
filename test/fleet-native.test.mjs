@@ -160,19 +160,20 @@ test("a fleet run writes a native guest's output as it arrives and in full", {
   skip: built || (native.available ? false : native.reason), timeout: 120_000,
 }, async t => {
   const { fabric } = await fleet(t);
-  // The outcome's captured copy stops at 1,048,576 characters. The command must not depend on it.
-  const script = "echo first; sleep 4; head -c 1200000 /dev/zero | tr '\\0' x; echo; echo last";
-  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "/bin/sh", "-c", script], {
-    env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: ["ignore", "pipe", "pipe"],
+  // The guest prints the rest only after this test has seen its first line, so a run that held output to the end
+  // never finishes. The outcome's captured copy stops at 1,048,576 characters. The command must not depend on it.
+  const script = "echo first; read release; head -c 1200000 /dev/zero | tr '\\0' x; echo; echo last";
+  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--stdin", "--", "/bin/sh", "-c", script], {
+    env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: ["pipe", "pipe", "pipe"],
   });
-  let stdout = "", stderr = "", firstAt;
-  client.stdout.setEncoding("utf8").on("data", text => { firstAt ??= performance.now(); stdout += text; });
+  let stdout = "", stderr = "";
+  client.stdout.setEncoding("utf8").on("data", text => {
+    stdout += text;
+    if (stdout.startsWith("first\n") && client.stdin.writable) client.stdin.end("go\n");
+  });
   client.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
   const code = await new Promise(resolve => client.once("close", resolve));
-  const closedAt = performance.now();
   assert.equal(code, 0, stderr);
-  assert.ok(stdout.startsWith("first\n"));
-  assert.ok(closedAt - firstAt > 2_000, `the first output came ${Math.round(closedAt - firstAt)} ms before the command ended`);
   assert.equal(stdout.length, "first\n".length + 1_200_000 + "\nlast\n".length);
   assert.ok(stdout.endsWith("x\nlast\n"));
   assert.doesNotMatch(stderr, /truncated/);
@@ -249,20 +250,18 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.deepEqual(mountedReceipt.transfers.map(transfer => transfer.kind), ["job"]);
 
   // Cancelling a native job stops its VM and frees the provider's slot.
-  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "sleep", "60"], {
-    env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: "ignore",
+  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "/bin/sh", "-c", "echo started; exec sleep 60"], {
+    env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: ["ignore", "pipe", "ignore"],
   });
   const exited = new Promise(resolve => client.once("exit", (code, signal) => resolve(code ?? signal)));
+  await new Promise((resolve, reject) => {
+    client.stdout.once("data", resolve);
+    client.once("exit", () => reject(new Error("The native job ended before it started")));
+  });
   const freeSlots = () => pool.registry.refresh().then(() => pool.registry.list()[0].offer.freeSlots);
-  const until = async (wanted, what) => {
-    const deadline = Date.now() + 20_000;
-    while (await freeSlots() !== wanted) {
-      if (Date.now() > deadline) throw new Error(`${what} within 20 s`);
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-  };
-  await until(capabilities.limits.capacitySlots - 1, "The native job was not admitted");
+  assert.equal(await freeSlots(), capabilities.limits.capacitySlots - 1);
   client.kill("SIGINT");
   assert.equal(await exited, 130);
-  await until(capabilities.limits.capacitySlots, "The provider did not free its slot after cancellation");
+  // The provider frees the slot once its VM has gone. The test's own timeout bounds the wait.
+  while (await freeSlots() !== capabilities.limits.capacitySlots) await new Promise(resolve => setTimeout(resolve, 100));
 });
