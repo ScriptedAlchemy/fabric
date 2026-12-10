@@ -190,6 +190,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
   }
 
   function observer(info: ApplicationServiceInfo, contract: ApplicationContract): ApplicationServiceHandle {
+    running();
     let detached = false;
     let closing: Promise<void> | undefined;
     const detach = () => { detached = true; observers.delete(detach); };

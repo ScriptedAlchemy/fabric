@@ -124,11 +124,131 @@ test("expose keeps the opened object and validates calls on the receiving side",
   await assert.rejects(exposeService(Counter, () => ({ add() { return 1; }, read() { return 0; }, invoke() { return 0; } })).open({}), /cannot define its own/);
 });
 
+test("expose disposes a factory object when validation or invoke installation fails", async t => {
+  for (const failure of ["missing method", "existing invoke", "throwing getter", "nonextensible object"]) {
+    await t.test(failure, async () => {
+      let closed = 0;
+      const getterError = new Error("read getter failed");
+      const opened = {
+        add() { return 0; },
+        read() { return 0; },
+        async close() { assert.equal(this, opened); closed++; },
+      };
+      let expected: RegExp | ((error: unknown) => boolean);
+      switch (failure) {
+        case "missing method":
+          Reflect.deleteProperty(opened, "read");
+          expected = /no read method/;
+          break;
+        case "existing invoke":
+          Object.defineProperty(opened, "invoke", { value() { return 0; } });
+          expected = /cannot define its own/;
+          break;
+        case "throwing getter":
+          Object.defineProperty(opened, "read", { get() { throw getterError; } });
+          expected = error => error === getterError;
+          break;
+        default:
+          Object.preventExtensions(opened);
+          expected = /not extensible/;
+      }
+      await assert.rejects(exposeService(Counter, () => opened).open({}), expected);
+      assert.equal(closed, 1);
+    });
+  }
+});
+
+test("failed expose prefers async disposal and preserves both startup and cleanup errors", async () => {
+  const startupError = new Error("read getter failed");
+  const cleanupError = new Error("resource release failed");
+  let disposed = 0;
+  let closed = 0;
+  const opened = {
+    add() { return 0; },
+    get read(): () => number { throw startupError; },
+    async [Symbol.asyncDispose]() { assert.equal(this, opened); disposed++; throw cleanupError; },
+    async close() { closed++; },
+  };
+  await assert.rejects(exposeService(Counter, () => opened).open({}), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [startupError, cleanupError]);
+    return true;
+  });
+  assert.equal(disposed, 1);
+  assert.equal(closed, 0);
+});
+
 function hostFor(load: ApplicationModuleLoader, resources?: Readonly<Record<string, unknown>>) {
   const host = createLocalApplicationHost({ id: "local", ...(resources === undefined ? {} : { resources }), load });
   const fabric = createApplicationFabric({ hosts: [host] });
   return { host, fabric };
 }
+
+test("typed exposed methods receive call cancellation without ending their service lifetime", async () => {
+  const entered = Promise.withResolvers<AbortSignal | undefined>();
+  const cleaned = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const reason = new Error("cancel only the typed call");
+  let lifetime: AbortSignal | undefined;
+  let total = 0;
+  let closed = 0;
+  const exposed = exposeService(Counter, context => {
+    lifetime = context.signal;
+    return {
+      async add(amount, options) {
+        if (amount !== 10) return total += amount;
+        const signal = options?.signal;
+        entered.resolve(signal);
+        if (signal === undefined) return total;
+        try {
+          await new Promise<never>((_resolve, reject) => {
+            if (signal.aborted) reject(signal.reason);
+            else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        } finally { cleaned.resolve(); }
+        return total;
+      },
+      read() { return total; },
+      async close() { closed++; },
+    };
+  });
+  const { host, fabric } = hostFor(async (_request, context) => {
+    const instance = await exposed.open(context);
+    const invoke: unknown = Reflect.get(instance, "invoke");
+    if (typeof invoke !== "function") throw new Error("missing invoke");
+    return {
+      release, contractVersion: 1, descriptor: Counter.descriptor, instance,
+      invoke: (verb, input, options) => invoke.call(instance, verb, input, options),
+      close: () => instance.close(),
+    };
+  });
+  try {
+    const counter = await fabric.create({ name: "counter", contract: Counter });
+    assert.equal(closed, 0);
+    const call = counter.add(10, { signal: controller.signal }).then(
+      value => ({ value, error: undefined }),
+      error => ({ value: undefined, error }),
+    );
+    const callSignal = await entered.promise;
+    assert.ok(callSignal instanceof AbortSignal);
+    assert.notEqual(callSignal, lifetime);
+    controller.abort(reason);
+    await cleaned.promise;
+    assert.equal((await call).error, reason);
+    assert.equal(callSignal.reason, reason);
+    assert.equal(lifetime?.aborted, false);
+    assert.equal(await counter.add(3), 3);
+    assert.equal(await counter.read(null), 3);
+    assert.equal(closed, 0);
+    await counter.close();
+    assert.equal(closed, 1);
+    assert.equal(lifetime?.aborted, true);
+  } finally {
+    controller.abort(reason);
+    await fabric.dispose();
+    await host.dispose();
+  }
+});
 
 test("a contract handle calls typed verbs and refuses a different opened descriptor", async () => {
   const state = { count: 0, closed: 0 };

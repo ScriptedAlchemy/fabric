@@ -85,7 +85,7 @@ export const Counter = capability("example.counter", 1, {
 });
 ```
 
-A release module imports that contract and `expose` from `@fabric/application/expose`. The result is still the current `{ descriptor, open }` ABI. `open` returns the factory's object unchanged, so colocated callers keep that object, and adds `invoke`, which decodes arguments and results on the receiving side. `close` remains the factory's own cleanup.
+A release module imports that contract and `expose` from `@fabric/application/expose`. The result is still the current `{ descriptor, open }` ABI. `open` returns the factory's object unchanged, so colocated callers keep that object, and adds `invoke`, which decodes arguments and results on the receiving side. `close` remains the factory's own cleanup. If the returned object fails validation or cannot accept `invoke`, the adapter cleans it up before rejecting, preferring `Symbol.asyncDispose` over `close`.
 
 ```js
 import { expose } from "@fabric/application/expose";
@@ -196,7 +196,7 @@ An application module receives the provider address, the live provider directory
 
 A successful service name is reserved for that host process's lifetime, including after close. An old handle can therefore never refer to a different instance or release. Choose a new name for a replacement. Failed startup can reuse its name after rollback completes. `host.close(name)` is idempotent, including for a name that is no longer running. Repeated `handle.close()` calls share the successful completion; `app.close(name)` requires the service to remain owned by that coordinator.
 
-Pass `{ signal }` to creation or invocation. Creation cancellation rolls back the attempted instance; invocation cancellation cancels that call without ending the service. The service's factory context signal ends when the instance closes. Service code must cooperate with cancellation. Cleanup waits for actual in-flight work and a late-returning factory before releasing dependencies; a rejected observer wait does not prove that code has stopped.
+Pass `{ signal }` to creation or invocation. Creation cancellation rolls back the attempted instance; invocation cancellation cancels that call without ending the service. An `expose` method receives per-call options as its optional second argument, such as `async read(input, options)`, and can pass `options?.signal` to its asynchronous work. One-argument methods continue to work. The service's factory context signal ends when the instance closes and is separate from invocation cancellation. Service code must cooperate with cancellation. Cleanup waits for actual in-flight work and a late-returning factory before releasing dependencies; a rejected observer wait does not prove that code has stopped.
 
 Teardown tries all owned cleanup even when a disposer fails. If a peer cannot release a dependency retention, the host keeps the outstanding ownership record and refuses new calls on the closing instance. Retrying `host.close(name)` reconciles the release without reopening the capability or repeating its disposer. Host disposal likewise reports unresolved ownership and can be retried after the peer is reachable.
 
