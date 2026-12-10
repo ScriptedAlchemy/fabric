@@ -58,14 +58,13 @@ func runMember(args []string) int {
 	flags := flag.NewFlagSet("member", flag.ExitOnError)
 	name := flags.String("name", "", "member name")
 	cpus := flags.Int("cpus", runtime.NumCPU(), "vCPUs this member offers")
-	readOnly := flags.Bool("read-only-root", false, "make every private writable mount read-only before starting anything")
-	shared := flags.String("shared", "", "directory whose tmp, var-tmp and home every member binds over /tmp, /var/tmp and its home directory; needs --read-only-root")
+	shared := flags.String("shared", "", "the span's shared directory: bind its tmp, var-tmp and home over /tmp, /var/tmp and the home directory, then make every other writable mount read-only")
 	flags.Parse(args)
-	if *name == "" || *cpus < 1 || (*shared != "" && !*readOnly) {
-		fmt.Fprintln(os.Stderr, "usage: fabric-span member --name NAME [--cpus N] [--read-only-root [--shared DIR]]")
+	if *name == "" || *cpus < 1 {
+		fmt.Fprintln(os.Stderr, "usage: fabric-span member --name NAME [--cpus N] [--shared DIR]")
 		return 2
 	}
-	if *readOnly {
+	if *shared != "" {
 		if err := sealRoot(*shared); err != nil {
 			fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)
 			return 2

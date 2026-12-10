@@ -32,18 +32,16 @@ func sharedDirs() [][2]string {
 // read-only, so a write the other members could not see fails with EROFS instead of diverging. The stub's mount point
 // and any missing shared directory are made first, while the root can still take them.
 func sealRoot(shared string) error {
-	if shared != "" {
-		for _, dir := range sharedDirs() {
-			source := path.Join(shared, dir[0])
-			if err := os.MkdirAll(dir[1], 0o755); err != nil {
-				return err
-			}
-			if err := seed(dir[1], source); err != nil {
-				return fmt.Errorf("copy %s to the span's %s: %w", dir[1], dir[0], err)
-			}
-			if err := syscall.Mount(source, dir[1], "", syscall.MS_BIND, ""); err != nil {
-				return fmt.Errorf("bind %s over %s: %w", source, dir[1], err)
-			}
+	for _, dir := range sharedDirs() {
+		source := path.Join(shared, dir[0])
+		if err := os.MkdirAll(dir[1], 0o755); err != nil {
+			return err
+		}
+		if err := seed(dir[1], source); err != nil {
+			return fmt.Errorf("copy %s to the span's %s: %w", dir[1], dir[0], err)
+		}
+		if err := syscall.Mount(source, dir[1], "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind %s over %s: %w", source, dir[1], err)
 		}
 	}
 	if err := createStubMountPoint(); err != nil {

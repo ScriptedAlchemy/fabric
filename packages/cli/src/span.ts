@@ -39,7 +39,7 @@ test "$(wc -c < "$agent")" -eq "$bytes"
 chmod 700 "$agent"
 export PATH="$saved_path"
 unset PWD OLDPWD SHLVL _
-exec "$agent" member --name "$2" --read-only-root --shared ${sharedDir}`;
+exec "$agent" member --name "$2" --shared ${sharedDir}`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
   if (value === "wasm" || value === "native-vm" || value === undefined) return value;
