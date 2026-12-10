@@ -9,7 +9,7 @@ const root = new URL("../", import.meta.url).pathname;
 export const spanBuildUnavailable = buildUnavailable();
 
 /** The proof cases every guest must report as ok. The spawn-caller cases run when a static C build is possible. */
-export const spanCases = ["fanout-one", "fanout-two", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "spawn-loop"];
+export const spanCases = ["fanout-one", "fanout-two", "burst", "exit-status", "signal", "enoent", "stdin", "pipeline", "ps", "sigint", "spawn-loop"];
 
 /**
  * Build fabric-span, the proof script and, when the host can link a static ARM64 program, the spawn caller

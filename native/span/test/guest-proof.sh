@@ -51,6 +51,27 @@ expect fanout-one '[ "$(cat fanout-one.rc)" = 7 ] && [ "$(wc -l < one.sums)" = 4
 expect fanout-two '[ "$(cat fanout-two.rc)" = 7 ] && cmp -s one.sums two.sums && [ "${remote:-0}" -gt 0 ] && [ "$remote" -lt 40 ]' \
   "status=$(cat fanout-two.rc) digests-match=$(cmp -s one.sums two.sums && echo yes || echo no) member-a=$((40 - ${remote:-0})) member-b=${remote:-0} files=$(wc -l < two.sums)"
 
+# Burst: 80 jobs started at once by a shell loop, each hashing its own stream through a pipeline, as the span bench
+# does. On 5+5 vCPUs the jobs split evenly, and the stages of a job stay on the member that runs the job. The stages
+# are named by path because ash runs bare head and sha256sum in a forked shell without an exec.
+cat > burst.sh <<'BURST'
+i=1
+while [ $i -le 80 ]; do
+  /bin/sh -ec '{ echo "$1"; /bin/head -c 33554432 /dev/zero; } | /bin/sha256sum > "$OUT/$1"' job $i &
+  i=$((i + 1))
+done
+wait
+BURST
+mkdir -p burst-one burst-two
+OUT=$DIR/burst-one hub burst-one --members 1 -- /bin/sh "$DIR/burst.sh"
+OUT=$DIR/burst-two hub burst-two --cpus 5,5 -- /bin/sh "$DIR/burst.sh"
+(cd burst-one && sha256sum $(seq 1 80)) > burst-one.sums 2>/dev/null
+(cd burst-two && sha256sum $(seq 1 80)) > burst-two.sums 2>/dev/null
+remote=$(tally burst-two b spawned)
+stages=$(grep '^fabric-span: member=a ' burst-two.err | tr ', ' '\n\n' | sed -n 's/^pipeline://p')
+expect burst '[ "$(wc -l < burst-two.sums)" = 80 ] && cmp -s burst-one.sums burst-two.sums && [ "${remote:-0}" -ge 36 ] && [ "$remote" -le 44 ] && [ "${stages:-0}" = $((2 * (80 - remote))) ]' \
+  "digests-match=$(cmp -s burst-one.sums burst-two.sums && echo yes || echo no) member-a=$((80 - ${remote:-0})) member-b=${remote:-0} stages-kept=${stages:-0}"
+
 hub exit-status -- /bin/sh -c 'FABRIC_SPAN=remote /bin/sh -c "exit 42"; echo "rc=$?"'
 expect exit-status '[ "$(cat exit-status.out)" = rc=42 ] && [ "$(tally exit-status b spawned)" = 1 ]' "$(cat exit-status.out)"
 

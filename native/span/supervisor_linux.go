@@ -57,33 +57,106 @@ type supervisor struct {
 	started   map[int]*redirect // by tgid, which the stub's pid becomes
 	pending   int               // redirected processes that have not exited
 	seq       int
+	rootStdio map[string]bool // fd 0, 1 and 2 of each root command, as /proc names them
+	local     map[int]int     // pidfd of each process kept here by load, by tgid
+	byPidfd   map[int]int     // the inverse of local
+	exits     int             // epoll instance that reports when a process in local exits; open for the member's life
 }
 
 func newSupervisor(m *member) (*supervisor, error) {
 	s := &supervisor{m: m, launchers: map[int]bool{}, stubs: map[int]bool{},
-		rewritten: map[int]*redirect{}, started: map[int]*redirect{}}
+		rewritten: map[int]*redirect{}, started: map[int]*redirect{}, rootStdio: map[string]bool{},
+		local: map[int]int{}, byPidfd: map[int]int{}}
+	exits, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	s.exits = exits
 	stub, err := mountStubFile(s.opened)
 	if err != nil {
+		syscall.Close(exits)
 		return nil, err
 	}
 	s.stub = stub
 	var st syscall.Stat_t
 	if err := syscall.Stat(stubPath, &st); err != nil {
 		stub.unmount()
+		syscall.Close(exits)
 		return nil, err
 	}
 	s.stubID = [2]uint64{st.Dev, st.Ino}
 	if s.sock, err = net.Listen("unix", stubSocket); err != nil {
 		stub.unmount()
+		syscall.Close(exits)
 		return nil, err
 	}
 	go s.acceptStubs()
+	go s.reapLocal()
 	return s, nil
 }
 
 func (s *supervisor) close() {
 	s.sock.Close()
 	s.stub.unmount()
+	s.m.mu.Lock()
+	for tgid := range s.local {
+		s.untrack(tgid)
+	}
+	s.m.mu.Unlock()
+}
+
+// track counts a process kept here by load until it exits. The caller holds m.mu.
+func (s *supervisor) track(tgid int) {
+	if fd, ok := s.local[tgid]; ok {
+		if !exited(fd) {
+			return
+		}
+		// The counted process exited and its pid now names another.
+		s.untrack(tgid)
+	}
+	fd, err := pidfdOpen(tgid)
+	if err != nil {
+		return
+	}
+	event := syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(fd)}
+	if syscall.EpollCtl(s.exits, syscall.EPOLL_CTL_ADD, fd, &event) != nil {
+		syscall.Close(fd)
+		return
+	}
+	s.local[tgid] = fd
+	s.byPidfd[fd] = tgid
+}
+
+// untrack stops counting a process. The caller holds m.mu.
+func (s *supervisor) untrack(tgid int) {
+	fd, ok := s.local[tgid]
+	if !ok {
+		return
+	}
+	delete(s.local, tgid)
+	delete(s.byPidfd, fd)
+	syscall.Close(fd)
+}
+
+// reapLocal stops counting each process kept here by load when it exits.
+func (s *supervisor) reapLocal() {
+	events := make([]syscall.EpollEvent, 64)
+	for {
+		n, err := syscall.EpollWait(s.exits, events, -1)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		s.m.mu.Lock()
+		for _, e := range events[:n] {
+			if tgid, ok := s.byPidfd[int(e.Fd)]; ok {
+				s.untrack(tgid)
+			}
+		}
+		s.m.mu.Unlock()
+	}
 }
 
 // startSupervised runs a root command under the exec filter through the launcher role.
@@ -118,6 +191,11 @@ func (m *member) startSupervised(sp Spawn) {
 	}
 	self, _ := os.Executable()
 	m.mu.Lock()
+	for _, f := range fds.child {
+		if target, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil {
+			sup.rootStdio[target] = true
+		}
+	}
 	process, err := os.StartProcess(self, []string{"fabric-span", "__launch"}, &os.ProcAttr{Dir: sp.Cwd,
 		Files: append(fds.child[:], theirs), Sys: &syscall.SysProcAttr{Setpgid: true}})
 	if err == nil {
@@ -214,13 +292,16 @@ func (s *supervisor) watch(listener int) {
 
 func (s *supervisor) answer(listener int, n *seccompNotif) {
 	tid := int(n.Pid)
-	r, d := s.decide(listener, n, tid)
+	r, d, tgid := s.decide(listener, n, tid)
 	m := s.m
 	m.mu.Lock()
 	m.tally.decisions[d.Reason]++
 	if r != nil {
 		s.rewritten[tid] = r
 		s.pending++
+		s.untrack(tgid)
+	} else if countsAsLoad(d.Reason) {
+		s.track(tgid)
 	}
 	m.mu.Unlock()
 	resp := seccompResp{ID: n.ID, Flags: notifFlagContinue}
@@ -237,13 +318,12 @@ func (s *supervisor) answer(listener int, n *seccompNotif) {
 }
 
 // decide gathers the facts for one exec and, for a remote placement, writes the stub path into the caller.
-// It stops gathering as soon as a gathered fact keeps the exec local; Place treats ungathered facts as allowing remote.
-func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, Decision) {
+// It returns as soon as a gathered fact keeps the exec local.
+func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, Decision, int) {
 	m := s.m
-	// Running starts at the vCPU count so that the free-vCPU rule waits until the load is read.
-	facts := ExecFacts{StubPathLen: len(stubPath), CPUs: m.cpus, Running: m.cpus}
-	local := func(r Reason) (*redirect, Decision) { facts.Blocked = r; return nil, Place(facts) }
+	facts := ExecFacts{StubPathLen: len(stubPath), CPUs: m.cpus}
 	tgid, err := taskStatusField(tid, "Tgid")
+	local := func(r Reason) (*redirect, Decision, int) { facts.Blocked = r; return nil, Place(facts), tgid }
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
@@ -256,7 +336,6 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	}
 	agent := s.launchers[tgid] || s.stubs[tgid]
 	delete(s.launchers, tgid)
-	facts.Outstanding, facts.RemoteCapacity = s.pending, m.capacity
 	m.mu.Unlock()
 	if agent {
 		return local(ReasonAgent)
@@ -284,22 +363,22 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 		return local(ReasonExecAt)
 	}
 	facts.PathLen = len(file)
-	if d := Place(facts); d.Where == Local {
-		return nil, d
-	}
 	env, err := mem.stringArray(envArg)
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
 	facts.Preference = preferenceFromEnv(env)
-	facts.Running = procsRunning() - 1
-	if d := Place(facts); d.Where == Local {
-		return nil, d
-	}
 	facts.StdinTTY = stdinIsTerminal(tid)
 	facts.InheritsPipeOrSocket = inheritsPipeOrSocket(tid)
+	facts.StdioPipe = s.stdioPipe(tid)
+	if reason := facts.blocked(); reason != "" {
+		return local(reason)
+	}
+	m.mu.Lock()
+	facts.Local, facts.Outstanding, facts.RemoteCapacity = len(s.local), s.pending, m.capacity
+	m.mu.Unlock()
 	if d := Place(facts); d.Where == Local {
-		return nil, d
+		return nil, d, tgid
 	}
 	program, ok := s.program(tid, file)
 	if !ok {
@@ -329,7 +408,25 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 		return local(ReasonUnreadable)
 	}
 	keep = true
-	return r, Place(facts)
+	return r, Place(facts), tgid
+}
+
+// stdioPipe reports whether fd 0, 1 or 2 of a task is a pipe or socket the root command was not started with.
+func (s *supervisor) stdioPipe(tid int) bool {
+	dir := "/proc/" + strconv.Itoa(tid) + "/fd/"
+	for _, fd := range []string{"0", "1", "2"} {
+		target, err := os.Readlink(dir + fd)
+		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
+			continue
+		}
+		s.m.mu.Lock()
+		root := s.rootStdio[target]
+		s.m.mu.Unlock()
+		if !root {
+			return true
+		}
+	}
+	return false
 }
 
 func allText(values ...string) bool {

@@ -23,6 +23,7 @@ const (
 
 	ReasonTTY           Reason = "stdin-tty"
 	ReasonInheritedPipe Reason = "inherited-pipe-or-socket"
+	ReasonPipeline      Reason = "pipeline" // fd 0, 1 or 2 is a pipe or socket the root command was not started with
 	ReasonShortPath     Reason = "short-path"
 	ReasonOptOut        Reason = "opt-out"
 	ReasonFreeCPU       Reason = "free-cpu"
@@ -38,7 +39,7 @@ type Preference int
 const (
 	PreferAny    Preference = iota
 	PreferLocal             // FABRIC_SPAN=local
-	PreferRemote            // FABRIC_SPAN=remote: skip the free-vCPU check
+	PreferRemote            // FABRIC_SPAN=remote: skip the pipeline and load checks
 )
 
 // ExecFacts is what the supervisor knows about one exec when it decides.
@@ -47,9 +48,10 @@ type ExecFacts struct {
 	PathLen, StubPathLen int
 	StdinTTY             bool
 	InheritsPipeOrSocket bool
+	StdioPipe            bool // fd 0, 1 or 2 is a pipe or socket other than the root command's own
 	Preference           Preference
 	CPUs                 int // vCPUs the origin member offers
-	Running              int // procs_running, not counting the supervisor
+	Local                int // processes this supervisor kept here by load that have not exited
 	Outstanding          int // redirected processes that have not exited
 	RemoteCapacity       int // vCPUs on other members, from the last capacity frame
 }
@@ -62,28 +64,46 @@ type Decision struct {
 // Place applies the placement rule. Rules that always keep an exec local come first.
 func Place(f ExecFacts) Decision {
 	local := func(r Reason) Decision { return Decision{Local, r} }
+	if r := f.blocked(); r != "" {
+		return local(r)
+	}
 	switch {
-	case f.Blocked != "":
-		return local(f.Blocked)
-	case f.StdinTTY:
-		return local(ReasonTTY)
-	case f.InheritsPipeOrSocket:
-		return local(ReasonInheritedPipe)
-	case f.PathLen < f.StubPathLen:
-		return local(ReasonShortPath)
-	case f.Preference == PreferLocal:
-		return local(ReasonOptOut)
-	case f.Preference != PreferRemote && f.Running < f.CPUs:
+	case f.Preference != PreferRemote && f.Local < f.CPUs:
 		return local(ReasonFreeCPU)
 	case f.RemoteCapacity <= 0:
 		return local(ReasonNoRemoteSlot)
 	case f.Preference == PreferRemote:
 		return Decision{Remote, ReasonOptIn}
-	case f.Outstanding*f.CPUs >= f.Running*f.RemoteCapacity:
-		// Outstanding/RemoteCapacity >= Running/CPUs. A burst larger than every vCPU splits in proportion to them.
+	case f.Outstanding*f.CPUs >= f.Local*f.RemoteCapacity:
+		// Outstanding/RemoteCapacity >= Local/CPUs. A burst larger than every vCPU splits in proportion to them.
 		return local(ReasonLessLoaded)
 	}
 	return Decision{Remote, ReasonBusy}
+}
+
+// blocked names the fact that keeps an exec local whatever the load, or is empty.
+func (f ExecFacts) blocked() Reason {
+	switch {
+	case f.Blocked != "":
+		return f.Blocked
+	case f.StdinTTY:
+		return ReasonTTY
+	case f.InheritsPipeOrSocket:
+		return ReasonInheritedPipe
+	case f.PathLen < f.StubPathLen:
+		return ReasonShortPath
+	case f.Preference == PreferLocal:
+		return ReasonOptOut
+	case f.Preference != PreferRemote && f.StdioPipe:
+		return ReasonPipeline
+	}
+	return ""
+}
+
+// countsAsLoad names the decisions that keep an exec here by load. Its process counts in Local until it exits or
+// a later exec of it is redirected.
+func countsAsLoad(r Reason) bool {
+	return r == ReasonFreeCPU || r == ReasonLessLoaded || r == ReasonNoRemoteSlot
 }
 
 // preferenceFromEnv reads FABRIC_SPAN the way getenv does: the first entry wins.

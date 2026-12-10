@@ -30,10 +30,13 @@ An exec stays local when any of these hold:
 - its path, argv, environment or cwd is not UTF-8;
 - fd 0 is a terminal;
 - a descriptor above 2 without close-on-exec is a pipe or a socket;
+- fd 0, 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together;
 - the path is shorter than `/.s`;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
 
-Otherwise it stays local while `procs_running` in `/proc/stat`, less the supervisor, is below the member's vCPUs. Once the origin is busy, the exec goes to whichever side has fewer processes per vCPU: redirected processes outstanding over the vCPUs in the last `capacity` frame, against the origin's runnable processes over its own vCPUs. A tie stays local. A burst larger than every vCPU therefore splits in proportion to them. `FABRIC_SPAN=remote` skips both checks, which the tests use to place a process remotely.
+Otherwise the decision is by load. The origin's load is the number of processes the supervisor itself kept here by load that have not exited. It watches each one through a pidfd. A process counts once however many times it execs, and stops counting when it exits or one of its later execs is redirected. While that count is below the member's vCPUs the exec stays local. Then it goes to whichever side has fewer processes per vCPU: redirected processes outstanding over the vCPUs in the last `capacity` frame, against the origin's count over its own vCPUs. A tie stays local. 80 jobs started at once on 5 and 5 vCPUs split 40 and 40, and `make -j10` holds five on each.
+
+The rule does not read `procs_running`. It counts each runnable task, so a job's pipeline weighs two or three times what one outstanding remote job weighs, and in `hub-local` it also counts the other member's work. Load from processes outside the supervised tree is not counted. `FABRIC_SPAN=remote` skips the pipeline and load checks, which the tests use to place a process remotely.
 
 `/proc/self/exe` is sent as the caller's own executable, because BusyBox runs its applets that way. Any other path under `/proc` stays local.
 

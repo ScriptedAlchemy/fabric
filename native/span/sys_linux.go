@@ -177,19 +177,26 @@ func (m taskMemory) stringArray(addr uint64) ([]string, error) {
 	}
 }
 
-// procsRunning reads the runnable task count from /proc/stat.
-func procsRunning() int {
-	b, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0
+const sysPidfdOpen = 434
+
+// pidfdOpen returns a close-on-exec descriptor that becomes readable when the process exits.
+func pidfdOpen(pid int) (int, error) {
+	fd, _, e := syscall.RawSyscall(sysPidfdOpen, uintptr(pid), 0, 0)
+	if e != 0 {
+		return -1, e
 	}
-	_, rest, ok := bytes.Cut(b, []byte("\nprocs_running "))
-	if !ok {
-		return 0
-	}
-	line, _, _ := bytes.Cut(rest, []byte("\n"))
-	n, _ := strconv.Atoi(string(line))
-	return n
+	return int(fd), nil
+}
+
+// exited reports whether a pidfd's process has exited, without waiting.
+func exited(pidfd int) bool {
+	pfd := struct {
+		fd             int32
+		events, revent int16
+	}{int32(pidfd), 0x1, 0}
+	var zero syscall.Timespec
+	n, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, uintptr(unsafe.Pointer(&zero)), 0, 0, 0)
+	return e == 0 && n == 1
 }
 
 func taskStatusField(tid int, field string) (int, error) {
