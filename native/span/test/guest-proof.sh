@@ -156,6 +156,12 @@ fi
 hub nested -- /bin/sh -c "FABRIC_SPAN=local $SPAN hub-local --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
 expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"
 
+# A caller in another network namespace runs here, where its stub could not reach the supervisor.
+if command -v unshare > /dev/null; then
+  hub netns -- /bin/sh -c 'FABRIC_SPAN=local unshare -n /bin/sh -c "FABRIC_SPAN=remote /bin/echo in-netns; echo rc=\$?"'
+  expect netns '[ "$(tr "\n" " " < netns.out)" = "in-netns rc=0 " ]' "$(tr '\n' ' ' < netns.out)"
+fi
+
 # A descriptor above 2 the caller passes on keeps the exec here, where the descriptor is.
 hub fd3 -- /bin/sh -c 'exec 3> fd3.file; FABRIC_SPAN=remote /bin/sh -c "echo to-fd3 >&3"; echo rc=$?; exec 3>&-; echo "file=[$(cat fd3.file)]"'
 expect fd3 'grep -qx rc=0 fd3.out && grep -qx "file=\[to-fd3\]" fd3.out' "$(tr '\n' ' ' < fd3.out)"

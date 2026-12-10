@@ -441,6 +441,10 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	if !ok {
 		return local(ReasonNotRunnable)
 	}
+	// The stub finds this supervisor through an abstract socket, which exists only in this network namespace.
+	if !sameNamespace(tid, "net") {
+		return local(ReasonNamespace)
+	}
 	argv, err := mem.stringArray(argvArg)
 	if err != nil {
 		return local(ReasonUnreadable)

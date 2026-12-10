@@ -19,6 +19,7 @@ const (
 	ReasonNotRunnable Reason = "not-runnable" // missing, not executable, neither ELF nor #!, or outside the stub's root
 	ReasonExecAt      Reason = "execveat"     // an execveat with flags or relative to a descriptor
 	ReasonNproc       Reason = "nproc"        // the caller is past RLIMIT_NPROC, so its exec fails before the open
+	ReasonNamespace   Reason = "namespace"    // the caller is in another network namespace, where the stub cannot reach us
 	ReasonNotText     Reason = "not-utf8"     // path, argv, env or cwd that JSON cannot carry
 	ReasonUnreadable  Reason = "unreadable"   // the caller's memory could not be read or written
 

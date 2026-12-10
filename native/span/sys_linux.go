@@ -204,6 +204,15 @@ func exited(pidfd int) bool {
 	return e == 0 && n == 1
 }
 
+// sameNamespace reports whether a task is in this process's namespace of the given kind.
+func sameNamespace(tid int, kind string) bool {
+	var ours, theirs syscall.Stat_t
+	if syscall.Stat("/proc/self/ns/"+kind, &ours) != nil || syscall.Stat("/proc/"+strconv.Itoa(tid)+"/ns/"+kind, &theirs) != nil {
+		return false
+	}
+	return ours.Dev == theirs.Dev && ours.Ino == theirs.Ino
+}
+
 // taskFlags reads a task's PF_* flags, the ninth field of /proc/TID/stat.
 func taskFlags(tid int) (uint64, error) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(tid) + "/stat")

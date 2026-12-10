@@ -32,6 +32,7 @@ An exec stays local when any of these hold:
 
 - the exec is the root command's own exec, or a stub running its process here;
 - the file is missing, not executable, neither ELF nor `#!`, or under a root that does not see `/.s`;
+- the caller is in another network namespace, where the stub could not reach the supervisor's abstract socket;
 - it is an `execveat` with any flag or relative to a descriptor;
 - the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;
