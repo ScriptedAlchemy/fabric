@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
+import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 const execute = promisify(execFile);
@@ -73,7 +74,7 @@ test("the built arm64-64k image declares its architecture and guest page size", 
   const { agentProtocol, architecture, pageSize } = manifest;
   assert.equal(architecture, "arm64");
   assert.equal(pageSize, 65536);
-  assert.equal(agentProtocol, 3);
+  assert.equal(agentProtocol, nativeJobProtocol);
   const kernel = await readFile(join(directory, "Image"));
   const start = kernel.indexOf("IKCFG_ST");
   const end = kernel.indexOf("IKCFG_ED", start + 8);

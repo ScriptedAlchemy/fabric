@@ -157,6 +157,10 @@ test("parseReceipt separates guest and process observations", () => {
   const started = { ...guestReceipt, timings: { ...guestReceipt.timings, startupMs: 42.5 } };
   assert.deepEqual(parseReceipt(started), { ok: true, value: started });
   errorAt(parseReceipt({ ...started, timings: { ...started.timings, startupMs: -1 } }), "$.timings.startupMs");
+  const dropped = { ...guestReceipt, undelivered: { stdout: 5, stderr: 0 } };
+  assert.deepEqual(parseReceipt(dropped), { ok: true, value: dropped });
+  errorAt(parseReceipt({ ...dropped, undelivered: { stdout: -1, stderr: 0 } }), "$.undelivered.stdout");
+  errorAt(parseReceipt({ ...dropped, undelivered: { stdout: 1 } }), "$.undelivered.stderr");
   assert.deepEqual(parseReceipt(processReceipt), { ok: true, value: processReceipt });
 
   const processWithGuestFields = { ...processReceipt, placement: guestReceipt.placement };

@@ -76,17 +76,19 @@ function jobWriter(session: PeerSession, stream: number, signal: AbortSignal): P
 
 export class PeerJobClient {
   readonly sessions: PeerSessions;
-  readonly #streams = new WeakMap<PeerSession, Map<number, (body: Buffer) => Promise<void>>>();
+  readonly #streams = new WeakMap<PeerSession, Map<number, (body: Buffer, call: AbortSignal) => Promise<void>>>();
 
   /** `keepaliveMs` sets how soon a silent provider's session is pinged; three silent intervals close it. */
   constructor({ key, localLinks = [], keepaliveMs }: { key: IdentityKey; localLinks?: readonly LinkInterface[]; keepaliveMs?: number }) {
     this.sessions = new PeerSessions({ key, localLinks, admit: async () => false, ...(keepaliveMs && { keepaliveMs }),
-      handle: async (session, frame, body) => {
+      handle: async (session, frame, body, signal) => {
+        // A provider resets a records call whose output it dropped because the job stopped.
+        if (frame.operation === peerOperation.reset) return {};
         if (frame.operation !== peerOperation.jobEvent) throw new Error("Unexpected peer call to a job submitter");
         const deliver = this.#streams.get(session)?.get(frame.handle);
         // The provider stops a job whose submitter no longer has its stream.
         if (!deliver) return { error: 2 };
-        await deliver(body);
+        await deliver(body, signal);
         return {};
       } });
   }
@@ -122,7 +124,8 @@ export class PeerJobClient {
     const input = new AbortController();
     const closeInput = () => input.abort(jobInputError("JobStdinClosed"));
     const read = peerJobRecordReader();
-    const deliver = async (body: Buffer) => {
+    // `call` aborts when the provider drops this call's output, so the records after it are not held behind an observer.
+    const deliver = async (body: Buffer, call: AbortSignal) => {
       const records = read(body);
       if (!records.ok) {
         finished.reject(new Error(`Invalid job records from the provider: ${records.error.message}`));
@@ -132,9 +135,9 @@ export class PeerJobClient {
         if (record.kind === "outcome") {
           closeInput();
           finished.resolve(record.outcome);
-        } else if (!signal.aborted || settle) {
+        } else if ((!signal.aborted || settle) && !call.aborted) {
           const event = record.kind === "event" ? record.event : { type: "output" as const, stream: record.stream, data: record.data };
-          try { await untilAbort(() => onEvent(event), settle ? session.frames.signal : signal); }
+          try { await untilAbort(() => onEvent(event), AbortSignal.any([settle ? session.frames.signal : signal, call])); }
           catch { /* Observers do not control the job. */ }
         }
       }
@@ -142,15 +145,15 @@ export class PeerJobClient {
     // Records can be read before the admission reply's continuation runs; they wait for it. A provider sends
     // them only after its reply, so a few at most can arrive first.
     const admission = new AbortController();
-    let early: Buffer[] | undefined = [];
+    let early: [Buffer, AbortSignal][] | undefined = [];
     let delivering = Promise.resolve();
-    const scheduleDelivery = (body: Buffer) => delivering = delivering.then(() => deliver(body));
-    streams.set(stream, async body => {
-      if (!early) return scheduleDelivery(body);
+    const scheduleDelivery = (body: Buffer, call: AbortSignal) => delivering = delivering.then(() => deliver(body, call));
+    streams.set(stream, async (body, call) => {
+      if (!early) return scheduleDelivery(body, call);
       if (early.length === 8) {
         streams.delete(stream);
         admission.abort(new Error("Provider sent job records without admitting the job"));
-      } else early.push(body);
+      } else early.push([body, call]);
     });
     const closed = () => finished.reject(session.frames.signal.reason);
     session.frames.signal.addEventListener("abort", closed, { once: true });
@@ -194,7 +197,7 @@ export class PeerJobClient {
       }
       const waiting = early;
       early = undefined;
-      for (const body of waiting) void scheduleDelivery(body);
+      for (const [body, call] of waiting) void scheduleDelivery(body, call);
       try { return { outcome: await finished.promise }; }
       catch (error) {
         if (signal.aborted) return { cancelled: true };

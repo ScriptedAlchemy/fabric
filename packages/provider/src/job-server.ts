@@ -209,34 +209,55 @@ function jobStdin(job: AbortSignal) {
 /** Queued records past this wait for the submitter to acknowledge earlier ones. */
 const queuedRecordBytes = 4 * peerBulkBytes;
 
-/** Sends one job's records to its submitter in order, batching what queues while a batch is unacknowledged. */
+type QueuedPiece = { piece: PeerJobPiece; output?: "stdout" | "stderr" };
+
+/** Name the output a stopped job's submitter never took, where the outcome can carry it. */
+function withUndelivered(outcome: ContractOutcome, undelivered: { stdout: number; stderr: number }): ContractOutcome {
+  if (!undelivered.stdout && !undelivered.stderr) return outcome;
+  if (outcome.status === "done" || outcome.status === "killed") return { ...outcome, receipt: { ...outcome.receipt, undelivered } };
+  if (outcome.status !== "lost") return outcome;
+  return { ...outcome, reason: `${outcome.reason}. The submitter had not taken ${undelivered.stdout} bytes of stdout and ` +
+    `${undelivered.stderr} bytes of stderr when the job stopped, and the provider dropped them` };
+}
+
+/**
+ * Sends one job's records to its submitter in order, batching what queues while a batch is unacknowledged. Once the
+ * job has stopped, its outcome does not wait for the submitter to take earlier output: that output is dropped and the
+ * outcome says how much.
+ */
 function jobRecordSender(session: PeerSession, submitterStream: number, job: AbortSignal, lost: (error: unknown) => void) {
-  const stream = session.frames.newStream();
-  const queue: PeerJobPiece[] = [];
+  let stream = session.frames.newStream();
+  let abandon = new AbortController();
+  let queue: QueuedPiece[] = [];
+  let unacknowledged: QueuedPiece[] = [];
   let queued = 0;
   let flushing: Promise<void> | undefined;
   let failed = false;
 
   async function flush() {
     while (queue.length) {
-      const batch: PeerJobPiece[] = [];
+      const batch: QueuedPiece[] = [];
       let size = 0;
-      while (queue.length && size + peerJobPieceBytes(queue[0]!) <= peerBulkBytes) {
-        const piece = queue.shift()!;
-        size += peerJobPieceBytes(piece);
-        batch.push(piece);
+      while (queue.length && size + peerJobPieceBytes(queue[0]!.piece) <= peerBulkBytes) {
+        const item = queue.shift()!;
+        size += peerJobPieceBytes(item.piece);
+        batch.push(item);
       }
       queued -= size;
-      await call(encodePeerJobPieces(batch));
+      unacknowledged = batch;
+      await call(encodePeerJobPieces(batch.map(({ piece }) => piece)));
+      unacknowledged = [];
     }
   }
 
   function call(body: Uint8Array) {
-    return session.frames.exchange({ operation: peerOperation.jobEvent, stream, handle: submitterStream, body }, session.frames.signal);
+    return session.frames.exchange({ operation: peerOperation.jobEvent, stream, handle: submitterStream, body },
+      AbortSignal.any([session.frames.signal, abandon.signal]));
   }
 
   function drain() {
     flushing ??= flush().catch(error => {
+      if (abandon.signal.aborted && !session.frames.signal.aborted) return;
       failed = true;
       queue.length = 0;
       lost(error);
@@ -246,9 +267,25 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
 
   function enqueue(record: PeerJobRecord) {
     for (const piece of peerJobPieces(record)) {
-      queue.push(piece);
+      queue.push({ piece, ...(record.kind === "output" && { output: record.stream }) });
       queued += peerJobPieceBytes(piece);
     }
+  }
+
+  /** Reset the call holding unacknowledged output and drop queued output, keeping events. */
+  async function abandonOutput() {
+    const undelivered = { stdout: 0, stderr: 0 };
+    for (const { piece, output } of [...unacknowledged, ...queue]) if (output) undelivered[output] += piece.body.byteLength;
+    if (flushing) {
+      abandon.abort(new Error("The job stopped before its submitter took this output"));
+      await flushing;
+      // The submitter's side of a reset stream stays cancelled while its handler runs, so the rest goes on a new one.
+      stream = session.frames.newStream();
+      abandon = new AbortController();
+    }
+    queue = queue.filter(item => !item.output);
+    queued = queue.reduce((sum, item) => sum + peerJobPieceBytes(item.piece), 0);
+    return undelivered;
   }
 
   return {
@@ -270,6 +307,8 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
       });
     },
     async finish(outcome: ContractOutcome) {
+      if (failed) return;
+      if (job.aborted) outcome = withUndelivered(outcome, await abandonOutput());
       if (failed) return;
       enqueue({ kind: "outcome", outcome });
       while (queue.length || flushing) await drain();

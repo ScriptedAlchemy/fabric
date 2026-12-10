@@ -1,21 +1,77 @@
 import { once } from "node:events";
-import { Duplex } from "node:stream";
+import { Readable } from "node:stream";
+import type { Duplex } from "node:stream";
 import type { Fs } from "./filesystem.ts";
 import { serve9p } from "../vendor/9p.mjs";
 
+/**
+ * Reply bytes not yet written to the guest past which a request waits before it reaches the backend. The server frees
+ * a request's slot when its handler returns, not when its reply is written, so this bounds what a guest that stops
+ * reading leaves queued: this much plus one reply for each of the server's 16 slots.
+ */
+const replyBacklogBytes = 1 << 20;
+
+const connectionClosed = () => Object.assign(new Error("The mount's guest connection closed"), { code: "ECONNRESET" });
+
+/** Serve `fs` to one guest mount. The returned close settles once the backend's own close has, with its failure. */
 export function serveNativeMount(socket: Duplex, fs: Fs, readOnly: boolean, log?: (message: string) => void) {
-  const { readable, writable } = Duplex.toWeb(socket);
   const close = () => { socket.destroy(); };
   const closed = once(socket, "close").then(() => "closed" as const, () => "reset" as const);
+  let backlog = 0;
+  const waiting = new Set<() => void>();
+  const resume = () => {
+    if (backlog > replyBacklogBytes && !socket.destroyed) return;
+    for (const wake of waiting) wake();
+    waiting.clear();
+  };
+  socket.once("close", resume);
+  const writable = new WritableStream<Uint8Array | string>({
+    write: chunk => new Promise<void>((resolve, reject) => {
+      socket.write(chunk, error => {
+        backlog -= Buffer.byteLength(chunk);
+        resume();
+        if (error) reject(error);
+        else resolve();
+      });
+    }),
+    close: () => { socket.end(); },
+    abort: close,
+  }, { size(chunk) { const bytes = Buffer.byteLength(chunk); backlog += bytes; return bytes; } });
+  async function room() {
+    if (backlog > replyBacklogBytes && !socket.destroyed) await new Promise<void>(wake => waiting.add(wake));
+    if (socket.destroyed) throw connectionClosed();
+  }
+  // The server closes the backend in the background when the export goes and only logs a failure.
+  const backendClosed = Promise.withResolvers<void>();
+  const closeBackend = () => {
+    const closing = Promise.resolve().then(() => fs.close?.());
+    backendClosed.resolve(closing);
+    return closing;
+  };
+  // Every backend call but a close waits for room. Files the backend opens are wrapped the same way.
+  const gated = <T extends object>(target: T, file: boolean): T => new Proxy(target, {
+    get(object, key) {
+      if (key === "close" && !file) return closeBackend;
+      const value: unknown = Reflect.get(object, key);
+      if (typeof value !== "function") return value;
+      if (key === "close") return value.bind(object);
+      return async (...args: unknown[]) => {
+        await room();
+        const result: unknown = await value.apply(object, args);
+        return (key === "open" || key === "create") && typeof result === "object" && result ? gated(result, true) : result;
+      };
+    },
+  });
   const server = serve9p({
     listen(_port, accept) {
-      queueMicrotask(() => accept({ readable, writable, closed, close, reset: close }));
+      queueMicrotask(() => accept({ readable: Readable.toWeb(socket), writable, closed, close, reset: close }));
       return { close };
     },
   }, log);
-  const mount = server.add(fs, { readOnly });
-  return () => {
+  const mount = server.add(gated(fs, false), { readOnly });
+  return async () => {
     server.close();
-    if (log) log(`9p totals ${JSON.stringify(mount.stats)}`);
+    try { await backendClosed.promise; }
+    finally { if (log) log(`9p totals ${JSON.stringify(mount.stats)}`); }
   };
 }

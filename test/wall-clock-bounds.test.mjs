@@ -7,10 +7,14 @@ import test from "node:test";
 
 const root = new URL("../", import.meta.url);
 const literal = String.raw`[\d_]+(?:\s*\*\s*[\d_]+)?(?![\w.]|\s*[*+]\s*[A-Za-z_(])`;
-const elapsedValue = String.raw`(?:(?:performance\.now\(\)|Date\.now\(\))\s*-\s*[\w.]+|(?:elapsed|elapsedMs|duration|durationMs|took|waited|ms))`;
-const matcherBound = new RegExp(String.raw`\bexpect\(\s*${elapsedValue}\s*\)\.toBeLessThan(?:OrEqual)?\(\s*${literal}\s*\)`);
-const bound = new RegExp(String.raw`(?:performance\.now\(\)|Date\.now\(\))\s*-\s*[\w.]+\s*<=?\s*${literal}`
-  + String.raw`|\b(?:elapsed|elapsedMs|duration|durationMs|took|waited|ms)\s*<=?\s*${literal}`);
+// A lower bound fails the same way when the host delays the earlier event. Zero only says the time is positive.
+const nonzero = String.raw`(?=[\d_]*[1-9])${literal}`;
+// A clock reading, or a variable named for a moment: startedAt, firstTime.
+const moment = String.raw`(?:performance\.now\(\)|Date\.now\(\)|[\w.]*(?:At|Time)\b)`;
+const elapsedValue = String.raw`(?:${moment}\s*-\s*[\w.]+|\b(?:elapsed|elapsedMs|duration|durationMs|took|waited|ms)\b)`;
+const matcherBound = new RegExp(String.raw`\bexpect\(\s*${elapsedValue}\s*\)\.toBeLessThan(?:OrEqual)?\(\s*${literal}\s*\)`
+  + String.raw`|\bexpect\(\s*${elapsedValue}\s*\)\.toBeGreaterThan(?:OrEqual)?\(\s*${nonzero}\s*\)`);
+const bound = new RegExp(String.raw`${elapsedValue}\s*<=?\s*${literal}|${elapsedValue}\s*>=?\s*${nonzero}`);
 // An exception sits on the line it excuses: the product rule the bound states, who approved it, and when it lapses.
 const exception = /\/\/ wall-clock rule: .+; approved by .+; expires (\d{4}-\d{2}-\d{2})\s*$/;
 
@@ -22,7 +26,7 @@ export function wallClockBound(line, today = new Date().toISOString().slice(0, 1
 
 // Bounds that existed when this check arrived. Lower a count when you remove one. Do not raise one.
 const existing = {
-  "test/membership.test.mjs": 2,
+  "test/membership.test.mjs": 4,
   "test/native-job.test.mjs": 2,
 };
 
@@ -38,6 +42,9 @@ test("the check sees the bounds that failed under load, and not what replaced th
     "assert.ok(Date.now() - began <= 2 * 1000);",
     "expect(elapsed).toBeLessThan(1000);",
     "expect(performance.now() - started).toBeLessThanOrEqual(2 * 1000);",
+    "assert.ok(closedAt - firstAt > 2_000, `the first output came ${Math.round(closedAt - firstAt)} ms before the command ended`);",
+    "assert.ok(performance.now() - started >= 500);",
+    "expect(Date.now() - began).toBeGreaterThan(250);",
   ]) assert.equal(wallClockBound(line), true, line);
   for (const line of [
     'assert.ok(cpuMs() - started < 1000, "oversized line took too much CPU to refuse");',
@@ -45,6 +52,9 @@ test("the check sees the bounds that failed under load, and not what replaced th
     "const elapsed = performance.now() - started;",
     "expect(cpuMs() - started).toBeLessThan(1000);",
     "expect(elapsed).toBeLessThan(deadlineMs + 600);",
+    "assert.ok(result.timing.bootMs > 0);",
+    "assert.ok(elapsed > 0, \"a positive duration\");",
+    "assert.ok(events[3].accepted > stops[1], JSON.stringify(events));",
     "assert.ok(elapsed <= 1500); // wall-clock rule: a guest sees host edits within 1.5 seconds; approved by the owner; expires 2999-01-01",
   ]) assert.equal(wallClockBound(line), false, line);
   assert.equal(wallClockBound("assert.ok(elapsed <= 1500); // wall-clock rule: edits within 1.5 seconds; approved by the owner; expires 2026-01-01",

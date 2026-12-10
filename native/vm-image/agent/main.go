@@ -7,8 +7,9 @@
 //	guest to host: H hello (JSON), S what the guest observed and the pid of
 //	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
 //	               F failure before the command ran (JSON)
-//	host to guest: J job (JSON), I stdin bytes, E end of stdin
-//	guest to host: A acknowledges a streaming stdin frame, 1 on success or 0 on close
+//	host to guest: J job (JSON), I stdin bytes, E end of stdin, O the host took
+//	               the last frame of the output stream its one byte names
+//	guest to host: A acknowledges an I or E frame, 1 on success or 0 on close
 package main
 
 import (
@@ -31,7 +32,7 @@ import (
 )
 
 const (
-	protocol    = 3
+	protocol    = 4
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -52,14 +53,13 @@ type rootSpec struct {
 
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
-	Argv     [][]byte  `json:"argv"`
-	Env      [][]byte  `json:"env"`
-	Cwd      []byte    `json:"cwd"`
-	Stdin    bool      `json:"stdin"`
-	StdinAck bool      `json:"stdinAck"`
-	User     string    `json:"user"`
-	Mounts   []mount   `json:"mounts"`
-	Root     *rootSpec `json:"root"`
+	Argv   [][]byte  `json:"argv"`
+	Env    [][]byte  `json:"env"`
+	Cwd    []byte    `json:"cwd"`
+	Stdin  bool      `json:"stdin"`
+	User   string    `json:"user"`
+	Mounts []mount   `json:"mounts"`
+	Root   *rootSpec `json:"root"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -467,7 +467,8 @@ func detach(mounts []mount, bridges []func()) {
 }
 
 // lookPath finds the command as a shell does. A file that is missing is the
-// shell's exit status 127 and one that cannot be executed is 126.
+// shell's exit status 127 and one that cannot be executed is 126, including a
+// bare name whose only match on PATH is not executable.
 func lookPath(file, cwd string, env []string) (string, int) {
 	if strings.Contains(file, "/") {
 		path := file
@@ -489,16 +490,20 @@ func lookPath(file, cwd string, env []string) (string, int) {
 			path = value
 		}
 	}
+	status := 127
 	for _, directory := range strings.Split(path, ":") {
 		if !filepath.IsAbs(directory) {
 			directory = filepath.Join(cwd, directory)
 		}
 		candidate := filepath.Join(directory, file)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-			return candidate, 0
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			if info.Mode()&0111 != 0 {
+				return candidate, 0
+			}
+			status = 126
 		}
 	}
-	return "", 127
+	return "", status
 }
 
 // credential resolves the job's user against /etc/passwd of the root this
@@ -595,14 +600,16 @@ func run(control *port, work job) {
 		return
 	}
 	seen := observe()
-	path, shellStatus := lookPath(args[0], string(work.Cwd), env)
-	if shellStatus != 0 {
-		// The job ran and its command could not start, which a shell reports as the command's status.
-		reason := map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus]
+	// The job ran and its command could not start, which a shell reports as the command's status.
+	notStarted := func(status int, reason string) {
 		control.sendJSON('S', started{Observed: seen, RootMs: rootMs})
 		_ = control.send('2', []byte(fmt.Sprintf("fabric: %s: %s\n", args[0], reason)))
 		release()
-		control.sendJSON('X', map[string]any{"wallMs": 0, "userMs": 0, "systemMs": 0, "exitCode": shellStatus})
+		control.sendJSON('X', map[string]any{"wallMs": 0, "userMs": 0, "systemMs": 0, "exitCode": status})
+	}
+	path, shellStatus := lookPath(args[0], string(work.Cwd), env)
+	if shellStatus != 0 {
+		notStarted(shellStatus, map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus])
 		return
 	}
 	stdout, stdoutWriter, _ := os.Pipe()
@@ -619,15 +626,13 @@ func run(control *port, work job) {
 		command.Stdin = stdinReader
 		defer stdinReader.Close()
 		defer stdin.Close()
-		if work.StdinAck {
-			size, _, errno := syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_GETPIPE_SZ, 0)
-			if errno == 0 && size > 64<<10 {
-				_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_SETPIPE_SZ, 64<<10)
-			}
-			if errno != 0 {
-				fail("stdin", errno)
-				return
-			}
+		size, _, errno := syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_GETPIPE_SZ, 0)
+		if errno == 0 && size > 64<<10 {
+			_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, stdin.Fd(), syscall.F_SETPIPE_SZ, 64<<10)
+		}
+		if errno != 0 {
+			fail("stdin", errno)
+			return
 		}
 	}
 	begun := time.Now()
@@ -638,11 +643,20 @@ func run(control *port, work job) {
 	stdoutWriter.Close()
 	stderrWriter.Close()
 	if err != nil {
-		fail("exec", err)
+		// lookPath found the file, so the kernel refused to run it: no permission, no format it knows, or a missing interpreter.
+		reason := err
+		var refused *os.PathError
+		if errors.As(err, &refused) {
+			reason = refused.Err
+		}
+		notStarted(126, "cannot execute: "+reason.Error())
 		return
 	}
 	control.sendJSON('S', started{Pid: command.Process.Pid, Observed: seen, RootMs: rootMs})
 
+	// A stream sends its next frame once the host has taken the last one. The host's reader then never waits
+	// on output, so it reads an acknowledgement that one of its output callbacks is waiting for.
+	took := map[byte]chan struct{}{'1': make(chan struct{}, 1), '2': make(chan struct{}, 1)}
 	var streams sync.WaitGroup
 	for kind, stream := range map[byte]*os.File{'1': stdout, '2': stderr} {
 		streams.Add(1)
@@ -651,8 +665,11 @@ func run(control *port, work job) {
 			buffer := make([]byte, chunk)
 			for {
 				n, err := stream.Read(buffer)
-				if n > 0 && control.send(kind, buffer[:n]) != nil {
-					return
+				if n > 0 {
+					if control.send(kind, buffer[:n]) != nil {
+						return
+					}
+					<-took[kind]
 				}
 				if err != nil {
 					return
@@ -660,38 +677,42 @@ func run(control *port, work job) {
 			}
 		}()
 	}
-	go func() {
-		if stdin == nil {
-			return
-		}
-		for {
-			kind, payload, err := control.receive()
-			if err != nil {
-				return
-			}
-			switch kind {
-			case 'I':
-				_, err = stdin.Write(payload)
-			case 'E':
-				if work.StdinAck {
+	// Input waits for pipe space on its own goroutine, so a command that writes and does not read still gets credit.
+	type input struct {
+		data []byte
+		end  bool
+	}
+	inputs := make(chan input, 1)
+	if stdin != nil {
+		go func() {
+			for frame := range inputs {
+				if frame.end {
 					control.endStdin(stdin)
-				} else {
-					stdin.Close()
+					return
 				}
-				return
-			default:
-				return
-			}
-			if work.StdinAck {
 				accepted := byte(1)
-				if err != nil {
+				if _, err := stdin.Write(frame.data); err != nil {
 					accepted = 0
 				}
 				if control.send('A', []byte{accepted}) != nil {
 					return
 				}
 			}
+		}()
+	}
+	go func() {
+		for {
+			kind, payload, err := control.receive()
 			if err != nil {
+				return
+			}
+			switch {
+			case kind == 'O' && len(payload) == 1 && took[payload[0]] != nil:
+				took[payload[0]] <- struct{}{}
+			case (kind == 'I' || kind == 'E') && stdin != nil:
+				inputs <- input{payload, kind == 'E'}
+			default:
+				logf("unexpected %c frame from the host", kind)
 				return
 			}
 		}

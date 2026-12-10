@@ -15,7 +15,7 @@ import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
-import type { Duplex, Writable } from "node:stream";
+import type { Duplex, Readable, Writable } from "node:stream";
 import { field, isRecord } from "@fabric/contract/wire";
 import { decodeJsonText } from "@fabric/contract";
 import { jobInputError } from "@fabric/contract/peer";
@@ -109,6 +109,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   mounts?: readonly Mount[];
   exportMounts?: readonly { fs: Fs; guest: string; readOnly?: boolean }[];
   disks?: readonly Disk[];
+  /** Not called once the job stops: after its signal aborts, its deadline passes or it fails. Output already read is dropped. */
   onStdout?: (data: Buffer) => unknown;
   onStderr?: (data: Buffer) => unknown;
   onConsole?: (data: Buffer) => void;
@@ -135,12 +136,19 @@ interface Output {
   size: number;
   truncated: boolean;
   callback: ((data: Buffer) => unknown) | undefined;
+  /** The agent sends this stream's next frame after the host takes this one. */
+  taking: boolean;
 }
 import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-const nativeJobProtocol = 3;
+export const nativeJobProtocol = 4;
+/**
+ * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
+ * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
+ */
+const vzHelperLayout = 3;
 const maxFrame = 1 << 20;
 const defaultOutputLimit = 8 << 20;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -199,7 +207,7 @@ export async function probeNativeJob({
       if (!support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
-      if (support.nativeJobProtocol !== nativeJobProtocol) throw new Error("Unsupported native job helper protocol");
+      if (support.nativeJobProtocol !== vzHelperLayout) throw new Error("Unsupported native job helper protocol");
     } else if (process.platform === "linux" && ["arm64", "amd64"].includes(architecture)) {
       hypervisor = "kvm";
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
@@ -216,27 +224,33 @@ export async function probeNativeJob({
     } else return { available: false, reason: `Unsupported native job host ${process.platform}-${process.arch}` };
     action = checkoutHints ? `Run scripts/build-native-vm-image.sh ${imageArch}` : undefined;
     imageDir = nativeImageDirectory(process.cwd(), imageDir);
-    const bytes = await readFile(join(imageDir, "manifest.json"), { signal });
-    const manifest = json(bytes);
-    if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
-    const kernel = architecture === "arm64" ? "Image" : "bzImage";
-    if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz" || manifest.agentProtocol !== nativeJobProtocol) {
-      throw new Error("Unexpected native image kernel, initramfs or agent protocol");
-    }
-    const { pageSize } = manifest;
-    if (pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
-      throw new Error("Unexpected native image page size; rebuild it with scripts/build-native-vm-image.sh");
-    }
-    for (const name of [kernel, manifest.initramfs]) {
-      const file = await readFile(join(imageDir, name), { signal });
-      const entry = field(manifest.files, name);
-      if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
-    }
-    return { available: true, hypervisor, executable, imageDir, kernel, imageDigest: sha256(bytes), pageSize };
+    return { available: true, hypervisor, executable, imageDir, ...await checkNativeImage(imageDir, signal) };
   } catch (error) {
     signal?.throwIfAborted();
     return unavailable(String(field(error, "message")));
   }
+}
+
+/** Check an image directory before any VM boots: its manifest, its agent's protocol and its files' digests. */
+export async function checkNativeImage(imageDir: string, signal?: AbortSignal) {
+  const bytes = await readFile(join(imageDir, "manifest.json"), { signal });
+  const manifest = json(bytes);
+  if (manifest.format !== 1 || manifest.architecture !== architecture) throw new Error("Unexpected native image manifest format or architecture");
+  const kernel = architecture === "arm64" ? "Image" : "bzImage";
+  if (manifest.kernel !== kernel || manifest.initramfs !== "initramfs.cpio.gz") throw new Error("Unexpected native image kernel or initramfs");
+  if (manifest.agentProtocol !== nativeJobProtocol) {
+    throw new Error(`The native image's agent speaks protocol ${String(manifest.agentProtocol)} and this host speaks ${nativeJobProtocol}`);
+  }
+  const { pageSize } = manifest;
+  if (pageSize !== 4096 && pageSize !== 16384 && pageSize !== 65536) {
+    throw new Error("Unexpected native image page size; rebuild it with scripts/build-native-vm-image.sh");
+  }
+  for (const name of [kernel, manifest.initramfs]) {
+    const file = await readFile(join(imageDir, name), { signal });
+    const entry = field(manifest.files, name);
+    if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
+  }
+  return { kernel, imageDigest: sha256(bytes), pageSize };
 }
 
 const pendingJobProbes = new Map<string, Promise<NativeProbe>>();
@@ -279,7 +293,6 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
   return Buffer.from(JSON.stringify({
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
     env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined || onStdin !== undefined, mounts,
-    ...(onStdin && { stdinAck: true }),
     ...(root && { root: { serial: rootSerial } }),
   }));
 }
@@ -365,15 +378,6 @@ const sendFrame = (stream: Writable, data: Buffer) => new Promise<void>((resolve
   stream.write(data, error => error ? reject(error) : resolve());
 });
 
-async function sendJob(stream: Writable, payload: Buffer, input?: JobBytes) {
-  const send = (data: Buffer) => sendFrame(stream, data);
-  await send(frame("J", payload));
-  if (input === undefined) return;
-  const data = Buffer.from(input);
-  for (let offset = 0; offset < data.length; offset += 32768) await send(frame("I", data.subarray(offset, offset + 32768)));
-  await send(frame("E"));
-}
-
 function nativeStdin(stream: Writable) {
   let pending: PromiseWithResolvers<void> | undefined;
   let closed = false;
@@ -405,15 +409,23 @@ function nativeStdin(stream: Writable) {
   };
 }
 
+function jobLimits({ cpus = 1, memoryMiB = 768, timeoutMs = 60000, bootTimeoutMs = 60_000, maxOutputBytes = defaultOutputLimit }: NativeJobOptions) {
+  if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
+      !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
+  return { cpus, memoryMiB, timeoutMs, bootTimeoutMs, maxOutputBytes };
+}
+
+const emitter = (onEvent: NativeJobOptions["onEvent"]) => (type: string, fields: Record<string, unknown> = {}) => {
+  try { onEvent?.({ type, ...fields }); } catch {}
+};
+
 /**
  * Run one command in a local Linux VM. Output callbacks receive Buffer chunks and
  * collection keeps at most maxOutputBytes per stream (8 MiB by default).
  */
 export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
-  const { cpus = 1, memoryMiB = 768, signal, timeoutMs = 60000, bootTimeoutMs = 60_000,
-    maxOutputBytes = defaultOutputLimit, input, onStdin, onStdout, onStderr, onConsole, onEvent } = options;
-  if (![cpus, memoryMiB, timeoutMs, bootTimeoutMs].every(n => Number.isSafeInteger(n) && n > 0) ||
-      !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) throw new RangeError("Invalid native job resource limit");
+  const { cpus, memoryMiB } = jobLimits(options);
+  const { signal, input, onStdin } = options;
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
   if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   signal?.throwIfAborted();
@@ -449,12 +461,46 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
       "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts, ports)];
   signal?.throwIfAborted();
-  const emit = (type: string, fields: Record<string, unknown> = {}) => { try { onEvent?.({ type, ...fields }); } catch {} };
-  emit("boot", { cpus, memoryMiB });
+  emitter(options.onEvent)("boot", { cpus, memoryMiB });
   const start = performance.now();
-  const exportFd = vz ? 5 : 4;
-  const stdio = Array<"pipe">(exportFd + exports.length).fill("pipe");
+  const stdio = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio });
+  return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, options);
+}
+
+/** The launched VM: console on stdout, launcher diagnostics on stderr, the control port from descriptor 3 and the exports after it. */
+export interface NativeVmProcess {
+  readonly pid?: number | undefined;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  readonly stdout: Readable;
+  readonly stderr: Readable;
+  readonly stdio: readonly unknown[];
+  kill(signal: NodeJS.Signals): boolean;
+  once(event: "spawn" | "close", listener: () => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+}
+
+export interface NativeVmJob {
+  command: JobBytes;
+  args: readonly JobBytes[];
+  /** The J frame's JSON. */
+  payload: Buffer;
+  hypervisor: Hypervisor;
+  imageDigest: string;
+  exports: readonly { fs: Fs; path: string; readOnly: boolean }[];
+  /** performance.now() when the VM was launched. */
+  start: number;
+}
+
+/** Drive a launched VM's agent through one job. runNativeJob launches the VM; tests pass a simulated one. */
+export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
+  const { cpus, memoryMiB, timeoutMs, bootTimeoutMs, maxOutputBytes } = jobLimits(options);
+  const { signal, input, onStdin, onStdout, onStderr, onConsole } = options;
+  const { command, args, payload, hypervisor, imageDigest, exports, start } = job;
+  const vz = hypervisor === "vz";
+  const emit = emitter(options.onEvent);
+  const exportFd = vz ? 5 : 4;
   let bootStage = "starting VM process";
   const bootProgress = (phase: string) => {
     bootStage = phase;
@@ -494,16 +540,22 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   // stdio is configured with pipes for the control FD and, on VZ, for its separate response FD.
   const writer = child.stdio[3] as Duplex;
   const reader = vz ? child.stdio[4] as Duplex : writer;
-  const stdin = onStdin && nativeStdin(writer);
+  const stdin = onStdin || input !== undefined ? nativeStdin(writer) : undefined;
   writer.on("error", error => { if (!sending) stop(error); });
+  // A write that fails once the agent has reported or the VM has gone does not fail the job.
+  const post = (kind: string, data?: Buffer) => void sendFrame(writer, frame(kind, data)).catch(error => {
+    if (!report && child.exitCode === null && child.signalCode === null) stop(error);
+  });
   const closeMounts = exports.map(({ fs, path, readOnly }, index) =>
     serveNativeMount(child.stdio[exportFd + index] as Duplex, fs, readOnly,
       debugBoot.enabled ? message => debugBoot("vm=%s mount=%s %s", child.pid, path, message) : undefined));
-  const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout },
-    "2": { chunks: [], size: 0, truncated: false, callback: onStderr } };
+  const output: Record<"1" | "2", Output> = { "1": { chunks: [], size: 0, truncated: false, callback: onStdout, taking: false },
+    "2": { chunks: [], size: 0, truncated: false, callback: onStderr, taking: false } };
   let stopStarted;
   try {
     for await (const [kind, data] of frames(reader)) {
+      // A stop can come between two frames of one read. Nothing after it reaches a callback.
+      if (stopping.signal.aborted) break;
       if (kind === "H" && !hello) {
         bootProgress("agent hello received");
         const readiness = json(data);
@@ -517,12 +569,13 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         emit("booted", { bootMs });
         emit("exec", { command, args });
         sending = true;
-        if (stdin) await sendJob(writer, payload);
-        else sendJob(writer, payload, input).catch(error => { if (!report && child.exitCode === null && child.signalCode === null) stop(error); });
+        post("J", payload);
       } else if (!hello) throw new Error("Expected native VM readiness frame");
       else if (kind === "S") {
         emit("started", started = startedFrame(data));
-        if (stdin) onStdin?.(stdin.writer);
+        if (onStdin && stdin) onStdin(stdin.writer);
+        // A command may read only part of one-shot input and exit; the rest is refused and dropped.
+        else if (stdin && input !== undefined) void stdin.writer.write(Buffer.from(input)).then(() => stdin.writer.end()).catch(() => {});
       } else if (kind === "A" && stdin) stdin.acknowledge(data);
       else if (kind === "F") {
         const error = json(data);
@@ -532,15 +585,19 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
         break;
       } else if (kind === "1" || kind === "2") {
         const stream = output[kind];
+        if (stream.taking) throw new Error(`Native VM sent stream ${kind} output before the host took its last frame`);
         const take = Math.min(data.length, maxOutputBytes - stream.size);
         if (take) stream.chunks.push(Buffer.from(data.subarray(0, take)));
         stream.size += take;
         stream.truncated ||= take < data.length;
-        if (stream.callback) {
-          const stopped = Promise.withResolvers<never>();
-          using listener = addAbortListener(stopping.signal, () => stopped.reject(stopping.signal.reason));
-          await Promise.race([stopped.promise, stream.callback(Buffer.from(data))]);
-        }
+        // The reader goes on while a callback runs, so a callback can wait for its own stdin acknowledgement.
+        stream.taking = true;
+        const took = () => {
+          stream.taking = false;
+          if (!stopping.signal.aborted) post("O", Buffer.from(kind));
+        };
+        if (stream.callback) Promise.resolve(stream.callback(Buffer.from(data))).then(took, stop);
+        else took();
       } else throw new Error(`Unexpected native VM frame ${kind}`);
     }
   } catch (error) {
@@ -553,7 +610,9 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     emit("stop");
     stop();
     await closed;
-    for (const close of closeMounts) close();
+    for (const unmounted of await Promise.allSettled(closeMounts.map(close => close()))) {
+      if (unmounted.status === "rejected") failure ??= unmounted.reason;
+    }
     signal?.removeEventListener("abort", abort);
   }
   signal?.throwIfAborted();

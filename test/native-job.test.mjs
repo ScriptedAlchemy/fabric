@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
-import { frame, frames, jobPayload, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks, validateMounts } from "@fabric/guest/native-job";
+import { checkNativeImage, driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks,
+  validateMounts } from "@fabric/guest/native-job";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 readCurrentNativeImage();
@@ -62,6 +63,161 @@ function vmRssKiB(pid) {
   if (!rss) throw new Error(`no VmRSS for ${pid}`);
   return Number(rss[1]);
 }
+
+/** A stand-in for the VM process. The test plays the agent: it writes frames to `agent` and reads the host's from `next`. */
+function simulatedVm(exportCount = 0) {
+  const [control, agent] = duplexPair();
+  const exports = Array.from({ length: exportCount }, () => duplexPair());
+  const child = Object.assign(new EventEmitter(), {
+    pid: undefined, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(),
+    stdio: [null, null, null, control, ...exports.map(([host]) => host)],
+    kill() {
+      if (child.signalCode) return false;
+      child.signalCode = "SIGKILL";
+      for (const stream of [control, agent, ...exports.flat()]) stream.destroy();
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit("close"));
+      return true;
+    },
+  });
+  const read = frames(agent)[Symbol.asyncIterator]();
+  return {
+    child, agent, exports: exports.map(([, guest]) => guest),
+    send: (...sent) => agent.write(Buffer.concat(sent.map(([kind, data]) =>
+      frame(kind, Buffer.isBuffer(data) ? data : Buffer.from(data === undefined ? "" : JSON.stringify(data)))))),
+    async next() {
+      const { value, done } = await read.next();
+      return done ? undefined : value;
+    },
+  };
+}
+
+const hello = { protocol: nativeJobProtocol, kernel: "6.12.0", arch: "arm64" };
+const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
+const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
+
+function simulate(vm, options = {}, exportMounts = []) {
+  return driveNativeJob(vm.child, { command: "cat", args: [], payload: jobPayload("cat", [], options), hypervisor: "kvm",
+    imageDigest: "0".repeat(64), start: performance.now(),
+    exports: exportMounts.map(({ fs, guest }) => ({ fs, path: guest, readOnly: false })) }, { ...options, exportMounts });
+}
+
+test("a simulated agent runs a job through the host's control stream", async () => {
+  const vm = simulatedVm();
+  const ran = simulate(vm);
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["1", Buffer.from("out")], ["X", exited]);
+  const result = await ran;
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout.toString(), "out");
+});
+
+// Images built before every stdin frame was acknowledged say protocol 3. A host that accepted one sent the first
+// streamed frame and waited forever for its acknowledgement.
+test("a protocol 3 agent or image is refused before a job is dispatched", async t => {
+  const vm = simulatedVm();
+  const ran = simulate(vm);
+  vm.send(["H", { ...hello, protocol: 3 }]);
+  await assert.rejects(ran, /Unsupported native job protocol/);
+  const sent = [];
+  for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
+  assert.deepEqual(sent, []);
+
+  const directory = await mkdtemp(join(tmpdir(), "native-image-protocol-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const architecture = process.arch === "x64" ? "amd64" : process.arch;
+  const kernel = architecture === "arm64" ? "Image" : "bzImage";
+  const files = {};
+  for (const name of [kernel, "initramfs.cpio.gz"]) {
+    await writeFile(join(directory, name), name);
+    files[name] = { sha256: digest(name), bytes: name.length };
+  }
+  const manifest = agentProtocol => writeFile(join(directory, "manifest.json"), JSON.stringify({
+    format: 1, architecture, pageSize: 4096, agentProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
+  await manifest(3);
+  await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol 3 and this host speaks ${nativeJobProtocol}`));
+  await manifest(nativeJobProtocol);
+  assert.equal((await checkNativeImage(directory)).kernel, kernel);
+});
+
+// The host's one frame reader used to wait for each output callback, so an acknowledgement already in the pipe
+// never reached a callback that was waiting for it, and the job timed out.
+test("an output callback can wait for its own stdin write", async () => {
+  const vm = simulatedVm();
+  let writer;
+  const ran = simulate(vm, {
+    onStdin: value => { writer = value; },
+    async onStdout() { await writer.write(Buffer.from("ok\n")); },
+  });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["1", Buffer.from("ready\n")]);
+  assert.deepEqual(await vm.next(), ["I", Buffer.from("ok\n")]);
+  vm.send(["A", Buffer.of(1)]);
+  assert.deepEqual(await vm.next(), ["O", Buffer.from("1")]);
+  vm.send(["X", exited]);
+  assert.equal((await ran).exitCode, 0);
+});
+
+test("one-shot input goes one acknowledged frame at a time and stops when the command closes stdin", async () => {
+  const vm = simulatedVm();
+  const ran = simulate(vm, { input: Buffer.alloc(80 * 1024, 1) });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest]);
+  assert.deepEqual((await vm.next()).map(value => typeof value === "string" ? value : value.length), ["I", 32768]);
+  vm.send(["A", Buffer.of(1)]);
+  assert.deepEqual((await vm.next()).map(value => typeof value === "string" ? value : value.length), ["I", 32768]);
+  // The command read a prefix and exited; the agent refuses the rest.
+  vm.send(["A", Buffer.of(0)], ["X", exited]);
+  assert.equal((await ran).exitCode, 0);
+});
+
+// The host's contract: no output callback runs after the caller aborts, even for output it had already read.
+test("output that arrives with the start frame is not delivered after the caller aborts from the start event", async () => {
+  const vm = simulatedVm();
+  const controller = new AbortController();
+  const delivered = [];
+  const ran = simulate(vm, {
+    signal: controller.signal,
+    onEvent: ({ type }) => { if (type === "started") controller.abort(); },
+    onStdout: data => { delivered.push(data); },
+  });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["1", Buffer.from("late")]);
+  await assert.rejects(ran, { name: "AbortError" });
+  assert.deepEqual(delivered, []);
+});
+
+// A job used to resolve while an export's backend was still closing, and a failed close went only to a log.
+test("a native job settles after its exports' backends close, and a failed close fails the job", async () => {
+  for (const failure of [undefined, new Error("the export could not close")]) {
+    const vm = simulatedVm(1);
+    const asked = Promise.withResolvers();
+    const closing = Promise.withResolvers();
+    const fs = { getattr: () => ({ type: "dir" }), readdir: () => [], open: () => assert.fail("nothing opens a file"),
+      close() { asked.resolve(); return closing.promise; } };
+    let settled = false;
+    const ran = simulate(vm, {}, [{ fs, guest: "/work" }]);
+    void ran.then(() => { settled = true; }, () => { settled = true; });
+    vm.send(["H", hello]);
+    assert.equal((await vm.next())?.[0], "J");
+    vm.send(["S", startedGuest], ["X", exited]);
+    await asked.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    if (failure) {
+      closing.reject(failure);
+      await assert.rejects(ran, { message: failure.message });
+    } else {
+      closing.resolve();
+      assert.equal((await ran).exitCode, 0);
+    }
+  }
+});
 
 test("native frames survive fragmentation and reject invalid lengths", async () => {
   const packet = Buffer.concat([frame("1", Buffer.from([0, 255])), frame("E")]);
@@ -115,6 +271,14 @@ vm("native output holds at most one 32 KiB frame while its reader pauses", async
   assert.equal(received, size);
   assert.ok(peak > 0 && peak <= 32 * 1024, `${peak} peak pending bytes`);
   t.diagnostic(`${received} output bytes, ${peak} peak callback bytes`);
+});
+
+// The agent's source declares its protocol. The image recipe reads it from there; the host states what it expects.
+test("the host expects the protocol the agent source declares, and the image recipe copies it from there", async () => {
+  const source = await readFile(new URL("../native/vm-image/agent/main.go", import.meta.url), "utf8");
+  assert.equal(Number(/^\s*protocol\s*=\s*(\d+)$/m.exec(source)?.[1]), nativeJobProtocol);
+  const recipe = await readFile(new URL("../native/vm-image/Dockerfile", import.meta.url), "utf8");
+  assert.match(recipe, /\\"agentProtocol\\": \$agent_protocol,/);
 });
 
 test("native validation considers guest paths and preserves raw argv", async () => {
@@ -319,6 +483,9 @@ vm("native VM streams three MiB of deterministic binary input and output without
   const empty = await runNativeJob("sh", ["-c", "cat | wc -c"], { input: new Uint8Array() });
   assert.equal(empty.exitCode, 0, empty.stderr.toString());
   assert.equal(empty.stdout.toString().trim(), "0");
+  const prefix = await runNativeJob("head", ["-c", "1"], { input: data });
+  assert.equal(prefix.exitCode, 0, prefix.stderr.toString());
+  assert.deepEqual(prefix.stdout, data.subarray(0, 1));
 });
 
 vm("native VM preserves arguments, environment, working directory and signal status", async () => {
@@ -576,4 +743,21 @@ vm("a command that is missing or cannot be executed exits as it would under a sh
   const directory = await runNativeJob("./tmp", [], { cwd: "/" });
   assert.equal(directory.exitCode, 126);
   assert.equal(directory.stderr.toString(), "fabric: ./tmp: cannot execute\n");
+
+  // A bare name found on PATH but not executable is 126, as is a file the kernel refuses to start.
+  const tools = await mkdtemp(join(tmpdir(), "native-job-commands-"));
+  try {
+    await writeFile(join(tools, "tool"), "#!/bin/sh\necho ran\n", { mode: 0o644 });
+    await writeFile(join(tools, "orphan"), "#!/no/such/interpreter\n", { mode: 0o755 });
+    const mounts = [{ host: tools, guest: "/work", readOnly: true }];
+    const bare = await runNativeJob("tool", [], { env: { PATH: "/work" }, mounts });
+    assert.equal(bare.exitCode, 126);
+    assert.equal(bare.stderr.toString(), "fabric: tool: cannot execute\n");
+    assert.equal((await runNativeJob("/work/tool", [], { mounts })).exitCode, 126);
+    const orphan = await runNativeJob("/work/orphan", [], { mounts });
+    assert.equal(orphan.exitCode, 126);
+    assert.equal(orphan.stderr.toString(), "fabric: /work/orphan: cannot execute: no such file or directory\n");
+  } finally {
+    await rm(tools, { recursive: true, force: true });
+  }
 });

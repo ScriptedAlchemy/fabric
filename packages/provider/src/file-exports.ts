@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
 import { parseExportName, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
@@ -129,6 +129,13 @@ function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   response.end(JSON.stringify(body));
 }
+
+/**
+ * How long closing a job's own-provider mount waits for filesystem calls still running before it returns, so a call
+ * that never returns cannot hold the job's slot and RAM after its VM is gone. The 9p server answers such a call with
+ * ETIMEDOUT after the same 30 seconds.
+ */
+export const mountTeardownMs = 30_000;
 
 export function createFileExports(options: {
   readonly exporter: ProviderId;
@@ -279,7 +286,7 @@ export function createFileExports(options: {
               if (errno === 9) throw Object.assign(new Error("Unknown or expired file handle"), { code: "EBADF" });
               if (errno !== 11) throw error;
             }
-            await setTimeout(1);
+            await delay(1);
           }
           try { return await operation(descriptor.fd, descriptor.writable); }
           finally { native.metadata(stream, handle, false); }
@@ -433,9 +440,15 @@ export function createFileExports(options: {
             try { return await pending; }
             finally { binding.pending.delete(pending); }
           },
+          /**
+           * Settles when the mount has released its files, or after mountTeardownMs while a filesystem call is still
+           * running. That call keeps the mount's open files until it returns, and then they close.
+           */
           close() {
             signal.removeEventListener("abort", abort);
-            return release(binding);
+            const bound = Promise.withResolvers<void>();
+            const timer = setTimeout(bound.resolve, mountTeardownMs);
+            return Promise.race([release(binding), bound.promise]).finally(() => clearTimeout(timer));
           },
         };
       } catch (error) {

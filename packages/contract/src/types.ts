@@ -136,6 +136,8 @@ interface ReceiptCommon {
   readonly timings: JobTimings;
   readonly decided: JobDecisions;
   readonly transfers: readonly JobTransfer[];
+  /** Output bytes the provider dropped because the job stopped before the submitter took them. */
+  readonly undelivered?: { readonly stdout: number; readonly stderr: number };
 }
 
 export interface GuestReceipt extends ReceiptCommon {
