@@ -121,8 +121,7 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
     exit, records: [], work: { start: 10, end: 20 }, agentDiagnostics: [],
     members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })),
   });
-  let together = 0;
-  let staggered = 0;
+  let spans = 0;
   const held = Promise.withResolvers();
   const holding = Promise.withResolvers();
   let turns = 0;
@@ -143,15 +142,15 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
     async run({ command, cpus, providers: members, env, supervise }) {
       const solo = mixJobs.find(({ id }) => command[0] === `${spanMount}/mix-input/${id}`);
       const alone = solo !== undefined;
-      const spaced = command[3] === "fabric-mix-staggered";
-      const failedBuild = supervise && !spaced && ++together === 3;
-      calls.push({ alone: Boolean(alone), spaced: Boolean(spaced), cpus, members: members.map(m => m.id) });
+      const span = supervise ? ++spans : 0;
+      const failedBuild = span === 3;
+      calls.push({ alone: Boolean(alone), cpus, members: members.map(m => m.id) });
       for (const { id } of solo ? [solo] : mixJobs) await finish(id, env, { alone, fail: failedBuild && id === "build" });
       const run = result(members, { status: failedBuild ? 1 : 0 });
       if (!supervise) return run;
-      const missing = spaced && ++staggered === 3;
+      // The warm-up span places nothing on another member.
       return { ...run,
-        records: missing ? [] : [{ id: "remote", provider: members[2], argv0: `${spanMount}/mix-input/threads`, label: "threads", exit: { status: 0 } }],
+        records: span === 1 ? [] : [{ id: "remote", provider: members[2], argv0: `${spanMount}/mix-input/threads`, label: "threads", exit: { status: 0 } }],
         agentDiagnostics: members.map(provider => ({ provider, text: `fabric-span: member=${provider.name}` })),
       };
     },
@@ -174,18 +173,18 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.equal(calls[0], "turn");
   assert.equal(calls[1].alone, true);
   assert.equal(calls[2], "turn");
-  assert.equal(calls.filter(call => call === "turn").length, 7 + 15);
+  assert.equal(calls.filter(call => call === "turn").length, 7 + 4 + 8);
   assert.ok(record.method.some(line => line.includes("--wait-while")));
   calls.splice(0, calls.length, ...calls.filter(call => call !== "turn"));
-  for (const call of calls.slice(0, 7)) assert.deepEqual(call, { alone: true, spaced: false, cpus: 5, members: ["a"] });
+  for (const call of calls.slice(0, 7)) assert.deepEqual(call, { alone: true, cpus: 5, members: ["a"] });
   assert.equal(calls[7].alone, false);
   assert.deepEqual(record.mix.alone.map(run => [run.arm, run.job, run.jobs.length]), mixJobs.map(({ id }) => ["alone", id, 1]));
   assert.ok(record.mix.alone.every(({ jobs: [job], errors, loadBefore, loadAfter }) => job.durationMs === 1000 && job.outputCorrect &&
     job.slowdown === null && !errors.length && loadBefore.length === 3 && loadAfter.length === 3));
   assert.equal(record.complete, true);
   assert.equal(record.remaining, 0);
-  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "wide", "span", "batch", "span-staggered"]);
-  assert.equal(record.runs.length, 10);
+  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "wide", "span", "batch"]);
+  assert.equal(record.runs.length, 8);
   assert.ok(calls.some(call => call.cpus === 15 && call.members.length === 1));
   const span = record.runs.find(run => run.arm === "span" && !run.errors.length);
   const threads = span.jobs.find(job => job.id === "threads");
@@ -202,7 +201,7 @@ test("mixed span keeps solo and concurrent job evidence, even when a build fails
   assert.equal(failed.jobs.find(job => job.id === "build").stderr, "shared program: cannot execute");
   assert.equal(failed.jobs.find(job => job.id === "build").outputCorrect, false);
   assert.ok(failed.jobs.filter(job => job.id !== "build").every(job => job.outputCorrect));
-  assert.ok(record.runs.some(run => run.arm === "span-staggered" && run.errors.includes("No process ran on b, c")));
+  assert.ok(record.warmup.find(run => run.arm === "span").errors.includes("No process ran on b, c"));
   const batch = record.runs.find(run => run.arm === "batch");
   assert.deepEqual(batch.jobs.find(job => job.id === "build").providers, [providers[1]]);
   const spanSummary = record.summary.find(item => item.arm === "span").jobs;

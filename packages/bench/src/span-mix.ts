@@ -39,7 +39,6 @@ export interface MixJobDefinition {
 export type MixTier = "base" | "real";
 const jobIds = [...new Set<MixJob>([...mixJobs, ...realJobs].map(job => job.id))];
 const tag = "FABRIC_SPAN_MIX_JOB=";
-const staggerSeconds = "0.25";
 
 export function mixProcessLabel(env: readonly string[]) {
   const value = env.find(entry => entry.startsWith(tag))?.slice(tag.length);
@@ -58,7 +57,7 @@ function zeroHash(mib: number, prefix = "") {
   return digest.digest("hex");
 }
 
-function launcher(staggered: boolean) {
+function launcher() {
   return `failed=0
 pids=
 for job do
@@ -69,7 +68,6 @@ for job do
   export FABRIC_SPAN_MIX_JOB="$job"
   "${input}/$job" &
   pids="$pids $!"
-  ${staggered ? `if [ "$job" != probe ]; then sleep ${staggerSeconds}; fi` : ""}
 done
 for pid in $pids; do wait "$pid" || failed=1; done
 exit "$failed"`;
@@ -79,11 +77,8 @@ export function mixJobCommand(id: MixJob): SpanWork["command"] {
   return [`${input}/${id}`];
 }
 
-export function mixCommand(definitions: readonly MixJobDefinition[], mode: "together" | "staggered"): SpanWork["command"] {
-  const ids = definitions.map(job => job.id);
-  // Start the wake probe with the first jobs of the staggered arm.
-  const jobs = mode === "staggered" ? ["probe", ...ids.filter(id => id !== "probe")] : ids;
-  return ["/bin/sh", "-c", launcher(mode === "staggered"), `fabric-mix-${mode}`, ...jobs];
+export function mixCommand(definitions: readonly MixJobDefinition[]): SpanWork["command"] {
+  return ["/bin/sh", "-c", launcher(), "fabric-mix", ...definitions.map(job => job.id)];
 }
 
 function jobScript(job: MixJob, body: string, setup = "") {
@@ -128,7 +123,7 @@ export async function prepareSpanMix(root: string, tier: MixTier, helper: Buffer
       await writeFile(join(directory, job.id), jobScript(job.id, job.id === "probe" ? probeBody(realProbeSamples) : body, setup), { mode: 0o755 });
     }
     const expected = new Map(realExpected).set("probe/deadlines.txt", probeHash(realProbeSamples));
-    return { tier, jobs: realJobs, inputHashes, command: mixCommand(realJobs, "together"), expected, decode: realDecoders, output: "out" };
+    return { tier, jobs: realJobs, inputHashes, command: mixCommand(realJobs), expected, decode: realDecoders, output: "out" };
   }
   const staging = join(directory, "package-tree");
   await mkdir(join(directory, "source"), { recursive: true });
@@ -206,7 +201,7 @@ sha256sum < "$out/artifact" > "$out/read.sha256"`,
     await writeFile(join(directory, id), jobScript(id, bodies[id]), { mode: 0o755 });
   }
 
-  return { command: mixCommand(mixJobs, "together"), expected, output: "out", tier, jobs: mixJobs,
+  return { command: mixCommand(mixJobs), expected, output: "out", tier, jobs: mixJobs,
     inputHashes: { ...inputHashes, package: hash(await readFile(join(directory, "package.tar"))) } };
 }
 
@@ -244,4 +239,4 @@ export async function readMixObservation(run: string, id: MixJob, tier: MixTier)
       ? { sampleCount: samples.length, lateMs: samples, p50Ms: percentile(sorted, .5), p95Ms: percentile(sorted, .95), p99Ms: percentile(sorted, .99) } : null }) };
 }
 
-export const mixStartMethod = `Together launches every job without a deliberate delay. Staggered launches the probe first and spaces the other starts by ${staggerSeconds} seconds.`;
+export const mixStartMethod = "The mix launches every job at once, without a deliberate delay.";

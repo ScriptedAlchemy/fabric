@@ -251,8 +251,8 @@ ARM64 guests. Run `--workload mix --tier base --local-providers 2` to smoke-test
 record and mixed workload harness with BusyBox on Wasm or native guests.
 
 The mix measures each job alone first. It compares one guest with five vCPUs, one
-with ten, a span of five plus five, the same span with staggered starts, and
-independent guest jobs dispatched in one fleet batch. Pass `--cpus N` to change
+with ten, a span of five plus five, and independent guest jobs dispatched in one
+fleet batch. Pass `--cpus N` to change
 the per-member count. Select enrolled providers with two or three `--provider` flags.
 With three members the wide guest has three times the per-member count. The batch
 uses actual fleet offers and keeps each build graph, thread group and pipeline inside

@@ -21,7 +21,7 @@ fabric bench fleet compares one provider with all enrolled providers on 24 diges
 fabric bench span --workload mix runs concurrent programs from a native tools image and checks each against its solo baseline.
 Use --tier base for the BusyBox smoke workload on either backend. --wait-while FILE holds each arm and solo job while FILE exists.
 The record is rewritten after every run. Rerun with the same flags and --out to continue a series; --max-runs N stops after N runs. --only ARM,... measures only those arms next, alone meaning the solo jobs.
-It compares one guest, one guest with the span's total vCPUs, a span, a staggered span and independent fleet guest jobs.
+It compares one guest, one guest with the span's total vCPUs, a span and independent fleet guest jobs.
 The hash workload runs 80 jobs that each hash --job-mib MiB, 64 by default, and verifies their 80 files. Command workloads write below FABRIC_SPAN_OUTPUT.
 Fleet jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.
 An installed CLI runs portable, fleet, and the Wasm arm of local. The local native arm needs

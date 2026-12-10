@@ -9,7 +9,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
 import { armOrder, hash, isSha256 } from "./derive.ts";
 import { replaceBenchmarkFile, writeBenchmarkFile } from "./record.ts";
-import { mixCommand, mixJobCommand, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
+import { mixJobCommand, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
 import type { MixJob, MixTier, SpanMix } from "./span-mix.ts";
 import type { HostLoad, MachineIdentity } from "./types.ts";
 
@@ -17,7 +17,7 @@ export { mixJobs, mixProcessLabel, prepareSpanMix, spanMount } from "./span-mix.
 export type { MixTier } from "./span-mix.ts";
 
 const classicArms = ["one", "double", "span"] as const;
-const mixArms = ["one", "wide", "span", "batch", "span-staggered"] as const;
+const mixArms = ["one", "wide", "span", "batch"] as const;
 type Arm = typeof classicArms[number] | typeof mixArms[number];
 type Phase = Arm | "alone";
 type Backend = "wasm" | "native-vm";
@@ -291,7 +291,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const directory = join(root, runDirectory);
     const output = join(directory, work.output);
     const guestDirectory = `${spanMount}/${runDirectory}`;
-    const supervise = arm === "span" || arm === "span-staggered";
+    const supervise = arm === "span";
     const measured = mix && (solo ? mix.jobs.filter(job => job.id === solo) : mix.jobs);
     await mkdir(output, { recursive: true });
     try {
@@ -317,9 +317,8 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       } else if (solo) {
         attempts = await Promise.allSettled([run([origin], cpus, mixJobCommand(solo))]);
       } else {
-        const command = mix && arm === "span-staggered" ? mixCommand(mix.jobs, "staggered") : work.command;
         const count = arm === "double" || arm === "wide" ? cpus * providers.length : cpus;
-        attempts = await Promise.allSettled([run(supervise ? [...providers] : [origin], count, command)]);
+        attempts = await Promise.allSettled([run(supervise ? [...providers] : [origin], count)]);
       }
       signal.throwIfAborted();
       const wallMs = performance.now() - start;
@@ -425,7 +424,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and stream relay through ${providers.slice(1).map(p => p.name).join(", ")}.`,
       ...(workload === "mix" && {
         wide: `The provider measures command execution with ${cpus * providers.length} vCPUs on ${origin.name}.`,
-        "span-staggered": "The hub times the same span with staggered starts, including the gaps.",
         batch: "One fleet scheduler submission runs the independent jobs in separate guests. Work covers their observed boot and execution intervals. Wall time includes submission, boot and queueing.",
       }),
     };
