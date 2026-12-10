@@ -71,7 +71,7 @@ export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyP
 
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
-type FleetSpanIo = Pick<SpanOptions, "signal" | "input" | "output" | "diagnostic" | "listenForSignals">;
+type FleetSpanIo = Pick<SpanOptions, "signal" | "input" | "output" | "diagnostic" | "listenForSignals" | "processLabel">;
 
 export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: GuestRequest, { mounts, deadlineMs, backend }: { mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined },

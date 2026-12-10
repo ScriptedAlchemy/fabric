@@ -6,7 +6,8 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
-  fabric bench span [--workload hash|command] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
+  fabric bench span --workload mix [--tier base|real] [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] ${benchFlags}
+  fabric bench span [--workload hash] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
   fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] -- COMMAND [ARG ...]
   ${workspaceBenchUsage}
   ${speedBenchUsage}`;
@@ -17,7 +18,9 @@ fabric bench mount compares guest-here with guest-elsewhere on two providers on 
 and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
 fabric bench fleet compares one provider with all enrolled providers on 24 digest-checked jobs.
-fabric bench span compares one guest, twice its vCPUs, two span members and two independent shards.
+fabric bench span --workload mix runs concurrent programs from a native tools image and checks each against its solo baseline.
+Use --tier base for the BusyBox smoke workload on either backend.
+It compares one guest, one guest with the span's total vCPUs, a span, a staggered span and independent fleet guest jobs.
 The hash workload runs 80 jobs that each hash --job-mib MiB, 64 by default, and verifies their 80 files. Command workloads write below FABRIC_SPAN_OUTPUT, with
 FABRIC_SPAN_SHARD_INDEX and FABRIC_SPAN_SHARD_COUNT set for each invocation.
 Fleet jobs request Wasm guests; --backend native-vm requests native VMs and needs every provider to offer one.

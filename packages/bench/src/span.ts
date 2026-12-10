@@ -2,25 +2,33 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGunzip, createZstdDecompress } from "node:zlib";
 import type { SpanMemberReceipt, SpanProvider, SpanResult } from "@fabric/client/span";
 import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
 import { armOrder, hash, isSha256 } from "./derive.ts";
 import { writeBenchmarkFile } from "./record.ts";
+import { mixCommand, mixJobCommand, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
+import type { MixJob, SpanMix } from "./span-mix.ts";
 import type { HostLoad, MachineIdentity } from "./types.ts";
 
-const arms = ["one", "double", "span", "split"] as const;
-type Arm = typeof arms[number];
-type Pair<T> = readonly [T, T];
+export { mixJobs, mixProcessLabel, prepareSpanMix, spanMount } from "./span-mix.ts";
+export type { MixTier } from "./span-mix.ts";
+
+const classicArms = ["one", "double", "span", "split"] as const;
+const mixArms = ["one", "wide", "span", "batch", "span-staggered"] as const;
+type Arm = typeof classicArms[number] | typeof mixArms[number];
+type Phase = Arm | "alone";
 type Backend = "wasm" | "native-vm";
 
-export const spanMount = "/span-bench";
 export const hashJobs = 80;
 
 export interface SpanWork {
   command: readonly [string, ...string[]];
   expected: ReadonlyMap<string, string>;
   output: string;
+  decode?: ReadonlyMap<string, "gzip" | "zstd">;
 }
 
 // Each job is one exec of /bin/sh, which the span supervisor can place. It hashes its own stream of zeros behind a
@@ -70,15 +78,28 @@ export function parseSpanManifest(text: string): ReadonlyMap<string, string> {
   return manifest;
 }
 
-async function fileHash(path: string) {
+async function fileHash(path: string, decode?: "gzip" | "zstd") {
   const digest = createHash("sha256");
-  for await (const chunk of createReadStream(path)) digest.update(chunk);
-  return digest.digest("hex");
+  const stream = createReadStream(path);
+  if (!decode) {
+    for await (const chunk of stream) digest.update(chunk);
+    return { sha256: digest.digest("hex") };
+  }
+  const decoded = createHash("sha256");
+  await pipeline(stream, async function* (chunks) {
+    for await (const chunk of chunks) {
+      digest.update(chunk);
+      yield chunk;
+    }
+  }, decode === "gzip" ? createGunzip() : createZstdDecompress(), async chunks => {
+    for await (const chunk of chunks) decoded.update(chunk);
+  });
+  return { sha256: digest.digest("hex"), decodedSha256: decoded.digest("hex") };
 }
 
-async function verify(directory: string, expected: ReadonlyMap<string, string>) {
-  const errors: string[] = [];
-  const hashes: { path: string; sha256: string }[] = [];
+async function verify(directory: string, { expected, decode }: SpanWork) {
+  const issues = new Map<string, string>();
+  const hashes: { path: string; sha256: string; decodedSha256?: string }[] = [];
   const seen = new Set<string>();
   async function visit(relative: string) {
     const entries = await readdir(join(directory, relative), { withFileTypes: true });
@@ -88,52 +109,80 @@ async function verify(directory: string, expected: ReadonlyMap<string, string>) 
         await visit(path);
       } else if (entry.isFile()) {
         seen.add(path);
-        const sha256 = await fileHash(join(directory, path));
-        hashes.push({ path, sha256 });
-        if (!expected.has(path)) errors.push(`Unexpected output ${path}`);
-        else if (sha256 !== expected.get(path)) errors.push(`SHA-256 mismatch for ${path}`);
-      } else errors.push(`Output ${path} is not a regular file`);
+        try {
+          const proof = await fileHash(join(directory, path), decode?.get(path));
+          hashes.push({ path, ...proof });
+          if (!expected.has(path)) issues.set(path, `Unexpected output ${path}`);
+          else if ((proof.decodedSha256 ?? proof.sha256) !== expected.get(path)) issues.set(path, `SHA-256 mismatch for ${path}`);
+        } catch (error) {
+          issues.set(path, `Could not verify ${path}: ${String(error)}`);
+        }
+      } else issues.set(path, `Output ${path} is not a regular file`);
     }
   }
   await visit("");
-  for (const path of expected.keys()) if (!seen.has(path)) errors.push(`Missing output ${path}`);
-  return { hashes, errors };
+  for (const path of expected.keys()) if (!seen.has(path)) issues.set(path, `Missing output ${path}`);
+  return { hashes, issues };
 }
 
-interface SpanBenchOptions {
+export interface SpanBenchRun {
+  command: SpanWork["command"];
+  cpus: number;
+  memoryMiB?: number;
+  env: Record<string, string>;
+}
+
+export interface SpanBenchOptionsBase {
   rounds: number;
   cpus: number;
   root: string;
   backend: Backend;
-  providers: Pair<SpanProvider>;
-  workload: "hash" | "command";
-  work: SpanWork;
+  providers: readonly [SpanProvider, SpanProvider, ...SpanProvider[]];
   method: string;
-  physicalHosts: Pair<MachineIdentity>;
+  physicalHosts: readonly MachineIdentity[];
   exporter: { providerId: string; host: MachineIdentity };
   clientHost: MachineIdentity;
   sampleLoad(): Promise<SpanHostLoad[]>;
-  run(request: { providers: SpanProvider[]; cpus: number; command: SpanWork["command"]; env: Record<string, string>; supervise: boolean }): Promise<SpanBenchAttempt>;
+  run(request: SpanBenchRun & { providers: SpanProvider[]; supervise: boolean }): Promise<SpanBenchAttempt>;
   signal: AbortSignal;
 }
+
+type SpanBenchOptions = SpanBenchOptionsBase & (
+  | { workload: "hash" | "command"; work: SpanWork }
+  | { workload: "mix"; work: SpanMix; runBatch(requests: SpanBenchRun[]): Promise<SpanBenchAttempt[]> }
+);
 
 interface SpanHostLoad extends HostLoad {
   hostId: string;
 }
 
 export interface SpanBenchAttempt extends SpanResult {
+  provider?: SpanProvider;
+  stderr?: string;
   work?: { start: number; end: number };
   agentDiagnostics: { provider: SpanProvider; text: string }[];
 }
 
+interface MixJobMeasurement extends Awaited<ReturnType<typeof readMixObservation>> {
+  id: MixJob;
+  providers: SpanProvider[];
+  routed: string[];
+  slowdown: number | null;
+  outputCorrect: boolean;
+  loadBefore?: SpanHostLoad[];
+  loadAfter?: SpanHostLoad[];
+  errors: string[];
+}
+
 interface SpanMeasurement {
   round: number;
-  arm: Arm;
+  arm: Phase;
   wallMs: number;
   workMs: number | null;
   workIntervals: NonNullable<SpanBenchAttempt["work"]>[];
   exitCode: number;
   roots: SpanResult["exit"][];
+  rootStderr?: string[];
   records: SpanResult["records"];
   memberReceipts: SpanMemberReceipt[];
   agentDiagnostics: SpanBenchAttempt["agentDiagnostics"];
@@ -141,6 +190,7 @@ interface SpanMeasurement {
   errors: string[];
   loadBefore: SpanHostLoad[];
   loadAfter: SpanHostLoad[];
+  jobs?: MixJobMeasurement[];
 }
 
 function median(samples: number[]) {
@@ -152,60 +202,136 @@ function median(samples: number[]) {
 
 export async function runSpanBenchmark(options: SpanBenchOptions) {
   const { rounds, backend, cpus, root, work, workload, physicalHosts, providers, exporter, clientHost, signal } = options;
+  const origin = providers[0];
+  const mix = options.workload === "mix" ? options.work : undefined;
+  const arms = mix ? mixArms : classicArms;
   const startedAt = new Date().toISOString();
   const distinct = new Set(physicalHosts.map(host => host.id)).size;
-  const scope = `One ${backend} guest per participating provider on ${distinct} physical host${distinct === 1 ? "" : "s"}. The ${workload} workload writes and verifies ${work.expected.size} files through a shared Fabric export.`;
-  const orders = Array.from({ length: rounds }, (_, index) => armOrder(arms, index + 2));
+  const scope = `One ${backend} guest per span member on ${distinct} physical host${distinct === 1 ? "" : "s"}. The ${workload} workload writes and verifies ${work.expected.size} files through a shared Fabric export.`;
+  const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2));
   const kernels = new Set<string>();
-  async function runRound(order: readonly Arm[], round: number) {
+  const batchCpus = (jobCpus: number) => {
+    if (backend === "native-vm" && jobCpus === 1 && cpus > 1) return 2; // Temporary guard for the single-vCPU native mount bridge stall.
+    return Math.min(cpus, jobCpus);
+  };
+  const baseline = new Map<string, number>();
+  async function runRound(order: readonly Phase[], round: number) {
     const runs: SpanMeasurement[] = [];
     for (const arm of order) {
       signal.throwIfAborted();
       const runDirectory = randomUUID();
-      const output = join(root, runDirectory, work.output);
+      const directory = join(root, runDirectory);
+      const output = join(directory, work.output);
+      const guestDirectory = `${spanMount}/${runDirectory}`;
+      const supervise = arm === "span" || arm === "span-staggered";
       await mkdir(output, { recursive: true });
       try {
         const loadBefore = await options.sampleLoad();
         const start = performance.now();
-        const run = (providers: SpanProvider[], count: number, shardIndex: number, shardCount: number) => options.run({
-          providers, cpus: count, command: work.command, supervise: arm === "span",
-          env: { FABRIC_SPAN_OUTPUT: `${spanMount}/${runDirectory}/${work.output}`,
-            FABRIC_SPAN_SHARD_INDEX: String(shardIndex), FABRIC_SPAN_SHARD_COUNT: String(shardCount) },
+        const env = { FABRIC_SPAN_OUTPUT: `${guestDirectory}/${work.output}`,
+          ...(workload === "mix" && { FABRIC_SPAN_RUN: guestDirectory }) };
+        const run = (members: SpanProvider[], count: number, command = work.command, shardIndex = 0, shardCount = 1) => options.run({
+          providers: members, cpus: count, command, supervise,
+          env: { ...env, FABRIC_SPAN_SHARD_INDEX: String(shardIndex), FABRIC_SPAN_SHARD_COUNT: String(shardCount) },
         });
-        const attempts = await Promise.allSettled(arm === "split"
-          ? providers.map((p, shard) => run([p], cpus, shard, providers.length))
-          : [run(arm === "span" ? [...providers] : [providers[0]], arm === "double" ? cpus * 2 : cpus, 0, 1)]);
+        const soloLoads = new Map<MixJob, { loadBefore: SpanHostLoad[]; loadAfter: SpanHostLoad[] }>();
+        let attempts: PromiseSettledResult<SpanBenchAttempt>[];
+        if (arm === "batch" && options.workload === "mix") {
+          const requests = options.work.jobs.map(job => ({
+            command: mixJobCommand(job.id), cpus: batchCpus(job.cpus), env,
+            ...(job.memoryMiB !== undefined && { memoryMiB: job.memoryMiB }),
+          }));
+          try {
+            const batch = await options.runBatch(requests);
+            if (batch.length !== requests.length) throw new Error("The batch did not return one outcome per job");
+            attempts = batch.map(value => ({ status: "fulfilled", value }));
+          } catch (reason) {
+            attempts = requests.map(() => ({ status: "rejected", reason }));
+          }
+        } else if (mix && arm === "alone") {
+          attempts = [];
+          for (const job of mix.jobs) {
+            signal.throwIfAborted();
+            const loadBefore = await options.sampleLoad();
+            const [attempt] = await Promise.allSettled([run([origin], cpus, mixJobCommand(job.id))]);
+            attempts.push(attempt);
+            signal.throwIfAborted();
+            soloLoads.set(job.id, { loadBefore, loadAfter: await options.sampleLoad() });
+          }
+        } else {
+          const command = mix && arm === "span-staggered" ? mixCommand(mix.jobs, "staggered") : work.command;
+          const count = arm === "double" || arm === "wide" ? cpus * providers.length : cpus;
+          attempts = await Promise.allSettled(arm === "split"
+            ? providers.map((p, shard) => run([p], cpus, command, shard, providers.length))
+            : [run(supervise ? [...providers] : [origin], count, command)]);
+        }
         signal.throwIfAborted();
         const wallMs = performance.now() - start;
         const loadAfter = await options.sampleLoad();
         const results = attempts.flatMap(attempt => attempt.status === "fulfilled" ? [attempt.value] : []);
         const roots = attempts.map(attempt => attempt.status === "fulfilled" ? attempt.value.exit : { error: String(attempt.reason) });
-        const errors = roots.flatMap(exit => spanExitCode(exit) === 0 ? [] : ["error" in exit ? exit.error : `Guest exit ${spanExitCode(exit)}`]);
+        const exitError = (exit: SpanResult["exit"]) => spanExitCode(exit) === 0 ? undefined
+          : "error" in exit ? exit.error : `Guest exit ${spanExitCode(exit)}`;
+        const errors = roots.flatMap(exit => exitError(exit) ?? []);
         const members = results.flatMap(result => result.members);
         const records = results.flatMap(result => result.records);
+        const agentDiagnostics = results.flatMap(result => result.agentDiagnostics);
         for (const { warning } of members) if (warning) errors.push(warning);
         const workIntervals = results.flatMap(result => result.work && result.work.end >= result.work.start ? [result.work] : []);
         const workMs = workIntervals.length === attempts.length
           ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
         if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
-        if (arm === "span" && !records.some(record => record.provider.id === providers[1].id && !("error" in record.exit))) {
-          errors.push(`No process ran on ${providers[1].name}`);
+        if (supervise && !records.some(record => record.provider.id !== origin.id && !("error" in record.exit))) {
+          errors.push(`No process ran on ${providers.slice(1).map(p => p.name).join(", ")}`);
+        }
+        if (supervise && workload === "mix") {
+          for (const provider of providers) {
+            if (!agentDiagnostics.some(diagnostic => diagnostic.provider.id === provider.id)) {
+              errors.push(`Missing agent accounting from ${provider.name}`);
+            }
+          }
         }
         for (const member of members) {
           const image = member.backend;
           if (image) kernels.add(image.kind === "native-vm" ? image.nativeLinuxImage : image.wasmKernel);
         }
-        const proof = await verify(output, work.expected);
+        const proof = await verify(output, work);
+        const rootStderr = results.flatMap(result => result.stderr ? [result.stderr] : []);
+        const jobs = !mix ? undefined : await Promise.all(mix.jobs.map(async ({ id }, index): Promise<MixJobMeasurement> => {
+          const observation = await readMixObservation(directory, id, mix.tier);
+          const jobErrors = [...proof.issues].flatMap(([path, issue]) => path.startsWith(`${id}/`) ? [issue] : []);
+          const outputCorrect = jobErrors.length === 0;
+          if (observation.error) jobErrors.unshift(observation.error);
+          const routed = records.filter(record => record.label === id);
+          const completed = routed.filter(record => !("error" in record.exit));
+          const command = mixJobCommand(id)[0];
+          const remoteRoot = completed.find(record => record.argv0 === command);
+          const isolated = arm === "batch" || arm === "alone";
+          const attempt = isolated ? attempts[index] : undefined;
+          const outcome = attempt?.status === "fulfilled" ? attempt.value : undefined;
+          const dispatchFailure = isolated && roots[index] && exitError(roots[index]);
+          if (dispatchFailure) jobErrors.unshift(dispatchFailure);
+          const main = arm === "batch" ? outcome?.provider : remoteRoot?.provider ?? (observation.status !== null ? origin : undefined);
+          const placement = [...new Map([...(main ? [main] : []), ...completed.map(record => record.provider)].map(p => [p.id, p])).values()];
+          const alone = baseline.get(id);
+          if (arm === "alone" && !jobErrors.length && observation.durationMs !== null) baseline.set(id, observation.durationMs);
+          return { ...observation, ...soloLoads.get(id), stderr: observation.stderr || outcome?.stderr || "", id, providers: placement,
+            routed: routed.map(record => record.id), outputCorrect,
+            slowdown: alone && observation.durationMs !== null && !jobErrors.length ? observation.durationMs / alone : null, errors: jobErrors };
+        }));
+        const issues = new Set(proof.issues.values());
+        const jobErrors = jobs?.flatMap(job => job.errors.flatMap(error => issues.has(error) ? [] : [`${job.id}: ${error}`])) ?? [];
         runs.push({ round, arm, wallMs, workMs, workIntervals, roots, exitCode: roots.map(spanExitCode).find(code => code !== 0) ?? 0,
-          records, memberReceipts: members,
-          agentDiagnostics: results.flatMap(result => result.agentDiagnostics),
-          hashes: proof.hashes, errors: [...errors, ...proof.errors], loadBefore, loadAfter });
+          records, memberReceipts: members, agentDiagnostics, hashes: proof.hashes,
+          errors: [...errors, ...jobErrors, ...proof.issues.values()], loadBefore, loadAfter,
+          ...(jobs && { jobs, ...(rootStderr.length > 0 && { rootStderr }) }) });
       } finally {
-        await rm(join(root, runDirectory), { recursive: true, force: true });
+        await rm(directory, { recursive: true, force: true });
       }
     }
     return runs;
   }
+  const alone = workload === "mix" ? (await runRound(["alone"], 0))[0] : undefined;
   const warmup = await runRound(arms, 0);
   const runs: SpanMeasurement[] = [];
   for (const [index, order] of orders.entries()) runs.push(...await runRound(order, index + 1));
@@ -222,7 +348,12 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
   const armMeasurements = {
     one: `The provider measures command execution in one ordinary ${cpus}-vCPU fleet guest on ${providers[0].name}.`,
     double: `The provider measures command execution in one ordinary ${cpus * 2}-vCPU fleet guest on ${providers[0].name}.`,
-    span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and stream relay through ${providers[1].name}.`,
+    span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and stream relay through ${providers.slice(1).map(p => p.name).join(", ")}.`,
+    ...(workload === "mix" && {
+      wide: `The provider measures command execution with ${cpus * providers.length} vCPUs on ${origin.name}.`,
+      "span-staggered": "The hub times the same span with staggered starts, including the gaps.",
+      batch: "One fleet scheduler submission runs the independent jobs in separate guests. Work covers their observed boot and execution intervals. Wall time includes submission, boot and queueing.",
+    }),
     split: "Two ordinary fleet guests run static shards independently, measured from the first observed booted event to the latest estimated end of either shard using its observed boot and provider-measured command duration.",
   };
   return { schema: 1, mode: "span", startedAt, scope, network: distinct === 1 ? "local-socket" : "hardware", kernels: [...kernels].sort(), backend, workload, cpus, providers, physicalHosts,
@@ -231,11 +362,18 @@ export async function runSpanBenchmark(options: SpanBenchOptions) {
       "Work medians exclude the warm-up and invalid runs. Each speedup divides the one work median by the arm's work median.",
       "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
       "Before and after each arm, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",
-      "Split assigns fixed shards without supervision or output relay. Span uses coherent mounts and shares one root process tree.",
-      "Files are hashed on the export owner and compared against the expected manifest in each arm."],
+      ...(workload === "mix" ? [mixStartMethod,
+        "Each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations. The mix makespan includes setup.",
+        mix?.tier === "real" ? "Real programs run in native guests with an offline tools image. Guest project setup creates the checkout and copies prepared dependencies onto the shared tree." : "The BusyBox fixture is a smoke test for the mix record and runs unchanged on both backends.",
+        "The batch uses separate guests for the independent top-level jobs. It keeps a build's compile-and-run graph, the threads in one process, and the pipe-connected stages inside their submitting guest.",
+        ...(batchCpus(1) > 1 ? ["The native batch temporarily requests at least two vCPUs per guest because of the single-vCPU native mount bridge stall."] : []),
+        "Job placement combines a known or inferred job origin with its successful tagged hub records. The probe records positive lateness against absolute 50 ms monotonic deadlines.",
+      ] : ["Split assigns fixed shards without supervision or output relay. Span uses coherent mounts and shares one root process tree."]),
+      "The export owner checks each output against its expected SHA-256. Compressed results also record the independent digest after decoding."],
     doesNotShow: ["Other workloads or backends.", "A physical network comparison when both providers are on the same host.",
       "Short bursts of competing host work and the cause of any performance gap across the different execution paths.",
-      "The process records enumerate the span root and routed processes. Processes the origin executed directly appear only in the agent's own diagnostic, when available."],
+      "The hub records the span root and routed processes. Direct origin execs have agent totals only. The mix attributes local activity at job level."],
+    ...(alone && mix && { mix: { tier: mix.tier, inputHashes: mix.inputHashes, jobs: mix.jobs, alone } }),
     warmup, runs, summary };
 }
 
@@ -252,6 +390,7 @@ export function formatSpanReport(record: SpanBenchmarkRecord) {
     return `${arm}  ${work}${ratio} · ${files} verified files · ${errors} errors`;
   });
   const warmupErrors = record.warmup.reduce((total, run) => total + run.errors.length, 0);
+  if (record.mix?.alone.errors.length) arms.push(`Solo jobs recorded ${record.mix.alone.errors.length} errors`);
   if (warmupErrors) arms.push(`Warm-up recorded ${warmupErrors} errors`);
   return arms.join("\n");
 }

@@ -240,11 +240,33 @@ the root and remotely started processes. The receipt includes observed vCPUs, pr
 CPU milliseconds and mount transfers. If a member dies, the command fails and the other guests
 are cancelled.
 
-`fabric bench span` compares one ordinary fleet guest, one with twice the vCPUs, a supervised span
-across two members, and two ordinary guests with independent shards. It runs one warm-up per arm
-and five measured rounds by default. The record gives work medians and ranges alongside startup
-and delivery timings. A span sample with no remote placement fails validation. The default hash
-workload runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and verifies their 80 files for each arm.
+Run `fabric bench span --workload mix --image REF` to measure Chromium rendering,
+an offline Fabric dependency install, a Fabric build and test run, a C build of
+zstd, single-thread and multithreaded compression, and a 50 ms wake probe at the
+same time. The [tools image recipe](native/span/mix-work/README.md) pins the Fabric
+checkout, compilers, browsers and data. Project files, `node_modules` and build
+outputs live on the same shared Fabric export. You can also supply the image as
+an uncompressed export with `--root ARCHIVE.tar`. Real workloads run in native
+ARM64 guests. Run `--workload mix --tier base --local-providers 2` to smoke-test the
+record and mixed workload harness with BusyBox on Wasm or native guests.
+
+The mix measures each job alone first. It compares one guest with five vCPUs, one
+with ten, a span of five plus five, the same span with staggered starts, and
+independent guest jobs dispatched in one fleet batch. Pass `--cpus N` to change
+the per-member count. Select enrolled providers with two or three `--provider` flags.
+With three members the wide guest has three times the per-member count. The batch
+uses actual fleet offers and keeps each build graph, thread group and pipeline inside
+one guest. Span can place individual child execs.
+
+The record contains the makespan, each job's placement, duration, slowdown
+against its solo run, and checked output hashes. It includes p50, p95 and p99 wake
+lateness, host loads, and agent accounting. Each arm has a warm-up and five measured
+rounds by default, with rotated arm order and a range alongside the ratio of medians.
+A span sample with no remote placement fails validation. A failed job keeps its
+error and the record retains the other jobs' evidence.
+
+The hash workload runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
+verifies their 80 files in each of its four arms.
 For a build benchmark, use `--workload command --image REF --output-dir DIR --manifest FILE`
 and pass the command after `--`. Set DIR relative to the benchmark export mounted at `/span-bench`.
 The manifest maps paths relative to the output directory to

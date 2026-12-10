@@ -45,23 +45,25 @@ function buildSpan(dist) {
   const tool = toolchain();
   if (!tool) throw new Error(spanBuildUnavailable());
   const out = join(dist, "span/linux-arm64");
-  const file = join(out, "fabric-span");
   const flags = ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid="];
+  const packages = [".", "./mix-work"];
   mkdirSync(out, { recursive: true });
   let version;
   if (tool === "docker") {
-    version = dockerGo([...flags, "-o", "/output/fabric-span", "."], { out, encoding: "utf8" });
+    version = dockerGo([...flags, "-o", "/output/", ...packages], { out, encoding: "utf8" });
   } else {
     const env = { ...agentEnv, CGO_ENABLED: "0", GOOS: "linux", GOARCH: "arm64" };
-    execFileSync(go, [...flags, "-o", file, "."], { cwd: source, env, stdio: "inherit" });
+    execFileSync(go, [...flags, "-o", out + "/", ...packages], { cwd: source, env, stdio: "inherit" });
     version = execFileSync(go, ["env", "GOVERSION"], { env, encoding: "utf8" });
   }
   version = version.trim();
-  const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
-  writeFileSync(join(dist, "span/manifest.json"), JSON.stringify({
-    "linux-arm64": { "fabric-span": { file: "linux-arm64/fabric-span", sha256, go: version } },
-  }, null, 2) + "\n");
-  console.log(`span/linux-arm64/fabric-span ${sha256} ${version}`);
+  const artifacts = Object.fromEntries(["fabric-span", "mix-work"].map(name => {
+    const sha256 = createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
+    const file = `linux-arm64/${name}`;
+    console.log(`span/${file} ${sha256} ${version}`);
+    return [name, { file, sha256, go: version }];
+  }));
+  writeFileSync(join(dist, "span/manifest.json"), JSON.stringify({ "linux-arm64": artifacts }, null, 2) + "\n");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
-import { formatSpanReport, hashJobs, parseSpanManifest, prepareSpanHashes, runSpanBenchmark, spanMount, writeSpanRecord } from "@fabric/bench/span";
+import { formatSpanReport, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, runSpanBenchmark, spanMount, writeSpanRecord } from "@fabric/bench/span";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 
@@ -99,4 +100,96 @@ test("span benchmark rotates arms, splits work, verifies actual files and record
   assert.ok(saved.scope);
   assert.deepEqual(saved.method, record.method);
   assert.deepEqual(saved.kernels, record.kernels);
+});
+
+test("mixed span keeps solo and concurrent job evidence, even when a build fails", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-mix-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["a", "b", "c"].map(id => ({ id, name: id }));
+  const physicalHosts = providers.map(({ id }) => ({ id, hardwareModel: "fixture", cores: 20, platform: "linux", architecture: "arm64" }));
+  const expected = new Map(mixJobs.map(({ id }) => [`${id}/proof`, digest(id)]));
+  const runPath = path => join(root, path.slice(spanMount.length + 1));
+  const calls = [];
+  assert.equal(mixProcessLabel(["OTHER=private", "FABRIC_SPAN_MIX_JOB=build"]), "build");
+  assert.equal(mixProcessLabel(["FABRIC_SPAN_MIX_JOB=private"]), undefined);
+
+  async function finish(id, env, { alone = false, fail = false } = {}) {
+    const dir = join(runPath(env.FABRIC_SPAN_RUN), id);
+    const out = join(runPath(env.FABRIC_SPAN_OUTPUT), id);
+    await mkdir(dir);
+    await mkdir(out);
+    await writeFile(join(dir, "start"), "5.00 5.00\n");
+    await writeFile(join(dir, "result"), `${alone ? "6.00" : "7.00"} ${fail ? 1 : 0}\n`);
+    if (id === "probe") {
+      await writeFile(join(dir, "samples"), Array.from({ length: 100 }, (_, i) => `${(i + 1) * 50} ${(i + 1) * 10000}\n`).join(""));
+    }
+    if (fail) await writeFile(join(dir, "stderr"), "shared program: cannot execute\n");
+    else await writeFile(join(out, "proof"), id === "threads" ? gzipSync(id) : id);
+  }
+  const result = (members, exit = { status: 0 }) => ({
+    exit, records: [], work: { start: 10, end: 20 }, agentDiagnostics: [],
+    members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })),
+  });
+  let together = 0;
+  let staggered = 0;
+  const record = await runSpanBenchmark({
+    root, providers, physicalHosts, rounds: 2, cpus: 5, backend: "wasm", workload: "mix",
+    work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), package: digest("package") } },
+    method: "fabric bench span --workload mix",
+    exporter: { providerId: "a", host: physicalHosts[0] }, clientHost: physicalHosts[0],
+    sampleLoad: async () => physicalHosts.map(({ id }) => ({ hostId: id, loadAverage: [1, 2, 3] })),
+    signal: t.signal,
+    async run({ command, cpus, providers: members, env, supervise }) {
+      const solo = mixJobs.find(({ id }) => command[0] === `${spanMount}/mix-input/${id}`);
+      const alone = solo !== undefined;
+      const spaced = command[3] === "fabric-mix-staggered";
+      const failedBuild = supervise && !spaced && ++together === 3;
+      calls.push({ alone: Boolean(alone), spaced: Boolean(spaced), cpus, members: members.map(m => m.id) });
+      for (const { id } of solo ? [solo] : mixJobs) await finish(id, env, { alone, fail: failedBuild && id === "build" });
+      const run = result(members, { status: failedBuild ? 1 : 0 });
+      if (!supervise) return run;
+      const missing = spaced && ++staggered === 3;
+      return { ...run,
+        records: missing ? [] : [{ id: "remote", provider: members[2], argv0: `${spanMount}/mix-input/threads`, label: "threads", exit: { status: 0 } }],
+        agentDiagnostics: members.map(provider => ({ provider, text: `fabric-span: member=${provider.name}` })),
+      };
+    },
+    async runBatch(requests) {
+      assert.deepEqual(requests.map(r => r.cpus), [5, 5, 4, 1, 1, 1, 1]);
+      return Promise.all(requests.map(async ({ command, env }, i) => {
+        const id = mixJobs[i].id;
+        assert.equal(command[0], `${spanMount}/mix-input/${id}`);
+        await finish(id, env);
+        const provider = providers[i % providers.length];
+        return { ...result([provider]), provider };
+      }));
+    },
+  });
+  for (const call of calls.slice(0, 7)) assert.deepEqual(call, { alone: true, spaced: false, cpus: 5, members: ["a"] });
+  assert.equal(calls[7].alone, false);
+  assert.equal(record.mix.alone.jobs.length, 7);
+  assert.ok(record.mix.alone.jobs.every(job => job.durationMs === 1000 && job.outputCorrect && job.slowdown === null &&
+    job.loadBefore.length === 3 && job.loadAfter.length === 3));
+  assert.deepEqual(record.warmup.map(run => run.arm), ["one", "wide", "span", "batch", "span-staggered"]);
+  assert.equal(record.runs.length, 10);
+  assert.ok(calls.some(call => call.cpus === 15 && call.members.length === 1));
+  const span = record.runs.find(run => run.arm === "span" && !run.errors.length);
+  const threads = span.jobs.find(job => job.id === "threads");
+  assert.deepEqual(threads.providers, [providers[2]]);
+  assert.deepEqual(threads.routed, ["remote"]);
+  assert.equal(threads.slowdown, 2);
+  assert.equal(span.hashes.find(file => file.path === "threads/proof").decodedSha256, digest("threads"));
+  assert.equal(span.agentDiagnostics.length, 3);
+  assert.equal(span.loadBefore.length, 3);
+  assert.equal(span.loadAfter.length, 3);
+  const { sampleCount, p50Ms, p95Ms, p99Ms } = span.jobs.find(job => job.id === "probe").probe;
+  assert.deepEqual({ sampleCount, p50Ms, p95Ms, p99Ms }, { sampleCount: 100, p50Ms: .5, p95Ms: .95, p99Ms: .99 });
+  const failed = record.runs.find(run => run.arm === "span" && run.errors.length);
+  assert.equal(failed.jobs.find(job => job.id === "build").stderr, "shared program: cannot execute");
+  assert.equal(failed.jobs.find(job => job.id === "build").outputCorrect, false);
+  assert.ok(failed.jobs.filter(job => job.id !== "build").every(job => job.outputCorrect));
+  assert.ok(record.runs.some(run => run.arm === "span-staggered" && run.errors.includes("No process ran on b, c")));
+  const batch = record.runs.find(run => run.arm === "batch");
+  assert.deepEqual(batch.jobs.find(job => job.id === "build").providers, [providers[1]]);
+  assert.deepEqual(await readdir(root), []);
 });

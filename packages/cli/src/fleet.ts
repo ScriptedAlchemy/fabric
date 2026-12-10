@@ -154,19 +154,26 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
         }];
       });
     };
-  return { pool, async schedule({ command, size, cwd, env, user, timeoutMs }: Omit<GuestRequest, "root">,
-    { signal, mounts, deadlineMs = 60_000, provider, backend, onRootTransfer, onEvent, onStdin }: FleetGuestOptions) {
-    const guest: GuestJob = {
+  async function scheduleMany(requests: readonly Omit<GuestRequest, "root">[],
+    { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin }:
+    Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin">) {
+    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs }): GuestJob => ({
       ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
       ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
       ...(provider && { where: { kind: "provider", id: provider } }), ...(backend && { backend }), ...(mounts?.length && { mounts }),
-    };
-    const [job] = await pool.schedule([guest], { signal, deadlineMs,
-      ...(provider && { providers: new Set([provider]) }),
+    }));
+    return pool.schedule(guests, { signal, deadlineMs,
+      ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
       ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
       ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
       ...(onRootTransfer && { onRootTransfer }),
-      ...(onEvent && { onEvent: (_index: number, event: JobEvent) => onEvent(event) }),
+      ...(onEvent && { onEvent }), ...(onStdin && { onStdin }),
+    });
+  }
+  return { pool, scheduleMany, async schedule(request: Omit<GuestRequest, "root">,
+    { onEvent, onStdin, ...options }: FleetGuestOptions) {
+    const [job] = await scheduleMany([request], { ...options,
+      ...(onEvent && { onEvent: (_index, event) => onEvent(event) }),
       ...(onStdin && { onStdin: (_index, writer) => onStdin(writer) }),
     });
     if (!job) throw new Error("The scheduler returned no outcome.");
