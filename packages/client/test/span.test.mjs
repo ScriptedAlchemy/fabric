@@ -297,6 +297,22 @@ test("a target's explicit could-not-start exit reaches the origin unchanged", as
   assert.deepEqual((await result).exit, { status: 0 });
 });
 
+test("an origin background exec arriving after root exit does not dispatch or replace its status", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.next();
+  await alpha.raw(Buffer.from([
+    { t: "stats", id: root.id, ...stats }, { t: "exit", id: root.id, status: 0 },
+    spawn("background"), { t: "in-end", id: "background" },
+  ].map(frame => JSON.stringify(frame) + "\n").join("")));
+  assert.deepEqual((await result).exit, { status: 0 });
+  assert.equal(beta.pending, 0);
+  t.diagnostic("the root exits 0 and the late exec reaches no target");
+});
+
 test("span fails when a member sends a malformed frame or exits before the root", async t => {
   for (const [breakMember, expected] of [
     [member => member.raw(Buffer.from('{"t":"out","id":"missing","fd":3,"data":"YQ=="}\n')), /Invalid span frame/],

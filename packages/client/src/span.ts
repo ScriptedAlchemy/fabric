@@ -240,7 +240,8 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
     }
     if (frame.t === "hello" || frame.t === "capacity" || phase === "starting") throw new Error(`unexpected ${frame.t}`);
     if (frame.t === "spawn") {
-      if (member !== origin || frame.supervise || phase !== "running" || processes.has(frame.id)) throw new Error("unexpected spawn");
+      if (member !== origin || frame.supervise || processes.has(frame.id)) throw new Error("unexpected spawn");
+      if (phase === "draining") return;
       // The member with the most free vCPUs takes the process. A burst may take a member past its vCPUs; its kernel shares them.
       let target: Member | undefined;
       const free = (peer: Member) => peer.hello!.cpus - peer.outstanding;
@@ -252,6 +253,8 @@ export async function runSpan(options: SpanOptions): Promise<SpanResult> {
       return;
     }
 
+    if (phase === "draining" && member === origin &&
+        (frame.t === "in" || frame.t === "in-end" || frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
     const process = processes.get(frame.id);
     if (!process) throw new Error(`unknown process ${frame.id}`);
     if (frame.t === "closed" || frame.t === "credit") {
