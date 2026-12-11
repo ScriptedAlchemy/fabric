@@ -2,13 +2,14 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
 
 func TestProbeContinuesUntilWorkloadStops(t *testing.T) {
 	for _, minimum := range []int{100, 200} {
-		t.Run(time.Duration(minimum).String(), func(t *testing.T) {
+		t.Run(strconv.Itoa(minimum), func(t *testing.T) {
 			i := 0
 			// Keep the simulated workload live past the old fixed count and beyond the
 			// reservoir size. A real deadline is never needed to release this fixture.

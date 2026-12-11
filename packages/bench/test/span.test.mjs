@@ -274,7 +274,7 @@ test("mixed Span distinguishes setup from execution when reporting probe coverag
   }
   const probe = await observe("probe", { setup: 5, start: 5, end: 12 });
   assert.equal(probe.probe.mode, "until-workload-exit");
-  assert.equal(probe.probe.durationMs, 7000);
+  assert.equal(probe.probe.deadlineWindowMs, 7000);
   assert.equal(probe.probe.observedDeadlines, 140);
   assert.equal(probe.probe.sampleCount, 140);
   assert.equal((await readMixObservation(root, "probe", "base", false)).probe, null, "a fixed batch window cannot claim extended coverage");

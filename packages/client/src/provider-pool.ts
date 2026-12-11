@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
 import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
-import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { declaredLinks, transportCandidates } from "@fabric/contract/transports";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
@@ -118,8 +118,10 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (
     }
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
-  if (memoryMiB > wasmGuestMaximumMiB && (job.backend === "wasm" || !backends.some(backend => backend.kind === "native-vm"))) {
-    return { why: `Would run this job in a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB` };
+  if (requiredBackend === "wasm" || requiredBackend === undefined && (memoryMiB < nativeVmMinimumMiB || !backends.some(backend => backend.kind === "native-vm"))) {
+    if (memoryMiB > wasmGuestMaximumMiB) return { why: `Would run this job in a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB` };
+    const refused = wasmCpuStateRefusal(cpus, memoryMiB);
+    if (refused) return { why: refused };
   }
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
   const workingSet = guestWorkingSetMiB(memoryMiB);

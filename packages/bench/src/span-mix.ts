@@ -278,9 +278,9 @@ export async function readMixObservation(run: string, id: MixJob, tier: MixTier,
     ...(status !== 0 && stdout && { stdout: stdout.trimEnd() }),
     error: error ?? (id === "probe" && !probeValid ? "Missing or invalid probe samples" : undefined),
     ...(id === "probe" && { probe: probeValid
-      ? { mode: followWorkload ? "until-workload-exit" as const : "fixed-window" as const, durationMs: count * 50,
+      ? { mode: followWorkload ? "until-workload-exit" as const : "fixed-window" as const, deadlineWindowMs: count * 50,
         observedDeadlines: count, sampleCount: samples.length, lateMs: samples.map(sample => sample.lateMs),
-        deadlineMs: samples.map(sample => sample.deadlineMs),
+        retainedDeadlines: samples.map(sample => sample.deadlineMs).join(" "),
         p50Ms: percentile(sorted, .5), p95Ms: percentile(sorted, .95), p99Ms: percentile(sorted, .99) } : null }) };
 }
 

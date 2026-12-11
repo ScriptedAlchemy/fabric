@@ -185,6 +185,15 @@ expect epipe-ignored 'grep -q producer-saw-epipe epipe-ignored.err && [ "$(tally
 hub epipe-default -- /bin/sh -c 'set -o pipefail; FABRIC_SPAN=remote /bin/sh -c "while echo y; do :; done" | /bin/head -n1 > /dev/null; echo rc=$?'
 expect epipe-default '[ "$(cat epipe-default.out)" = rc=141 ] && [ "$(tally epipe-default b spawned)" = 1 ]' "$(cat epipe-default.out)"
 
+# Hold the pipe reader until stderr has reached its file. A clean remote exit must
+# still deliver the complete stdout stream before the origin reaps the stub.
+hub split-output -- /bin/sh -ec '
+  FABRIC_SPAN=remote /bin/sh -ec "/bin/head -c 524288 /dev/zero; echo ready >&2" 2> split-output.marker |
+    { while ! grep -qx ready split-output.marker; do sleep .05; done; wc -c; }
+'
+expect split-output '[ "$(cat split-output.rc)" = 0 ] && [ "$(cat split-output.out)" = 524288 ] && [ "$(tally split-output b spawned)" = 1 ]' \
+  "bytes=$(cat split-output.out) remote=$(tally split-output b spawned)"
+
 hub spawn-loop -- /bin/sh -c "FABRIC_SPAN=local $PROOF spawn-loop 1000 /bin/true"
 expect spawn-loop '[ "$(cat spawn-loop.out)" = "spawn-loop ok 1000" ] && [ "$(tally spawn-loop b spawned)" = 1000 ]' \
   "$(cat spawn-loop.out) remote=$(tally spawn-loop b spawned)"
