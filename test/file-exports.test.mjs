@@ -37,8 +37,9 @@ async function openFabric(t, beforeMemberView = () => {}) {
   const seedKey = await providerIdentity(join(dir, "seed"));
   const authority = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "seed", "files");
   let address;
-  const files = createFileExports({
+  const files = await createFileExports({
     exporter: seedKey.id,
+    home: join(dir, "seed"),
     origin: () => address.url,
     liveMembers: async () => {
       await beforeMemberView();

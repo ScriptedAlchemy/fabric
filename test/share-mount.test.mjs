@@ -45,8 +45,9 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   const hash = "c".repeat(64);
   const guestBackend = { kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false };
   let seedAddress;
-  const files = createFileExports({
+  const files = await createFileExports({
     exporter: seedKey.id,
+    home: join(dir, "seed"),
     origin: () => seedAddress.url,
     liveMembers: async () => new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]),
   });
