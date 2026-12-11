@@ -115,16 +115,9 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
     startupMs = process.uptime() * 1000;
     const options = { signal, ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }) };
     const args = ["-c", execCommand, "fabric", ...command];
-    if (onStdin) {
-      result = await execPiped(vm, shell, args, { ...options, onStdin, onOutput: (stream, bytes) => (stream === "stdout" ? stdout : stderr)(bytes) });
-      execMs = performance.now() - begin;
-    } else {
-      const output = await vm.exec(shell, args, { ...options, encoding: "buffer" });
-      execMs = performance.now() - begin;
-      await stdout(output.stdout);
-      await stderr(output.stderr);
-      result = output;
-    }
+    result = await execPiped(vm, shell, args, { ...options, onStdin,
+      onOutput: (stream, bytes) => (stream === "stdout" ? stdout : stderr)(bytes) });
+    execMs = performance.now() - begin;
   } catch (error) {
     // Guest boot and exec can report a generic abort when the CLI deadline ends them.
     throw timeout?.aborted && !cancelled.aborted ? timeout.reason : error;

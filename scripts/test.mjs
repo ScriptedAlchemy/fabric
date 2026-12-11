@@ -13,7 +13,10 @@ const usage = "Usage: npm test -- [--project node|federation|browser] [--test-na
 // Keep them explicit: the rest of the subtree also has tests that need built kernels and hardware.
 const nodeTests = () => [
   ...globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], { cwd: root, exclude: ["test/rstest/**"] }),
-  "third_party/unkernel/test/9p.test.ts", "third_party/unkernel/test/output.test.ts", "third_party/unkernel/test/snapshot.test.ts",
+  "third_party/unkernel/test/9p.test.ts",
+  "third_party/unkernel/test/disk-lifecycle.test.ts",
+  "third_party/unkernel/test/output.test.ts",
+  "third_party/unkernel/test/snapshot.test.ts",
 ].sort();
 
 export function testCommands(args) {

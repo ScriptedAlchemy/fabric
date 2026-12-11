@@ -349,6 +349,8 @@ export function createFileExports(options: {
         return { body: reply(null) };
       }
       if (operation === peerOperation.mount) {
+        // Reset can arrive in the same read before this deferred handler creates its binding.
+        signal.throwIfAborted();
         if (binding || stream <= state.lastStream || state.mounts.size >= 64 || closing) throw filesystemAccessError(403, "Invalid mount binding");
         state.lastStream = stream;
         binding = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set(),

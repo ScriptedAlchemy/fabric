@@ -32,7 +32,7 @@ import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStat
 import { BootError, kernelFetchOf, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type FetchInit, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
-import { buildNet, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
+import { buildNet, closeDisk, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
 import { openDisks, type DistroInfo, type DistroSource } from "./distro.ts";
 import { ConsoleOutput } from "./output.ts";
 import { snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
@@ -749,15 +749,6 @@ function swapArgs(opts: Pick<CreateKernelOptions, "zram" | "zswap">): string {
 	return zram ? ` kw.zram=${zram}` : zswap ? ` zswap.enabled=1 kw.swapfile=${zswap}` : "";
 }
 
-/** Close a disk built from a spec: its close() (OpfsDisk, DistroDisk, FileDisk) or its store's (a CowDisk). */
-async function closeDisk(d: BlockDevice): Promise<void> {
-	try {
-		const c = d as BlockDevice & { close?: () => void; store?: { close?: () => Promise<void> } | null };
-		if (typeof c.close === "function") c.close();
-		else await c.store?.close?.();
-	} catch {}
-}
-
 function isBackend(n: NetDevice | NetBackend): n is NetBackend {
 	return typeof (n as NetBackend).connect === "function" && typeof (n as NetDevice).send !== "function";
 }
@@ -1313,172 +1304,176 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const { skipped } = built;
 	const owned = built.disks.filter((d) => !items.includes(d));
 	if (distro?.owned) owned.push(distro.disk);
-	const disks = distro ? [distro.disk, ...built.disks] : built.disks;
-	if (disks.length > MAX_DEVS) {
-		await Promise.all(owned.map(closeDisk));
-		throw new BootError("boot", `disks: ${disks.length} disks${distro ? " (the distro image included)" : ""}, and the kernel takes at most ${MAX_DEVS}`);
-	}
-	const cmdline = (opts.cmdline ?? (initrdBytes === undefined && bundled.initrd && bundled.cmdline ? bundled.cmdline
-		: disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init")) + swapArgs(opts)
-		+ (opts.aslr ? " kw.aslr=1" : "");
-
-	let tailscale: TailscaleClient | undefined;
-	let net: NetDevice | undefined;
+	// Own the opened specs until the instance takes them; every earlier setup failure closes them.
 	try {
-		if (isNetSpec(opts.net) && opts.net.tailscale && !opts.netTunnel) tailscale = await startTailscale(platform.tailscale, opts.net.tailscale, opts.onTailscale, log);
-		net = !opts.net ? undefined : isNetSpec(opts.net) ? buildNet(opts.net, platform.devices, devCtx, opts.netTunnel ?? tailscale)
-			: isBackend(opts.net) ? new NetStack({ backend: opts.net, log: opts.log }) : opts.net;
-	} catch (e) {
-		void tailscale?.close();
-		throw e;
-	}
-
-	let kernelRef: Kernel | undefined;
-	// kwserial: the ports here (SerialHost), or with serial.raw (the kernel worker) on its owner.
-	const nSerial = serialPorts(opts.serial);
-	const serialOpt = typeof opts.serial === "object" ? opts.serial : undefined;
-	const serialHost = nSerial && !serialOpt?.raw ? new SerialHost({
-		ports: nSerial, log,
-		send: (ops) => { for (const m of ops) kernelRef?.serial.receive(m); },
-	}) : undefined;
-	// kwbt: the controller here (BluetoothHost), or with bluetooth.raw (the kernel worker) on its owner.
-	const btOpt = typeof opts.bluetooth === "object" ? opts.bluetooth : undefined;
-	const btHost = opts.bluetooth && !btOpt?.raw ? new BluetoothHost({
-		log,
-		send: (ops) => { for (const m of ops) kernelRef?.bluetooth.receive(m); },
-	}) : undefined;
-	// kwusb: the devices next to the kernel, on this thread (in worker mode too: the worker's side of
-	// the bridge drives this UsbHost for the owner).
-	const nUsb = usbPorts(opts.usb);
-	const usbOpt = typeof opts.usb === "object" ? opts.usb : undefined;
-	const usbHost = nUsb ? new UsbHost({ ports: nUsb, log, hiddenClasses: usbOpt?.hiddenClasses }) : undefined;
-	const vsock = vopt && !raw ? new VsockHost({
-		send: (pkt) => kernelRef?.vsock.deliver(pkt),
-		bufferSize: typeof vopt === "object" ? vopt.bufferSize : undefined,
-		log,
-	}) : undefined;
-
-	let instance: KernelInstance | undefined;
-	let started!: () => void;
-	const startedP = new Promise<void>((r) => (started = r));
-	let kernel!: Kernel;
-	// From here a failure ends the Tailscale node too: before the instance exists through this catch, after it through its exit.
-	try {
-		kernel = new Kernel({
-			module, initrd, cmdline, disks, net,
-			memoryMiB,
-			memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
-			memory64: opts.memory64,
-			jit: opts.jit,
-			cpus: opts.cpus,
-			spawnCpu: platform.spawnCpu,
-			whyNoCpus: platform.whyNoCpus,
-			consoleRing: opts.consoleRing,
-			flushOutput: opts.flushOutput,
-			profile: opts.profile === true ? {} : opts.profile || undefined,
-			spawnSampler: platform.spawnSampler,
-			restore: opts.restore,
-			display: opts.display ?? (opts.gpu ? true : undefined),
-			onDisplay: opts.onDisplay,
-			onInput: opts.onInput,
-			sound: opts.sound,
-			soundIn: opts.soundIn,
-			camera: opts.camera,
-			cameraStore,
-			gpu: !!opts.gpu,
-			gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
-			vsock: !!vopt,
-			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
-			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
-			shm: !!opts.shm,
-			serialPorts: nSerial,
-			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
-			bluetooth: !!opts.bluetooth,
-			onBluetooth: btOpt?.raw ? btOpt.raw.send : btHost && ((m) => btHost.receive(m)),
-			usbPorts: nUsb,
-			log: opts.log,
-			write: (bytes) => {
-				opts.onOutput?.(bytes);
-				instance?.emit(bytes);
-			},
-			onStage: (stage, detail) => {
-				if (stage === "memory") progress({ stage, ...(detail as MemoryStage) });
-				else if (stage === "instantiate") progress({ stage });
-				else if (stage === "start") {
-					progress({ stage, cmdline });
-					started();
-				}
-			},
-		});
-		kernelRef = kernel;
-		instance = new KernelInstance(kernel, module, cmdline, net, compileMs);
-	} catch (e) {
-		void tailscale?.close();
-		throw e;
-	}
-	instance.attachTailscale(tailscale);
-	if (vsock) instance.attachVsock(vsock);
-	if (vsock && distro) watchDefaultUser(vsock, log);
-	instance.attachSerial(serialHost);
-	if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
-	instance.attachBluetooth(btHost);
-	if (btHost && btOpt?.attach) attachBluetoothController(btHost, btOpt.attach, log);
-	if (usbHost) {
-		usbHost.device = kernel.usb;
-		instance.attachUsb(usbHost);
-		if (usbOpt?.bridge) instance.usbWorker = new UsbWorkerSide(usbHost, usbOpt.bridge);
-		attachUsbBackends(usbHost, usbOpt?.attach, log);
-	}
-	instance.skippedDisks = skipped;
-	instance.distro = distro?.disk.info;
-	instance.own(owned);
-	if (opts.consoleSize) kernel.setConsoleSize(opts.consoleSize.cols, opts.consoleSize.rows);
-	if (raw?.keep) kernel.vsock.keep = new Set(raw.keep);
-	let rest = mounts;
-	if (opts.restore && vsock) {
-		try {
-			rest = await instance.restoreMounts(opts.restore, mounts);
-		} catch (e) {
-			instance.stop({ code: 1, reason: (e as Error).message });
-			throw new BootError("boot", `snapshot: host file systems: ${(e as Error).message}`, { cause: e });
+		const disks = distro ? [distro.disk, ...built.disks] : built.disks;
+		if (disks.length > MAX_DEVS) {
+			throw new BootError("boot", `disks: ${disks.length} disks${distro ? " (the distro image included)" : ""}, and the kernel takes at most ${MAX_DEVS}`);
 		}
-	}
+		const cmdline = (opts.cmdline ?? (initrdBytes === undefined && bundled.initrd && bundled.cmdline ? bundled.cmdline
+			: disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init")) + swapArgs(opts)
+			+ (opts.aslr ? " kw.aslr=1" : "");
 
-	const booting = kernel.boot();
-	// `signal` aborts the boot until createKernel() resolves, and has no effect after.
-	let onAbort: (() => void) | undefined;
-	const aborted = signal && new Promise<void>((resolve) => {
-		onAbort = resolve;
-		if (signal.aborted) onAbort();
-		else signal.addEventListener("abort", onAbort, { once: true });
-	});
-	try {
-		await Promise.race(aborted ? [startedP, booting, aborted] : [startedP, booting]);
-	} catch (e) {
-		const err = e as Error;
-		instance.stop({ code: 1, reason: err.message });
-		throw new BootError(err.name === "MemoryAllocationError" ? "memory" : "boot", err.message, { cause: e });
+		let tailscale: TailscaleClient | undefined;
+		let net: NetDevice | undefined;
+		try {
+			if (isNetSpec(opts.net) && opts.net.tailscale && !opts.netTunnel) tailscale = await startTailscale(platform.tailscale, opts.net.tailscale, opts.onTailscale, log);
+			net = !opts.net ? undefined : isNetSpec(opts.net) ? buildNet(opts.net, platform.devices, devCtx, opts.netTunnel ?? tailscale)
+				: isBackend(opts.net) ? new NetStack({ backend: opts.net, log: opts.log }) : opts.net;
+		} catch (e) {
+			void tailscale?.close();
+			throw e;
+		}
+
+		let kernelRef: Kernel | undefined;
+		// kwserial: the ports here (SerialHost), or with serial.raw (the kernel worker) on its owner.
+		const nSerial = serialPorts(opts.serial);
+		const serialOpt = typeof opts.serial === "object" ? opts.serial : undefined;
+		const serialHost = nSerial && !serialOpt?.raw ? new SerialHost({
+			ports: nSerial, log,
+			send: (ops) => { for (const m of ops) kernelRef?.serial.receive(m); },
+		}) : undefined;
+		// kwbt: the controller here (BluetoothHost), or with bluetooth.raw (the kernel worker) on its owner.
+		const btOpt = typeof opts.bluetooth === "object" ? opts.bluetooth : undefined;
+		const btHost = opts.bluetooth && !btOpt?.raw ? new BluetoothHost({
+			log,
+			send: (ops) => { for (const m of ops) kernelRef?.bluetooth.receive(m); },
+		}) : undefined;
+		// kwusb: the devices next to the kernel, on this thread (in worker mode too: the worker's side of
+		// the bridge drives this UsbHost for the owner).
+		const nUsb = usbPorts(opts.usb);
+		const usbOpt = typeof opts.usb === "object" ? opts.usb : undefined;
+		const usbHost = nUsb ? new UsbHost({ ports: nUsb, log, hiddenClasses: usbOpt?.hiddenClasses }) : undefined;
+		const vsock = vopt && !raw ? new VsockHost({
+			send: (pkt) => kernelRef?.vsock.deliver(pkt),
+			bufferSize: typeof vopt === "object" ? vopt.bufferSize : undefined,
+			log,
+		}) : undefined;
+
+		let instance: KernelInstance | undefined;
+		let started!: () => void;
+		const startedP = new Promise<void>((r) => (started = r));
+		let kernel!: Kernel;
+		// From here a failure ends the Tailscale node too: before the instance exists through this catch, after it through its exit.
+		try {
+			kernel = new Kernel({
+				module, initrd, cmdline, disks, net,
+				memoryMiB,
+				memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
+				memory64: opts.memory64,
+				jit: opts.jit,
+				cpus: opts.cpus,
+				spawnCpu: platform.spawnCpu,
+				whyNoCpus: platform.whyNoCpus,
+				consoleRing: opts.consoleRing,
+				flushOutput: opts.flushOutput,
+				profile: opts.profile === true ? {} : opts.profile || undefined,
+				spawnSampler: platform.spawnSampler,
+				restore: opts.restore,
+				display: opts.display ?? (opts.gpu ? true : undefined),
+				onDisplay: opts.onDisplay,
+				onInput: opts.onInput,
+				sound: opts.sound,
+				soundIn: opts.soundIn,
+				camera: opts.camera,
+				cameraStore,
+				gpu: !!opts.gpu,
+				gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
+				vsock: !!vopt,
+				onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
+				onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
+				shm: !!opts.shm,
+				serialPorts: nSerial,
+				onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
+				bluetooth: !!opts.bluetooth,
+				onBluetooth: btOpt?.raw ? btOpt.raw.send : btHost && ((m) => btHost.receive(m)),
+				usbPorts: nUsb,
+				log: opts.log,
+				write: (bytes) => {
+					opts.onOutput?.(bytes);
+					instance?.emit(bytes);
+				},
+				onStage: (stage, detail) => {
+					if (stage === "memory") progress({ stage, ...(detail as MemoryStage) });
+					else if (stage === "instantiate") progress({ stage });
+					else if (stage === "start") {
+						progress({ stage, cmdline });
+						started();
+					}
+				},
+			});
+			kernelRef = kernel;
+			instance = new KernelInstance(kernel, module, cmdline, net, compileMs);
+		} catch (e) {
+			void tailscale?.close();
+			throw e;
+		}
+		instance.attachTailscale(tailscale);
+		if (vsock) instance.attachVsock(vsock);
+		if (vsock && distro) watchDefaultUser(vsock, log);
+		instance.attachSerial(serialHost);
+		if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
+		instance.attachBluetooth(btHost);
+		if (btHost && btOpt?.attach) attachBluetoothController(btHost, btOpt.attach, log);
+		if (usbHost) {
+			usbHost.device = kernel.usb;
+			instance.attachUsb(usbHost);
+			if (usbOpt?.bridge) instance.usbWorker = new UsbWorkerSide(usbHost, usbOpt.bridge);
+			attachUsbBackends(usbHost, usbOpt?.attach, log);
+		}
+		instance.skippedDisks = skipped;
+		instance.distro = distro?.disk.info;
+		instance.own(owned.splice(0));
+		if (opts.consoleSize) kernel.setConsoleSize(opts.consoleSize.cols, opts.consoleSize.rows);
+		if (raw?.keep) kernel.vsock.keep = new Set(raw.keep);
+		let rest = mounts;
+		if (opts.restore && vsock) {
+			try {
+				rest = await instance.restoreMounts(opts.restore, mounts);
+			} catch (e) {
+				instance.stop({ code: 1, reason: (e as Error).message });
+				throw new BootError("boot", `snapshot: host file systems: ${(e as Error).message}`, { cause: e });
+			}
+		}
+
+		const booting = kernel.boot();
+		// `signal` aborts the boot until createKernel() resolves, and has no effect after.
+		let onAbort: (() => void) | undefined;
+		const aborted = signal && new Promise<void>((resolve) => {
+			onAbort = resolve;
+			if (signal.aborted) onAbort();
+			else signal.addEventListener("abort", onAbort, { once: true });
+		});
+		try {
+			await Promise.race(aborted ? [startedP, booting, aborted] : [startedP, booting]);
+		} catch (e) {
+			const err = e as Error;
+			instance.stop({ code: 1, reason: err.message });
+			throw new BootError(err.name === "MemoryAllocationError" ? "memory" : "boot", err.message, { cause: e });
+		} finally {
+			if (onAbort) signal!.removeEventListener("abort", onAbort);
+		}
+		booting.catch(() => {});
+		if (signal?.aborted) {
+			instance.stop({ code: 130, reason: "aborted" });
+			throw new BootError("boot", "aborted", { cause: signal.reason });
+		}
+		// A restored guest's virtio-gpu driver read a display size this host does not know: offer the current one.
+		if (opts.restore) kernel.gpu?.displayChanged(true);
+		instance.startMounts(rest);
+		instance.startCommands(commands);
+		// The tailnet address in the guest (tailscale0), unless net.tailscale.guestAddress is false or there is no kwtty to set it up.
+		const tsSpec = isNetSpec(opts.net) ? opts.net.tailscale : undefined;
+		if (tailscale && vsock && tsSpec?.guestAddress !== false)
+			tailscale.attachGuest((script, sig) => instance.exec("sh", ["-c", script], { signal: sig, user: "root" }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
+		instance.attachGl(startGl(glPrep, vsock, log));
+		instance.attachVk(startVk(vkPrep, vsock, log));
+		instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
+		// The closures made here (progress, write, ...) live as long as the kernel and keep this scope, `opts`
+		// with it: the snapshot goes, so that a caller who drops it once this resolved does not hold it here.
+		opts = { ...opts, restore: undefined };
+		return instance;
 	} finally {
-		if (onAbort) signal!.removeEventListener("abort", onAbort);
+		await Promise.all(owned.map(closeDisk));
 	}
-	booting.catch(() => {});
-	if (signal?.aborted) {
-		instance.stop({ code: 130, reason: "aborted" });
-		throw new BootError("boot", "aborted", { cause: signal.reason });
-	}
-	// A restored guest's virtio-gpu driver read a display size this host does not know: offer the current one.
-	if (opts.restore) kernel.gpu?.displayChanged(true);
-	instance.startMounts(rest);
-	instance.startCommands(commands);
-	// The tailnet address in the guest (tailscale0), unless net.tailscale.guestAddress is false or there is no kwtty to set it up.
-	const tsSpec = isNetSpec(opts.net) ? opts.net.tailscale : undefined;
-	if (tailscale && vsock && tsSpec?.guestAddress !== false)
-		tailscale.attachGuest((script, sig) => instance.exec("sh", ["-c", script], { signal: sig, user: "root" }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
-	instance.attachGl(startGl(glPrep, vsock, log));
-	instance.attachVk(startVk(vkPrep, vsock, log));
-	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
-	// The closures made here (progress, write, ...) live as long as the kernel and keep this scope, `opts`
-	// with it: the snapshot goes, so that a caller who drops it once this resolved does not hold it here.
-	opts = { ...opts, restore: undefined };
-	return instance;
 }

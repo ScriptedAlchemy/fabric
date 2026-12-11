@@ -203,8 +203,8 @@ export class DistroDisk implements BlockDevice {
 	}
 
 	/** Close the underlying disk (a FileDisk's descriptor), if it can be. */
-	close(): void {
-		(this.inner as { close?: () => void }).close?.();
+	close(): Promise<void> {
+		return closeDisk(this.inner);
 	}
 }
 
@@ -259,7 +259,7 @@ export async function openDistro(src: DistroSource, registry: DeviceRegistry | u
 	try {
 		return { disk: await DistroDisk.open(dev, { name, log: ctx.log, sha256: owned ? (item as { sha256?: string }).sha256 : undefined }), owned };
 	} catch (e) {
-		if (owned) try { (dev as { close?: () => void }).close?.(); } catch {}
+		if (owned) await closeDisk(dev);
 		throw new BootError("boot", `distro: ${(e as Error)?.message ?? e}`, { cause: e });
 	}
 }
@@ -276,7 +276,7 @@ export async function openDisks(src: DistroSource | undefined, items: ReadonlyAr
 		buildDisks(items, registry, ctx),
 	]);
 	if (distro.status === "fulfilled" && built.status === "fulfilled") return { distro: distro.value, ...built.value };
-	if (distro.status === "fulfilled" && distro.value?.owned) distro.value.disk.close();
+	if (distro.status === "fulfilled" && distro.value?.owned) await closeDisk(distro.value.disk);
 	if (built.status === "fulfilled") await Promise.all(built.value.disks.filter((d) => !items.includes(d)).map(closeDisk));
 	throw distro.status === "rejected" ? distro.reason : (built as PromiseRejectedResult).reason;
 }

@@ -225,12 +225,19 @@ export interface SkippedDisk {
 	reason: string;
 }
 
-/** Close a disk built from a spec: its close() (OpfsDisk, DistroDisk, FileDisk) or its store's (a CowDisk). Errors are ignored. */
+/** Close a disk built from a spec, including a CowDisk's owned store and base. Errors are ignored. */
 export async function closeDisk(d: BlockDevice): Promise<void> {
 	try {
-		const c = d as BlockDevice & { close?: () => void; store?: { close?: () => Promise<void> } | null };
-		if (typeof c.close === "function") c.close();
-		else await c.store?.close?.();
+		const c = d as BlockDevice & {
+			close?: () => void | Promise<void>;
+			store?: { close?: () => void | Promise<void> } | null;
+			base?: { close?: () => void | Promise<void> };
+		};
+		if (typeof c.close === "function") await c.close();
+		else {
+			try { await c.store?.close?.(); }
+			finally { await c.base?.close?.(); }
+		}
 	} catch {}
 }
 
@@ -251,22 +258,25 @@ export async function buildDisks(items: ReadonlyArray<BlockDevice | DiskSpec>, r
 		return await make(item, { ...ctx, index });
 	}));
 	const disks: BlockDevice[] = [], skipped: SkippedDisk[] = [];
-	for (let index = 0; index < items.length; index++) {
-		const r = results[index]!;
-		if (r.status === "fulfilled") {
-			disks.push(r.value);
-			continue;
+	try {
+		for (let index = 0; index < items.length; index++) {
+			const r = results[index]!;
+			if (r.status === "fulfilled") {
+				disks.push(r.value);
+				continue;
+			}
+			const item = items[index] as DiskSpec, e: unknown = r.reason;
+			const reason = (e as Error)?.message ?? String(e);
+			if (!item.optional)
+				throw e instanceof BootError ? e : new BootError("boot", `disk ${index} (${item.kind}): ${reason}`, { cause: e });
+			ctx.log(`[host] disk ${index} (${item.kind}) left out: ${reason}`);
+			skipped.push({ index, kind: item.kind, reason });
 		}
-		const item = items[index] as DiskSpec, e: unknown = r.reason;
-		const reason = (e as Error)?.message ?? String(e);
-		if (!item.optional) {
-			await Promise.all(results.map((o, i) => o.status === "fulfilled" && o.value !== items[i] ? closeDisk(o.value) : undefined));
-			throw e instanceof BootError ? e : new BootError("boot", `disk ${index} (${item.kind}): ${reason}`, { cause: e });
-		}
-		ctx.log(`[host] disk ${index} (${item.kind}) left out: ${reason}`);
-		skipped.push({ index, kind: item.kind, reason });
+		return { disks, skipped };
+	} catch (e) {
+		await Promise.all(results.map((o) => o.status === "fulfilled" && !items.includes(o.value) ? closeDisk(o.value) : undefined));
+		throw e;
 	}
-	return { disks, skipped };
 }
 
 /** Build the network device of a spec; `tunnel` is the spec's `tailscale` (or a worker's RemoteTunnel), built by the caller. */

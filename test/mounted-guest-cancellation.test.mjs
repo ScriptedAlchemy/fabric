@@ -73,9 +73,39 @@ test("mounted guest results retain streamed output truncation", async () => {
     async stop() {},
   };
   const result = await runMountedGuest({ boot: async () => vm }, new Uint8Array(), async () => assert.fail("no mounts"),
-    { ...job(), mounts: [] }, { signal: new AbortController().signal, onStdin() {},
+    { ...job(), mounts: [] }, { signal: new AbortController().signal,
       onEvent(event) { if (event.type === "output") delivered += event.data.byteLength; } });
   assert.equal(delivered, bytes.byteLength);
   assert.equal(result.stdout.length, 1_048_576);
   assert.deepEqual(result.truncated, { stdout: true, stderr: false });
+});
+
+test("a mounted job streams before exit with one-shot stdin and no streaming opt-in", async () => {
+  const ended = Promise.withResolvers(), output = Promise.withResolvers(), controllers = {};
+  const input = Buffer.of(0, 255, 10), written = [], delivered = [];
+  let eof = false, stopped = false;
+  const vm = {
+    async exec() { return { stdout: "0\nMemTotal: 1024 kB\n", stderr: "", exitCode: 0, signal: null }; },
+    async spawn() { return {
+      stdin: new WritableStream({ write(bytes) { written.push(bytes); }, close() { eof = true; } }),
+      stdout: new ReadableStream({ start(controller) { controllers.stdout = controller; controller.enqueue(input); } }),
+      stderr: new ReadableStream({ start(controller) { controllers.stderr = controller; } }),
+      ended: ended.promise, async close() {},
+    }; },
+    async stop() { stopped = true; },
+  };
+  const running = runMountedGuest({ boot: async () => vm }, new Uint8Array(), async () => assert.fail("no mounts"),
+    { ...job(), mounts: [], input: { base64: input.toString("base64") } }, { signal: new AbortController().signal,
+      onEvent(event) { if (event.type === "output") { delivered.push(event.data); output.resolve(); } } });
+  await Promise.race([output.promise, running.then(() => assert.fail("job completed before output was delivered"))]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  assert.equal(eof, true);
+  assert.deepEqual(Buffer.concat(written), input);
+  assert.deepEqual(Buffer.concat(delivered), input);
+  controllers.stdout.close();
+  controllers.stderr.close();
+  ended.resolve({ type: "exit", code: 0 });
+  assert.equal((await running).exitCode, 0);
+  assert.equal(stopped, true);
 });

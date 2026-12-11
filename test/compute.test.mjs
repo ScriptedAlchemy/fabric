@@ -19,6 +19,23 @@ function fakeBoot({ exec, fabric } = {}) {
     calls.push(["boot", options.cpus, options.memoryMiB]);
     return {
       memoryMiB: options.memoryMiB ?? 2048,
+      spawn: async (command, args, { signal }) => {
+        calls.push(["exec", command, ...args]);
+        const result = exec ? await exec(signal, command, args) : { stdout: "ok\n", stderr: "", exitCode: 0, signal: null };
+        const stream = text => new ReadableStream({
+          start(controller) {
+            if (text) controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+        return {
+          stdin: new WritableStream(),
+          stdout: stream(result.stdout), stderr: stream(result.stderr),
+          ended: Promise.resolve(result.signal === null
+            ? { type: "exit", code: result.exitCode } : { type: "signal", signal: result.signal }),
+          close: async () => {},
+        };
+      },
       exec: async (command, args, { signal }) => {
         if (args[1]?.includes("/sys/devices/system/cpu/online")) {
           return { stdout: `0-${Math.min(options.cpus ?? 8, 3) - 1}\nMemTotal:        1800000 kB\n`, stderr: "", exitCode: 0, signal: null };
@@ -42,7 +59,7 @@ test("run() boots, runs, stops and reports where it ran", async () => {
   assert.deepEqual(result.placement.guest, { requestedCpus: 2, online: "0-1", onlineCpus: 2, kernelCpuLimit: undefined,
     memoryMiB: 2048, linuxMemTotalMiB: 1758, reservedMiB: 290 });
   assert.deepEqual(calls, [["boot", 2, undefined], ["exec", "echo", "ok"], ["stop"]]);
-  assert.deepEqual(events, ["boot", "booted", "exec", "stop"]);
+  assert.deepEqual(events, ["boot", "booted", "exec", "output", "stop"]);
   for (const key of ["bootMs", "execMs", "stopMs", "totalMs"]) assert.equal(typeof result.timing[key], "number");
 });
 
