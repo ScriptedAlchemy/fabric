@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fs from "node:fs";
+import fsp, { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { guestRootHeader, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import { listenRdmaProbes, probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
@@ -23,6 +25,33 @@ const interfaces = [
   { address: "10.80.0.5", prefix: 30, mbps: 100_000, roce: "mlx5_0" },
 ];
 const links = [{ sender: "10.80.0.2", receiver: "10.80.0.1" }];
+const nativeBackend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: identity };
+
+async function rootStore(t, { seed = [], cap = archive.imageBytes * 2, log } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-root-reclaim-"));
+  const storage = join(directory, "store");
+  const helper = join(directory, "helper.mjs");
+  let roots;
+  t.after(async () => {
+    try { await roots?.settled(); }
+    finally { await rm(directory, { recursive: true, force: true }); }
+  });
+  await fsp.mkdir(storage);
+  await Promise.all(seed.map(digest => writeFile(join(storage, digest), Buffer.alloc(archive.imageBytes))));
+  await writeFile(helper, `#!${process.execPath}
+import { readFileSync, writeFileSync } from "node:fs";
+readFileSync(0);
+process.stdout.write("READY 31337\\n");
+writeFileSync(process.argv[3], Buffer.alloc(Number(process.argv[4]), 7));
+process.stdout.write("OK 0\\n");
+`, { mode: 0o700 });
+  roots = await openGuestRoots(storage, {}, {
+    cap, floor: 0, log, rdma: { helper: { path: helper, interfaces }, nativeDigest: identity, memoryDirectory: directory, log },
+  });
+  const { builder } = roots.offer().rdma;
+  return { directory, storage, roots, stage: (root, job, member, connect = () => {}) =>
+    roots.stageRdma({ links, builder }, root, job, member, t.signal, 100, 0, connect) };
+}
 
 test("RDMA root staging validates endpoints and wire frames", () => {
   for (const bad of [[], [...links, ...links], [{ ...links[0], sender: "127.0.0.1" }]]) {
@@ -34,39 +63,22 @@ test("RDMA root staging validates endpoints and wire frames", () => {
 });
 
 test("root staging reclaims idle durable entries without evicting leased images", async t => {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-root-reclaim-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const storage = join(directory, "store");
-  const helper = join(directory, "helper.mjs");
   const idle = "b".repeat(64);
   const active = "c".repeat(64);
-  const cap = archive.imageBytes * 2;
-  const options = { cap, floor: 0, rdma: { helper: { path: helper, interfaces }, nativeDigest: identity, memoryDirectory: directory } };
-  await (await openGuestRoots(storage, {}, { cap, floor: 0 })).settled();
-  await Promise.all([idle, active].map(digest => writeFile(join(storage, digest), Buffer.alloc(archive.imageBytes))));
-  await writeFile(helper, `#!${process.execPath}
-import { readFileSync, writeFileSync } from "node:fs";
-readFileSync(0);
-process.stdout.write("READY 31337\\n");
-writeFileSync(process.argv[3], Buffer.alloc(Number(process.argv[4]), 7));
-process.stdout.write("OK 0\\n");
-`, { mode: 0o700 });
   const logs = [];
-  const roots = await openGuestRoots(storage, {}, { ...options, log: message => logs.push(message) });
-  t.after(() => roots.settled());
+  const { directory, storage, roots, stage } = await rootStore(t, { seed: [idle, active], log: message => logs.push(message) });
   const provider = await providerFixture(t, {
     directory, roots,
-    guestBackends: [wasmBackend, { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: identity }],
+    guestBackends: [wasmBackend, nativeBackend],
     startGuest: () => assert.fail("a stale root offer must not start a guest"),
   });
   const member = provider.key.id;
   const lease = roots.acquire(active, randomUUID(), member);
   assert.ok(lease);
   await using held = lease;
-  const { builder } = roots.offer().rdma;
   assert.equal(roots.offer().stagingBytes, archive.imageBytes);
   const job = randomUUID();
-  const result = await roots.stageRdma({ links, builder }, archive, job, member, t.signal, 100, 0, () => {
+  const result = await stage(archive, job, member, () => {
     assert.equal(roots.has(idle), false, "the stale offer is retired before the transfer");
     assert.equal(roots.acquire(idle, randomUUID(), member), undefined);
     assert.equal(roots.has(active), true);
@@ -83,6 +95,167 @@ process.stdout.write("OK 0\\n");
   assert.equal(staged.receipt.cache, "miss");
   await roots.settled();
   assert.deepEqual((await readdir(storage)).sort(), [archive.sha256, active].sort());
+});
+
+function diskError() {
+  return Object.assign(new Error("injected root persistence failure"), { code: "EIO" });
+}
+
+test("failed root persistence keeps the handoff, then releases idle cache capacity", async t => {
+  for (const operation of ["copyFile", "sync", "rename"]) await t.test(operation, async t => {
+    const { roots, storage, stage } = await rootStore(t, { cap: archive.imageBytes });
+    const partial = join(storage, `.persist.${archive.sha256}`);
+    const { copyFile, open, rename, rm } = fsp;
+    const firstCleaned = Promise.withResolvers(), retryCleaned = Promise.withResolvers();
+    let attempts = 0, cleanups = 0;
+    t.mock.method(fsp, "copyFile", async (from, to, ...args) => {
+      if (to === partial) {
+        attempts++;
+        if (operation === "copyFile") throw diskError();
+      }
+      return copyFile(from, to, ...args);
+    });
+    if (operation === "sync") t.mock.method(fsp, "open", async (path, ...args) => {
+      const file = await open(path, ...args);
+      if (path === partial) file.sync = async () => { throw diskError(); };
+      return file;
+    });
+    if (operation === "rename") t.mock.method(fsp, operation, async (from, ...args) => {
+      if (from === partial) throw diskError();
+      return rename(from, ...args);
+    });
+    t.mock.method(fsp, "rm", async (path, ...args) => {
+      await rm(path, ...args);
+      if (path === partial) (++cleanups === 1 ? firstCleaned : retryCleaned).resolve();
+    });
+    const statfsSync = fs.statfsSync;
+    let diskBytes;
+    t.mock.method(fs, "statfsSync", (path, ...args) =>
+      path === storage && diskBytes !== undefined ? { bavail: diskBytes, bsize: 1 } : statfsSync(path, ...args));
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    const member = `SHA256:${identity}`, job = randomUUID();
+    const replacement = { ...archive, sha256: "b".repeat(64) };
+    assert.ok("transferMs" in await stage(archive, job, member));
+    await firstCleaned.promise;
+    await nextTurn();
+    assert.equal(attempts, 2);
+    await retryCleaned.promise;
+    await nextTurn();
+    assert.deepEqual(await readdir(storage), []);
+    assert.equal(roots.offer().stagingBytes, 0, "the failed copy still belongs to the staging job");
+    assert.match(await stage(replacement, randomUUID(), member), /with 0 available/);
+
+    const lease = roots.acquire(archive.sha256, job, member);
+    assert.equal(lease.receipt.cache, "miss");
+    assert.deepEqual(await readFile(lease.image), Buffer.alloc(archive.imageBytes, 7));
+    assert.equal(roots.offer().stagingBytes, 0);
+    await assert.rejects(roots.discard(archive.sha256, job, member), /still in use/);
+    await lease[Symbol.asyncDispose]();
+    await lease[Symbol.asyncDispose]();
+    diskBytes = archive.imageBytes - 1;
+    assert.equal(roots.offer().stagingBytes, diskBytes, "a volatile root cannot credit disk space");
+    assert.match(await stage(replacement, randomUUID(), member), /with 4095 available/);
+    assert.ok(roots.has(archive.sha256), "a disk-space refusal did not evict the root");
+    diskBytes = undefined;
+    assert.equal(roots.offer().stagingBytes, archive.imageBytes);
+
+    await assert.rejects(roots.discard(archive.sha256, randomUUID(), member), /owned by another job/);
+    if (operation === "rename") assert.equal(await roots.discard(archive.sha256, job, member), true);
+    assert.ok("transferMs" in await stage(replacement, randomUUID(), member, () => {
+      assert.equal(roots.acquire(archive.sha256, randomUUID(), member), undefined);
+    }));
+    assert.equal(roots.has(archive.sha256), false);
+    await assert.rejects(readFile(lease.image), { code: "ENOENT" });
+    assert.equal(roots.offer().stagingBytes, 0, "the replacement is charged once");
+  });
+});
+
+test("a live root reader survives persistence failure, retry and reclamation", async t => {
+  const idle = "b".repeat(64);
+  const { directory, storage, roots, stage } = await rootStore(t, { seed: [idle] });
+  const { copyFile, rename, rm } = fsp;
+  const partial = join(storage, `.persist.${archive.sha256}`);
+  const first = Promise.withResolvers(), retry = Promise.withResolvers(), published = Promise.withResolvers();
+  const volatileRemoved = Promise.withResolvers();
+  const failed = Promise.withResolvers();
+  const guestStarted = Promise.withResolvers(), guestFinished = Promise.withResolvers();
+  let volatilePath;
+  let attempts = 0;
+  t.mock.method(fsp, "copyFile", async (from, to, ...args) => {
+    if (to === partial) {
+      if (++attempts === 1) {
+        await first.promise;
+        throw diskError();
+      }
+      await retry.promise;
+    }
+    return copyFile(from, to, ...args);
+  });
+  t.mock.method(fsp, "rm", async (path, ...args) => {
+    await rm(path, ...args);
+    if (path === partial) failed.resolve();
+    if (path === volatilePath) volatileRemoved.resolve();
+  });
+  t.mock.method(fsp, "rename", async (from, to, ...args) => {
+    await rename(from, to, ...args);
+    if (from === partial) published.resolve();
+  });
+  syncBuiltinESMExports();
+
+  const provider = await providerFixture(t, {
+    directory, roots, guestBackends: [wasmBackend, nativeBackend],
+    async startGuest({ root }) {
+      guestStarted.resolve(root.image);
+      await guestFinished.promise;
+      assert.deepEqual(await readFile(root.image), Buffer.alloc(archive.imageBytes, 7));
+      return { backend: nativeBackend };
+    },
+  });
+  const member = provider.key.id, job = randomUUID();
+  const replacement = { ...archive, sha256: "c".repeat(64) };
+  const bytes = Buffer.alloc(archive.imageBytes, 7);
+  try {
+    assert.ok("transferMs" in await stage(archive, job, member));
+    await assert.rejects(roots.discard(archive.sha256, job, member), /still in use or being persisted/);
+    const submission = await provider.submit({ root: archive }, { id: job });
+    assert.equal(submission.status, 200);
+    volatilePath = await guestStarted.promise;
+    assert.deepEqual(await readFile(volatilePath), bytes);
+    first.resolve();
+    await failed.promise;
+    await nextTurn();
+    assert.equal(attempts, 2, "the first failure triggered one retry");
+    assert.equal(roots.offer().stagingBytes, archive.imageBytes);
+    await assert.rejects(roots.discard(archive.sha256, job, member), /still in use or being persisted/);
+    assert.ok("transferMs" in await stage(replacement, randomUUID(), member, () => {
+      assert.equal(roots.has(idle), false);
+      assert.equal(roots.has(archive.sha256), true);
+    }));
+    assert.deepEqual(await readFile(volatilePath), bytes);
+    retry.resolve();
+    await published.promise;
+    await nextTurn();
+    const durable = roots.acquire(archive.sha256, randomUUID(), member);
+    assert.equal(durable.image, join(storage, archive.sha256));
+    assert.deepEqual(await readFile(durable.image), bytes);
+    assert.deepEqual(await readFile(volatilePath), bytes, "publication does not move a live reader's path");
+    await durable[Symbol.asyncDispose]();
+    guestFinished.resolve();
+    const outcome = (await events(submission)).at(-1);
+    assert.equal(outcome.status, "done", JSON.stringify(outcome));
+    await volatileRemoved.promise;
+    assert.equal(attempts, 2);
+    assert.equal(roots.offer().stagingBytes, archive.imageBytes, "the durable image is now idle and charged only once");
+    await assert.rejects(readFile(volatilePath), { code: "ENOENT" });
+  } finally {
+    first.resolve();
+    retry.resolve();
+    guestFinished.resolve();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test("pinned RoCE staging falls back before verification and publishes only complete compatible images", { timeout: 15_000 }, async t => {

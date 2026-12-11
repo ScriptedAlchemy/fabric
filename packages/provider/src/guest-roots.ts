@@ -35,13 +35,14 @@ interface RdmaReceiver {
 type Received = { transferMs: number; buildMs: number };
 type Staged = Received | { status: "fallback" | "failed"; reason: string };
 type ReceiveRoot = (path: string) => Promise<Exclude<Staged, Received> | undefined>;
+type RootStorage =
+  | { kind: "durable"; path: string }
+  | { kind: "volatile"; path: string; users: number; persistence: "active" | "failed" };
 interface RootEntry {
-  path: string;
+  storage: RootStorage;
   bytes: number;
   users: number;
   built?: { job: JobId; member: ProviderId; ms: number; transfer: JobTransfer; reservedUntil: number };
-  memory?: { users: number };
-  persisting?: true;
   used?: true;
 }
 
@@ -76,7 +77,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     const digest = parseSha256(name);
     if (!digest.ok) continue;
     const info = await stat(path);
-    if (info.isFile()) images.set(digest.value, { path, bytes: info.size, users: 0 });
+    if (info.isFile()) images.set(digest.value, { storage: { kind: "durable", path }, bytes: info.size, users: 0 });
   }
   let stored = [...images.values()].reduce((sum, image) => sum + image.bytes, 0);
   let pendingDiskBytes = 0;
@@ -85,14 +86,22 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   const flushes = new Set<Promise<void>>();
   const rdmaOffer = memory && rdma && { builder: rootBuilderIdentity(rdma.nativeDigest) };
 
-  function freeBytes(reclaimable = 0) {
+  function diskBytes() {
     const { bavail, bsize } = statfsSync(directory);
-    return Math.max(0, Math.min(cap - stored, bavail * bsize - floor - pendingDiskBytes) + reclaimable);
+    return bavail * bsize - floor;
+  }
+
+  function freeBytes(reclaimable = 0, reclaimableDisk = 0) {
+    return Math.max(0, Math.min(cap - stored + reclaimable, diskBytes() - pendingDiskBytes + reclaimableDisk));
+  }
+
+  function persisting(entry: RootEntry) {
+    return entry.storage.kind === "volatile" && entry.storage.persistence === "active";
   }
 
   function idle(entry: RootEntry) {
     // Give the upload's job a bounded handoff window even if it has not acquired the image yet.
-    return !entry.users && !entry.memory && !entry.persisting &&
+    return !entry.users && !persisting(entry) &&
       (!entry.built || entry.used || entry.built.reservedUntil <= performance.now());
   }
 
@@ -102,17 +111,16 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       for (const [digest, entry] of images) {
         if (!idle(entry)) continue;
         if (required <= freeBytes()) break;
+        if (entry.storage.kind === "volatile" && required <= cap - stored) continue;
         signal.throwIfAborted();
         // Remove the offer synchronously before unlinking. An acquire either got
         // here first and pinned the entry, or now sees a cache miss.
         images.delete(digest);
         try {
-          await rm(entry.path);
+          await rm(entry.storage.path, { force: true });
         } catch (error) {
-          if (!(error instanceof Error && Reflect.get(error, "code") === "ENOENT")) {
-            images.set(digest, entry);
-            throw error;
-          }
+          images.set(digest, entry);
+          throw error;
         }
         stored -= entry.bytes;
         reclaimed += entry.bytes;
@@ -124,40 +132,51 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
 
   function stagingBytes() {
     let reclaimable = 0;
-    for (const entry of images.values()) if (idle(entry)) reclaimable += entry.bytes;
-    return freeBytes(reclaimable);
+    let reclaimableDisk = 0;
+    for (const entry of images.values()) if (idle(entry)) {
+      reclaimable += entry.bytes;
+      if (entry.storage.kind === "durable") reclaimableDisk += entry.bytes;
+    }
+    return freeBytes(reclaimable, reclaimableDisk);
   }
 
-  function persistImage(digest: Sha256, entry: RootEntry) {
-    const source = entry.path;
+  function persistImage(digest: Sha256, entry: RootEntry, resident: Extract<RootStorage, { kind: "volatile" }>) {
+    const source = resident.path;
     const partial = join(directory, `.persist.${digest}`);
     const target = join(directory, digest);
-    entry.persisting = true;
     pendingDiskBytes += entry.bytes;
     const flushed = (async () => {
       try {
-        await copyFile(source, partial);
-        const file = await open(partial, "r");
-        try { await file.sync(); }
-        finally { await file.close(); }
-        await rename(partial, target);
-        const resident = entry.memory;
-        entry.path = target;
-        delete entry.memory;
-        if (resident?.users === 0) await rm(source, { force: true });
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (diskBytes() < pendingDiskBytes) {
+            rdma?.log?.(`fabric: Could not persist ${digest}: insufficient space above the provider's disk floor`);
+            return;
+          }
+          try {
+            await copyFile(source, partial);
+            const file = await open(partial, "r");
+            try { await file.sync(); }
+            finally { await file.close(); }
+            await rename(partial, target);
+          } catch (error) {
+            rdma?.log?.(`fabric: Could not persist ${digest}: ${String(error)}`);
+            await rm(partial, { force: true });
+            // Retry once, without giving up the reservation.
+            continue;
+          }
+          entry.storage = { kind: "durable", path: target };
+          if (resident.users === 0) await rm(source, { force: true });
+          return;
+        }
       } catch (error) {
-        rdma?.log?.(`fabric: Could not persist ${digest}: ${String(error)}`);
+        rdma?.log?.(`fabric: Could not finish persisting ${digest}: ${String(error)}`);
       } finally {
         pendingDiskBytes -= entry.bytes;
-        try { await rm(partial, { force: true }); }
-        finally { delete entry.persisting; }
+        if (entry.storage === resident) resident.persistence = "failed";
       }
     })();
     flushes.add(flushed);
-    void flushed.then(() => flushes.delete(flushed), error => {
-      rdma?.log?.(`fabric: Could not clean up ${partial}: ${String(error)}`);
-      flushes.delete(flushed);
-    });
+    void flushed.then(() => flushes.delete(flushed), () => flushes.delete(flushed));
   }
 
   async function stage(root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
@@ -167,7 +186,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     const free = stagingBytes();
     if (required > free) return `Root staging needs ${required} bytes of disk space, with ${free} available within the cache cap and disk floor`;
 
-    const rdmaPath = reserveMiB > 0 && memory ? join(memory, root.sha256) : undefined;
+    // A retired lease can still be unlinking its volatile file when the same digest is staged again.
+    const rdmaPath = reserveMiB > 0 && memory ? join(memory, `${root.sha256}.${randomBytes(8).toString("hex")}`) : undefined;
     let resident = false;
     const finished = Promise.withResolvers<void>();
     preparing = finished.promise;
@@ -194,15 +214,17 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         await rm(archive);
       }
       signal.throwIfAborted();
+      const storage: RootStorage = imageOnly
+        ? { kind: "volatile", path: image, users: 0, persistence: "active" }
+        : { kind: "durable", path: join(directory, root.sha256) };
       const entry: RootEntry = {
-        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, users: 0,
+        storage, bytes: root.imageBytes, users: 0,
         built: { job, member, ms: buildMs, transfer, reservedUntil: performance.now() + stagingOwnerMs },
       };
-      if (imageOnly) {
-        entry.memory = { users: 0 };
+      if (storage.kind === "volatile") {
         resident = true;
-        persistImage(root.sha256, entry);
-      } else await rename(image, entry.path);
+        persistImage(root.sha256, entry, storage);
+      } else await rename(image, storage.path);
       images.set(root.sha256, entry);
       stored += root.imageBytes;
       return { transferMs, buildMs };
@@ -230,10 +252,10 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const found = images.get(sha256);
       if (!found) return false;
       if (found.built?.job !== job || found.built.member !== member) throw new Error("Root is owned by another job");
-      if (found.users || found.memory || found.persisting) throw new Error("Root is still in use or being persisted");
+      if (found.users || persisting(found)) throw new Error("Root is still in use or being persisted");
       images.delete(sha256);
       try {
-        await rm(found.path);
+        await rm(found.storage.path, { force: true });
         stored -= found.bytes;
         return true;
       } catch (error) {
@@ -248,20 +270,20 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const receipt: GuestRootImage["receipt"] = built
         ? { sha256, cache: "miss", buildMs: built.ms }
         : { sha256, cache: "hit" };
-      const image = found.path;
-      const resident = found.memory;
+      const { storage } = found;
+      const image = storage.path;
       if (built) found.used = true;
       found.users++;
       // The oldest idle images are considered first.
       images.delete(sha256);
       images.set(sha256, found);
-      if (resident) resident.users++;
+      if (storage.kind === "volatile") storage.users++;
       let released = false;
       return { image, receipt, ...(built && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
         if (released) return;
         released = true;
         found.users--;
-        if (resident && --resident.users === 0 && found.path !== image) {
+        if (storage.kind === "volatile" && --storage.users === 0 && found.storage !== storage) {
           await rm(image, { force: true }).catch(error => rdma?.log?.(`fabric: Could not clean up ${image}: ${String(error)}`));
         }
       } };
