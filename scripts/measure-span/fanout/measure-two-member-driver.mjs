@@ -3,40 +3,19 @@
 // guest runs the selected fabric-span binary directly. One copy is local on
 // origin host and the other is forced through Span placement to peer. Both drive the
 // member protocol with the same credit-bound stream and credential burst.
-import { spawn, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile, copyFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { hostProbe } from './host-probe.mjs';
 
 const parse = argv => { const o={}; for(let i=0;i<argv.length;i++){if(!argv[i].startsWith('--'))continue;const k=argv[i].slice(2),v=argv[i+1]; if(v===undefined||v.startsWith('--'))o[k]=true; else {o[k]=v;i++;}} return o; };
 const a=parse(process.argv.slice(2));
 for(const k of ['build','peer-build','peer-ssh','out','label','round','variant','starters','acer-listen','peer-listen','home','agent']) if(a[k]===undefined) throw new Error(`missing --${k}`);
 const cli=join(a.build,'packages/cli/dist/cli/main.mjs');
 
-const hostProbe = (label, build) => {
-  const command = `set -e
-printf 'host='; hostname
-printf 'kernel='; uname -r
-printf 'arch='; uname -m
-printf 'pageSize='; getconf PAGESIZE
-printf 'thp='; sed -n '1p' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo unknown
-printf 'load='; cat /proc/loadavg
-printf 'bootId='; cat /proc/sys/kernel/random/boot_id
-printf 'onlineCpus='; nproc
-printf 'image='; sha256sum '${build}/build/native-vm/arm64/Image' | cut -d' ' -f1
-printf 'initramfs='; sha256sum '${build}/build/native-vm/arm64/initramfs.cpio.gz' | cut -d' ' -f1
-printf 'manifest='; sha256sum '${build}/build/native-vm/arm64/manifest.json' | cut -d' ' -f1
-`;
-  try {
-    const out = label === 'acer'
-      ? execFileSync('bash', ['-lc', command], { encoding: 'utf8' })
-      : execFileSync('ssh', ['-o','IdentityAgent=none','-o','BatchMode=yes','peer-host','bash','-lc',command], { encoding: 'utf8' });
-    return Object.fromEntries(out.trim().split('\n').map(line => { const i=line.indexOf('='); return [line.slice(0,i), line.slice(i+1)]; }));
-  } catch (error) { return { error: String(error?.message ?? error) }; }
-};
-const hostLoad = () => ({ at:new Date().toISOString(), acer:hostProbe('acer',a.build), gx:hostProbe('gx',a['peer-build']) });
+const hostLoad = () => ({ at:new Date().toISOString(), acer:hostProbe(a.build), gx:hostProbe(a['peer-build'], a['peer-ssh']) });
 
 function driverProblem(report, spawns) {
   if (report?.readError) return report.readError;
@@ -81,7 +60,7 @@ node packages/cli/dist/cli/main.mjs join --invite-file $d/i --name ${peerName} -
 trap 'kill $pid 2>/dev/null||:; wait $pid 2>/dev/null||:; rm -rf $d' EXIT INT TERM HUP
 for i in $(seq 1 180); do grep -q ' at https://' $d/p.log 2>/dev/null && { echo ready; sleep 900; exit 0; }; kill -0 $pid||{ cat $d/p.log; exit 1; }; sleep .5; done
 cat $d/p.log; exit 1`;
-const peer=spawn('ssh',['-o','IdentityAgent=none','-o','BatchMode=yes',a['peer-ssh'],'bash -s'],{stdio:['pipe','pipe','pipe']});
+const peer=spawn('ssh',['-o','IdentityAgent=none','-o','BatchMode=yes','--',a['peer-ssh'],'bash -s'],{stdio:['pipe','pipe','pipe']});
 processes.push(peer);
 let po='',pe='';peer.stdout.on('data',d=>po+=d);peer.stderr.on('data',d=>pe+=d);peer.stdin.end(peerScript);
 await new Promise((resolve, reject) => {
