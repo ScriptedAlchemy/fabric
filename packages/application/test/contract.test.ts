@@ -184,6 +184,57 @@ function hostFor(load: ApplicationModuleLoader, resources?: Readonly<Record<stri
   return { host, fabric };
 }
 
+test("schema and verb snapshots keep nested decoding in agreement with the descriptor", async () => {
+  const fields = { value: Int, keep: Int };
+  const entry = struct(fields);
+  const input = struct({ items: array(entry) });
+  const verb = unary(input, Int);
+  const verbs = { add: verb };
+  const contract = capability("demo.snapshot", 1, verbs);
+  const original = JSON.stringify(contract.descriptor);
+  assert.equal(Reflect.set(fields, "value", String), true);
+  assert.equal(Reflect.set(fields, "extra", Boolean), true);
+  assert.equal(Reflect.deleteProperty(fields, "keep"), true);
+  assert.equal(Reflect.deleteProperty(verbs, "add"), true);
+  assert.equal(Reflect.set(verb, "input", Null), false);
+  assert.equal(Reflect.set(entry, "decode", () => ({})), false);
+  if (entry.schema.type !== "object" || !entry.schema.properties) throw new Error("missing struct properties");
+  assert.equal(Reflect.set(entry.schema.properties, "value", String.schema), false);
+  assert.equal(JSON.stringify(contract.descriptor), original);
+  const value = { items: [{ value: 2, keep: 5 }] };
+  assert.deepEqual(input.decode(value, "invalid-input"), value);
+  assert.equal(validateAgainstSchema(contract.descriptor.verbs[0]!.input, value).ok, true);
+
+  let calls = 0;
+  const exposed = exposeService(contract, () => ({
+    add({ items }) { calls++; return items.reduce((sum, item) => sum + item.value + item.keep, 0); },
+  }));
+  const { host, fabric } = hostFor(async (_request, context) => {
+    const instance = await exposed.open(context);
+    const invoke: unknown = Reflect.get(instance, "invoke");
+    if (typeof invoke !== "function") throw new Error("missing invoke");
+    return {
+      release, contractVersion: 1, descriptor: exposed.descriptor, instance,
+      invoke: (name, input, options) => invoke.call(instance, name, input, options),
+      async close() {},
+    };
+  });
+  try {
+    const handle = await fabric.create({ name: "snapshot", contract });
+    assert.equal(await handle.add(value), 7);
+    const invalid = { items: [{ value: "two", extra: true }] };
+    await assert.rejects(handle.invoke("add", invalid), /keep: Field is required/);
+    const opened = await exposed.open({});
+    const invoke: unknown = Reflect.get(opened, "invoke");
+    if (typeof invoke !== "function") throw new Error("missing invoke");
+    await assert.rejects(invoke.call(opened, "add", invalid), /keep: Field is required/);
+    assert.equal(calls, 1);
+  } finally {
+    await fabric.dispose();
+    await host.dispose();
+  }
+});
+
 test("typed exposed methods receive call cancellation without ending their service lifetime", async () => {
   const entered = Promise.withResolvers<AbortSignal | undefined>();
   const cleaned = Promise.withResolvers<void>();

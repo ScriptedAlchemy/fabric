@@ -269,6 +269,52 @@ test("one span runs commands in turn on the same members and reports each comman
   assert.deepEqual([alpha.endCount, beta.endCount], [1, 1], "each member's input ends once, at close");
 });
 
+test("a throwing Span signal registration releases its queue position and pending root", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const reason = new Error("signal registration failed");
+  await assert.rejects(span.run(command, { listenForSignals() { throw reason; } }), error => error === reason);
+  const next = span.run(command);
+  await alpha.hello();
+  assert.equal((await alpha.next()).t, "capacity");
+  await settledTurn();
+  assert.equal(alpha.pending, 1, "the next command reached the member");
+  const root = await alpha.next();
+  await alpha.exit(root.id, { status: 7 });
+  assert.deepEqual((await next).exit, { status: 7 });
+  const closed = span.close();
+  await settledTurn();
+  assert.equal(alpha.endCount, 1, "the failed registration did not leave a pending root");
+  assert.equal((await closed).error, undefined);
+});
+
+test("a throwing Span signal cleanup still returns stdin and releases the next command", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const reason = new Error("signal cleanup failed");
+  const source = stalledSource();
+  const failed = assert.rejects(span.run(command, {
+    input: () => source,
+    listenForSignals: () => () => { throw reason; },
+  }), error => error === reason);
+  const next = span.run(command);
+  const root = await alpha.next();
+  await settledTurn();
+  assert.equal(alpha.pending, 0);
+  await alpha.exit(root.id, { status: 7 });
+  await failed;
+  await settledTurn();
+  assert.equal(source.returned, true);
+  assert.equal(alpha.pending, 1, "the queued command reached the member");
+  const subsequent = await alpha.next();
+  await alpha.exit(subsequent.id, { status: 0 });
+  assert.deepEqual((await next).exit, { status: 0 });
+  assert.equal((await span.close()).error, undefined);
+  assert.equal(alpha.endCount, 1);
+});
+
 test("aborting a command kills its root and every process placed while it ran, and leaves an earlier command's process alone", async t => {
   const { members, span } = scripted(t, { alpha: 1, beta: 2 }, { session: true });
   const [alpha, beta] = members.values();

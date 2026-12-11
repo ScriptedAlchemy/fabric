@@ -556,19 +556,20 @@ export function startSpan(options: SpanOptions): Span {
     const previous = turn;
     const done = Promise.withResolvers<void>();
     turn = done.promise;
-    const unlisten = io.listenForSignals?.(number => {
-      const process = processes.get(root.id);
-      if (phase === "starting") fail(undefined, `Span interrupted by signal ${number} during startup`);
-      else if (phase === "running" && process?.state === "running") {
-        void send(origin, { t: "signal", id: root.id, signal: number }).catch(error => {
-          if (!root.input.signal.aborted) fail(origin, message(error));
-        });
-      } else return false;
-      return true;
-    });
-    const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
+    let unlisten: (() => void) | undefined;
     const abort = () => kill(root, io.signal!.reason);
     try {
+      unlisten = io.listenForSignals?.(number => {
+        const process = processes.get(root.id);
+        if (phase === "starting") fail(undefined, `Span interrupted by signal ${number} during startup`);
+        else if (phase === "running" && process?.state === "running") {
+          void send(origin, { t: "signal", id: root.id, signal: number }).catch(error => {
+            if (!root.input.signal.aborted) fail(origin, message(error));
+          });
+        } else return false;
+        return true;
+      });
+      const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
       await untilAbort(() => previous, waiting);
       await untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
@@ -612,16 +613,19 @@ export function startSpan(options: SpanOptions): Span {
       }
       return { exit: failure ? await failure : await root.exit.promise, records: root.records };
     } finally {
-      io.signal?.removeEventListener("abort", abort);
-      unlisten?.();
-      root.input.abort();
-      pending.delete(root);
-      // The result is what the command had when it settled. A process it left running reports only to the span.
-      for (const id of root.running) delete processes.get(id)!.root;
-      if (active === root) active = undefined;
-      // A command aborted while queued hands on its turn only when the command before it has ended.
-      void previous.then(done.resolve);
-      if (closing && !pending.size) drain();
+      try {
+        io.signal?.removeEventListener("abort", abort);
+        unlisten?.();
+      } finally {
+        root.input.abort();
+        pending.delete(root);
+        // The result is what the command had when it settled. A process it left running reports only to the span.
+        for (const id of root.running) delete processes.get(id)!.root;
+        if (active === root) active = undefined;
+        // A command aborted while queued hands on its turn only when the command before it has ended.
+        void previous.then(done.resolve);
+        if (closing && !pending.size) drain();
+      }
     }
   }
 

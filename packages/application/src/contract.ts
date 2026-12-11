@@ -73,9 +73,10 @@ function createSchema<T>(
   decode: (compiled: JsonSchema, value: unknown, code: SchemaFailure) => T,
 ): Schema<T> {
   const compiled = compiledSchema(wire);
+  freezeWire(compiled);
   const value: Schema<T> = { schema: compiled, decode: (input, code) => decode(compiled, input, code) };
   schemas.add(value);
-  return value;
+  return Object.freeze(value);
 }
 
 function isSchema(value: unknown): value is Schema<unknown> {
@@ -153,14 +154,12 @@ type StructValue<Fields> = { readonly [K in keyof Fields]: Fields[K] extends Sch
 export function struct<const Fields>(
   fields: Fields & Record<string, Schema<unknown>>,
 ): Schema<StructValue<Fields>> {
-  const properties: Record<string, JsonSchema> = {};
-  const required: string[] = [];
-  for (const [key, field] of Object.entries(fields)) {
-    requireSchema(field, `struct().${key}`);
-    properties[key] = field.schema;
-    required.push(key);
-  }
-  const wire: JsonSchema = { type: "object", properties, required };
+  const fieldsSnapshot = Object.entries(fields).map(([key, field]) => [key, requireSchema(field, `struct().${key}`)] as const);
+  const wire: JsonSchema = {
+    type: "object",
+    properties: Object.fromEntries(fieldsSnapshot.map(([key, field]) => [key, field.schema])),
+    required: fieldsSnapshot.map(([key]) => key),
+  };
   return createSchema(wire, (compiled, value, code) => {
     const record = checked(
       compiled,
@@ -172,7 +171,7 @@ export function struct<const Fields>(
       },
       "Expected an object.",
     );
-    const entries = Object.entries(fields).map(([key, field]) => [key, field.decode(Reflect.get(record, key), code)] as const);
+    const entries = fieldsSnapshot.map(([key, field]) => [key, field.decode(Reflect.get(record, key), code)] as const);
     return Object.fromEntries(entries) as StructValue<Fields>;
   });
 }
@@ -195,7 +194,7 @@ export function unary<I, O>(input: Schema<I>, output: Schema<O>, description?: s
   }
   const verb: Unary<I, O> = description === undefined ? { input, output } : { input, output, description };
   unaries.add(verb);
-  return verb;
+  return Object.freeze(verb);
 }
 
 function stable(value: unknown): string {
@@ -219,10 +218,11 @@ export function capability<const Id extends string, const Version extends number
   version: Version,
   verbs: Verbs & Record<string, Unary<unknown, unknown>>,
 ): ApplicationContract<Id, Version, Verbs> {
-  const names = Object.keys(verbs);
+  const verbsSnapshot = Object.freeze({ ...verbs });
+  const names = Object.keys(verbsSnapshot);
   if (names.length === 0) invalid("invalid-contract", "A capability needs at least one verb.");
   const listed = names.map(name => {
-    const verb = verbs[name];
+    const verb = verbsSnapshot[name];
     if (!isUnary(verb)) invalid("unsupported-schema", `${name} must be built with unary().`);
     if (reservedVerbs.has(name)) invalid("invalid-contract", `${name} is reserved by the release ABI.`);
     const description = verb.description ?? name;
@@ -231,9 +231,8 @@ export function capability<const Id extends string, const Version extends number
   const parsed = parseCapabilityDescriptor({ id, contract: version, verbs: listed });
   if (!parsed.ok) invalid("invalid-contract", `${parsed.error.path}: ${parsed.error.message}`);
   freezeWire(parsed.value);
-  Object.freeze(verbs);
   const contract: ApplicationContract<Id, Version, Verbs> = {
-    id, version, verbs, descriptor: parsed.value,
+    id, version, verbs: verbsSnapshot, descriptor: parsed.value,
     accepts(live) {
       const candidate = parseCapabilityDescriptor(live);
       return candidate.ok && stable(candidate.value) === stable(parsed.value);

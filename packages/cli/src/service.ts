@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
@@ -467,14 +467,37 @@ export function lastLines(text: string, count: number): string {
 export async function serviceLogText(deps: ServiceDeps = {}, lines = 50): Promise<string> {
   const record = await readServiceRecord(layoutOf(deps).recordPath);
   let text: string;
+  let clipped = false;
   try {
-    text = await readFile(record.logPath, "utf8");
+    await using log = await open(record.logPath, "r");
+    const limit = 256 * 1024;
+    const { size } = await log.stat();
+    const start = Math.max(0, size - limit);
+    // Read one preceding byte to tell whether the window begins on a line boundary.
+    const prefix = start > 0 ? 1 : 0;
+    const buffer = Buffer.allocUnsafe(size - start + prefix);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await log.read(buffer, offset, buffer.length - offset, start - prefix + offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    let from = prefix;
+    if (prefix) {
+      // The suffix may begin midway through a multibyte code point.
+      while (from < offset && (buffer[from]! & 0xc0) === 0x80) from++;
+    }
+    text = buffer.toString("utf8", from, offset);
+    if (prefix && text.length) {
+      const available = text.split("\n").length - Number(text.endsWith("\n"));
+      clipped = available < lines || (available === lines && buffer[0] !== 0x0a);
+    }
   } catch (error) {
     if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") throw new Error("The Fabric service has not written a log yet.");
     throw error;
   }
   if (text.length === 0) throw new Error("The Fabric service has not written a log yet.");
-  return lastLines(text, lines);
+  return `${clipped ? "[Earlier log text omitted by the 256 KiB limit]\n" : ""}${lastLines(text, lines)}`;
 }
 
 /**

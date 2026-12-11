@@ -257,6 +257,14 @@ test("status and logs read the installed service without a host manager", async 
   assert.equal(await serviceLogText({ paths }), "one\ntwo\nthree\nfour\n");
   assert.equal(await serviceLogText({ paths }, 2), "three\nfour\n");
   assert.equal(lastLines("only\n", 5), "only\n");
+  writeFileSync(recorded.logPath, `${"😀".repeat(128 * 1024)}\nrecent\n`);
+  const bounded = await serviceLogText({ paths }, 2);
+  assert.match(bounded, /^\[Earlier log text omitted by the 256 KiB limit\]\n/);
+  assert.ok(!bounded.includes("\uFFFD"));
+  assert.ok(Buffer.byteLength(bounded) <= 256 * 1024 + 64);
+  assert.equal(await serviceLogText({ paths }, 1), "recent\n");
+  writeFileSync(recorded.logPath, "");
+  await assert.rejects(serviceLogText({ paths }), /has not written a log yet/);
   calls.length = 0;
   const status = await serviceStatus({
     paths,

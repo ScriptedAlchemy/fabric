@@ -3,5 +3,5 @@ dist/
 /native/pager.node
 /native/metal-codec.node
 build/
-release/
+/release/
 /build
