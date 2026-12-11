@@ -5,3 +5,5 @@ dist/
 build/
 /release/
 /build
+
+native/span/shim/*.bin

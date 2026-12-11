@@ -102,7 +102,16 @@ func newSupervisor(m *member) (*supervisor, error) {
 		return nil, err
 	}
 	s.exits = exits
-	stub, err := mountStubFile(s.opened)
+	stubData := shimStubBytes
+	if runtime.GOARCH != "arm64" || len(stubData) < 64 {
+		stubData, err = os.ReadFile("/proc/self/exe")
+		if err != nil {
+			sock.Close()
+			syscall.Close(exits)
+			return nil, err
+		}
+	}
+	stub, err := mountStubFile(stubData, s.opened)
 	if err != nil {
 		sock.Close()
 		syscall.Close(exits)
