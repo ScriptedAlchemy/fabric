@@ -32,6 +32,7 @@ func TestPlace(t *testing.T) {
 		{"FABRIC_SPAN=remote past the other members' vCPUs", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Outstanding = 9 }), Decision{Remote, ReasonOptIn}},
 		{"FABRIC_SPAN=remote with a terminal", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.StdinTTY = true }), Decision{Local, ReasonTTY}},
 		{"supervisor fact wins over opt-in", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Blocked = ReasonNotRunnable }), Decision{Local, ReasonNotRunnable}},
+		{"wire budget wins over opt-in", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Blocked = ReasonWireLimit }), Decision{Local, ReasonWireLimit}},
 	}
 	for _, c := range cases {
 		if got := Place(c.facts); got != c.want {

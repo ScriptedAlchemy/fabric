@@ -1,12 +1,57 @@
 package main
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 )
 
 func ptr[T any](v T) *T { return &v }
+
+func TestSpawnWireBudget(t *testing.T) {
+	base := Spawn{ID: "member.1", Root: "root", Path: "/bin/echo", Argv: []string{"echo", "<&>"},
+		Env: []string{"A=one", "B=two"}, Cwd: "/", Stdin: StdinNull}
+	credentials := base
+	credentials.UID, credentials.GID, credentials.Umask = ptr[uint32](1), ptr[uint32](2), ptr(0o27)
+	credentials.Groups = &[]uint32{3, 4}
+	credentials.Rlimits = []Rlimit{{Resource: 7, Soft: ptr[uint64](1024), Hard: nil}}
+	root := base
+	root.Root, root.Supervise = "", true
+	var count func(any) int
+	count = func(value any) int {
+		n := 1
+		switch v := value.(type) {
+		case map[string]any:
+			for _, child := range v {
+				n += count(child)
+			}
+		case []any:
+			for _, child := range v {
+				n += count(child)
+			}
+		}
+		return n
+	}
+	for _, s := range []Spawn{base, credentials, root} {
+		line := Encode(s)
+		var value any
+		if err := json.Unmarshal(line, &value); err != nil {
+			t.Fatal(err)
+		}
+		nodes := count(value)
+		// Small ordinary frames exercise exact thresholds without allocating a full-size rejected frame.
+		if !spawnFitsWire(s, len(line)+1, nodes) {
+			t.Fatalf("frame at both limits was rejected: %s", line)
+		}
+		if spawnFitsWire(s, len(line), nodes) {
+			t.Fatal("the byte budget did not reserve the newline")
+		}
+		if spawnFitsWire(s, len(line)+1, nodes-1) {
+			t.Fatal("the node budget omitted a JSON value or container")
+		}
+	}
+}
 
 func TestFrameRoundTrip(t *testing.T) {
 	frames := []Frame{
