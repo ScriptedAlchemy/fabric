@@ -9,6 +9,7 @@ readCurrentNativeImage();
 const files = [
   ...globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], { exclude: ["test/rstest/**"] }),
   "third_party/unkernel/test/9p.test.ts",
+  "third_party/unkernel/test/disk-lifecycle.test.ts",
   "third_party/unkernel/test/output.test.ts",
   "third_party/unkernel/test/snapshot.test.ts",
 ].sort();

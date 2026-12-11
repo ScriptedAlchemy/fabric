@@ -14,7 +14,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { CowDisk, DirectBlocks, HttpBase, SUBMIT_DEFER, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { CowDisk, HttpBase, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
@@ -499,51 +499,6 @@ test("sparse image import and file-backed reads finish short transfers", async (
 	assert.equal(fs.existsSync(stalled), false);
 });
 
-test("FileDisk.directRead: only a read-only image read through FileDisk's own read() names its descriptor; DirectBlocks counts failed reads too", () => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kwblk-test-"));
-	const open: Array<InstanceType<typeof FileDisk>> = [];
-	try {
-		const file = path.join(dir, "img");
-		fs.writeFileSync(file, new Uint8Array(4 * B));
-		const disk = <T extends InstanceType<typeof FileDisk>>(d: T) => (open.push(d), d);
-		const ro = disk(new FileDisk(file, { readOnly: true }));
-		assert.deepEqual(ro.directRead(), { kind: "fd", fd: ro.fd });
-		assert.equal(disk(new FileDisk(file)).directRead(), undefined, "writable: through CPU 0");
-		// Other CPUs would read the file directly, past the subclass's read().
-		class Shifted extends FileDisk {
-			override read(off: number, views: Uint8Array[]): void {
-				super.read(off + B, views);
-			}
-		}
-		assert.equal(disk(new Shifted(file, { readOnly: true })).directRead(), undefined, "read() overridden");
-
-		// A request in "kernel memory" (kwblk_req, block.ts): dev, op, sector, bytes, one segment.
-		const u8 = new Uint8Array(4096), dv = new DataView(u8.buffer);
-		const req = (dev: number, op: number, sector: number, bytes: number) => {
-			dv.setUint32(0, dev, true);
-			dv.setUint32(4, op, true);
-			dv.setBigUint64(8, BigInt(sector), true);
-			dv.setBigUint64(16, BigInt(bytes), true);
-			dv.setUint32(24, 1, true);
-			dv.setBigUint64(32, 1024n, true);
-			dv.setBigUint64(40, BigInt(bytes), true);
-			return 0n;
-		};
-		const counters = new Float64Array(2), logs: string[] = [];
-		const blocks = new DirectBlocks([{ dev: 0, size: 4 * B, spec: { kind: "fd", fd: -1 } }], () => () => { throw new Error("EIO"); }, counters);
-		const submit = (r: bigint) => blocks.submit(dv, u8, r, (m) => logs.push(m));
-		assert.equal(submit(req(1, 0, 0, B)), SUBMIT_DEFER, "a disk this CPU cannot read");
-		assert.equal(submit(req(0, 1, 0, B)), SUBMIT_DEFER, "a write");
-		assert.equal(submit(req(0, 0, 4 * B / 512, B)), -5, "past the end: -EIO");
-		assert.deepEqual([...counters], [0, 0]);
-		assert.equal(submit(req(0, 0, 0, B)), -5, "the read fails: -EIO");
-		assert.deepEqual([...counters], [1, B], "counted as CPU 0's host counts its own");
-		assert.equal(logs.length, 1);
-	} finally {
-		for (const d of open) d.close();
-		fs.rmSync(dir, { recursive: true, force: true });
-	}
-});
 
 // ---------------------------------------------------------------------------
 // Machine snapshots: the disk side.
