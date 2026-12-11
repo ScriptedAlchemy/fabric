@@ -54,7 +54,12 @@ process.stdout.write("OK 0\\n");
   const logs = [];
   const roots = await openGuestRoots(storage, {}, { ...options, log: message => logs.push(message) });
   t.after(() => roots.settled());
-  const member = (await providerFixture(t, { directory })).key.id;
+  const provider = await providerFixture(t, {
+    directory, roots,
+    guestBackends: [wasmBackend, { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: identity }],
+    startGuest: () => assert.fail("a stale root offer must not start a guest"),
+  });
+  const member = provider.key.id;
   const lease = roots.acquire(active, randomUUID(), member);
   assert.ok(lease);
   await using held = lease;
@@ -68,6 +73,9 @@ process.stdout.write("OK 0\\n");
     assert.equal(roots.offer().stagingBytes, 0, "an active staging operation is exclusive");
   });
   assert.ok(typeof result === "object" && "transferMs" in result, JSON.stringify(result));
+  const stale = await provider.submit({ root: { ...archive, sha256: idle } });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.refusal.name, "RootMissing");
   assert.deepEqual(await readFile(held.image), Buffer.alloc(archive.imageBytes));
   assert.ok(logs.some(message => message.includes(`reclaimed ${archive.imageBytes} bytes`)));
   assert.equal(roots.offer().stagingBytes, 0, "staging ownership and the active lease protect the full cache");
