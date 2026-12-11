@@ -15,6 +15,24 @@ test("the smoke workflow invokes package scripts that exist", () => {
   }
 });
 
+test("the smoke workflow checks stacked and retargeted pull requests without skipping validation jobs", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  const pullRequest = workflow.match(/^  pull_request:\n((?:    .*\n|\n)*)/m)?.[1];
+  assert.ok(pullRequest, "the workflow subscribes to pull requests");
+  assert.doesNotMatch(pullRequest, /^    (?:branches|branches-ignore|paths|paths-ignore):/m,
+    "every PR base and changed path receives the full gate");
+  const types = pullRequest.match(/^    types: \[([^\]]*)\]/m)?.[1].split(",").map(type => type.trim()) ?? [];
+  for (const type of ["opened", "synchronize", "reopened", "edited"]) {
+    assert.ok(types.includes(type), `pull_request subscribes to ${type}`);
+  }
+  // A base edit needs fresh validation; title/body edits also run it. Skipping those jobs could replace a failed check.
+  for (const name of ["checks", "kernel", "smoke"]) {
+    const job = workflow.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1];
+    assert.ok(job, `the ${name} job exists`);
+    assert.doesNotMatch(job, /^    if:/m, `the ${name} job is not filtered by PR activity`);
+  }
+});
+
 test("test:demos runs all demo smokes that need only the build", () => {
   const smokes = readdirSync(demos, { withFileTypes: true })
     .filter(entry => entry.isDirectory())
