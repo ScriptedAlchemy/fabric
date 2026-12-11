@@ -15,6 +15,8 @@ export interface ApplicationHost {
   readonly resources: readonly string[];
   /** Successful names remain reserved for this host's lifetime; failed startup may be retried. */
   create(request: ApplicationServiceRequest, options?: ApplicationCallOptions): Promise<ApplicationServiceInfo>;
+  /** Atomically fence this creation on this host incarnation and end only its matching instance. */
+  cancelCreate?(name: string, creation: string): Promise<void>;
   inspect(name: string): Promise<ApplicationServiceInfo>;
   invoke(name: string, verb: string, input: unknown, options?: ApplicationCallOptions): Promise<JsonValue>;
   retain(name: string, owner: ApplicationServiceReference, options?: ApplicationCallOptions): Promise<void>;
@@ -111,10 +113,11 @@ export interface ApplicationFabricOptions {
 export interface ApplicationFabric extends AsyncDisposable {
   registerHost(host: ApplicationHost): void;
   listHosts(): readonly { readonly id: string; readonly kind: ApplicationHost["kind"]; readonly resources: readonly string[] }[];
+  /** Lists confirmed services; an uncertain create still reserves its name until cleanup succeeds. */
   list(): readonly ApplicationServiceInfo[];
   create<C extends ApplicationContract>(definition: ContractServiceDefinition<C>, options?: ApplicationCallOptions): Promise<TypedServiceHandle<C>>;
   attach<C extends ApplicationContract>(reference: ApplicationServiceReference, contract: C): Promise<TypedServiceHandle<C>>;
   close(name: string, options?: { readonly cascade?: boolean }): Promise<void>;
-  /** Closes only services this coordinator created. Hosts remain owned by their caller. */
+  /** Closes only the coordinator's own services, or rejects on unresolved ownership. Hosts remain caller-owned. */
   dispose(): Promise<void>;
 }

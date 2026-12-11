@@ -13,6 +13,7 @@ import {
   remoteApplicationHost, responseValue,
 } from "./transport.ts";
 import type { ApplicationHost } from "./types.ts";
+import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 
 export interface PeerApplicationContext {
   readonly self: ProviderAddress;
@@ -41,12 +42,18 @@ export async function createPeerApplicationHost(options: {
   const incarnation = attached.incarnation;
 
   async function exchange(message: ApplicationHostRequest, outer?: AbortSignal) {
-    const body = Buffer.from(messageText(message, peerSmallBytes));
+    const managed = message.operation === "create" && message.request.creation !== undefined;
+    const body = createBeforeDispatch(managed, () => Buffer.from(messageText(message, peerSmallBytes)));
     const signal = AbortSignal.any([lifetime.signal, outer ?? lifetime.signal, AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS)]);
-    const session = await sessions.connect(target, signal);
-    if (session.incarnation !== incarnation) {
-      throw new Error("Application peer restarted. Attach to the new host explicitly.");
-    }
+    const session = await sessions.connect(target, signal).catch(error => {
+      throw managed ? new ApplicationCreateNotSent(error) : error;
+    });
+    createBeforeDispatch(managed, () => {
+      signal.throwIfAborted();
+      if (session.incarnation !== incarnation) {
+        throw new Error("Application peer restarted. Attach to the new host explicitly.");
+      }
+    });
     const reply = await session.command(peerOperation.application, session.frames.newStream(), body, signal);
     return responseValue(parsed(parseApplicationHostResponseJson(utf8.decode(reply))), message.id);
   }

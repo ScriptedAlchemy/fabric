@@ -31,6 +31,7 @@ test("application commands parse each operation without accepting mixed or extra
     { operation: "describe" }, { operation: "cancel" }, { operation: "shutdown" },
     { operation: "create", request }, { operation: "inspect", name: "counter" },
     { operation: "close", name: "counter" },
+    { operation: "cancel-create", name: "counter", creation: "2bdf7de5-a12a-4f17-8493-788820df987d" },
     { operation: "invoke", name: "counter", verb: "add", input: 1 },
     { operation: "retain", name: "counter", owner: reference },
     { operation: "release", name: "counter", owner: reference },
@@ -41,6 +42,8 @@ test("application commands parse each operation without accepting mixed or extra
     assert.equal(application.parseApplicationHostRequest({ ...value, disposeAll: true }).ok, false);
   }
   assert.equal(application.parseApplicationHostRequest({ schema: 1, id: "id", operation: "describe", name: "counter" }).ok, false);
+  assert.equal(application.parseApplicationHostRequest({ schema: 1, id: "id", operation: "cancel-create", name: "counter" }).ok, false);
+  assert.equal(application.parseApplicationHostRequest({ schema: 1, id: "id", operation: "close", name: "counter", creation: "2bdf7de5-a12a-4f17-8493-788820df987d" }).ok, false);
   assert.equal(application.parseApplicationHostRequest({ schema: 1, id: "id", operation: "invoke", name: "counter", verb: "add", input: NaN }).ok, false);
   assert.equal(application.parseApplicationHostRequest({ schema: 1, id: "id", operation: "__proto__" }).ok, false);
 });
@@ -50,6 +53,7 @@ test("application identities, release pins, contract versions and resource maps 
     assert.equal(application.parseApplicationServiceReference({ ...reference, name: value }).ok, false);
   }
   assert.equal(application.parseApplicationServiceRequest({ ...request, release: "latest" }).ok, false);
+  assert.equal(application.parseApplicationServiceRequest({ ...request, creation: "not-a-uuid" }).ok, false);
   assert.equal(application.parseApplicationServiceRequest({ ...request, contractVersion: 0 }).ok, false);
   assert.equal(application.parseApplicationServiceRequest({ ...request, contractVersion: [1] }).ok, false);
   assert.equal(application.parseApplicationServiceRequest({ ...request, resources: { store: "../database" } }).ok, false);
