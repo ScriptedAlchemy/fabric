@@ -1,6 +1,8 @@
 package main
 
 import (
+	"hash/maphash"
+	"path"
 	"strings"
 	"time"
 )
@@ -30,12 +32,11 @@ func costHintFromEnv(env []string) costHint {
 }
 
 type execCost struct {
-	hint    costHint
-	cpu     time.Duration // estimated useful serial work
-	setup   time.Duration
-	known   bool
-	warm    bool // this family last cleared the threshold
-	explore bool
+	hint  costHint
+	cpu   time.Duration // estimated useful serial work
+	setup time.Duration
+	known bool
+	warm  bool // this family last cleared the threshold
 }
 
 func (c execCost) estimate() (time.Duration, bool) {
@@ -51,7 +52,7 @@ func (c execCost) worthwhile(local, cpus, outstanding, capacity int) bool {
 	}
 	cpu, known := c.estimate()
 	if !known || c.setup <= 0 {
-		return c.explore
+		return false
 	}
 	// Approximate the slowdown from fair CPU sharing with the incoming process.
 	// A free CPU gives a factor of 1. Both sides still have the same useful work.
@@ -67,9 +68,10 @@ func (c execCost) worthwhile(local, cpus, outstanding, capacity int) bool {
 }
 
 type familyCost struct {
-	cpu   time.Duration
-	known bool
-	warm  bool
+	cpu      time.Duration
+	known    bool
+	warm     bool
+	declines uint8 // suitable break-even decisions since the last remote measurement or probe start
 }
 
 // placementCosts is updated under the member lock. Durations use the origin's
@@ -84,22 +86,53 @@ type placementCosts struct {
 const maxCostFamilies = 256
 const attemptsBetweenProbes = 8
 
-func (p *placementCosts) facts(family uint64, hint costHint, local, cpus, outstanding, capacity int) execCost {
+// Spend at most one in 64 suitable attempts on refreshing a retained cheap
+// estimate, including failed probes. This is a policy budget under 2%, not a
+// timing result. It keeps recovery inside the issue's 100-attempt reproduction.
+const declinesBetweenReprobes = 64
+
+func (p *placementCosts) facts(family uint64, hint costHint) execCost {
 	c := p.families[family]
-	return execCost{
-		hint: hint, cpu: c.cpu, known: c.known, warm: c.warm, setup: p.setup + p.deviation,
-		explore: local >= cpus && outstanding < capacity && !p.probing && p.attempt >= p.nextProbe,
+	return execCost{hint: hint, cpu: c.cpu, known: c.known, warm: c.warm, setup: p.setup + p.deviation}
+}
+
+// decide runs on both supervisor passes, but only the first counts an attempt.
+// A suitable decline needs a busy origin and a lighter peer with an idle vCPU.
+// A family stays due if a different probe is in flight or spacing forbids it.
+func (p *placementCosts) decide(f ExecFacts, family uint64, hint costHint, first bool) (Decision, bool) {
+	if first && f.Preference == PreferAny {
+		p.attempt++
 	}
+	f.Cost = p.facts(family, hint)
+	// Prefer a placement justified by the model to one that spends probe budget.
+	d := Place(f)
+	if d.Reason != ReasonBreakEven {
+		return d, false
+	}
+	if family != 0 && !hint.local && f.Outstanding < f.RemoteCapacity {
+		c := p.families[family]
+		if first && hint.cpu == 0 && c.known && c.declines < declinesBetweenReprobes {
+			c.declines++
+			p.families[family] = c
+		}
+		_, known := f.Cost.estimate()
+		due := hint.cpu == 0 && c.declines >= declinesBetweenReprobes
+		if (!known || f.Cost.setup <= 0 || due) && !p.probing && p.attempt >= p.nextProbe {
+			return Decision{Remote, ReasonBusy}, true
+		}
+	}
+	if f.Cost.warm {
+		p.update(family, func(c *familyCost) { c.warm = false })
+	}
+	return d, false
 }
 
-func (p *placementCosts) mayProbe(c execCost) bool {
-	_, known := c.estimate()
-	return c.explore && (!known || c.setup <= 0)
-}
-
-func (p *placementCosts) startProbe() {
+func (p *placementCosts) startProbe(family uint64) {
 	p.probing = true
 	p.nextProbe = p.attempt + attemptsBetweenProbes
+	if _, found := p.families[family]; found {
+		p.update(family, func(c *familyCost) { c.declines, c.warm = 0, false })
+	}
 }
 
 func (p *placementCosts) update(family uint64, edit func(*familyCost)) {
@@ -122,25 +155,23 @@ func (p *placementCosts) update(family uint64, edit func(*familyCost)) {
 	p.families[family] = c
 }
 
-func (p *placementCosts) observe(family uint64, cpu time.Duration) {
-	p.update(family, func(c *familyCost) {
-		if c.known {
-			c.cpu += (cpu - c.cpu) / 8
-		} else {
-			c.cpu, c.known = cpu, true
-		}
-	})
+func (c *familyCost) smoothCPU(cpu time.Duration) {
+	if c.known {
+		c.cpu += (cpu - c.cpu) / 8
+	} else {
+		c.cpu, c.known = cpu, true
+	}
 }
 
 func (p *placementCosts) observeLocal(family uint64, elapsed time.Duration) {
 	// Local wall time includes contention and waits. An early exit bounds the
 	// useful serial work. A long exit needs remote CPU measurements or a hint.
 	if elapsed > 0 && elapsed <= p.setup {
-		p.observe(family, elapsed)
+		p.update(family, func(c *familyCost) { c.smoothCPU(elapsed) })
 	}
 }
 
-func (p *placementCosts) observeRemote(family uint64, elapsed, execution, cpu time.Duration) {
+func (p *placementCosts) observeRemote(family uint64, elapsed, execution, cpu time.Duration, probe bool) {
 	if setup := elapsed - execution; setup > 0 {
 		if p.setup == 0 {
 			p.setup = setup
@@ -155,6 +186,80 @@ func (p *placementCosts) observeRemote(family uint64, elapsed, execution, cpu ti
 		if cpu < execution/2 {
 			cpu = 0
 		}
-		p.observe(family, min(cpu, execution))
+		cpu = min(cpu, execution)
+		p.update(family, func(c *familyCost) {
+			c.declines = 0
+			if probe {
+				// A purposeful measurement replaces stale work instead of
+				// diluting the new sample with the estimate that caused the probe.
+				c.cpu, c.known = cpu, true
+				c.warm = false
+			} else {
+				c.smoothCPU(cpu)
+			}
+		})
 	}
+}
+
+// execFamilyKind selects the programs for which reading a bounded argv prefix
+// is useful. Other programs keep sharing observations across work sizes.
+func execFamilyKind(file string) string {
+	base := path.Base(file)
+	switch base {
+	case "sh", "ash", "dash", "bash", "zsh", "exe", "busybox":
+		return "shell"
+	case "node", "nodejs":
+		return "node"
+	case "python", "python2", "python3":
+		return "python"
+	}
+	for _, prefix := range []string{"python2.", "python3."} {
+		if version, ok := strings.CutPrefix(base, prefix); ok && version != "" {
+			if strings.Trim(version, "0123456789") == "" {
+				return "python"
+			}
+		}
+	}
+	return ""
+}
+
+func hashExecFamily(seed maphash.Seed, file, kind string, argv []string) uint64 {
+	var key maphash.Hash
+	key.SetSeed(seed)
+	key.WriteString(file)
+	add := func(value string) {
+		key.WriteByte(0)
+		key.WriteString(value)
+	}
+	switch kind {
+	case "shell":
+		if len(argv) != 0 && (file == "/proc/self/exe" || path.Base(file) == "busybox") {
+			add(argv[0])
+		}
+		if len(argv) >= 2 {
+			add(argv[1])
+			if len(argv) >= 3 && strings.HasPrefix(argv[1], "-") && strings.Contains(argv[1], "c") {
+				add(argv[2])
+			}
+		}
+	case "python", "node":
+		// Separate direct scripts and common inline or module forms. Hash
+		// the entrypoint spelling, not its workload arguments. Do not guess
+		// the entrypoint through arbitrary interpreter options.
+		if len(argv) < 2 {
+			break
+		}
+		arg := argv[1]
+		switch {
+		case arg != "" && !strings.HasPrefix(arg, "-"):
+			add(arg)
+		case arg == "--" && len(argv) >= 3:
+			add(argv[2])
+		case len(argv) >= 3 && (kind == "python" && (arg == "-m" || arg == "-c") ||
+			kind == "node" && (arg == "-e" || arg == "--eval")):
+			add(arg)
+			add(argv[2])
+		}
+	}
+	return key.Sum64()
 }

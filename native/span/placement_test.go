@@ -1,11 +1,141 @@
 package main
 
 import (
+	"hash/maphash"
 	"testing"
 	"time"
 )
 
 var cpuBurstCost = execCost{hint: costHint{cpu: time.Second}, setup: time.Millisecond}
+
+func busyProbeFacts() ExecFacts {
+	return ExecFacts{PathLen: 30, StubPathLen: 19, CPUs: 4, Local: 4, RemoteCapacity: 4}
+}
+
+func TestPlaceMeasuresAChangedFamilyAgain(t *testing.T) {
+	const ms = time.Millisecond
+	seed := maphash.MakeSeed()
+	run := func(work string) uint64 {
+		const file = "/bin/cpu-worker"
+		return hashExecFamily(seed, file, execFamilyKind(file), []string{"cpu-worker", work})
+	}
+	family := run("large-input")
+	if family != run("small-input") {
+		t.Fatal("changing the input must keep the same family")
+	}
+	for _, c := range []struct {
+		name           string
+		execution, cpu time.Duration
+	}{{"short", ms, ms}, {"waiting", 400 * ms, ms}} {
+		t.Run(c.name, func(t *testing.T) {
+			var p placementCosts
+			p.observeRemote(family, c.execution+40*ms, c.execution, c.cpu, false)
+			f := busyProbeFacts()
+			for i := 1; i <= 64; i++ {
+				d, probe := p.decide(f, family, costHint{}, true)
+				if i < 64 {
+					if d.Reason != ReasonBreakEven || probe {
+						t.Fatalf("attempt %d put a stale estimate remote: %+v, probe %v", i, d, probe)
+					}
+					p.observeLocal(family, time.Second)
+					continue
+				}
+				if d.Where != Remote || !probe {
+					t.Fatalf("attempt %d could not probe: %+v, probe %v", i, d, probe)
+				}
+			}
+			if d, probe := p.decide(f, family, costHint{}, false); d.Where != Remote || !probe || p.attempt != 64 {
+				t.Fatalf("final pass did not retain the probe without counting again: %+v, probe %v, attempts %d", d, probe, p.attempt)
+			}
+			p.startProbe(family)
+			p.probing = false
+			p.observeRemote(family, 290*ms, 250*ms, 240*ms, true)
+			// The old moving average would keep this sample below break-even.
+			if d, probe := p.decide(f, family, costHint{}, true); d.Reason != ReasonBusy || probe {
+				t.Fatalf("fresh CPU measurement did not justify remote work: %+v, probe %v", d, probe)
+			}
+		})
+	}
+}
+
+func TestPlaceStableCheapFamilySpendsOneProbePer64Attempts(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		execution time.Duration
+	}{{"short", time.Millisecond}, {"waiting", 400 * time.Millisecond}} {
+		t.Run(c.name, func(t *testing.T) {
+			const family = 1
+			var p placementCosts
+			f := busyProbeFacts()
+			p.observeRemote(family, c.execution+40*time.Millisecond, c.execution, time.Millisecond, false)
+			for i := 1; i <= 6400; i++ {
+				d, probe := p.decide(f, family, costHint{}, true)
+				if probe != (i%64 == 0) || (d.Where == Remote) != probe {
+					t.Fatalf("attempt %d: got %+v, probe %v", i, d, probe)
+				}
+				if probe {
+					p.startProbe(family)
+					p.probing = false
+					if i%128 == 0 {
+						// Failed or cancelled probes emit no CPU observation.
+						continue
+					}
+					p.observeRemote(family, c.execution+40*time.Millisecond, c.execution, time.Millisecond, true)
+				} else {
+					p.observeLocal(family, c.execution)
+				}
+			}
+		})
+	}
+}
+
+func TestPlaceDueProbeRespectsEligibilityAndSpacing(t *testing.T) {
+	const family = 1
+	var p placementCosts
+	f := busyProbeFacts()
+	p.observeRemote(family, 41*time.Millisecond, time.Millisecond, time.Millisecond, false)
+	for range 63 {
+		p.decide(f, family, costHint{}, true)
+	}
+	for _, c := range []struct {
+		edit func(*ExecFacts)
+		hint costHint
+		want Reason
+	}{
+		{func(f *ExecFacts) { f.Preference = PreferLocal }, costHint{}, ReasonOptOut},
+		{func(f *ExecFacts) { f.Preference = PreferRemote }, costHint{local: true}, ReasonOptIn},
+		{func(f *ExecFacts) { f.Waiting = 1 }, costHint{}, ReasonFreeCPU},
+		{func(f *ExecFacts) { f.RemoteCapacity = 0 }, costHint{}, ReasonNoRemoteSlot},
+		{func(f *ExecFacts) { f.StdioPipe = true }, costHint{}, ReasonPipeline},
+		{func(f *ExecFacts) { f.Outstanding = 4 }, costHint{}, ReasonLessLoaded},
+		{func(f *ExecFacts) { f.Local = 8; f.Outstanding = 4 }, costHint{}, ReasonBreakEven},
+		{func(f *ExecFacts) {}, costHint{local: true}, ReasonBreakEven},
+		{func(f *ExecFacts) {}, costHint{cpu: time.Millisecond}, ReasonBreakEven},
+		{func(f *ExecFacts) {}, costHint{cpu: time.Second}, ReasonBusy},
+	} {
+		g := f
+		c.edit(&g)
+		if d, probe := p.decide(g, family, c.hint, true); d.Reason != c.want || probe {
+			t.Fatalf("got %+v, probe %v, want %v without a probe", d, probe, c.want)
+		}
+	}
+	if got := p.families[family].declines; got != 63 {
+		t.Fatalf("ineligible attempts changed the count to %d", got)
+	}
+	p.startProbe(2)
+	for range 128 {
+		if d, probe := p.decide(f, family, costHint{}, true); d.Reason != ReasonBreakEven || probe {
+			t.Fatalf("an outstanding probe did not block %+v, probe %v", d, probe)
+		}
+	}
+	if got := p.families[family].declines; got != 64 {
+		t.Fatalf("due count did not saturate at 64: %d", got)
+	}
+	p.probing = false
+	if d, probe := p.decide(f, family, costHint{}, true); d.Where != Remote || !probe {
+		t.Fatalf("due probe did not become eligible after release: %+v, probe %v", d, probe)
+	}
+}
 
 func TestPlace(t *testing.T) {
 	busy := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 2, Local: 2, RemoteCapacity: 3, Cost: cpuBurstCost}

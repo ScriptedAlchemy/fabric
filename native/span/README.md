@@ -92,13 +92,20 @@ reports elapsed execution time and CPU use. The origin subtracts the reported
 elapsed time from the interval between its exec inspection and the peer's stats
 arriving. The difference includes setup, dispatch and return delivery. Span keeps
 a smoothed overhead estimate and adds smoothed variation to it. It tracks up to
-256 command families, keyed by the executable pathname with shell scripts, inline
-shell commands and BusyBox applets distinguished by their first arguments. A short
-local lifetime bounds useful work. A remote run that uses less than half its
-elapsed time on CPU gives no evidence of useful CPU work. Family estimates and
-startup samples are measured separately. One outstanding exploration can sample
-an unknown family when the origin is loaded and the peer has spare capacity, with
-at least eight eligible exec attempts between probes.
+256 command families by executable pathname. The first arguments distinguish
+shell scripts, inline shell commands, BusyBox applets, and direct Python and Node
+entrypoints. Python and Node script arguments do not change the family. Span
+does not try to find the entrypoint behind arbitrary interpreter options.
+
+A short local lifetime bounds useful work. A long lifetime alone does not show
+how much time the process spent on CPU. A remote run that uses less than half
+its elapsed time on CPU gives no evidence of useful CPU work. Span allows one
+exploration at a time, with at least eight eligible exec attempts between probes.
+An unknown family can probe when the origin is busy and a peer has a free vCPU.
+After 64 decisions that keep a learned family local on cost under those same
+conditions, it can probe again when the shared probe budget allows. Starting
+the probe resets the count even if it fails. A successful probe replaces the
+stale CPU estimate with the new observation.
 
 The projected saving must exceed estimated overhead by 25% to start automatically
 placing a known family. A family that has cleared that threshold keeps placing above
