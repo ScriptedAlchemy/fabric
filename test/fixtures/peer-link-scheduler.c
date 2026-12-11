@@ -1,0 +1,247 @@
+// Drives the engine's request scheduler with stand-in queue pairs: every reply it posts is recorded instead of sent,
+// and disk workers are occupied or freed by setting their state, so each case is decided by events alone.
+#include "../../native/peer-link/engine.c"
+#include <assert.h>
+#include <stdlib.h>
+
+static struct ibv_context context;
+static struct ibv_qp queues[lane_count];
+static struct { unsigned lane; uint64_t id; } replies[64];
+static unsigned reply_count;
+static uint64_t sequence[lane_count], clock_tick;
+
+static int record_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr **bad)
+{
+    (void)bad;
+    const struct frame *frame = (const void *)(uintptr_t)wr->sg_list->addr;
+    assert(reply_count < sizeof(replies) / sizeof(replies[0]));
+    replies[reply_count].lane = qp - queues;
+    replies[reply_count++].id = frame->id;
+    return 0;
+}
+
+static int accept_receive(struct ibv_qp *qp, struct ibv_recv_wr *wr, struct ibv_recv_wr **bad)
+{
+    (void)qp;
+    (void)wr;
+    (void)bad;
+    return 0;
+}
+
+static void ignore(struct engine *e) { (void)e; }
+
+static struct engine *make_engine(void)
+{
+    struct engine *e = calloc(1, sizeof(*e));
+    assert(e);
+    context.ops.post_send = record_send;
+    context.ops.post_recv = accept_receive;
+    e->server = true;
+    e->notify = ignore;
+    e->signal = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    assert(e->signal >= 0);
+    memset(e->key, 0x65, sizeof(e->key));
+    pthread_mutex_init(&e->lock, NULL);
+    pthread_cond_init(&e->disk_ready, NULL);
+    for (unsigned i = 0; i < max_handles; i++) e->handles[i].fd = -1;
+    for (unsigned index = 0; index < lane_count; index++) {
+        struct lane *lane = &e->lanes[index];
+        lane->capacity = index == lane_bulk ? bulk_bytes : small_bytes;
+        lane->stride = (sizeof(struct frame) + lane->capacity + 4095) & ~(size_t)4095;
+        lane->memory = calloc(2 * wire_slots, lane->stride);
+        lane->id = calloc(1, sizeof(*lane->id));
+        lane->mr = calloc(1, sizeof(*lane->mr));
+        lane->cipher = EVP_CIPHER_CTX_new();
+        assert(lane->memory && lane->id && lane->mr && lane->cipher);
+        queues[index].context = &context;
+        lane->id->qp = &queues[index];
+        for (unsigned slot = 0; slot < wire_slots; slot++) {
+            lane->receive[slot].message = (void *)((uint8_t *)lane->memory + slot * lane->stride);
+            lane->send[slot].message = (void *)((uint8_t *)lane->memory + (slot + wire_slots) * lane->stride);
+        }
+    }
+    e->ready = true;
+    return e;
+}
+
+static uint32_t add_handle(struct engine *e, const char *path, uint32_t scope, bool writable, bool gate)
+{
+    int fd = open(path, writable ? O_RDWR : O_RDONLY);
+    assert(fd >= 0);
+    uint32_t id = 1;
+    assert(!link_register(e, scope, &id, fd, writable, now() + 60ull * 1000000000, gate));
+    return id;
+}
+
+// Queues a call the way receive_frame leaves it, and returns its id.
+static uint64_t queue(struct engine *e, unsigned index, uint8_t op, uint32_t scope, uint32_t handle, uint32_t requested)
+{
+    struct lane *lane = &e->lanes[index];
+    unsigned slot = 0;
+    while (lane->incoming[slot].arrived || lane->receive[slot].used) slot++;
+    assert(slot < wire_slots);
+    struct frame *frame = lane->receive[slot].message;
+    const uint64_t seq = ++sequence[index];
+    *frame = (struct frame){ .seq = seq, .id = seq, .scope = scope, .handle = handle, .op = op, .direction = call,
+        .requested = requested, .length = op == op_write ? requested : 0 };
+    lane->incoming[slot].arrived = ++clock_tick;
+    lane->incoming[slot].needs_worker = false;
+    return seq;
+}
+
+static void hold_workers(struct engine *e, unsigned count)
+{
+    for (unsigned i = 0; i < disk_workers; i++) {
+        e->disk[i].work = (struct read_work){ .waiting = i < count };
+    }
+}
+
+// Completes whatever a disk worker holds, as disk_work does once its system call returns.
+static void finish_workers(struct engine *e)
+{
+    for (unsigned i = 0; i < disk_workers; i++) {
+        struct read_work *work = &e->disk[i].work;
+        if (work->waiting && work->handle) {
+            work->waiting = false;
+            work->done = true;
+        }
+    }
+}
+
+static void release_sends(struct engine *e)
+{
+    for (unsigned index = 0; index < lane_count; index++)
+        for (unsigned slot = lane_slots; slot < wire_slots; slot++) e->lanes[index].send[slot].used = false;
+}
+
+static void expect(unsigned count, const unsigned *lanes, const uint64_t *ids)
+{
+    if (reply_count != count) {
+        fprintf(stderr, "expected %u replies, saw %u\n", count, reply_count);
+        abort();
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (replies[i].lane != lanes[i] || replies[i].id != ids[i]) {
+            fprintf(stderr, "reply %u: expected lane %u id %llu, saw lane %u id %llu\n", i, lanes[i],
+                (unsigned long long)ids[i], replies[i].lane, (unsigned long long)replies[i].id);
+            abort();
+        }
+    }
+    reply_count = 0;
+}
+
+static bool queued(const struct engine *e)
+{
+    for (unsigned index = 0; index < lane_count; index++)
+        for (unsigned slot = 0; slot < wire_slots; slot++) if (e->lanes[index].incoming[slot].arrived) return true;
+    return false;
+}
+
+// With both disk workers occupied, a cached read on another descriptor is answered. A write that needs a worker
+// waits for one, and a read or close queued behind it on the same descriptor waits behind it.
+static void busy_workers(const char *cached, const char *output)
+{
+    struct engine *e = make_engine();
+    const uint32_t reader = add_handle(e, cached, 7, false, false);
+    const uint32_t writer = add_handle(e, output, 8, true, false);
+    hold_workers(e, disk_workers);
+    const uint64_t write = queue(e, lane_bulk, op_write, 8, writer, 4096);
+    const uint64_t read = queue(e, lane_bulk, op_read, 7, reader, 4096);
+    const uint64_t after = queue(e, lane_small, op_read, 8, writer, 4096);
+    const uint64_t closing = queue(e, lane_small, op_close, 8, writer, 0);
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_bulk }, (uint64_t[]){ read });
+    assert(!e->uncached_nowait && !e->unsupported_nowait);
+
+    hold_workers(e, 1);
+    assert(service_ready(e));
+    expect(0, NULL, NULL);
+    assert(disk_owns(e, link_handle(e, 8, writer)));
+    finish_workers(e);
+    assert(service_ready(e));
+    expect(2, (unsigned[]){ lane_bulk, lane_small }, (uint64_t[]){ write, after });
+    assert(service_ready(e));
+    expect(0, NULL, NULL);
+    finish_workers(e);
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_small }, (uint64_t[]){ closing });
+    assert(!queued(e));
+}
+
+// With every bulk reply slot taken, small requests on other descriptors are answered, and one queued behind a bulk
+// write on its own descriptor still waits for that write. Freeing a bulk slot lets the bulk lane continue.
+static void full_bulk_lane(const char *cached, const char *output)
+{
+    struct engine *e = make_engine();
+    const uint32_t reader = add_handle(e, cached, 7, false, false);
+    const uint32_t writer = add_handle(e, output, 8, true, false);
+    for (unsigned slot = lane_slots; slot < wire_slots; slot++) e->lanes[lane_bulk].send[slot].used = true;
+    const uint64_t bulk = queue(e, lane_bulk, op_read, 7, reader, bulk_bytes);
+    const uint64_t write = queue(e, lane_bulk, op_write, 8, writer, 4096);
+    const uint64_t small = queue(e, lane_small, op_read, 7, reader, 4096);
+    const uint64_t truncate = queue(e, lane_small, op_truncate, 8, writer, 0);
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_small }, (uint64_t[]){ small });
+    e->lanes[lane_bulk].send[lane_slots].used = false;
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_bulk }, (uint64_t[]){ bulk });
+    e->lanes[lane_bulk].send[lane_slots].used = false;
+    assert(service_ready(e));
+    expect(0, NULL, NULL);
+    finish_workers(e);
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_bulk }, (uint64_t[]){ write });
+    finish_workers(e);
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_small }, (uint64_t[]){ truncate });
+    assert(!queued(e));
+}
+
+// When both lanes have ready requests, they take turns, oldest first within each lane.
+static void lanes_take_turns(const char *cached)
+{
+    struct engine *e = make_engine();
+    const uint32_t reader = add_handle(e, cached, 7, false, false);
+    uint64_t bulk[3], small[3];
+    for (unsigned i = 0; i < 3; i++) bulk[i] = queue(e, lane_bulk, op_read, 7, reader, 4096);
+    for (unsigned i = 0; i < 3; i++) small[i] = queue(e, lane_small, op_read, 7, reader, 4096);
+    e->next_lane = lane_bulk;
+    assert(service_ready(e));
+    expect(6, (unsigned[]){ lane_bulk, lane_small, lane_bulk, lane_small, lane_bulk, lane_small },
+        (uint64_t[]){ bulk[0], small[0], bulk[1], small[1], bulk[2], small[2] });
+    release_sends(e);
+}
+
+// A gated read takes a worker even with its pages cached, and a second gated read on another descriptor takes the
+// other. A cached read on a third descriptor is still answered while both are held.
+static void gated_reads(const char *cached)
+{
+    struct engine *e = make_engine();
+    const uint32_t first = add_handle(e, cached, 7, false, true);
+    const uint32_t second = add_handle(e, cached, 8, false, true);
+    const uint32_t plain = add_handle(e, cached, 9, false, false);
+    const uint64_t one = queue(e, lane_bulk, op_read, 7, first, 4096);
+    const uint64_t two = queue(e, lane_bulk, op_read, 8, second, 4096);
+    const uint64_t three = queue(e, lane_bulk, op_read, 7, first, 4096);
+    const uint64_t ready = queue(e, lane_small, op_read, 9, plain, 4096);
+    assert(service_ready(e));
+    assert(!idle_worker(e));
+    expect(1, (unsigned[]){ lane_small }, (uint64_t[]){ ready });
+    finish_workers(e);
+    assert(service_ready(e));
+    expect(2, (unsigned[]){ lane_bulk, lane_bulk }, (uint64_t[]){ one, two });
+    finish_workers(e);
+    assert(service_ready(e));
+    expect(1, (unsigned[]){ lane_bulk }, (uint64_t[]){ three });
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 3);
+    // The cached file was just written, so its pages are in the page cache and RWF_NOWAIT reads them.
+    busy_workers(argv[1], argv[2]);
+    full_bulk_lane(argv[1], argv[2]);
+    lanes_take_turns(argv[1]);
+    gated_reads(argv[1]);
+    return 0;
+}

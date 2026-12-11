@@ -20,10 +20,12 @@ export interface PeerEngineStats {
   /** 1 while the JavaScript thread watches the small lane's completions itself. */
   watching: number;
   directWakes: number;
-  /** 1 while the JavaScript loop is kept from sleeping: a reply is due, or the next command is expected soon. */
+  /** 1 while the JavaScript loop is kept from sleeping because a reply or the next command is expected soon. */
   hot: number;
   /** Moving average of the gap between commands this side handled. The loop stays awake when it is under 5 ms. */
   commandGapNs: number;
+  /** Moving average of the time this side's replies took. A pending call keeps the loop awake for 1.25 times it. */
+  replyTimeNs: number;
 }
 
 export interface PeerEngine {

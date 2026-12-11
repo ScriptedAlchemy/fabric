@@ -64,7 +64,7 @@ struct lane {
     bool armed;
     struct slot receive[wire_slots], send[wire_slots];
     struct pending pending[lane_slots];
-    struct { uint64_t arrived, verify_ns; } incoming[wire_slots];
+    struct { uint64_t arrived, verify_ns; bool needs_worker; } incoming[wire_slots];
 };
 
 struct read_work {
@@ -107,6 +107,7 @@ struct engine {
     struct directory_page pages[max_directory_pages];
     uint32_t last_page;
     struct disk_worker disk[disk_workers];
+    unsigned next_lane;
     struct command_work commands[wire_slots];
     struct lease_admissions admissions;
     uint8_t key[key_bytes];

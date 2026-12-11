@@ -43,6 +43,11 @@ test("the native build publishes a verified peer engine", {
     fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
+  const schedulerTest = join(directory, "scheduler");
+  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+    fileURLToPath(new URL("./fixtures/peer-link-scheduler.c", import.meta.url)),
+    fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", schedulerTest]);
   const engine = require(artifact.path);
   assert.ok(engine.now() > 0n);
   // Both lanes: 2 x 16 slots of a 1 MiB bulk frame and of a 64 KiB small frame, each rounded up to whole pages.
@@ -55,6 +60,14 @@ test("the native build publishes a verified peer engine", {
 
   await t.test("the native engine reads the shared vectors and authenticates each lane class", async () => {
     await run(frameTest, [fileURLToPath(new URL("./fixtures/peer-frame-headers.txt", import.meta.url))]);
+  });
+
+  await t.test("the engine answers ready requests while both disk workers or one lane's reply slots are held", async () => {
+    const cached = join(directory, "scheduler-cached");
+    const output = join(directory, "scheduler-output");
+    await writeFile(cached, Buffer.alloc(16 * 1024, 3));
+    await writeFile(output, Buffer.alloc(16 * 1024, 4));
+    await run(schedulerTest, [cached, output]);
   });
 
   const helper = await rootRdmaHelper(pathToFileURL(join(federationDirectory, "node") + "/"));
@@ -227,7 +240,7 @@ test("the native build publishes a verified peer engine", {
       async function call(index) {
         const body = Buffer.from(`call ${index}`);
         const pending = client.command(peerOperation.application, 45, 0, body, response);
-        assert.equal(client.stats().hot, 1, "the requester loop stays awake while its reply is due");
+        assert.equal(client.stats().hot, 1, "the requester loop stays awake while its reply is likely soon");
         const count = await pending;
         assert.deepEqual(response.subarray(0, count), body);
       }
@@ -260,6 +273,78 @@ test("the native build publishes a verified peer engine", {
     }
     assert.deepEqual([(await client.closed).watching, (await client.closed).hot], [0, 0]);
     assert.deepEqual([(await server.closed).watching, (await server.closed).hot], [0, 0]);
+  });
+
+  await t.test("a cached read completes over RoCEv2 while gated reads hold both disk workers", {
+    skip: !helper && "needs RDMA",
+  }, async () => {
+    const [{ address }] = helper.interfaces;
+    const fixture = join(directory, "workers");
+    const contents = Buffer.alloc(16 * 1024, 9);
+    await writeFile(fixture, contents);
+    const key = Buffer.alloc(32, 0x79);
+    const server = engine.start(address, address, 0, key, engine.laneBytes);
+    void server.ready.catch(() => {});
+    let client;
+    try {
+      const deadline = engine.now() + 60_000_000_000n;
+      const register = async (scope, gate) => {
+        const file = await open(fixture, "r");
+        try { return server.register(1, scope, file.fd, false, deadline, gate); }
+        finally { await file.close(); }
+      };
+      const gates = [[61, await register(61, true)], [62, await register(62, true)]];
+      const plain = await register(63, false);
+      client = engine.start(address, address, server.port, key, engine.laneBytes);
+      await Promise.all([server.ready, client.ready]);
+      const read = (scope, handle) =>
+        client.invoke(peerOperation.read, scope, handle, 0n, 4096, 0, Buffer.alloc(4096), Buffer.alloc(peerTimingBytes));
+      const held = gates.map(([scope, handle]) => assert.rejects(read(scope, handle), { errno: 110 }));
+      while (server.stats().fallbacks < 2 && !server.stats().failure) await setImmediate();
+      assert.equal(server.stats().failure, 0);
+      const output = Buffer.alloc(4096);
+      assert.equal(await client.invoke(peerOperation.read, 63, plain, 0n, 4096, 0, output, Buffer.alloc(peerTimingBytes)), 4096);
+      assert.deepEqual(output, contents.subarray(0, 4096));
+      assert.equal(server.stats().fallbacks, 2, "the cached read took no disk worker");
+      await Promise.all([...gates.map(([scope, handle]) => server.retire(scope, handle)), ...held]);
+    } finally {
+      client?.stop();
+      server.stop();
+      await Promise.allSettled([client?.closed, server.closed]);
+    }
+  });
+
+  await t.test("a requester stops polling for a slow reply and still settles it through the completion notification", {
+    skip: !helper && "needs RDMA",
+  }, async () => {
+    const [{ address }] = helper.interfaces;
+    const key = Buffer.alloc(32, 0x7a);
+    const server = engine.start(address, address, 0, key, engine.laneBytes);
+    void server.ready.catch(() => {});
+    const client = engine.start(address, address, server.port, key, engine.laneBytes);
+    try {
+      await Promise.all([server.ready, client.ready]);
+      const held = [];
+      server.onCommand((id, slot, _operation, _stream, _ticket, body) => held.push({ id, slot, body }));
+      const response = Buffer.alloc(64 * 1024);
+      const body = Buffer.from("held call");
+      let settled = false;
+      const pending = client.command(peerOperation.application, 47, 0, body, response).finally(() => { settled = true; });
+      assert.equal(client.stats().hot, 1, "a fresh requester polls for its first reply");
+      while (!held.length) await setImmediate();
+      // The reply is withheld, so the window the requester polls for has to run out before it does.
+      while (client.stats().hot) await delay(1);
+      assert.equal(settled, false);
+      const [{ id, slot }] = held;
+      server.replyCommand(id, slot, body, 0);
+      assert.deepEqual(response.subarray(0, await pending), body);
+      assert.ok(client.stats().replyTimeNs > 0);
+    } finally {
+      client.stop();
+      server.stop();
+      await Promise.allSettled([client.closed, server.closed]);
+    }
+    assert.equal((await client.closed).hot, 0);
   });
 
   await t.test("the native path commands match the Node filesystem beneath the export root", {

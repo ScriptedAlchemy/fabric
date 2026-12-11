@@ -16,6 +16,7 @@ struct js_request {
     napi_deferred promise;
     napi_ref output, sample;
     void *bytes, *timings;
+    uint64_t submitted, hot_until;
     bool owned;
 };
 
@@ -63,7 +64,7 @@ struct session {
     struct completion_watch *watch;
     double direct_wakes;
     uv_idle_t *hot;
-    uint64_t hot_until, last_command, command_gap;
+    uint64_t hot_until, last_command, command_gap, reply_time;
     napi_threadsafe_function signal_js;
     napi_ref owner, command;
     napi_deferred ready, closed;
@@ -183,7 +184,28 @@ static napi_value statistics(napi_env env, struct engine *e)
     field(env, result, "directWakes", s->direct_wakes);
     field(env, result, "hot", s->hot && uv_is_active((uv_handle_t *)s->hot));
     field(env, result, "commandGapNs", (double)s->command_gap);
+    field(env, result, "replyTimeNs", (double)s->reply_time);
     return result;
+}
+
+// While the next completion is likely to come soon, an active idle handle makes the loop poll with a zero timeout.
+// The thread then never sleeps, so that completion costs no wake. Waking a sleeping thread took 200 to 600 µs a
+// crossing on the hosts on 2026-12-09, against about 20 µs between awake threads. The responder stays awake for 1.25
+// times the average gap between commands, and a requester for 1.25 times the average time its recent replies took,
+// at least default_tail_us. Neither stays awake once its average passes hot_limit_us: a fixed 5 ms tail spent half
+// a core on calls 10 ms apart and saved nothing. A reply that outlasts its window settles through the completion
+// notification, which wakes the sleeping loop.
+enum { hot_limit_us = 5000 };
+
+static uint64_t average(uint64_t current, uint64_t sample)
+{
+    if (sample > 4 * hot_limit_us * 1000ull) sample = 4 * hot_limit_us * 1000ull;
+    return current ? (3 * current + sample) / 4 : sample;
+}
+
+static void reply_settled(struct session *s, uint64_t submitted)
+{
+    s->reply_time = average(s->reply_time, now() - submitted);
 }
 
 static bool drain_requests(napi_env env, struct session *s, bool spin)
@@ -197,6 +219,7 @@ static bool drain_requests(napi_env env, struct session *s, bool spin)
             int length;
             int status = link_take(e, lane, slot, request->bytes, request->timings, spin, &length);
             if (status == EINPROGRESS) { waiting = true; continue; }
+            reply_settled(s, request->submitted);
             if (status) {
                 if (request->owned) release_read_buffer(env, request->bytes, NULL);
                 napi_reject_deferred(env, request->promise, error_value(env, status));
@@ -213,31 +236,30 @@ static bool drain_requests(napi_env env, struct session *s, bool spin)
     return waiting;
 }
 
-// While a reply is due, and while the next command is expected soon, an active idle handle makes the loop poll with
-// a zero timeout. The thread then never sleeps, so the next completion costs no wake. Waking a sleeping thread took
-// 200 to 600 µs a crossing on the hosts on 2026-12-09, against about 20 µs between awake threads. The responder
-// stays awake for 1.25 times the average gap between commands, and not at all once that average passes
-// hot_limit_us: a fixed 5 ms tail spent half a core on calls 10 ms apart and saved nothing.
-enum { hot_limit_us = 5000 };
-
 static void command_arrived(struct session *s)
 {
     uint64_t time = now();
-    if (s->last_command) {
-        uint64_t gap = time - s->last_command;
-        if (gap > 4 * hot_limit_us * 1000ull) gap = 4 * hot_limit_us * 1000ull;
-        s->command_gap = s->command_gap ? (3 * s->command_gap + gap) / 4 : gap;
-    }
+    if (s->last_command) s->command_gap = average(s->command_gap, time - s->last_command);
     s->last_command = time;
     if (s->command_gap && s->command_gap < hot_limit_us * 1000ull) s->hot_until = time + s->command_gap * 5 / 4;
 }
 
+static uint64_t reply_window(const struct session *s)
+{
+    if (!s->reply_time) return hot_limit_us * 1000ull;
+    if (s->reply_time >= hot_limit_us * 1000ull) return 0;
+    uint64_t window = s->reply_time * 5 / 4;
+    if (window < default_tail_us * 1000ull) window = default_tail_us * 1000ull;
+    return window < hot_limit_us * 1000ull ? window : hot_limit_us * 1000ull;
+}
+
 static bool hot_wanted(const struct session *s)
 {
-    if (now() < s->hot_until) return true;
+    uint64_t time = now();
+    if (time < s->hot_until) return true;
     for (unsigned lane = 0; lane < lane_count; lane++)
         for (unsigned slot = 0; slot < lane_slots; slot++)
-            if (s->requests[lane][slot].promise) return true;
+            if (s->requests[lane][slot].promise && time < s->requests[lane][slot].hot_until) return true;
     return false;
 }
 
@@ -250,6 +272,7 @@ static void hot_tick(uv_idle_t *idle)
 
 static void hot_start(napi_env env, struct session *s)
 {
+    if (!hot_wanted(s)) return;
     if (!s->hot) {
         uv_loop_t *loop;
         s->hot = calloc(1, sizeof(*s->hot));
@@ -472,7 +495,8 @@ static napi_value submit(napi_env env, struct session *s, struct frame request, 
         if (pending.owned) release_read_buffer(env, pending.bytes, NULL);
         return throw_error(env, status);
     }
-    uint64_t until = now() + spin * 1000;
+    const uint64_t submitted = now();
+    uint64_t until = submitted + spin * 1000;
     int length;
     while (spin && now() < until) {
         if (pthread_mutex_trylock(&e->lock)) continue;
@@ -480,6 +504,7 @@ static napi_value submit(napi_env env, struct session *s, struct frame request, 
         status = link_take(e, lane, slot, pending.bytes, pending.timings, true, &length);
         pthread_mutex_unlock(&e->lock);
         if (status != EINPROGRESS) {
+            reply_settled(s, submitted);
             if (status) {
                 if (pending.owned) release_read_buffer(env, pending.bytes, NULL);
                 return throw_error(env, status);
@@ -494,6 +519,8 @@ static napi_value submit(napi_env env, struct session *s, struct frame request, 
 
     struct js_request *wait = &s->requests[lane][slot];
     *wait = pending;
+    wait->submitted = submitted;
+    wait->hot_until = submitted + reply_window(s);
     napi_value promise;
     napi_create_promise(env, &wait->promise, &promise);
     if (output) napi_create_reference(env, output, 1, &wait->output);

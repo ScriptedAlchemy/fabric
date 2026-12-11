@@ -640,7 +640,10 @@ static bool finish_reply(struct engine *e, unsigned index, unsigned tx, unsigned
     return true;
 }
 
-static bool queue_path(struct engine *e, struct read_work *job, unsigned index, unsigned tx, unsigned rx, uint64_t arrived)
+/* A request is answered at once, handed to a disk worker, or left queued until a worker is free. */
+enum outcome { request_failed, request_answered, request_handed, request_deferred };
+
+static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned index, unsigned tx, unsigned rx, uint64_t arrived)
 {
     struct lane *lane = &e->lanes[index];
     const struct frame *request = lane->receive[rx].message;
@@ -658,7 +661,7 @@ static bool queue_path(struct engine *e, struct read_work *job, unsigned index, 
                 if (page->ticket == request->handle && page->scope == request->scope) {
                     record_admission(e, check, true);
                     directory_page(result, page);
-                    return false;
+                    return request_answered;
                 }
             }
             error = EINVAL;
@@ -676,17 +679,18 @@ static bool queue_path(struct engine *e, struct read_work *job, unsigned index, 
             }
             if (handle && check.time >= idle_handle_deadline(handle)) error = EBADF;
             if (!error) {
+                if (!job) return request_deferred;
                 if (command.operation == path_open) e->opening++;
                 lane->send[tx].used = true;
                 *job = (struct read_work){ .path = command, .handle = handle, .mount = mount, .fd = handle ? handle->fd : -1,
                     .waiting = true, .lane = index, .send_slot = tx, .receive_slot = rx, .received = arrived };
                 pthread_cond_broadcast(&e->disk_ready);
-                return true;
+                return request_handed;
             }
         }
     }
     path_error(result, error);
-    return false;
+    return request_answered;
 }
 
 int link_command_reply(struct engine *e, unsigned rx, uint64_t id, const void *data, unsigned bytes, unsigned error)
@@ -714,7 +718,9 @@ int link_command_reply(struct engine *e, unsigned rx, uint64_t id, const void *d
     return 0;
 }
 
-static bool service(struct engine *e, struct read_work *job, unsigned index, unsigned tx, unsigned rx, uint64_t arrived, uint64_t verify_ns)
+/* A request that needs a disk worker when none is free is left queued and answered later. */
+static enum outcome service(struct engine *e, struct read_work *job, unsigned index, unsigned tx, unsigned rx,
+    uint64_t arrived, uint64_t verify_ns)
 {
     struct lane *lane = &e->lanes[index];
     struct frame *request = lane->receive[rx].message, *result = lane->send[tx].message;
@@ -723,7 +729,8 @@ static bool service(struct engine *e, struct read_work *job, unsigned index, uns
         .direction = reply, .verify_ns = verify_ns, .requested = request->requested };
     if (request->op == op_path) {
         lane->send[tx].synthetic = false;
-        if (queue_path(e, job, index, tx, rx, arrived)) return true;
+        enum outcome queued = queue_path(e, job, index, tx, rx, arrived);
+        if (queued != request_answered) return queued;
     } else if (request->op == op_echo && !scope && !handle_id) {
         struct slot *slot = &lane->send[tx];
         if (!slot->synthetic) {
@@ -734,6 +741,7 @@ static bool service(struct engine *e, struct read_work *job, unsigned index, uns
     } else {
         struct handle *handle = link_handle(e, scope, handle_id);
         const struct lease_observation check = { now(), handle ? atomic_load(&handle->expires) : 0 };
+        bool worker = false;
         if (!handle || (handle->fd < 0 && !handle->expired)) {
             result->error = EBADF;
         } else if (check.time >= check.deadline) {
@@ -742,34 +750,73 @@ static bool service(struct engine *e, struct read_work *job, unsigned index, uns
         } else if (check.time >= idle_handle_deadline(handle)) {
             result->error = EBADF;
         } else if (request->op == op_close) {
-            enqueue_disk(e, job, handle, index, tx, rx, arrived);
-            return true;
+            worker = true;
         } else if (request->op == op_truncate || request->op == op_write) {
-            if (handle->writable) { enqueue_disk(e, job, handle, index, tx, rx, arrived); return true; }
-            result->error = EACCES;
+            if (handle->writable) worker = true;
+            else result->error = EACCES;
         } else if (request->op == op_read) {
             handle->last_used = check.time;
             lane->send[tx].synthetic = false;
-            if (handle->gate_read) { enqueue_disk(e, job, handle, index, tx, rx, arrived); return true; }
-            struct iovec iov = { .iov_base = result + 1, .iov_len = request->requested };
-            ssize_t bytes = preadv2(handle->fd, &iov, 1, request->offset, RWF_NOWAIT);
-            result->read_ns = now() - check.time;
-            if (bytes < 0 && (errno == EAGAIN || errno == EOPNOTSUPP || errno == ENOSYS || errno == EINVAL)) {
-                if (errno == EAGAIN) e->uncached_nowait++;
-                else e->unsupported_nowait++;
-                enqueue_disk(e, job, handle, index, tx, rx, arrived);
-                return true;
+            if (handle->gate_read) {
+                worker = true;
+            } else {
+                struct iovec iov = { .iov_base = result + 1, .iov_len = request->requested };
+                ssize_t bytes = preadv2(handle->fd, &iov, 1, request->offset, RWF_NOWAIT);
+                result->read_ns = now() - check.time;
+                if (bytes < 0 && (errno == EAGAIN || errno == EOPNOTSUPP || errno == ENOSYS || errno == EINVAL)) {
+                    if (!job) return request_deferred;
+                    if (errno == EAGAIN) e->uncached_nowait++;
+                    else e->unsupported_nowait++;
+                    worker = true;
+                } else {
+                    record_admission(e, check, true);
+                    file_result(result, bytes);
+                }
             }
-            record_admission(e, check, true);
-            file_result(result, bytes);
         } else {
             result->error = EINVAL;
         }
+        if (worker) {
+            if (!job) return request_deferred;
+            enqueue_disk(e, job, handle, index, tx, rx, arrived);
+            return request_handed;
+        }
     }
-    return finish_reply(e, index, tx, rx, arrived);
+    return finish_reply(e, index, tx, rx, arrived) ? request_answered : request_failed;
 }
 
-/* The engine queues at most one worker operation on each descriptor. */
+static bool reads(const struct frame *frame)
+{
+    if (frame->op == op_read) return true;
+    return frame->op == op_path && !frame->handle && frame->length == 6 && *(const uint8_t *)(frame + 1) == path_file_getattr;
+}
+
+/* A request waits while its descriptor is borrowed or with a disk worker. It also waits behind an earlier request on
+ * the same descriptor in either lane unless both only read, so writes, truncates and closes keep their order. */
+static bool blocked(struct engine *e, unsigned index, unsigned rx)
+{
+    const struct frame *queued = e->lanes[index].receive[rx].message;
+    const uint32_t id = request_handle(queued);
+    struct handle *handle = link_handle(e, queued->scope, id);
+    if (!handle) return false;
+    if (handle->borrowed || disk_owns(e, handle)) return true;
+    const uint64_t arrived = e->lanes[index].incoming[rx].arrived;
+    for (unsigned i = 0; i < lane_count; i++) {
+        for (unsigned j = 0; j < wire_slots; j++) {
+            const uint64_t other = e->lanes[i].incoming[j].arrived;
+            if (!other || (i == index && j == rx)) continue;
+            const struct frame *earlier = e->lanes[i].receive[j].message;
+            const bool before = other < arrived || (other == arrived && i == index && earlier->seq < queued->seq);
+            if (before && earlier->scope == queued->scope && request_handle(earlier) == id && !(reads(earlier) && reads(queued)))
+                return true;
+        }
+    }
+    return false;
+}
+
+/* The engine queues at most one worker operation on each descriptor. A disk worker is taken only by a request that
+ * needs one, so a cached read or an immediate reply proceeds while both workers are busy. Lanes with a free reply
+ * slot take turns, oldest request first within each lane, so a full bulk lane does not hold up small requests. */
 static bool service_ready(struct engine *e)
 {
     for (unsigned i = 0; i < disk_workers; i++) {
@@ -781,30 +828,40 @@ static bool service_ready(struct engine *e)
     }
     for (;;) {
         struct read_work *job = idle_worker(e);
-        if (!job) return true;
-        uint64_t oldest = UINT64_MAX;
-        unsigned index = 0, tx = 0, rx = 0;
-        for (unsigned i = 0; i < lane_count; i++) {
-            struct lane *lane = &e->lanes[i];
-            unsigned send = lane_slots;
-            while (send < wire_slots && lane->send[send].used) send++;
-            for (unsigned j = 0; j < wire_slots; j++) {
-                uint64_t arrived = lane->incoming[j].arrived;
-                if (arrived && arrived < oldest) {
-                    const struct frame *queued = lane->receive[j].message;
-                    struct handle *handle = link_handle(e, queued->scope, request_handle(queued));
-                    if (handle && (handle->borrowed || disk_owns(e, handle))) continue;
-                    oldest = arrived;
-                    index = i;
-                    tx = send;
-                    rx = j;
+        bool served = false;
+        for (unsigned turn = 0; turn < lane_count && !served; turn++) {
+            const unsigned index = (e->next_lane + turn) % lane_count;
+            struct lane *lane = &e->lanes[index];
+            unsigned tx = lane_slots;
+            while (tx < wire_slots && lane->send[tx].used) tx++;
+            if (tx == wire_slots) continue;
+            for (;;) {
+                uint64_t oldest = UINT64_MAX;
+                unsigned rx = wire_slots;
+                for (unsigned j = 0; j < wire_slots; j++) {
+                    uint64_t arrived = lane->incoming[j].arrived;
+                    if (!arrived || (lane->incoming[j].needs_worker && !job)) continue;
+                    if (arrived < oldest) {
+                        if (blocked(e, index, j)) continue;
+                        oldest = arrived;
+                        rx = j;
+                    }
                 }
+                if (rx == wire_slots) break;
+                enum outcome outcome = service(e, job, index, tx, rx, oldest, lane->incoming[rx].verify_ns);
+                if (outcome == request_failed) return false;
+                if (outcome == request_deferred) {
+                    lane->incoming[rx].needs_worker = true;
+                    continue;
+                }
+                lane->incoming[rx].arrived = 0;
+                lane->incoming[rx].needs_worker = false;
+                e->next_lane = (index + 1) % lane_count;
+                served = true;
+                break;
             }
         }
-        if (oldest == UINT64_MAX || tx == wire_slots) return true;
-        uint64_t verify = e->lanes[index].incoming[rx].verify_ns;
-        e->lanes[index].incoming[rx].arrived = 0;
-        if (!service(e, job, index, tx, rx, oldest, verify)) return false;
+        if (!served) return true;
     }
 }
 
@@ -848,6 +905,7 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
         e->last_request = arrived;
         lane->incoming[slot].arrived = arrived;
         lane->incoming[slot].verify_ns = verified - arrived;
+        lane->incoming[slot].needs_worker = false;
         return service_ready(e);
     }
 
