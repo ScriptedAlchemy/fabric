@@ -7,9 +7,9 @@
 //	guest to host: H hello (JSON), S what the guest observed and the pid of
 //	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
 //	               F failure before the command ran (JSON)
-//	host to guest: J job (JSON), I stdin bytes, E end of stdin, O the host took
-//	               the last frame of the output stream its one byte names
-//	guest to host: A acknowledges an I or E frame, 1 on success or 0 on close
+//	host to guest: J job (JSON), I stdin bytes after a uint32 sequence, E just
+//	               its uint32 sequence, O the last output frame's stream byte
+//	guest to host: A acknowledges a stdin sequence with 1 on success or 0 on close
 package main
 
 import (
@@ -26,16 +26,19 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
 const (
-	protocol    = 4
+	protocol    = 5
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
+	stdinWindow = 1 << 20
+	stdinFrames = stdinWindow / chunk
 )
 
 type mount struct {
@@ -147,15 +150,20 @@ func (p *port) sendLocked(kind byte, payload []byte) error {
 	return nil
 }
 
-func (p *port) endStdin(stdin *os.File) {
+func stdinAck(sequence uint32, accepted bool) []byte {
+	var ack [5]byte
+	binary.BigEndian.PutUint32(ack[:], sequence)
+	if accepted {
+		ack[4] = 1
+	}
+	return ack[:]
+}
+
+func (p *port) endStdin(stdin *os.File, sequence uint32) {
 	// EOF can make the command exit immediately. Send its acknowledgement before the exit frame.
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	accepted := byte(1)
-	if stdin.Close() != nil {
-		accepted = 0
-	}
-	_ = p.sendLocked('A', []byte{accepted})
+	_ = p.sendLocked('A', stdinAck(sequence, stdin.Close() == nil))
 }
 
 func (p *port) sendJSON(kind byte, value any) {
@@ -677,30 +685,38 @@ func run(control *port, work job) {
 			}
 		}()
 	}
-	// Input waits for pipe space on its own goroutine, so a command that writes and does not read still gets credit.
+	// A blocked stdin pipe must leave the control reader free to take output acknowledgements.
 	type input struct {
-		data []byte
-		end  bool
+		sequence uint32
+		data     []byte
+		end      bool
 	}
-	inputs := make(chan input, 1)
+	inputs := make(chan input, stdinFrames)
+	var pendingBytes, pendingFrames atomic.Int32
 	if stdin != nil {
 		go func() {
-			for frame := range inputs {
-				if frame.end {
-					control.endStdin(stdin)
+			open := true
+			for packet := range inputs {
+				if packet.end {
+					pendingFrames.Add(-1)
+					control.endStdin(stdin, packet.sequence)
 					return
 				}
-				accepted := byte(1)
-				if _, err := stdin.Write(frame.data); err != nil {
-					accepted = 0
+				if open {
+					_, err := stdin.Write(packet.data)
+					open = err == nil
 				}
-				if control.send('A', []byte{accepted}) != nil {
+				pendingBytes.Add(-int32(len(packet.data)))
+				pendingFrames.Add(-1)
+				if control.send('A', stdinAck(packet.sequence, open)) != nil {
 					return
 				}
 			}
 		}()
 	}
 	go func() {
+		var last uint32
+		ended := false
 		for {
 			kind, payload, err := control.receive()
 			if err != nil {
@@ -710,7 +726,18 @@ func run(control *port, work job) {
 			case kind == 'O' && len(payload) == 1 && took[payload[0]] != nil:
 				took[payload[0]] <- struct{}{}
 			case (kind == 'I' || kind == 'E') && stdin != nil:
-				inputs <- input{payload, kind == 'E'}
+				end := kind == 'E'
+				if ended || len(payload) < 4 || len(payload) > 4+chunk || end != (len(payload) == 4) ||
+					last == ^uint32(0) || binary.BigEndian.Uint32(payload) != last+1 ||
+					pendingFrames.Load() >= stdinFrames || pendingBytes.Load()+int32(len(payload)-4) > stdinWindow {
+					control.sendJSON('F', failure{Stage: "stdin", Message: "Invalid input sequence or window"})
+					return
+				}
+				last++
+				ended = end
+				pendingFrames.Add(1)
+				pendingBytes.Add(int32(len(payload) - 4))
+				inputs <- input{last, payload[4:], end}
 			default:
 				logf("unexpected %c frame from the host", kind)
 				return

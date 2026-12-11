@@ -19,7 +19,7 @@ import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Readable, Writable } from "node:stream";
 import { field, isRecord } from "@fabric/contract/wire";
 import { decodeJsonText } from "@fabric/contract";
-import { jobInputError } from "@fabric/contract/peer";
+import { jobInputError, jobInputWriter } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 
 type JobBytes = string | Uint8Array;
@@ -145,7 +145,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 4;
+export const nativeJobProtocol = 5;
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
@@ -381,32 +381,36 @@ const sendFrame = (stream: Writable, data: Buffer) => new Promise<void>((resolve
 });
 
 function nativeStdin(stream: Writable) {
-  let pending: PromiseWithResolvers<void> | undefined;
-  let closed = false;
-  async function send(kind: "I" | "E", data?: Buffer) {
-    if (closed) throw jobInputError("JobStdinClosed");
-    if (pending) throw jobInputError("JobStdinBusy");
-    const reply = pending = Promise.withResolvers<void>();
-    try { await Promise.all([sendFrame(stream, frame(kind, data)), reply.promise]); }
-    finally { pending = undefined; }
+  const lifetime = new AbortController();
+  const pending = new Map<number, PromiseWithResolvers<void>>();
+  let sent = 0, acknowledged = 0;
+  function close() {
+    lifetime.abort();
+    for (const reply of pending.values()) reply.reject(jobInputError("JobStdinClosed"));
+    pending.clear();
   }
+  const writer = jobInputWriter(lifetime.signal, 32 * 1024, 32, async input => {
+    const data = "data" in input ? input.data : undefined;
+    const size = data?.length ?? 0;
+    const packet = Buffer.allocUnsafe(9 + size);
+    packet[0] = (data ? "I" : "E").charCodeAt(0);
+    packet.writeUInt32BE(4 + size, 1);
+    packet.writeUInt32BE(input.sequence, 5);
+    if (data) packet.set(data, 9);
+    sent = input.sequence;
+    const reply = Promise.withResolvers<void>();
+    pending.set(sent, reply);
+    try { await Promise.all([sendFrame(stream, packet), reply.promise]); }
+    finally { pending.delete(input.sequence); }
+  });
   return {
-    writer: {
-      async write(bytes: Uint8Array) {
-        for (let offset = 0; offset < bytes.byteLength; offset += 32768) {
-          await send("I", Buffer.from(bytes.subarray(offset, offset + 32768)));
-        }
-      },
-      async end() { await send("E"); closed = true; },
-    },
+    writer, close,
     acknowledge(data: Buffer) {
-      if (!pending || data.length !== 1 || (data[0] !== 0 && data[0] !== 1)) throw new Error("Invalid native stdin acknowledgement");
-      if (data[0]) pending.resolve();
-      else { closed = true; pending.reject(jobInputError("JobStdinClosed")); }
-    },
-    close() {
-      closed = true;
-      pending?.reject(jobInputError("JobStdinClosed"));
+      if (data.length !== 5 || data.readUInt32BE(0) !== acknowledged + 1 || acknowledged >= sent ||
+          (data[4] !== 0 && data[4] !== 1)) throw new Error("Invalid native stdin acknowledgement");
+      const reply = pending.get(++acknowledged);
+      if (data[4]) reply?.resolve();
+      else close();
     },
   };
 }

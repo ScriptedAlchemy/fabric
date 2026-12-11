@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes } from "@fabric/contract/span";
 import type { SpanFrame, SpanHello, SpanSpawn, SpanStatus, SpanUsage } from "@fabric/contract/span";
 import type { GuestReceipt, ProviderId } from "@fabric/contract";
+import { jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { untilAbort } from "./abort.ts";
 
@@ -71,6 +72,8 @@ interface Member {
   outstanding: number;
   writer?: PeerJobWriter;
   sending: Promise<void>;
+  writes: Set<Promise<void>>;
+  writeBytes: number;
   batch?: WriteBatch;
   frames: SpanFrameReader;
   receipt?: GuestReceipt;
@@ -189,7 +192,7 @@ export function startSpan(options: SpanOptions): Span {
   const signal = AbortSignal.any([options.signal, cancelled.signal]);
   signal.throwIfAborted();
   const members = new Map(providers.map((provider): [ProviderId, Member] =>
-    [provider.id, { provider, outstanding: 0, frames: new SpanFrameReader(), sending: Promise.resolve(), ended: false }]));
+    [provider.id, { provider, outstanding: 0, frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false }]));
   const selectedOrigin = members.get(options.origin);
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
@@ -230,20 +233,38 @@ export function startSpan(options: SpanOptions): Span {
     try { parts = spanFrameParts(frame); }
     catch (error) { return Promise.reject(error); }
     const bytes = parts.reduce((sum, part) => sum + part.length, 0);
-    // The job input acknowledges each write. Combine frames queued for that write rather than
-    // paying a round trip for each small output frame and the credit it returns.
     const queued = member.batch;
-    if (queued && queued.bytes + bytes <= 128 * 1024) {
+    if (queued && queued.bytes + bytes <= 128 * 1024 && queued.chunks.length + parts.length <= 64) {
       queued.chunks.push(...parts);
       queued.bytes += bytes;
       return queued.done;
     }
-    const batch: WriteBatch = { chunks: parts, bytes, done: write(member, (writer): Promise<void> => {
-      if (member.batch === batch) delete member.batch;
-      return writer.write(batch.chunks.length === 1 ? batch.chunks[0]! : Buffer.concat(batch.chunks, batch.bytes));
-    }) };
+    const done = Promise.withResolvers<void>();
+    const batch: WriteBatch = { chunks: parts, bytes, done: done.promise };
     member.batch = batch;
-    return batch.done;
+    const admitted = member.sending.then(async () => {
+      // Bootstrap and other frames stay ordered, while the transport accepts several writes before replying.
+      while (member.writes.size && (member.writes.size >= 8 || member.writeBytes + batch.bytes > jobInputWindowBytes)) {
+        await untilAbort(() => Promise.race(member.writes), signal);
+      }
+      signal.throwIfAborted();
+      if (!member.writer || member.ended) throw new Error("member input closed");
+      if (member.batch === batch) delete member.batch;
+      const encoded = batch.chunks.length === 1 ? batch.chunks[0]! : Buffer.concat(batch.chunks, batch.bytes);
+      member.writeBytes += batch.bytes;
+      const writing = member.writer.write(encoded).finally(() => {
+        member.writeBytes -= batch.bytes;
+        member.writes.delete(writing);
+      });
+      member.writes.add(writing);
+      void writing.then(done.resolve, done.reject);
+    });
+    member.sending = admitted;
+    void admitted.catch(error => {
+      if (member.batch === batch) delete member.batch;
+      done.reject(error);
+    });
+    return done.promise;
   }
 
   function relay(member: Member, frame: SpanFrame) {
@@ -571,14 +592,27 @@ export function startSpan(options: SpanOptions): Span {
           const stop = () => void (async () => source.return?.())().catch(() => {});
           input.addEventListener("abort", stop, { once: true });
           if (input.aborted) stop();
+          const writes = new Set<Promise<void>>();
+          function queueInput(data: Uint8Array) {
+            // The iterator can reuse its chunk when next() is called.
+            const queued = send(origin, { t: "in", id: root.id, data: Buffer.from(data) }).then(
+              () => { writes.delete(queued); },
+              error => {
+                writes.delete(queued);
+                if (!input.aborted) fail(origin, message(error));
+              },
+            );
+            writes.add(queued);
+          }
           for (let step; !(step = await untilAbort(() => source.next(), input)).done;) {
             const bytes = step.value;
             let at = 0;
             while (at < bytes.byteLength && process.state === "running" && phase === "running") {
               const take = Math.min(bytes.byteLength - at, spanDataBytes, process.available[0]);
               consume(process, 0, take);
-              await send(origin, { t: "in", id: root.id, data: bytes.subarray(at, at + take) });
+              queueInput(bytes.subarray(at, at + take));
               at += take;
+              if (writes.size >= 32) await untilAbort(() => Promise.race(writes), input);
               if (process.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
             }
             if (process.state !== "running" || phase !== "running") return;

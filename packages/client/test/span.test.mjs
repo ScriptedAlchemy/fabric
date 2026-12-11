@@ -107,37 +107,35 @@ function spawn(id, root) {
   return { t: "spawn", id, root, path: "/bin/cat", argv: ["/bin/cat"], env: ["PATH=/bin"], cwd: "/", stdin: "eof-pipe" };
 }
 
-test("span batches relay frames behind an outstanding write and preserves order", async t => {
+test("span pipelines relay frames, then batches queued output and exit in order", async t => {
   const { members, span, result } = scripted(t, { alpha: 1, beta: 1 });
   const [alpha, beta] = members.values();
   await alpha.hello();
   await beta.hello();
   await alpha.next(); // capacity
   const root = await alpha.next();
-  await alpha.emit(spawn(processId("worker"), root.id));
+  const worker = spawn(processId("worker"), root.id);
+  await alpha.emit(worker);
   await beta.next();
-  const first = Promise.withResolvers(), release = Promise.withResolvers();
+  const release = Promise.withResolvers();
   const writes = [];
   alpha.seeWrite = frames => writes.push(frames);
-  alpha.blockWrite = frame => {
-    if (frame.t !== "out" || frame.data.toString() !== "a") return;
-    first.resolve();
-    return release.promise;
-  };
-  const out = text => ({ t: "out", id: processId("worker"), fd: 1, data: Buffer.from(text) });
-  await beta.emit(out("a"));
-  await first.promise;
-  assert.deepEqual(await alpha.next(), out("a"));
-  await beta.emit(out("b"));
-  await beta.emit(out("c"));
-  await beta.exit(processId("worker"), { status: 0 });
-  assert.equal(writes.length, 1);
+  alpha.blockWrite = frame => frame.t === "out" ? release.promise : undefined;
+  const out = text => ({ t: "out", id: worker.id, fd: 1, data: Buffer.from(text) });
+  for (const text of "abcdefgh") {
+    await beta.emit(out(text));
+    assert.deepEqual(await alpha.next(), out(text));
+  }
+  await beta.emit(out("i"));
+  await beta.emit(out("j"));
+  await beta.exit(worker.id, { status: 0 });
+  assert.equal(writes.length, 8);
   release.resolve();
-  assert.deepEqual(await alpha.next(), out("b"));
-  assert.deepEqual(await alpha.next(), out("c"));
+  assert.deepEqual(await alpha.next(), out("i"));
+  assert.deepEqual(await alpha.next(), out("j"));
   assert.equal((await alpha.next()).t, "stats");
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("worker"), status: 0 });
-  assert.deepEqual(writes.map(batch => batch.length), [1, 4]);
+  assert.deepEqual(await alpha.next(), { t: "exit", id: worker.id, status: 0 });
+  assert.deepEqual(writes.map(batch => batch.length), [1, 1, 1, 1, 1, 1, 1, 1, 4]);
   await alpha.exit(root.id, { status: 0 });
   assert.deepEqual((await result).exit, { status: 0 });
   await span.ended();
@@ -179,11 +177,10 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   const root = await alpha.next();
   assert.deepEqual(root, { t: "spawn", id: root.id, ...command, stdin: "stream", supervise: true });
   await inputPulled.promise;
-  assert.equal(pulls, 1);
   assert.deepEqual(await alpha.next(), { t: "in", id: root.id, data });
-  inputRelease.resolve();
   assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
   assert.equal(pulls, 2);
+  inputRelease.resolve();
 
   const first = { ...spawn(processId("first"), root.id), env: ["PATH=/bin", "BENCH_JOB=build", "OTHER=private"] };
   await alpha.emit(first);
@@ -510,6 +507,69 @@ test("a fast remote writer waits for the stub to return credit after delivery", 
   await beta.exit(task.id, { signal: 13 });
   await alpha.exit(root.id, { status: 0 });
   assert.deepEqual((await result).exit, { status: 0 });
+});
+
+test("root input sends several ordered frames before the first transport acknowledgement", async t => {
+  const chunk = Buffer.alloc(spanDataBytes);
+  const { members, result } = scripted(t, { alpha: 1 }, {
+    async *input() {
+      for (let sequence = 1; sequence <= 4; sequence++) {
+        chunk.fill(sequence);
+        yield chunk;
+      }
+    },
+  });
+  const alpha = members.get("alpha");
+  const acknowledge = Promise.withResolvers();
+  alpha.blockWrite = frame => frame.t === "in" ? acknowledge.promise : undefined;
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  for (let sequence = 1; sequence <= 4; sequence++) {
+    assert.deepEqual(await alpha.next(), { t: "in", id: root.id, data: Buffer.alloc(spanDataBytes, sequence) });
+  }
+  assert.deepEqual(await alpha.next(), { t: "in-end", id: root.id });
+  acknowledge.resolve();
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+});
+
+test("aborting root stdin delivers the kill with earlier transport acknowledgements pending", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const abort = new AbortController();
+  const acknowledge = Promise.withResolvers();
+  const returned = Promise.withResolvers();
+  const reason = new Error("stop input");
+  alpha.blockWrite = frame => frame.t === "in" ? acknowledge.promise : undefined;
+  const ran = span.run(command, {
+    signal: abort.signal,
+    input: () => ({
+      [Symbol.asyncIterator]() {
+        let sent = false;
+        return {
+          async next() {
+            if (sent) return new Promise(() => {});
+            sent = true;
+            return { value: Buffer.alloc(3 * spanDataBytes), done: false };
+          },
+          async return() { returned.resolve(); return { done: true }; },
+        };
+      },
+    }),
+  });
+  const rejected = assert.rejects(ran, error => error === reason);
+  await alpha.hello();
+  await alpha.next();
+  const root = await alpha.next();
+  for (let frame = 0; frame < 3; frame++) assert.equal((await alpha.next()).t, "in");
+  abort.abort(reason);
+  await returned.promise;
+  assert.deepEqual(await alpha.next(), { t: "signal", id: root.id, signal: 9 });
+  await alpha.exit(root.id, { signal: 9 });
+  await rejected;
+  acknowledge.resolve();
+  assert.equal((await span.close()).error, undefined);
 });
 
 test("an unread stdin pipe accepts one window and resumes only when fd 0 gets credit", async t => {

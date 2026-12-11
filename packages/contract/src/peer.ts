@@ -241,36 +241,123 @@ export function decodePeerArtifact(body: Uint8Array) {
 export const peerJobControl = { start: 0, cancel: 1, input: 2, endInput: 3 } as const;
 
 export interface PeerJobWriter {
-  /** Wait for each write or end before calling another. */
+  /** Writes are delivered in call order. Borrowed bytes must stay stable until the write settles. */
   write(bytes: Uint8Array): Promise<void>;
+  /** Orders EOF after earlier writes and closes the writer to later calls. */
   end(): Promise<void>;
 }
 
-export const peerJobInputErrors = ["JobStdinUnavailable", "JobStdinClosed", "JobStdinBusy", "InvalidJobInput"] as const;
+export const peerJobInputErrors = ["JobStdinUnavailable", "JobStdinClosed", "JobStdinWindowFull", "InvalidJobInput"] as const;
 export type PeerJobInputError = (typeof peerJobInputErrors)[number];
 
 export function jobInputError(name: PeerJobInputError) {
   const messages = {
     JobStdinUnavailable: "The job did not request streaming stdin",
     JobStdinClosed: "The job's stdin has closed",
-    JobStdinBusy: "Wait for the previous stdin operation",
+    JobStdinWindowFull: "The job stdin window is full",
     InvalidJobInput: "Invalid peer job input control",
   };
   return Object.assign(new Error(messages[name]), { name });
 }
 
-type PeerJobInput = { data: Uint8Array } | { end: true };
+export const jobInputWindowBytes = 1024 * 1024;
+const maxInputSequence = 0xffffffff;
+export type PeerJobInput = { sequence: number } & ({ data: Uint8Array } | { end: true });
 
 export function encodePeerJobInput(input: PeerJobInput) {
-  if ("end" in input) return { handle: peerJobControl.endInput, body: new Uint8Array(0) };
+  if (!Number.isInteger(input.sequence) || input.sequence < 1 || input.sequence > maxInputSequence) throw jobInputError("InvalidJobInput");
+  const offset = BigInt(input.sequence);
+  if ("end" in input) return { handle: peerJobControl.endInput, offset, body: new Uint8Array(0) };
   if (!input.data.byteLength || input.data.byteLength > peerBulkBytes) throw jobInputError("InvalidJobInput");
-  return { handle: peerJobControl.input, body: input.data };
+  return { handle: peerJobControl.input, offset, body: input.data };
 }
 
-export function parsePeerJobInput(handle: number, body: Uint8Array): ParseResult<PeerJobInput> {
-  if (handle === peerJobControl.input && body.byteLength && body.byteLength <= peerBulkBytes) return ok({ data: body });
-  if (handle === peerJobControl.endInput && !body.byteLength) return ok({ end: true });
+export function parsePeerJobInput(handle: number, offset: bigint, body: Uint8Array): ParseResult<PeerJobInput> {
+  if (offset >= 1n && offset <= BigInt(maxInputSequence)) {
+    const sequence = Number(offset);
+    if (handle === peerJobControl.input && body.byteLength && body.byteLength <= peerBulkBytes) return ok({ sequence, data: body });
+    if (handle === peerJobControl.endInput && !body.byteLength) return ok({ sequence, end: true });
+  }
   return fail("$", "invalid-value", "Invalid peer job input control.");
+}
+
+type InputWrite = { data?: Uint8Array; offset: number; remaining: number; done: PromiseWithResolvers<void> };
+
+/** Orders input operations and sends up to one window of packets before their ordered acknowledgements. */
+export function jobInputWriter(signal: AbortSignal, frameBytes: number, frameLimit: number,
+  send: (input: PeerJobInput) => Promise<void>): PeerJobWriter {
+  const queued: InputWrite[] = [];
+  const writes = new Set<InputWrite>();
+  let bytes = 0, activeBytes = 0, activeFrames = 0, sent = 0, acknowledged = 0;
+  let ending = false, closed = false, large = false;
+  const aborted = () => close(jobInputError("JobStdinClosed"));
+  function close(error: unknown) {
+    closed = true;
+    signal.removeEventListener("abort", aborted);
+    for (const write of writes) write.done.reject(error);
+    writes.clear();
+    queued.length = 0;
+  }
+  signal.addEventListener("abort", aborted, { once: true });
+  if (signal.aborted) aborted();
+
+  function pump() {
+    while (!closed && queued.length && activeFrames < frameLimit) {
+      const write = queued[0]!;
+      const data = write.data;
+      const take = data ? Math.min(data.length - write.offset, frameBytes, jobInputWindowBytes - activeBytes) : 0;
+      if (data && !take) return;
+      const chunk = data?.subarray(write.offset, write.offset + take);
+      write.offset += take;
+      if (!data || write.offset === data.length) queued.shift();
+      const sequence = ++sent;
+      activeFrames++;
+      activeBytes += take;
+      void send(chunk ? { sequence, data: chunk } : { sequence, end: true }).then(() => {
+        if (closed) return;
+        if (sequence !== ++acknowledged) throw jobInputError("InvalidJobInput");
+        activeFrames--;
+        activeBytes -= take;
+        bytes -= take;
+        write.remaining -= take;
+        if (!write.remaining) {
+          writes.delete(write);
+          if (data && data.length > jobInputWindowBytes) large = false;
+          write.done.resolve();
+        }
+        if (!data) close(jobInputError("JobStdinClosed"));
+        else pump();
+      }).catch(error => { if (!closed) close(error); });
+    }
+  }
+
+  function submit(data?: Uint8Array) {
+    const length = data?.length ?? 0;
+    const done = Promise.withResolvers<void>();
+    const write = { ...(data && { data }), offset: 0, remaining: length, done };
+    queued.push(write);
+    writes.add(write);
+    bytes += length;
+    pump();
+    return done.promise;
+  }
+  return {
+    async write(data) {
+      if (closed || ending) throw jobInputError("JobStdinClosed");
+      if (!data.length) return;
+      // A sole large write already belongs to the caller. Slice its transport window as credit returns.
+      if (large || writes.size >= 32 || (writes.size > 0 && bytes + data.length > jobInputWindowBytes)) {
+        throw jobInputError("JobStdinWindowFull");
+      }
+      large = data.length > jobInputWindowBytes;
+      return submit(data);
+    },
+    async end() {
+      if (closed || ending) throw jobInputError("JobStdinClosed");
+      ending = true;
+      return submit();
+    },
+  };
 }
 
 export function encodePeerJobInputReply(error?: PeerJobInputError) {

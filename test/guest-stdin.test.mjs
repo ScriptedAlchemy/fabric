@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
-import { encodePeerJobStart, parsePeerJobInputReply, parsePeerJobReply, peerBulkBytes, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
+import { encodePeerJobStart, jobInputWindowBytes, parsePeerJobInputReply, parsePeerJobReply, peerBulkBytes, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
 import { PeerSessions } from "@fabric/peer";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { checkNative } from "../packages/cli/src/local.ts";
@@ -60,8 +60,14 @@ for (const backend of ["wasm", "native-vm"]) {
       if (event.type === "output" && event.stream === "stdout") hash.update(event.data);
     });
     const writer = await cat.ready;
-    await writer.write(payload);
-    await writer.end();
+    for (let at = 0; at < payload.length - jobInputWindowBytes; at += jobInputWindowBytes) {
+      await writer.write(payload.subarray(at, at + jobInputWindowBytes));
+    }
+    const last = payload.subarray(payload.length - jobInputWindowBytes);
+    const one = writer.write(last.subarray(0, last.length / 2));
+    const two = writer.write(last.subarray(last.length / 2));
+    const eof = writer.end();
+    await Promise.all([one, two, eof]);
     await assert.rejects(writer.write(input), { name: "JobStdinClosed" });
     const catResult = await cat.ended;
     assert.equal(catResult.outcome?.exitCode, 0, JSON.stringify(catResult).slice(0, 1000));
@@ -77,7 +83,7 @@ for (const backend of ["wasm", "native-vm"]) {
     assert.deepEqual(Buffer.concat(first), payload.subarray(0, 1));
   });
 
-  test(`${backend} peer stdin keeps one frame pending when the guest never reads`, { skip, timeout: 120_000 }, async t => {
+  test(`${backend} peer stdin bounds unacknowledged data when the guest never reads`, { skip, timeout: 120_000 }, async t => {
     const { target, key, grant, jobs } = await fixture(t);
     const ready = Promise.withResolvers();
     const read = peerJobRecordReader();
@@ -91,22 +97,22 @@ for (const backend of ["wasm", "native-vm"]) {
     t.after(() => peers.close());
     const session = await peers.connect(target, t.signal);
     const stream = session.frames.newStream();
-    const call = (handle, body) => session.frames.exchange({ operation: peerOperation.job, stream, handle, body }, t.signal);
+    const call = (handle, body, offset) => session.frames.exchange({ operation: peerOperation.job, stream, handle, body, offset }, t.signal);
     const job = submission(target, grant, backend, "sh", ["-c", "printf 'ready\\n'; exec sleep 600"]);
     assert.deepEqual(parsePeerJobReply(await call(peerJobControl.start, encodePeerJobStart(job))).value, { admitted: true });
-    const writing = call(peerJobControl.input, new Uint8Array(peerBulkBytes));
-    let acknowledged = false;
-    void writing.then(() => { acknowledged = true; }, () => {});
+    const sizes = [jobInputWindowBytes / 2, jobInputWindowBytes / 4, jobInputWindowBytes / 8, jobInputWindowBytes / 8];
+    const writing = sizes.map((size, index) => call(peerJobControl.input, new Uint8Array(size), BigInt(index + 1)));
+    let acknowledged = 0;
+    for (const pending of writing) void pending.then(() => { acknowledged++; }, () => {});
     try {
       await ready.promise;
-      for (let index = 0; index < 32; index++) {
-        assert.equal(parsePeerJobInputReply(await call(peerJobControl.endInput)).value, "JobStdinBusy");
-        assert.equal(acknowledged, false);
-      }
+      assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input, 6n)).value, "InvalidJobInput");
+      assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input, 5n)).value, "JobStdinWindowFull");
+      assert.equal(acknowledged, 0);
     } finally {
       await call(peerJobControl.cancel);
     }
-    assert.equal(parsePeerJobInputReply(await writing).value, "JobStdinClosed");
+    for (const pending of writing) assert.equal(parsePeerJobInputReply(await pending).value, "JobStdinClosed");
 
     const cancelled = new AbortController();
     const started = Promise.withResolvers();
@@ -114,12 +120,13 @@ for (const backend of ["wasm", "native-vm"]) {
       if (event.type === "output") started.resolve();
     });
     const writer = await jobWithWriter.ready;
-    const pending = writer.write(new Uint8Array(peerBulkBytes));
-    const closed = assert.rejects(pending, { name: "JobStdinClosed" });
+    const writingOne = assert.rejects(writer.write(new Uint8Array(jobInputWindowBytes / 2)), { name: "JobStdinClosed" });
+    const writingTwo = assert.rejects(writer.write(new Uint8Array(jobInputWindowBytes / 2)), { name: "JobStdinClosed" });
+    await assert.rejects(writer.write(input), { name: "JobStdinWindowFull" });
     await started.promise;
-    await assert.rejects(writer.end(), { name: "JobStdinBusy" });
+    const ending = assert.rejects(writer.end(), { name: "JobStdinClosed" });
     cancelled.abort();
-    await closed;
+    await Promise.all([writingOne, writingTwo, ending]);
     assert.deepEqual(await jobWithWriter.ended, { cancelled: true });
   });
 }
@@ -130,12 +137,12 @@ test("peer stdin is refused without opt-in and after the job has ended", { skip:
   t.after(() => peers.close());
   const session = await peers.connect(target, t.signal);
   const stream = session.frames.newStream();
-  const call = (handle, body) => session.frames.exchange({ operation: peerOperation.job, stream, handle, body }, t.signal);
+  const call = (handle, body, offset) => session.frames.exchange({ operation: peerOperation.job, stream, handle, body, offset }, t.signal);
   const job = submission(target, grant, "wasm", "sleep", ["600"], false);
   assert.deepEqual(parsePeerJobReply(await call(peerJobControl.start, encodePeerJobStart(job))).value, { admitted: true });
-  try { assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input)).value, "JobStdinUnavailable"); }
+  try { assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input, 1n)).value, "JobStdinUnavailable"); }
   finally { await call(peerJobControl.cancel); }
-  assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input)).value, "JobStdinClosed");
+  assert.equal(parsePeerJobInputReply(await call(peerJobControl.input, input, 1n)).value, "JobStdinClosed");
 });
 
 test("native peer output arrives in full after its submitter resumes reading", {

@@ -144,13 +144,14 @@ export class PeerFrames {
     }
   }
 
-  async exchange(call: PeerCall, signal: AbortSignal, { unref = false } = {}) {
+  async exchange(call: PeerCall, signal: AbortSignal, { unref = false, reserveControl = false } = {}) {
     signal.throwIfAborted();
     const lifetime = AbortSignal.any([this.signal, signal]);
     if (!call.stream || ((call.stream >= 0x80000000) !== this.#localHigh) || call.operation === peerOperation.reset) {
       throw new TypeError("Invalid local peer stream operation");
     }
-    while (this.#pending.size >= credit || (this.#outgoing.get(call.stream) ?? 0) >= streamCredit) {
+    const reserve = reserveControl ? 1 : 0;
+    while (this.#pending.size >= credit - reserve || (this.#outgoing.get(call.stream) ?? 0) >= streamCredit - reserve) {
       await this.#waitForCredit(lifetime);
     }
     lifetime.throwIfAborted();

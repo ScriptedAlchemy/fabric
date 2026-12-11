@@ -93,6 +93,13 @@ function simulatedVm(exportCount = 0) {
   };
 }
 
+function inputAck(sequence, accepted = true) {
+  const frame = Buffer.alloc(5);
+  frame.writeUInt32BE(sequence);
+  frame[4] = Number(accepted);
+  return frame;
+}
+
 const hello = { protocol: nativeJobProtocol, kernel: "6.12.0", arch: "arm64" };
 const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
 const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
@@ -117,12 +124,10 @@ test("a simulated agent runs a job through the host's control stream", async () 
   assert.equal(result.stdout.toString(), "out");
 });
 
-// Images built before every stdin frame was acknowledged say protocol 3. A host that accepted one sent the first
-// streamed frame and waited forever for its acknowledgement.
-test("a protocol 3 agent or image is refused before a job is dispatched", async t => {
+test("a protocol 4 agent or image is refused before a job is dispatched", async t => {
   const vm = simulatedVm();
   const ran = simulate(vm);
-  vm.send(["H", { ...hello, protocol: 3 }]);
+  vm.send(["H", { ...hello, protocol: 4 }]);
   await assert.rejects(ran, /Unsupported native job protocol/);
   const sent = [];
   for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
@@ -139,8 +144,8 @@ test("a protocol 3 agent or image is refused before a job is dispatched", async 
   }
   const manifest = agentProtocol => writeFile(join(directory, "manifest.json"), JSON.stringify({
     format: 1, architecture, pageSize: 4096, agentProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
-  await manifest(3);
-  await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol 3 and this host speaks ${nativeJobProtocol}`));
+  await manifest(4);
+  await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol 4 and this host speaks ${nativeJobProtocol}`));
   await manifest(nativeJobProtocol);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
 });
@@ -157,8 +162,8 @@ test("an output callback can wait for its own stdin write", async () => {
   vm.send(["H", hello]);
   assert.equal((await vm.next())?.[0], "J");
   vm.send(["S", startedGuest], ["1", Buffer.from("ready\n")]);
-  assert.deepEqual(await vm.next(), ["I", Buffer.from("ok\n")]);
-  vm.send(["A", Buffer.of(1)]);
+  assert.deepEqual(await vm.next(), ["I", Buffer.concat([Buffer.of(0, 0, 0, 1), Buffer.from("ok\n")])]);
+  vm.send(["A", inputAck(1)]);
   assert.deepEqual(await vm.next(), ["O", Buffer.from("1")]);
   vm.send(["X", exited]);
   assert.equal((await ran).exitCode, 0);
@@ -245,18 +250,62 @@ test("a native result closes pending stdin before waiting for a diagnostic obser
   assert.equal(refused, true);
 });
 
-test("one-shot input goes one acknowledged frame at a time and stops when the command closes stdin", async () => {
+test("the native host pipelines ordered stdin up to a byte window and keeps output acknowledgements live", async () => {
+  const vm = simulatedVm();
+  const ready = Promise.withResolvers();
+  const stdout = Promise.withResolvers();
+  const ran = simulate(vm, { onStdin: ready.resolve, onStdout: stdout.resolve });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest]);
+  const writer = await ready.promise;
+  const chunk = 32 * 1024;
+  const writing = writer.write(Buffer.alloc(1024 * 1024, 1));
+  await assert.rejects(writer.write(Buffer.of(2)), { name: "JobStdinWindowFull" });
+  const ending = writer.end();
+  for (let sequence = 1; sequence <= 32; sequence++) {
+    const [kind, payload] = await vm.next();
+    assert.equal(kind, "I");
+    assert.equal(payload.readUInt32BE(), sequence);
+    assert.equal(payload.length - 4, chunk);
+    assert.equal(payload[4], 1);
+  }
+  vm.send(["1", Buffer.from("ready")]);
+  assert.deepEqual(await stdout.promise, Buffer.from("ready"));
+  assert.deepEqual(await vm.next(), ["O", Buffer.from("1")]);
+  vm.send(["A", inputAck(1)]);
+  assert.deepEqual(await vm.next(), ["E", Buffer.of(0, 0, 0, 33)]);
+  for (let sequence = 2; sequence <= 33; sequence++) vm.send(["A", inputAck(sequence)]);
+  await Promise.all([writing, ending]);
+  vm.send(["X", exited]);
+  assert.equal((await ran).exitCode, 0);
+});
+
+test("one-shot native input stops when the command closes stdin with packets in flight", async () => {
   const vm = simulatedVm();
   const ran = simulate(vm, { input: Buffer.alloc(80 * 1024, 1) });
   vm.send(["H", hello]);
   assert.equal((await vm.next())?.[0], "J");
   vm.send(["S", startedGuest]);
-  assert.deepEqual((await vm.next()).map(value => typeof value === "string" ? value : value.length), ["I", 32768]);
-  vm.send(["A", Buffer.of(1)]);
-  assert.deepEqual((await vm.next()).map(value => typeof value === "string" ? value : value.length), ["I", 32768]);
-  // The command read a prefix and exited; the agent refuses the rest.
-  vm.send(["A", Buffer.of(0)], ["X", exited]);
+  for (const [sequence, size] of [[1, 32768], [2, 32768], [3, 16384]]) {
+    const [kind, payload] = await vm.next();
+    assert.equal(kind, "I");
+    assert.equal(payload.readUInt32BE(), sequence);
+    assert.equal(payload.length - 4, size);
+  }
+  vm.send(["A", inputAck(1)], ["A", inputAck(2, false)], ["A", inputAck(3, false)], ["X", exited]);
   assert.equal((await ran).exitCode, 0);
+});
+
+test("a native stdin acknowledgement cannot skip an outstanding sequence", async () => {
+  const vm = simulatedVm();
+  const ran = simulate(vm, { input: Buffer.alloc(80 * 1024) });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest]);
+  assert.equal((await vm.next())?.[0], "I");
+  vm.send(["A", inputAck(2)]);
+  await assert.rejects(ran, /Invalid native stdin acknowledgement/);
 });
 
 // The host's contract: no output callback runs after the caller aborts, even for output it had already read.

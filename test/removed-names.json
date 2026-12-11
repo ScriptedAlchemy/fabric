@@ -416,6 +416,7 @@
     {"name": "chunk.base64", "pattern": "chunk\\.base64", "kind": "field", "commit": "peer-jobs", "why": "Job output travels as raw bytes in peer job records; an output event carries `data`."},
     {"name": "parseSpanFrame", "pattern": "(?<![\\w$])parseSpanFrame(?![\\w$])", "kind": "parser", "commit": "span-binary-data", "why": "Span reads binary data and JSON control in a single stream reader."},
     {"name": "spanDataSize", "pattern": "(?<![\\w$])spanDataSize(?![\\w$])", "kind": "parser", "commit": "span-binary-data", "why": "Span data carries an explicit binary payload length."},
+    {"name": "JobStdinBusy", "pattern": "(?<![\\w$])JobStdinBusy(?![\\w$])", "kind": "wire error", "commit": "span-input-window", "why": "Peer stdin accepts concurrent input within its byte window and returns a window limit error when full."},
     {"name": "experiments/peer-link", "pattern": "(?<![\\w.-])experiments/peer-link(?![\\w-])", "kind": "experiment", "commit": "retire-phase-zero", "why": "The native peer engine replaced the phase 0 experiment. Its last tree is at the tag archive/peer-link-phase0."},
     {"name": "demos/fabric/mf-runtime-build.mjs", "pattern": "(?<![\\w.-])(?<!lab/)demos/fabric/mf-runtime-build(?:\\.entries)?\\.(?:mjs|sh)(?![\\w.-])", "kind": "script", "commit": "retire-phase-zero", "why": "A one-off benchmark driver that nothing ran. Its record stays in demos/cluster/results."}
   ],

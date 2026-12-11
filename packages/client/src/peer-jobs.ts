@@ -6,8 +6,8 @@ import { parseJobId } from "@fabric/contract";
 import type { GuestJob, JobEvent, JobId, JobOutcome, MountGrant, ProcessJob } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
-import { encodePeerJobInput, encodePeerJobStart, jobInputError, parsePeerJobInputReply, parsePeerJobReply,
-  peerBulkBytes, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
+import { encodePeerJobInput, encodePeerJobStart, jobInputError, jobInputWriter, parsePeerJobInputReply, parsePeerJobReply,
+  peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobRefusal, PeerJobStart, PeerJobWriter } from "@fabric/contract/peer";
 import type { LinkInterface } from "@fabric/contract/transports";
 import { PeerSessions } from "@fabric/peer";
@@ -48,30 +48,13 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 type ObserveJob = (event: JobEvent) => unknown;
 
 function jobWriter(session: PeerSession, stream: number, signal: AbortSignal): PeerJobWriter {
-  let busy = false, ended = false;
-  async function send(input: Parameters<typeof encodePeerJobInput>[0]) {
+  return jobInputWriter(AbortSignal.any([signal, session.frames.signal]), 256 * 1024, 7, async input => {
     const control = encodePeerJobInput(input);
-    const reply = await session.frames.exchange({ operation: peerOperation.job, stream, ...control }, signal);
+    const reply = await session.frames.exchange({ operation: peerOperation.job, stream, ...control }, signal, { reserveControl: true });
     const parsed = parsePeerJobInputReply(reply);
     if (!parsed.ok) throw jobInputError("InvalidJobInput");
     if (parsed.value) throw jobInputError(parsed.value);
-  }
-  async function run(operation: () => Promise<void>) {
-    if (ended || signal.aborted || session.frames.signal.aborted) throw jobInputError("JobStdinClosed");
-    if (busy) throw jobInputError("JobStdinBusy");
-    busy = true;
-    try { await operation(); }
-    catch (error) { throw session.frames.signal.aborted ? jobInputError("JobStdinClosed") : error; }
-    finally { busy = false; }
-  }
-  return {
-    write: bytes => run(async () => {
-      for (let at = 0; at < bytes.byteLength; at += peerBulkBytes) {
-        await send({ data: bytes.subarray(at, at + peerBulkBytes) });
-      }
-    }),
-    end: () => run(async () => { await send({ end: true }); ended = true; }),
-  };
+  });
 }
 
 export class PeerJobClient {

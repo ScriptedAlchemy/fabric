@@ -91,20 +91,22 @@ test("a peer job submission, its reply and its records have one wire shape", () 
   assert.equal(peerOperation.jobEvent, 25);
 });
 
-test("peer job stdin uses raw bulk frames, an empty EOF and named refusals", () => {
+test("peer job stdin uses sequenced raw bulk frames, an empty EOF and named refusals", () => {
   const data = new Uint8Array(peerBulkBytes);
   data.set([0, 255, 13, 10]);
-  const input = encodePeerJobInput({ data });
+  const input = encodePeerJobInput({ sequence: 1, data });
   assert.equal(input.handle, peerJobControl.input);
-  assert.deepEqual(parsePeerJobInput(input.handle, input.body), { ok: true, value: { data } });
-  const eof = encodePeerJobInput({ end: true });
+  assert.deepEqual(parsePeerJobInput(input.handle, input.offset, input.body), { ok: true, value: { sequence: 1, data } });
+  const eof = encodePeerJobInput({ sequence: 2, end: true });
   assert.equal(eof.handle, peerJobControl.endInput);
-  assert.deepEqual(parsePeerJobInput(eof.handle, eof.body), { ok: true, value: { end: true } });
-  assert.equal(parsePeerJobInput(eof.handle, data).ok, false);
-  assert.equal(parsePeerJobInput(input.handle, eof.body).ok, false);
+  assert.deepEqual(parsePeerJobInput(eof.handle, eof.offset, eof.body), { ok: true, value: { sequence: 2, end: true } });
+  assert.equal(parsePeerJobInput(input.handle, 0n, data).ok, false);
+  assert.equal(parsePeerJobInput(input.handle, 0x100000000n, data).ok, false);
+  assert.equal(parsePeerJobInput(eof.handle, eof.offset, data).ok, false);
+  assert.equal(parsePeerJobInput(input.handle, input.offset, eof.body).ok, false);
   const oversized = new Uint8Array(peerBulkBytes + 1);
-  assert.throws(() => encodePeerJobInput({ data: oversized }), { name: "InvalidJobInput" });
-  assert.equal(parsePeerJobInput(input.handle, oversized).ok, false);
+  assert.throws(() => encodePeerJobInput({ sequence: 1, data: oversized }), { name: "InvalidJobInput" });
+  assert.equal(parsePeerJobInput(input.handle, input.offset, oversized).ok, false);
   for (const name of [undefined, ...peerJobInputErrors]) {
     assert.deepEqual(parsePeerJobInputReply(encodePeerJobInputReply(name)), { ok: true, value: name });
   }

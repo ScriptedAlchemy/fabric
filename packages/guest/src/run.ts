@@ -2,7 +2,7 @@
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.ts";
 import { abortable } from "./abort.ts";
 import { captureOutput } from "@fabric/contract";
-import { jobInputError } from "@fabric/contract/peer";
+import { jobInputError, jobInputWriter, jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 
 import type { ExecOptions, ExecResult, KernelSource, PipeOptions, Subprocess } from "unkernel";
@@ -105,20 +105,24 @@ export async function execPiped(vm: PipedGuest, file: string, args: readonly str
   try {
     signal?.throwIfAborted();
     const sink = inputWriter = child.stdin.getWriter();
-    async function send(action: () => Promise<void>) {
+    const writer = jobInputWriter(outputSignal, jobInputWindowBytes, 1, async packet => {
       if (closed) throw jobInputError("JobStdinClosed");
-      try { await action(); }
-      catch { closed = true; throw jobInputError("JobStdinClosed"); }
-    }
-    const writer: PeerJobWriter = {
-      write: bytes => send(async () => {
-        // kwtty frames larger writes eagerly. Give it one frame per iteration.
-        for (let at = 0; at < bytes.byteLength; at += 4096) {
-          await abortable(() => sink.write(bytes.subarray(at, at + 4096)), outputSignal);
+      try {
+        if ("data" in packet) {
+          const bytes = packet.data;
+          // kwtty frames larger writes eagerly. Give it one frame per iteration.
+          for (let at = 0; at < bytes.byteLength; at += 4096) {
+            await abortable(() => sink.write(bytes.subarray(at, at + 4096)), outputSignal);
+          }
+        } else {
+          await abortable(() => sink.close(), outputSignal);
+          closed = true;
         }
-      }),
-      end: () => send(async () => { await abortable(() => sink.close(), outputSignal); closed = true; }),
-    };
+      } catch {
+        closed = true;
+        throw jobInputError("JobStdinClosed");
+      }
+    });
     if (onStdin) onStdin(writer);
     else feeding = (async () => {
       // Feed concurrently with output, and give commands EOF even when stdin was not requested.

@@ -11,7 +11,7 @@ import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, gues
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, nativeVmMinimumMiB, wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
-import { encodePeerJobInputReply, encodePeerJobPieces, encodePeerJobReply, jobInputError, parsePeerJobInput, parsePeerJobStart, peerBulkBytes, peerJobControl, peerJobPieceBytes,
+import { encodePeerJobInputReply, encodePeerJobPieces, encodePeerJobReply, jobInputError, jobInputWindowBytes, parsePeerJobInput, parsePeerJobStart, peerBulkBytes, peerJobControl, peerJobPieceBytes,
   peerJobPieces, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contract/peer";
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
@@ -177,31 +177,34 @@ function jobStdin(job: AbortSignal) {
   const closed = new AbortController();
   const signal = AbortSignal.any([job, closed.signal]);
   const writer = Promise.withResolvers<PeerJobWriter>();
-  let busy = false, ended = false;
+  let queuedBytes = 0, next = 1, ended = false;
   return {
     attach: writer.resolve,
     close: () => closed.abort(jobInputError("JobStdinClosed")),
     async accept(input: ReturnType<typeof parsePeerJobInput>): Promise<PeerReply> {
       if (!input.ok) return { body: encodePeerJobInputReply("InvalidJobInput") };
       if (ended || signal.aborted) return { body: encodePeerJobInputReply("JobStdinClosed") };
-      if (busy) return { body: encodePeerJobInputReply("JobStdinBusy") };
-      busy = true;
+      const packet = input.value;
+      if (packet.sequence !== next) return { body: encodePeerJobInputReply("InvalidJobInput") };
+      const bytes = "data" in packet ? packet.data.length : 0;
+      if (queuedBytes + bytes > jobInputWindowBytes) return { body: encodePeerJobInputReply("JobStdinWindowFull") };
+      queuedBytes += bytes;
+      next++;
+      ended = "end" in packet;
       const stopped = Promise.withResolvers<never>();
       using listener = addAbortListener(signal, () => stopped.reject(signal.reason));
       try {
-        await Promise.race([stopped.promise, writer.promise.then(async writer => {
+        await Promise.race([stopped.promise, writer.promise.then(writer => {
           signal.throwIfAborted();
-          if ("data" in input.value) await writer.write(input.value.data);
-          else await writer.end();
+          return "data" in packet ? writer.write(packet.data) : writer.end();
         })]);
         signal.throwIfAborted();
-        ended = "end" in input.value;
         return {};
       } catch {
-        ended = true;
+        closed.abort(jobInputError("JobStdinClosed"));
         return { body: encodePeerJobInputReply("JobStdinClosed") };
       } finally {
-        busy = false;
+        queuedBytes -= bytes;
       }
     },
   };
@@ -643,7 +646,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const running = jobs.get(frame.stream);
       if (signal.aborted || !running || running.controller.signal.aborted) return { body: encodePeerJobInputReply("JobStdinClosed") };
       if (!running.input) return { body: encodePeerJobInputReply("JobStdinUnavailable") };
-      return running.input.accept(parsePeerJobInput(frame.handle, body));
+      return running.input.accept(parsePeerJobInput(frame.handle, frame.offset, body));
     }
     if (frame.handle !== peerJobControl.start || jobs.has(frame.stream)) throw new Error("Invalid peer job call");
     // Claim the stream before any await, so a second start on it fails above.
