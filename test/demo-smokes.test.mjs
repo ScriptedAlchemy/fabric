@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { buildArguments } from "../scripts/build-packages.mjs";
 import { gateEnvironment, gateFailureReport, gateSkips } from "../scripts/gate.mjs";
 
 const demos = new URL("../demos/", import.meta.url);
@@ -40,7 +41,8 @@ test("npm test rebuilds what its tests run before it runs them", () => {
   // A fourth on 2026-12-09: Rslib wrote a new module's JavaScript, and only tsc writes its declarations.
   assert.match(pretest, /^node scripts\/check-installed-dependencies\.mjs && /, "pretest checks installed dependencies first");
   assert.match(pretest, /\btsc -b\b/, "pretest writes package declarations");
-  assert.match(pretest, /\brslib build\b(?! --lib)/, "pretest builds every package and the CLI bundle");
+  assert.match(pretest, /(?:^| && )node scripts\/build-packages\.mjs(?: && |$)/, "pretest calls the unfiltered package build");
+  assert.deepEqual(buildArguments(), ["build"], "the unfiltered package build includes every package and the CLI bundle");
   assert.match(pretest, /npm rebuild --workspace @fabric\/cli/, "pretest links the CLI bin");
   assert.match(pretest, /scripts\/build-federation\.mjs --when-built && node scripts\/build-native/,
     "pretest refreshes an existing federation build before building its helpers");

@@ -91,7 +91,7 @@ test("packed application packages run compiled local, worker and HTTP services w
 
   // A fresh checkout can prove this path without building either guest kernel.
   execFileSync(join(root, "node_modules/.bin/tsc"), ["-b", "packages/application"], { cwd: root, encoding: "utf8", timeout: 30_000 });
-  execFileSync(join(root, "node_modules/.bin/rslib"), ["build", "--lib", "application", "--lib", "client", "--lib", "contract", "--lib", "peer"], {
+  execFileSync(process.execPath, ["scripts/build-packages.mjs", "--packages", "application"], {
     cwd: root, encoding: "utf8", timeout: 30_000,
   });
   const tarballs = packPackages(join(directory, "tarballs"), { packages: ["application"], buildDir: missingBuild });

@@ -4,13 +4,28 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { copyCompiled, publishedManifest, selectedPackages } from "../scripts/pack.mjs";
+import { copyCompiled, publishedManifest, root, selectedPackages } from "../scripts/pack.mjs";
+import { buildArguments } from "../scripts/build-packages.mjs";
 
 test("application packages include their workspace dependencies without a guest or kernel build", () => {
   assert.deepEqual(selectedPackages(["application"]), ["contract", "peer", "client", "application"]);
   assert.deepEqual(selectedPackages(["@fabric/application", "client"]), ["contract", "peer", "client", "application"]);
   assert.throws(() => selectedPackages([]), /at least one/);
   assert.throws(() => selectedPackages(["not-a-package"]), /Unknown Fabric package/);
+});
+
+test("the documented application-only builds include every package the packer selects", () => {
+  const required = selectedPackages(["application"]).sort();
+  for (const file of ["RELEASING.md", "packages/application/README.md"]) {
+    const text = readFileSync(join(root, file), "utf8");
+    const commands = text.split("\n").filter(line => line.startsWith("npm run build:packages -- "));
+    assert.ok(commands.length > 0, `${file} must describe the application package build`);
+    for (const command of commands) {
+      const args = buildArguments(command.slice("npm run build:packages -- ".length).split(/\s+/));
+      const selected = args.filter((_, index) => args[index - 1] === "--lib").sort();
+      assert.deepEqual(selected, required, `${file} must build the complete application dependency closure`);
+    }
+  }
 });
 
 function fixture(t) {

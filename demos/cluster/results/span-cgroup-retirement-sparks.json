@@ -1,0 +1,49 @@
+{
+  "scope": "Paired instrumented Span agent comparison on two physical DGX Sparks, Linux ARM64 KVM. Measures peer cgroup retirement work, control/output progress and agent CPU under synchronized exits; not an application throughput benchmark.",
+  "method": "Use the same pinned 5-vCPU, 8192-MiB guests, provider CLI, image and wired link. An origin shell places N static workers on the peer; workers rendezvous in peer-local shared memory and a placed release process wakes them together. Measure peer cgroup map visits and rmdir attempts before member close. Perform three samples per agent and size, a 100-worker sample with four detached descendants per agent, and a separate 1000-worker sample per agent with an already-running peer observer reading the live cgroup tree and streaming changes during retirement. Read peer member CPU from getrusage(RUSAGE_SELF) before shutdown cleanup. End-to-end elapsed includes worker admission, six serial follow-up execs and a later liveness check; it excludes Span boot and close. The detached-arm liveness check runs on the peer before Span close.",
+  "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+  "nativeImageManifestSha256": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47",
+  "cliSha256": "9e91c2116afda31bef27e535123d47e3a738c002e2c4cdd585ffdfeddd573a84",
+  "hosts": {
+    "origin": {"hostname": "node-gamma", "machineIdSha256": "e3dd7c829e5d610fdcb14bd4f44611dec4583fe19aa66aa909838ec0971a1e9b", "wiredIPv4": "10.203.12.2"},
+    "peer": {"hostname": "node-beta", "machineIdSha256": "22fff1fabc70e36b43422eeb8b4b0473fa81a3940a62af6470aabd5b4971f98c", "wiredIPv4": "10.203.12.1"}
+  },
+  "agents": {
+    "baseline": {"commit": "c78c02fed84e34b154ae4c1ca305c3d51e72c3d5", "instrumentedSha256": "93eb6a4371b98de37133e312d498a6e9d1cedb2e0d4f227cf9fe95f3698d35c9"},
+    "candidate": {"commit": "a25e4faf1c0038f18dbc807bd74e0740f1f8d0b9", "instrumentedSha256": "611598f92c4c8b1500256fbda270ebaf0927bcd9f5de14e85140101f553a88fd"}
+  },
+  "workerSha256": {
+    "ordinaryAndDetached": "ac0952d9f10c5deb122c4bd5f62247cf227d8dd051891f7496ca6a21e756f360",
+    "withObserverSupport": "cea28da9f57af98208f7b01a61a8ac85aa57b16495c29cc52085e923372ecadb"
+  },
+  "ordinarySamples": [
+    {
+      "workers": 10,
+      "baseline": {"visits": 73, "rmdirAttempts": 26, "rmdirFailures": 0, "peerCpuMs": [17.237, 15.790, 16.016], "elapsedMs": [530.582, 550.068, 559.496]},
+      "candidate": {"visits": 18, "rmdirAttempts": 26, "rmdirFailures": 0, "peerCpuMs": [16.344, 16.060, 14.885], "elapsedMs": [695.116, 569.545, 625.687]}
+    },
+    {
+      "workers": 100,
+      "baseline": {"visits": 5158, "rmdirAttempts": 116, "rmdirFailures": 0, "peerCpuMs": [48.718, 43.012, 46.267], "elapsedMs": [1021.761, 883.461, 852.266]},
+      "candidate": {"visits": 108, "rmdirAttempts": 116, "rmdirFailures": 0, "peerCpuMs": [45.602, 48.499, 45.564], "elapsedMs": [852.253, 937.423, 841.190]}
+    },
+    {
+      "workers": 1000,
+      "baseline": {"visits": 501508, "rmdirAttempts": 1016, "rmdirFailures": 0, "peerCpuMs": [395.695, 368.404, 365.132], "elapsedMs": [5040.921, 4515.734, 4321.437]},
+      "candidate": {"visits": 1008, "rmdirAttempts": 1016, "rmdirFailures": 0, "peerCpuMs": [395.817, 378.858, 376.706], "elapsedMs": [5263.883, 4700.444, 4725.024]}
+    }
+  ],
+  "detachedDescendants": {
+    "workers": 100,
+    "detachedProcesses": 4,
+    "baseline": {"visits": 5576, "rmdirAttempts": 527, "rmdirFailures": 422, "peerCpuMs": 48.780, "noLiveWorkersAfterRootAbort": true},
+    "candidate": {"visits": 108, "rmdirAttempts": 109, "rmdirFailures": 4, "peerCpuMs": 44.671, "noLiveWorkersAfterRootAbort": true}
+  },
+  "liveObservers": {
+    "workers": 1000,
+    "baseline": {"leafCountFirst": 1002, "leafCountLast": 1, "distinctLeafSamples": 40, "peerCpuMs": 359.915},
+    "candidate": {"leafCountFirst": 1002, "leafCountLast": 1, "distinctLeafSamples": 48, "peerCpuMs": 354.751}
+  },
+  "cleanup": {"completedArms": 22, "peerClean": 22, "escalated": 0},
+  "conclusion": "The candidate removed quadratic sibling scans and avoided hundreds of failed removals with retained descendants. Live peer output progressed during retirement in both arms. A CPU-time or elapsed-time improvement was not demonstrated by the three 1000-worker ordinary samples."
+}

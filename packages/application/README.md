@@ -206,10 +206,10 @@ Persistence lasts within the owning host process. There is no durable restart re
 
 ```sh
 npm run typecheck
-npm run build:packages -- --lib application --lib client --lib contract
+npm run build:packages -- --packages application
 node scripts/pack.mjs release/application --packages application
 ```
 
-This selects `@fabric/contract`, `@fabric/client` and `@fabric/application` in dependency order. It requires their compiled JavaScript but no guest kernel, federation guest bundle, CLI or browser build. The packed exports run from JavaScript under `node_modules`; checkout exports continue to run from TypeScript source.
+This selects `@fabric/contract`, `@fabric/peer`, `@fabric/client` and `@fabric/application` in dependency order. It requires their compiled JavaScript but no guest kernel, federation guest bundle, CLI or browser build. The packed exports run from JavaScript under `node_modules`; checkout exports continue to run from TypeScript source.
 
 `node --test packages/application/test/*.test.ts` checks the application runtime and transports. `npm run test:application` runs the actual federated demo as an integration gate.
