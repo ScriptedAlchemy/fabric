@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,4 +39,35 @@ test("a cancelled process group that ignores SIGTERM is killed when the grace en
 
 test("the grace covers scheduling delay on a loaded host", () => {
   assert.ok(terminationGraceMs >= 5_000);
+});
+
+
+test("cancellation after the root exits still reports killing its output-holding descendant", {
+  skip: process.platform === "win32",
+}, async t => {
+  const originalSpawn = childProcess.spawn;
+  let rootExit: Promise<unknown[]> | undefined;
+  t.mock.method(childProcess, "spawn", (...args: unknown[]) => {
+    const child: ChildProcess = Reflect.apply(originalSpawn, childProcess, args);
+    rootExit = once(child, "exit");
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const ready = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const descendant = "setInterval(() => {}, 1000); process.stdout.write('descendant ready');";
+  const root = `const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: ['ignore', 1, 2] });
+    child.once('spawn', () => process.exit(0));`;
+  const running = runInWorkspace({ command: process.execPath, args: ["-e", root] } as never, {
+    cwd: process.cwd(), signal: controller.signal, env: process.env,
+    output: { async send(_stream, bytes) { if (bytes.includes("descendant ready")) ready.resolve(); } },
+  });
+  t.after(async () => { controller.abort(); await running.catch(() => {}); });
+  await ready.promise;
+  assert.ok(rootExit);
+  assert.deepEqual(await rootExit, [0, null], "the root exited successfully before cancellation");
+  controller.abort();
+  assert.deepEqual(await running, { signal: "SIGTERM" });
 });

@@ -152,6 +152,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
     return {
       transfers: mounts.flatMap(({ at, transfer }) => transfer(at) ?? []),
       exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
+      truncated: result.truncated,
       backend: { ...result.backend, nativeLinuxImage: image.value },
       placement: { mode: "local", guest: { onlineCpus: observed.onlineCpus, online: observed.online,
         ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },

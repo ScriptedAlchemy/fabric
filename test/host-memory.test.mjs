@@ -18,7 +18,7 @@ test("macOS available memory uses free, inactive and purgeable pages", () => {
   assert.equal(parseVmStat(sample.replace("Pages inactive", "Other pages")), undefined);
 });
 
-test("the default floor is one GiB or five percent of physical RAM, rounded up", () => {
+test("the default floor is one GiB or five percent of the effective memory limit, rounded up", () => {
   assert.equal(defaultMemoryFloorMiB(8 * 2 ** 30), 1024);
   assert.equal(defaultMemoryFloorMiB(121 * 2 ** 30), 6196);
 });

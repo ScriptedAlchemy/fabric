@@ -85,9 +85,9 @@ static unsigned attributes(char *body, const struct stat *info, bool descriptor)
         kind(info), info->st_mode & 07777, (long long)info->st_size, (unsigned long long)info->st_dev,
         (unsigned long long)info->st_ino, (unsigned long long)info->st_nlink,
         milliseconds(info->st_atim, descriptor), milliseconds(info->st_mtim, descriptor), milliseconds(info->st_ctim, descriptor));
-    return length + (descriptor
-        ? snprintf(body + length, peer_path_page - length, ",\"uid\":%u,\"gid\":%u}}", info->st_uid, info->st_gid)
-        : snprintf(body + length, peer_path_page - length, "}}"));
+    // Like nodeFs, omit host ownership for both path and descriptor attributes. The guest filesystem
+    // adapter supplies its default owner; exposing host IDs only after open changes stat into fstat.
+    return length + snprintf(body + length, peer_path_page - length, "}}");
 }
 
 unsigned path_failure(char *body, int error)

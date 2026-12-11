@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { writeSync } from "node:fs";
 import { hostname } from "node:os";
 import type { Writable } from "node:stream";
@@ -12,6 +11,7 @@ import { RootArchiveError } from "@fabric/guest/root-image";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { duration, reportDescriptor, UsageError } from "./usage.ts";
+import { writeOutput } from "./output.ts";
 
 export const guestOptions = {
   mount: { type: "string", multiple: true },
@@ -149,8 +149,7 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
   let stderrEndsMidLine = false;
   const write = async (stream: Writable, chunk: Uint8Array) => {
     try {
-      signal.throwIfAborted();
-      if (!stream.write(chunk)) await once(stream, "drain", { signal });
+      await writeOutput(stream, chunk, signal);
     } catch (error) {
       stdioError.abort(error);
       throw error;

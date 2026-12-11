@@ -124,11 +124,13 @@ function canonicalDecimal(token: string): string {
 }
 
 /** Validate the JSON text before JSON.parse constructs a value from it. */
-export function decodeJsonText(text: string): ParseResult<unknown> {
+export function decodeJsonText(text: string, { maxBytes = MAX_JSON_BYTES, maxNodes = MAX_JSON_NODES }: {
+  readonly maxBytes?: number; readonly maxNodes?: number;
+} = {}): ParseResult<unknown> {
   if (typeof text !== "string") return fail("$", "invalid-type", "Expected JSON text.");
-  if (text.length > MAX_JSON_BYTES ||
-    (text.length > MAX_JSON_BYTES / 3 && new TextEncoder().encode(text).length > MAX_JSON_BYTES)) {
-    return fail("$", "invalid-value", `JSON text exceeds ${MAX_JSON_BYTES} UTF-8 bytes.`);
+  if (text.length > maxBytes ||
+    (text.length > maxBytes / 3 && new TextEncoder().encode(text).length > maxBytes)) {
+    return fail("$", "invalid-value", `JSON text exceeds ${maxBytes} UTF-8 bytes.`);
   }
 
   let offset = 0;
@@ -210,7 +212,7 @@ export function decodeJsonText(text: string): ParseResult<unknown> {
 
   function value(depth: number): void {
     if (depth > MAX_JSON_DEPTH) invalid();
-    if (++nodes > MAX_JSON_NODES) invalid();
+    if (++nodes > maxNodes) invalid();
     whitespace();
     const first = text[offset];
     if (first === '"') {

@@ -1,5 +1,6 @@
 // One local command lifecycle: boot, observe Linux, execute, report and stop.
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.ts";
+import { abortable } from "./abort.ts";
 import { captureOutput } from "@fabric/contract";
 import { jobInputError } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
@@ -61,6 +62,7 @@ export interface GuestRunOutcome {
   signal: number | null;
   stdout: string;
   stderr: string;
+  truncated: { stdout: boolean; stderr: boolean };
   placement: LocalPlacement;
   timing: RunTiming;
 }
@@ -85,7 +87,9 @@ export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, a
 }) {
   const pipes = { ...options, ...(signal && { signal }), pty: false as const, outputBackpressure: true };
   const child = await vm.spawn(file, args, pipes);
-  const stop = () => { void child.close().catch(() => {}); };
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= child.close();
+  const stop = () => { void close().catch(() => {}); };
   signal?.addEventListener("abort", stop, { once: true });
   try {
     signal?.throwIfAborted();
@@ -106,21 +110,23 @@ export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, a
     const capture = captureOutput();
     const drain = async (stream: OutputStream) => {
       const reader = child[stream].getReader();
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        capture.append(stream, value);
-        await onOutput(stream, value);
-      }
+      try {
+        for (;;) {
+          const { value, done } = await abortable(() => reader.read(), signal);
+          if (done) break;
+          capture.append(stream, value);
+          await abortable(() => onOutput(stream, value), signal);
+        }
+      } finally { reader.releaseLock(); }
     };
     await Promise.all([drain("stdout"), drain("stderr")]);
-    const result = await child.ended;
+    const result = await abortable(() => child.ended, signal);
     signal?.throwIfAborted();
     if (result.type !== "exit" && result.type !== "signal") throw new Error("The Wasm guest did not report an exit status");
     return { exitCode: result.type === "exit" ? result.code : null, signal: result.type === "signal" ? result.signal : null, ...capture.finish() };
   } finally {
     signal?.removeEventListener("abort", stop);
-    await child.close();
+    await close();
   }
 }
 
@@ -198,13 +204,14 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
       ...(env !== undefined && { env }),
       ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
     };
-    const result = onStdin
+    const result: ExecResult & Partial<Pick<GuestRunOutcome, "truncated">> = onStdin
       ? await execPiped(vm, command, args, { ...childOptions, signal, onStdin,
         onOutput: (stream, data) => onEvent({ type: "output", stream, data }) })
       : await exec(command, args, { ...childOptions, ...(input !== undefined && { input }) });
     const execMs = ms(execStarted);
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,
+      truncated: result.truncated ?? { stdout: false, stderr: false },
       placement: where, timing: { bootMs, execMs, stopMs, totalMs: ms(started) } };
   } finally {
     signal?.removeEventListener("abort", onAbort);

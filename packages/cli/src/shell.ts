@@ -9,6 +9,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./enrollment.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { reportDescriptor, shellUsage, UsageError } from "./usage.ts";
+import { writeOutput } from "./output.ts";
 
 const root = "/workspace";
 
@@ -79,6 +80,7 @@ export async function shellCommand(args: string[]) {
   const jobs = new Map<number, BackgroundJob>();
   const pending = new Map<ProviderId, Promise<ShellResult>>();
   const stop = new AbortController();
+  let outputFailed = false;
   let cwd = resolve(values.cwd), foreground: AbortController | undefined, nextId = 0, status = 0;
 
   const diagnostic = (error: unknown) => process.stderr.write(`fabric: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -103,7 +105,16 @@ export async function shellCommand(args: string[]) {
         const outcome = await session.run(path, "/bin/sh", ["-c", command], {
           signal, ...(cpus === undefined ? {} : { cpus }),
           onEvent(event) {
-            if (event.type === "output") process[event.stream].write(event.data);
+            if (event.type === "output") return writeOutput(process[event.stream], event.data, signal).catch(error => {
+              // Peer observers cannot stop jobs by rejecting. A failed destination belongs to the
+              // whole shell; a user cancelling this command must leave the other jobs usable.
+              if (!signal.aborted) {
+                outputFailed = true;
+                stop.abort(error);
+                rl.close();
+              }
+              throw error;
+            });
           },
         });
         if (outcome.status !== "done" && outcome.status !== "killed") {
@@ -121,7 +132,7 @@ export async function shellCommand(args: string[]) {
       try { return await task; }
       finally { if (pending.get(target.id) === task) pending.delete(target.id); }
     } catch (error) {
-      if (signal.aborted) return { code: 130 };
+      if (signal.aborted) return { code: outputFailed ? 1 : 130 };
       diagnostic(error);
       return { code: 1 };
     }
@@ -233,7 +244,7 @@ export async function shellCommand(args: string[]) {
       prompt();
     }
     const results = await Promise.all([...jobs.values()].map(job => job.result));
-    return stop.signal.aborted ? 143 : status || results.find(({ code }) => code !== 0)?.code || 0;
+    return outputFailed ? 1 : stop.signal.aborted ? 143 : status || results.find(({ code }) => code !== 0)?.code || 0;
   } finally {
     stop.abort();
     rl.close();

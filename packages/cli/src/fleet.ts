@@ -171,7 +171,7 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
       ...(onEvent && { onEvent }), ...(onStdin && { onStdin }),
     });
   }
-  return { pool, scheduleMany, async schedule(request: Omit<GuestRequest, "root">,
+  return { pool, root, scheduleMany, async schedule(request: Omit<GuestRequest, "root">,
     { onEvent, onStdin, ...options }: FleetGuestOptions) {
     const [job] = await scheduleMany([request], { ...options,
       ...(onEvent && { onEvent: (_index, event) => onEvent(event) }),

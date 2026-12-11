@@ -109,6 +109,39 @@ test("detaching observers and disposing an attaching fabric preserve a host-owne
   await host.dispose();
 });
 
+test("an attachment awaiting inspect cannot create an observer after fabric disposal", async () => {
+  const inspecting = deferred<void>();
+  const finish = deferred<void>();
+  let closed = 0;
+  const host = createLocalApplicationHost({ id: "shared", load: counterLoader({ closed() { closed++; } }) });
+  const fabric = createApplicationFabric({ hosts: [host] });
+  await host.create({ name: "counter", capability: "example.counter" });
+  const inspect = host.inspect.bind(host);
+  host.inspect = async name => {
+    const info = await inspect(name);
+    inspecting.resolve();
+    await finish.promise;
+    return info;
+  };
+  try {
+    const pending = assert.rejects(fabric.attach({ host: "shared", name: "counter" }, Counter), { code: "fabric-closed" });
+    await inspecting.promise;
+    await fabric.dispose();
+    finish.resolve();
+    await pending;
+    assert.equal(closed, 0);
+    assert.equal(await host.invoke("counter", "add", 2), 2);
+    assert.equal((await host.inspect("counter")).name, "counter");
+    await fabric.dispose();
+    assert.equal(closed, 0);
+  } finally {
+    finish.resolve();
+    await fabric.dispose();
+    await host.dispose();
+  }
+  assert.equal(closed, 1);
+});
+
 test("observer close shares in-flight cleanup and remains idempotent after completion", { timeout: 2_000 }, async () => {
   const started = deferred<void>();
   const finish = deferred<void>();

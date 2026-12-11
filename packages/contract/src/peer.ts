@@ -95,6 +95,17 @@ export function decodePeerPathAttributes(attributes: Record<string, unknown>) {
   return record;
 }
 
+/** Directory entry counts are bounded by the filesystem byte budget, independently of control documents. */
+export function parsePeerFilesystemReply(bytes: Uint8Array) {
+  if (bytes.byteLength > peerBulkBytes) return fail("$", "invalid-value", "Peer filesystem reply exceeds its size limit.");
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return fail("$", "invalid-value", "Invalid UTF-8 peer filesystem reply."); }
+  // Each JSON value consumes at least one byte. Keep depth/strict-number checks, without a lower entry-count ceiling.
+  const decoded = decodeJsonText(text, { maxBytes: peerBulkBytes, maxNodes: peerBulkBytes });
+  return decoded.ok ? recordAt(decoded.value, "$") : decoded;
+}
+
 export function encodePeerFilesystemPage(ticket: number, body: Uint8Array): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(ticket) || ticket < 0 || ticket > 0xffffffff || body.byteLength > peerFilesystemPageBytes ||
       (ticket !== 0 && body.byteLength !== peerFilesystemPageBytes)) throw new RangeError("Invalid peer filesystem page");

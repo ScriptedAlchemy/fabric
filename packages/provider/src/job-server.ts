@@ -41,6 +41,7 @@ export interface GuestExecutionResult {
   exitCode: number | null;
   stdout?: string;
   stderr?: string;
+  truncated?: { stdout: boolean; stderr: boolean };
   signal?: string | number | null;
   backend?: GuestReceipt["backend"];
   fallback?: GuestReceipt["fallback"];
@@ -562,12 +563,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         const output = captureOutput();
         output.append("stdout", result.stdout ?? "");
         output.append("stderr", result.stderr ?? "");
+        const capped = output.finish();
+        const captured = { ...capped, truncated: {
+          stdout: capped.truncated.stdout || result.truncated?.stdout === true,
+          stderr: capped.truncated.stderr || result.truncated?.stderr === true,
+        } };
         send({ type: "stopped" });
         if (context.signal.aborted || result.signal != null) {
-          return { status: "killed", signal: String(result.signal ?? context.signal.reason.name), receipt: receipt.value, ...output.finish() };
+          return { status: "killed", signal: String(result.signal ?? context.signal.reason.name), receipt: receipt.value, ...captured };
         }
         if (result.exitCode === null) throw Error("The guest did not report an exit status");
-        return { status: "done", exitCode: result.exitCode, receipt: receipt.value, ...output.finish() };
+        return { status: "done", exitCode: result.exitCode, receipt: receipt.value, ...captured };
       };
     }
   }

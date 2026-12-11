@@ -90,6 +90,31 @@ export function keepWriting(writtenMiB: number, sizeMiB: number, elapsedMs: numb
   return writtenMiB + Math.min(diskChunkMiB, sizeMiB) <= sizeMiB && elapsedMs < diskBudgetMs;
 }
 
+type DiskWriteMeasurement = { status: "measured"; bytes: number; unit: "MiB/s"; value: number }
+  | { status: "failed"; reason: string };
+
+/** A failed chunk invalidates the whole write sample, including any earlier completed chunks. */
+export async function measureDiskWrite(sizeMiB: number, writeChunk: (first: boolean) => Promise<void>, signal: AbortSignal,
+  now: () => number = () => performance.now()): Promise<DiskWriteMeasurement> {
+  signal.throwIfAborted();
+  const chunk = Math.min(diskChunkMiB, sizeMiB);
+  const began = now();
+  let written = 0, elapsed = 0;
+  try {
+    do {
+      signal.throwIfAborted();
+      await writeChunk(written === 0);
+      signal.throwIfAborted();
+      written += chunk;
+      elapsed = now() - began;
+    } while (keepWriting(written, sizeMiB, elapsed));
+    return { status: "measured", bytes: written * bytesPerMiB, unit: "MiB/s", value: written * 1000 / elapsed };
+  } catch (error) {
+    signal.throwIfAborted();
+    return { status: "failed", reason: error instanceof Error ? error.message.split("\n").at(-2) || error.message : String(error) };
+  }
+}
+
 export async function measureSpeedHost(id: string, sizeMiB: number, signal: AbortSignal, home = fabricHome()): Promise<SpeedRow[]> {
   await guardHost(home);
   const rows: SpeedRow[] = [];
@@ -139,27 +164,13 @@ export async function measureSpeedHost(id: string, sizeMiB: number, signal: Abor
           } finally { await handle.close(); }
         }
       };
-      signal.throwIfAborted();
       const label = { id: `${id}/${write}`, host: id, resource: write, path: "host", doesNotShow: ceilingLimits[write] };
-      let written = 0;
-      const began = performance.now();
-      let elapsed = 0;
-      try {
-        do {
-          await writeChunk(written === 0);
-          written += chunk;
-          elapsed = performance.now() - began;
-        } while (keepWriting(written, sizeMiB, elapsed));
-      } catch (error) {
-        signal.throwIfAborted();
-        if (written === 0) rows.push({ ...label, status: "failed", reason: error instanceof Error ? error.message.split("\n").at(-2) || error.message : String(error) });
-      }
-      const bytes = written * bytesPerMiB;
-      if (written > 0) rows.push({ ...label, status: "measured", bytes, unit: "MiB/s", value: written * 1000 / elapsed });
-      if (written > 0) await measure(read, async () => {
-        await exec("dd", [`if=${output}`, "of=/dev/null", "bs=1048576",
+      const measured = await measureDiskWrite(sizeMiB, writeChunk, signal);
+      rows.push({ ...label, ...measured });
+      if (measured.status === "measured") await measure(read, async () => {
+        await exec("dd", [`if=${output}`, "of=/dev/null", "bs=1048576", `count=${measured.bytes / bytesPerMiB}`,
           ...(mode === "direct" ? ["iflag=direct"] : [])], { signal, timeout: 60_000 });
-      }, bytes);
+      }, measured.bytes);
       else rows.push({ id: `${id}/${read}`, host: id, resource: read, path: "host", doesNotShow: ceilingLimits[read],
         status: "skipped", reason: "Sequential write did not complete" });
       await rm(output, { force: true });

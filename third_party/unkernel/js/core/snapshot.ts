@@ -533,15 +533,39 @@ export function decodeSnapshot(bytes: Uint8Array): KernelSnapshot {
 	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	if (decoder.decode(bytes.subarray(0, MAGIC.length)) !== MAGIC) throw new Error("not an unkernel snapshot");
 	let p = MAGIC.length;
+	if (bytes.length - p < 4) throw new Error("snapshot header is incomplete");
 	const hlen = dv.getUint32(p, true);
 	p += 4;
+	if (hlen > bytes.length - p) throw new Error("snapshot header is incomplete");
 	const h = JSON.parse(decoder.decode(bytes.subarray(p, p + hlen)));
 	p += hlen;
+	if (!h || typeof h !== "object" || Array.isArray(h)) throw new Error("invalid snapshot header");
 	if (h.version !== 1) throw new Error(`unsupported snapshot version ${h.version}`);
-	const input = bytes.slice(p, p + h.inputBytes);
+	for (const field of ["memoryBytes", "inputBytes", "chunks"] as const) {
+		if (!Number.isSafeInteger(h[field]) || h[field] < 0) throw new Error(`invalid snapshot ${field}`);
+	}
+	if (h.memoryBytes % CHUNK) throw new Error("snapshot memory must be whole 64 KiB pages");
+	const count = h.memoryBytes / CHUNK;
+	if (h.chunks > count) throw new Error("snapshot has more chunks than memory pages");
+	if (h.inputBytes > bytes.length - p) throw new Error("snapshot input is incomplete");
+	const inputStart = p;
 	p += h.inputBytes;
+	const chunkStart = p;
+	const payload = h.chunks * (4 + CHUNK);
+	if (!Number.isSafeInteger(payload) || payload > bytes.length - p) throw new Error("snapshot memory chunks are incomplete");
+	if (payload !== bytes.length - p) throw new Error("snapshot has trailing data");
+	// Validate every extent before allocating RAM or copying any saved bytes. Encoders write each
+	// occupied page once, in increasing order; duplicate or out-of-range indices are not a snapshot.
+	let previous = -1;
+	for (let i = 0; i < h.chunks; i++, p += 4 + CHUNK) {
+		const c = dv.getUint32(p, true);
+		if (c >= count || c <= previous) throw new Error("invalid snapshot chunk index");
+		previous = c;
+	}
+	const input = bytes.slice(inputStart, chunkStart);
 	const memory = newSnapshotMemory(h.memoryBytes);
-	const used = new Uint8Array(Math.ceil(h.memoryBytes / CHUNK));
+	const used = new Uint8Array(count);
+	p = chunkStart;
 	for (let i = 0; i < h.chunks; i++) {
 		const c = dv.getUint32(p, true);
 		memory.set(bytes.subarray(p + 4, p + 4 + CHUNK), c * CHUNK);

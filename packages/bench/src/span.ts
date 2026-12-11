@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import type { SpanMemberReceipt, SpanProvider, SpanResult } from "@fabric/client/span";
+import type { Mount, NativeVmBackend, ProviderCapabilities, WasmBackend } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
 import { armOrder, hash, isSha256 } from "./derive.ts";
@@ -15,6 +16,7 @@ import type { HostLoad, MachineIdentity } from "./types.ts";
 
 export { mixJobs, mixProcessLabel, prepareSpanMix, spanMount } from "./span-mix.ts";
 export type { MixTier } from "./span-mix.ts";
+export { fingerprintSpanRuntime } from "./fingerprint.ts";
 
 const classicArms = ["one", "wide", "span"] as const;
 const mixArms = [...classicArms, "batch"] as const;
@@ -130,6 +132,27 @@ export interface SpanBenchRun {
   env: Record<string, string>;
 }
 
+/** Resolved inputs supplied by the adapter, before looking up an earlier series. */
+export interface SpanExecutionIdentity {
+  memoryMiB: number;
+  deadlineMs: number;
+  cwd?: string;
+  env: Readonly<Record<string, string>>;
+  user?: string;
+  timeoutMs?: number;
+  rootSha256?: string;
+  imageIdentity?: string;
+  mounts: readonly Mount[];
+  agentSha256: string;
+  runnerSha256: string;
+  providers: readonly {
+    id: string;
+    release: string;
+    backend: NativeVmBackend | WasmBackend;
+    limits: ProviderCapabilities["limits"];
+  }[];
+}
+
 export interface SpanBenchOptionsBase {
   rounds: number;
   cpus: number;
@@ -140,6 +163,7 @@ export interface SpanBenchOptionsBase {
   physicalHosts: readonly MachineIdentity[];
   exporter: { providerId: string; host: MachineIdentity };
   clientHost: MachineIdentity;
+  execution: SpanExecutionIdentity;
   sampleLoad(): Promise<SpanHostLoad[]>;
   run(request: SpanBenchRun & { providers: SpanProvider[]; supervise: boolean }): Promise<SpanBenchAttempt>;
   signal: AbortSignal;
@@ -199,6 +223,7 @@ function median(samples: number[]) {
 
 /** What a record was planned to measure. A rerun resumes a record only when its plan is identical. */
 export interface SpanPlan {
+  schema: 2;
   workload: string;
   tier?: string;
   backend: Backend;
@@ -208,6 +233,10 @@ export interface SpanPlan {
   /** The batch arm takes part in this many of the measured rounds, the first ones. */
   batchRounds?: number;
   warmup: boolean;
+  /** Hash of the resolved work, configuration, hosts and executable build identities. */
+  inputsSha256: string;
+  /** Live external mounts have no immutable input snapshot and cannot be resumed automatically. */
+  resumable: boolean;
 }
 
 interface SpanStep {
@@ -219,6 +248,7 @@ interface SpanStep {
 
 /** The finished part of an earlier record with the same plan. */
 export interface SpanProgress {
+  plan: SpanPlan;
   startedAt: string;
   kernels: string[];
   alone: SpanMeasurement[];
@@ -226,14 +256,55 @@ export interface SpanProgress {
   runs: SpanMeasurement[];
 }
 
-export function spanPlan({ workload, tier, backend, cpus, providers, rounds, batchRounds, warmup }: SpanPlan): SpanPlan {
-  return { workload, ...(tier !== undefined && { tier }), backend, cpus, providers, rounds, ...(batchRounds !== undefined && { batchRounds }), warmup };
+type SpanPlanOptions = Pick<SpanBenchOptionsBase,
+  "backend" | "cpus" | "providers" | "rounds" | "physicalHosts" | "exporter" | "clientHost" | "execution"> & {
+  workload: string;
+  work: SpanWork;
+  tier?: string;
+  batchRounds?: number;
+  warmup: boolean;
+};
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
 }
 
-const sameSpanPlan = (a: unknown, b: SpanPlan) => JSON.stringify(a) === JSON.stringify(spanPlan(b));
+let implementationSha256: string | undefined;
+
+export function spanPlan({ workload, work, tier, backend, cpus, providers, rounds, batchRounds, warmup,
+  physicalHosts, exporter, clientHost, execution }: SpanPlanOptions): SpanPlan {
+  if (!execution || !Number.isSafeInteger(execution.memoryMiB) || execution.memoryMiB < 1 ||
+      !Number.isSafeInteger(execution.deadlineMs) || execution.deadlineMs < 1 || !Array.isArray(execution.mounts) ||
+      !Array.isArray(execution.providers) ||
+      !isSha256(execution.agentSha256) || !isSha256(execution.runnerSha256) ||
+      execution.rootSha256 !== undefined && !isSha256(execution.rootSha256)) {
+    throw new Error("A span resume plan needs resolved guest resources and immutable input/build identities.");
+  }
+  if (physicalHosts.length !== providers.length || execution.providers.length !== providers.length ||
+      providers.some((provider, index) => {
+        const build = execution.providers[index];
+        return !provider.id || !physicalHosts[index]?.id || build?.id !== provider.id || !isSha256(build.release) ||
+          build.backend.kind !== backend || !isSha256(build.backend.kind === "wasm" ? build.backend.wasmKernel : build.backend.nativeLinuxImage);
+      })) {
+    throw new Error("A span resume plan needs the ordered provider, physical host and backend build identities.");
+  }
+  implementationSha256 ??= hash(readFileSync(new URL(import.meta.url)));
+  const sortedEntries = (map: ReadonlyMap<string, string>) => [...map].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const inputsSha256 = hash(canonical({
+    implementationSha256,
+    work: { ...work, expected: sortedEntries(work.expected), decode: sortedEntries(work.decode ?? new Map()) },
+    execution, providers, physicalHosts, exporter, clientHost,
+  }));
+  return { schema: 2, workload, ...(tier !== undefined && { tier }), backend, cpus, providers: providers.map(provider => provider.name),
+    rounds, ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup, inputsSha256, resumable: execution.mounts.length === 0 };
+}
+
+const sameSpanPlan = (a: unknown, b: SpanPlan) => canonical(a) === canonical(b);
 
 /** The record in DIRECTORY that has this plan, finished or not. */
 export async function findSpanRecord(directory: string, plan: SpanPlan) {
+  if (plan.schema !== 2 || !isSha256(plan.inputsSha256) || !plan.resumable) return undefined;
   const names = await readdir(directory).catch(error => {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -247,7 +318,7 @@ export async function findSpanRecord(directory: string, plan: SpanPlan) {
         (mix !== undefined && !Array.isArray(mix.alone))) {
       throw new Error(`${path} has this benchmark's plan but not its run lists`);
     }
-    return { path, complete, progress: { startedAt, kernels, alone: mix?.alone ?? [], warmup, runs } satisfies SpanProgress };
+    return { path, complete, progress: { plan, startedAt, kernels, alone: mix?.alone ?? [], warmup, runs } satisfies SpanProgress };
   }
   return undefined;
 }
@@ -268,8 +339,11 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   const mix = options.workload === "mix" ? options.work : undefined;
   const arms = mix ? mixArms : classicArms;
   const batchRounds = mix ? Math.min(options.batchRounds ?? rounds, rounds) : undefined;
-  const plan = spanPlan({ workload, ...(mix && { tier: mix.tier }), backend, cpus, providers: providers.map(p => p.name), rounds,
+  const plan = spanPlan({ ...options, ...(mix && { tier: mix.tier }),
     ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup: warm });
+  if (previous && (!plan.resumable || !sameSpanPlan(previous.plan, plan))) {
+    throw new Error("Cannot resume span runs with different or mutable workload and execution inputs.");
+  }
   const startedAt = previous?.startedAt ?? new Date().toISOString();
   const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2)
     .filter(arm => arm !== "batch" || index < batchRounds!));
@@ -281,10 +355,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   const kernels = new Set(previous?.kernels);
   const done = { alone: [...previous?.alone ?? []], warmup: [...previous?.warmup ?? []], runs: [...previous?.runs ?? []] };
   const finished = (step: SpanStep) => done[step.phase].some(run => run.round === step.round && run.arm === step.arm && run.job === step.job);
-  const batchCpus = (jobCpus: number) => {
-    if (backend === "native-vm" && jobCpus === 1 && cpus > 1) return 2; // TEMPORARY: a one-vCPU native guest hangs when its first command is a program on the export. Delete this line with that fix.
-    return Math.min(cpus, jobCpus);
-  };
+  const batchCpus = (jobCpus: number) => Math.min(cpus, jobCpus);
   const baseline = new Map<string, number>();
   const learn = (run: SpanMeasurement) => {
     for (const job of run.jobs ?? []) if (!job.errors.length && job.durationMs !== null) baseline.set(job.id, job.durationMs);
@@ -352,7 +423,13 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       }
       for (const member of members) {
         const image = member.backend;
-        if (image) kernels.add(image.kind === "native-vm" ? image.nativeLinuxImage : image.wasmKernel);
+        if (image) {
+          const digest = image.kind === "native-vm" ? image.nativeLinuxImage : image.wasmKernel;
+          kernels.add(digest);
+          const planned = options.execution.providers.find(provider => provider.id === member.provider.id)?.backend;
+          const expected = planned?.kind === "native-vm" ? planned.nativeLinuxImage : planned?.wasmKernel;
+          if (planned?.kind !== image.kind || expected !== digest) errors.push(`Backend build changed for ${member.provider.name}`);
+        }
       }
       const expected = solo ? new Map([...work.expected].filter(([path]) => path.startsWith(`${solo}/`))) : work.expected;
       const proof = await verify(output, { ...work, expected });
@@ -444,7 +521,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
           "Each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations. The mix makespan includes setup.",
           mix?.tier === "real" ? "Real programs run in native guests with an offline tools image. Guest project setup creates the checkout and copies prepared dependencies onto the shared tree." : "The BusyBox fixture is a smoke test for the mix record and runs unchanged on both backends.",
           "The batch uses separate guests for the independent top-level jobs. It keeps a build's compile-and-run graph, the threads in one process, and the pipe-connected stages inside their submitting guest.",
-          ...(batchCpus(1) > 1 ? ["Temporary: the native batch gives each one-vCPU job two vCPUs, because a one-vCPU native guest hangs when its first command is a program on the export."] : []),
           "Job placement combines a known or inferred job origin with its successful tagged hub records. The probe records positive lateness against absolute 50 ms monotonic deadlines.",
         ] : ["Span uses coherent mounts and shares one root process tree."]),
         "The export owner checks each output against its expected SHA-256. Compressed results also record the independent digest after decoding."],
@@ -495,12 +571,19 @@ export function writeSpanRecord(record: SpanBenchmarkRecord, directory: string, 
   return path ? replaceBenchmarkFile(record, path) : writeBenchmarkFile(record, directory);
 }
 
+/** Completing every planned run does not erase a failed measured, warm-up or solo run. */
+export function spanExitStatusFor(progress: Pick<SpanProgress, "alone" | "warmup" | "runs">): 0 | 1 {
+  return [...progress.warmup, ...progress.runs, ...progress.alone].some(run => run.errors.length > 0 || run.exitCode !== 0) ? 1 : 0;
+}
+
 /** The record for PLAN in DIRECTORY: its finished runs, and a writer that keeps replacing that one file. */
 export async function openSpanRecord(directory: string, plan: SpanPlan) {
   const found = await findSpanRecord(directory, plan);
   let path = found?.path;
-  return { complete: found?.complete ?? false, ...(found && { previous: found.progress }), path: () => path,
+  return { complete: found?.complete ?? false, exitStatus: found ? spanExitStatusFor(found.progress) : 0,
+    ...(found && { previous: found.progress }), path: () => path,
     async write(record: SpanBenchmarkRecord) {
+      if (!sameSpanPlan(record.plan, plan)) throw new Error("Cannot write a span record into a different benchmark plan.");
       path = await writeSpanRecord(record, directory, path);
       return path;
     } };

@@ -11,12 +11,27 @@ import type { PeerSession } from "@fabric/peer";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
-import { membershipWire } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { createFilesystemOperations, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
+
+/** Keep the request readable on refusal so the route can send its 413 before closing the connection. */
+export async function readFileGrantBody(request: IncomingMessage, maxBytes = membershipBodyLimit) {
+  const tooLarge = () => new MembershipError(413, "File grant request exceeds the size limit");
+  if (Number(request.headers["content-length"]) > maxBytes) throw tooLarge();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) throw new TypeError("Expected binary file grant data");
+    size += chunk.byteLength;
+    if (size > maxBytes) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
 
 export const fileRefusals = ["unknown export", "expired grant", "wrong mode", "wrong recipient", "revoked member"] as const;
 export type FileRefusal = (typeof fileRefusals)[number];
@@ -538,16 +553,17 @@ export function createFileExports(options: {
             return true;
           }
           const caller = peer(request);
-          if (!caller) {
+          if (!caller || !(await options.liveMembers()).has(caller)) {
+            response.setHeader("connection", "close");
             json(response, refusalStatus["revoked member"], { error: "revoked member" });
             return true;
           }
-          const chunks: Buffer[] = [];
-          for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
           let asked;
-          try { asked = parseGrantRequest(membershipWire.document(Buffer.concat(chunks))); }
+          try { asked = parseGrantRequest(membershipWire.document(await readFileGrantBody(request))); }
           catch (error) {
-            json(response, 400, { error: error instanceof Error ? error.message : "Invalid grant request" });
+            const status = error instanceof MembershipError ? error.status : 400;
+            if (status === 413) response.setHeader("connection", "close");
+            json(response, status, { error: error instanceof Error ? error.message : "Invalid grant request" });
             return true;
           }
           const entry = published.get(asked.export);

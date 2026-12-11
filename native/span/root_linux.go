@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // sealedDirs become read-only where they are mounts of their own. /dev keeps its device nodes usable. /dev/shm,
@@ -31,7 +33,7 @@ func sharedDirs(home string) [][2]string {
 // of the span's shared storage, each starting with what the root holds there, and every other writable mount becomes
 // read-only, so a write the other members could not see fails with EROFS instead of diverging. The stub's mount point
 // and any missing shared directory are made first, while the root can still take them.
-func sealRoot(shared, home string) error {
+func sealRoot(ctx context.Context, shared, home string) error {
 	dirs := sharedDirs(home)
 	for _, dir := range dirs {
 		if under := exportUnder(dir[1]); under != "" {
@@ -47,7 +49,7 @@ func sealRoot(shared, home string) error {
 		if resolved, err := filepath.EvalSymlinks(dir[1]); err == nil {
 			dir[1] = resolved
 		}
-		if err := seed(dir[1], source); err != nil {
+		if err := seedShared(ctx, dir[1], source); err != nil {
 			return fmt.Errorf("copy %s to the span's %s: %w", dir[1], dir[0], err)
 		}
 		if err := syscall.Mount(source, dir[1], "", syscall.MS_BIND, ""); err != nil {
@@ -68,13 +70,65 @@ func sealRoot(shared, home string) error {
 	return nil
 }
 
+// seedShared gives one member the copy, and the others its result. The span owns a fresh shared parent for its
+// whole lifetime, so no stale claim is reused by another span. Keeping the result outside dst lets waiters finish
+// even when an image directory's final mode has no search permission. A member that exits before publishing its
+// result fails the span; startup cancellation releases the other members rather than stealing an active claim.
+func seedShared(ctx context.Context, src, dst string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state := filepath.Join(filepath.Dir(dst), ".seed-"+filepath.Base(dst))
+	result := filepath.Join(state, "result")
+	if err := os.Mkdir(state, 0o700); err == nil {
+		copied := seed(ctx, src, dst)
+		var message []byte
+		if copied != nil {
+			message = []byte(copied.Error())
+		}
+		pending := filepath.Join(state, "pending")
+		if err := os.WriteFile(pending, message, 0o600); err != nil {
+			return errors.Join(copied, err)
+		}
+		return errors.Join(copied, os.Rename(pending, result))
+	} else if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		message, err := os.ReadFile(result)
+		if err == nil {
+			if len(message) != 0 {
+				return fmt.Errorf("another member could not seed the shared directory: %s", message)
+			}
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 // seed copies what src holds into dst, leaving anything dst already has. Modes are kept exactly and hard links stay
-// links. Owners are the export's. Every member seeds from the same root before its hello, so it does not matter which
-// member copies a file, and the root command starts after all of them.
-func seed(src, dst string) error {
+// links. Owners are the export's. Only the member that claimed this shared directory writes it before hello.
+func seed(ctx context.Context, src, dst string) error {
 	linked := map[[2]uint64]string{}
-	return filepath.WalkDir(src, func(name string, entry fs.DirEntry, err error) error {
+	type directory struct {
+		path string
+		mode fs.FileMode
+	}
+	var dirs []directory
+	err := filepath.WalkDir(src, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(src, name)
@@ -92,7 +146,10 @@ func seed(src, dst string) error {
 			if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 				return err
 			}
-			return os.Chmod(target, mode)
+			// The export's owner must still be able to create the descendants. Restore the image's
+			// mode only after the whole tree is copied, children before parents, including on error.
+			dirs = append(dirs, directory{target, mode})
+			return os.Chmod(target, mode|0o700)
 		case entry.Type()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(name)
 			if err != nil {
@@ -117,6 +174,10 @@ func seed(src, dst string) error {
 		}
 		return nil
 	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		err = errors.Join(err, os.Chmod(dirs[i].path, dirs[i].mode))
+	}
+	return errors.Join(err, ctx.Err())
 }
 
 // copyNew copies a regular file to a name that does not exist yet and gives it mode, whatever the umask.

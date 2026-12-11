@@ -1,9 +1,9 @@
 import { setImmediate } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
-import { decodeJsonText, filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
+import { filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { JobTransfer, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { decodePeerPathAttributes, encodePeerPath, peerFileErrors, peerOperation } from "@fabric/contract/peer";
+import { decodePeerPathAttributes, encodePeerPath, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSessions } from "@fabric/peer";
 import { fileAttributesVersion } from "@fabric/peer";
@@ -42,8 +42,8 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   const stream = session.frames.newStream();
   const timeout = () => AbortSignal.timeout(30_000);
   function result(bytes: Buffer) {
-    const decoded = decodeJsonText(bytes.toString());
-    if (!decoded.ok || !isRecord(decoded.value)) throw fault("EPROTO", "Invalid peer mount reply");
+    const decoded = parsePeerFilesystemReply(bytes);
+    if (!decoded.ok) throw fault("EPROTO", "Invalid peer mount reply");
     const document = decoded.value;
     if (document.error !== undefined) {
       const code = field(document.error, "code");

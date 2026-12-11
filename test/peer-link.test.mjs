@@ -317,12 +317,11 @@ test("the native build publishes a verified peer engine", {
       const ordinary = await execute("open", args);
       assert.equal(handle.writable, ordinary.writable);
       const actual = (await command("fileGetattr", [handle.handle])).result;
-      const { uid, gid, ...attributes } = actual;
-      assert.equal(typeof uid, "number");
-      assert.equal(typeof gid, "number");
       const expected = wire(await execute("fileGetattr", [ordinary.handle]));
-      for (const key of ["mode", "size", "type", "dev", "ino", "nlink"]) assert.equal(attributes[key], expected[key]);
-      assert.equal(attributes.version, fileAttributesVersion(attributes));
+      for (const key of ["mode", "size", "type", "dev", "ino", "nlink", "uid", "gid"]) assert.equal(actual[key], expected[key]);
+      assert.equal(actual.uid, undefined, "descriptor attributes use the same guest owner as path attributes");
+      assert.equal(actual.gid, undefined);
+      assert.equal(actual.version, fileAttributesVersion(actual));
       assert.equal((await command("fileGetattr", [handle.handle], 12)).error.code, "EBADF");
       assert.equal((await command("closeFile", [handle.handle], 12)).error.code, "EBADF");
       const { result: writable } = await command("open", ["/regular", { ...args[1], write: true }], 12);

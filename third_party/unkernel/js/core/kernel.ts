@@ -386,7 +386,7 @@ export class Kernel {
 	onStage: (stage: BootStage, detail?: MemoryStage | ExitResult) => void;
 	/** Settles with the first exit (halt, panic, trap, fatal, stop). */
 	exited: Promise<ExitResult>;
-	/** Aborted at the exit ("the kernel has ended (reason)"); a held snapshot's hold gets a signal tied to it until it decides. */
+	/** Aborted at the exit ("the kernel has ended (reason)"); a snapshot's commit and hold observe it until they settle. */
 	exitSignal: AbortSignal;
 	/** Record the exit (the first one wins). */
 	exit!: (res: ExitResult) => void;
@@ -1179,20 +1179,30 @@ export class Kernel {
 		}, w.commitTimeoutMs);
 		const given = new Promise<never>((_, reject) => ac.signal.addEventListener("abort", () => reject(ac.signal.reason as Error), { once: true }));
 		given.catch(() => {});
+		const exit = this.exitSignal;
+		const ended = (): void => ac.abort(exit.reason);
+		exit.addEventListener("abort", ended, { once: true });
+		if (exit.aborted) ended();
 		try {
+			ac.signal.throwIfAborted();
 			await Promise.race([sealed.catch((e: unknown) => {
 				throw new Error(`saving a disk failed: ${(e as Error)?.message ?? e}`);
 			}), given]);
-			await Promise.race([Promise.resolve().then(() => w.commit!(snap, ac.signal)), given]);
+			await Promise.race([Promise.resolve().then(() => {
+				ac.signal.throwIfAborted();
+				return w.commit!(snap, ac.signal);
+			}), given]);
+			ac.signal.throwIfAborted();
 		} catch (e) {
-			cancel();
 			if (!ac.signal.aborted) ac.abort(e);
 			this.#leaveHold(heldAt);
 			const why = (e as Error)?.message ?? String(e);
 			w.reject(new SnapshotCommitError(`snapshot: not committed (${why}); ${this.result ? `the kernel has ended (${this.result.reason})` : "the kernel runs on"}`, { timedOut, cause: e }));
-			return 0;
+			return this.result ? stackDropped() : 0;
+		} finally {
+			cancel();
+			exit.removeEventListener("abort", ended);
 		}
-		cancel();
 		if (w.hold && !this.result) {
 			// Stored: no timeout from here on; the hold's own decision, or the kernel's end. A reaction on
 			// `exited` would keep this snapshot until the exit, and so would a listener the hold leaves on a

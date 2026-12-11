@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { totalmem } from "node:os";
 import { availableMemory, constrainedMemory } from "node:process";
+import { hostMemoryLimitMiB } from "./memory-budget.ts";
 
 const bytesPerMiB = 1024 * 1024;
 const sampleLifetimeMs = 250;
 
-export function defaultMemoryFloorMiB(physicalBytes = totalmem()) {
-  return Math.max(1024, Math.ceil(physicalBytes / bytesPerMiB / 20));
+export function defaultMemoryFloorMiB(effectiveBytes = hostMemoryLimitMiB() * bytesPerMiB) {
+  return Math.max(1024, Math.ceil(effectiveBytes / bytesPerMiB / 20));
 }
 
 export function parseMeminfo(text: string) {

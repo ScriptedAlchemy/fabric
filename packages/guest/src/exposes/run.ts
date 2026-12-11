@@ -1,5 +1,6 @@
 import type { CapabilityDescriptor } from "@fabric/contract";
 import { run } from "./machine.ts";
+import { abortable } from "../abort.ts";
 
 export const descriptor = {
   id: "fabric.run",
@@ -30,9 +31,11 @@ export function open({ readAsset, signal }: {
   signal: AbortSignal;
 }) {
   return {
-    async invoke(_verb: string, { command, args }: { command: string; args?: string[] }) {
-      const kernel = await readAsset("unkernel.wasm");
-      const { exitCode, signal: stoppedBy, stdout, stderr } = await run(command, args, { kernel, cpus: 1, memoryMiB: 256, signal });
+    async invoke(_verb: string, { command, args }: { command: string; args?: string[] }, options: { signal?: AbortSignal } = {}) {
+      const callSignal = options.signal ? AbortSignal.any([signal, options.signal]) : signal;
+      const kernel = await abortable(() => readAsset("unkernel.wasm"), callSignal);
+      callSignal.throwIfAborted();
+      const { exitCode, signal: stoppedBy, stdout, stderr } = await run(command, args, { kernel, cpus: 1, memoryMiB: 256, signal: callSignal });
       return { exitCode, signal: stoppedBy, stdout, stderr };
     },
   };

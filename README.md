@@ -314,7 +314,16 @@ job's solo time and, for each arm, its median time, slowdown with range, the
 members it ran on and its failures, with the probe's median p50, p95 and p99.
 The record is rewritten as each run ends. Running the
 same command with the same `--out` directory continues that record with the runs
-it lacks, and does nothing once it holds them all. `--max-runs N` stops after N
+it lacks, and does nothing once it holds them all. Completed series keep a failing
+exit status if any measured, warm-up or solo run failed. Resume identity includes
+the resolved command, expected outputs, fixture inputs, memory and other guest
+settings, immutable root/image identities, ordered provider and physical-host
+identities, and the runner, agent, release and kernel fingerprints. A changed input
+starts a separate record. Older records without these fingerprints remain readable
+as saved results but are not resumed. Additional live `--mount` exports start a new
+series on every invocation because their contents have no immutable snapshot.
+Fresh loopback-provider fixtures also start a new series with their new provider IDs.
+`--max-runs N` stops after N
 runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-ups.
 `--only one,span` measures only the missing runs of those arms, in that order; `alone`
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
@@ -480,7 +489,7 @@ Remote jobs use enrolled providers. Start them with `fabric up` and `fabric join
 
 An enrolled provider runs guests concurrently while their requested CPUs and RAM fit. Use `--max-jobs N` with `fabric up` or `fabric join` to cap concurrent jobs. A cap of 1 runs them serially.
 
-`fabric up` and `fabric join` accept `--memory-budget-mib N` to limit the sum of declared RAM reserved by active guests, and `--memory-floor-mib N` to reserve live headroom for other host work. The default floor is 1 GiB or 5% of physical RAM, whichever is larger. A cancelled guest retains its declared RAM reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission).
+`fabric up` and `fabric join` accept `--memory-budget-mib N` to limit the sum of declared RAM reserved by active guests, and `--memory-floor-mib N` to reserve live headroom for other host work. The default floor is 1 GiB or 5% of the effective memory limit (physical RAM capped by Node's process or cgroup limit), whichever is larger. A cancelled guest retains its declared RAM reservation until its worker stops. See [guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission).
 
 ### Stay joined
 

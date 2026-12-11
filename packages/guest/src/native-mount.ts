@@ -5,9 +5,9 @@ import type { Fs } from "./filesystem.ts";
 import { serve9p } from "../vendor/9p.mjs";
 
 /**
- * Reply bytes not yet written to the guest past which a request waits before it reaches the backend. The server frees
- * a request's slot when its handler returns, not when its reply is written, so this bounds what a guest that stops
- * reading leaves queued: this much plus one reply for each of the server's 16 slots.
+ * Reply bytes not yet written to the guest past which a request waits before it reaches the backend. The server
+ * retains each of its 16 request slots until its reply is written. This byte gate pauses backend work sooner;
+ * requests already running and the server's one control reply may still add bytes to the backlog.
  */
 const replyBacklogBytes = 1 << 20;
 
