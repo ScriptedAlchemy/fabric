@@ -20,7 +20,7 @@
     "@module-federation/rsbuild-plugin": "2.9.7",
     "@rsbuild/core": "2.3.10",
     "@types/node": "24.19.5",
-    "playwright": "1.65.2",
+    "playwright": "1.66.0",
     "typescript": "7.0.2",
     "unkernel": "0.3.0-261208-e33fa0c"
   }
