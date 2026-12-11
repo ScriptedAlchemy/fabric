@@ -180,7 +180,8 @@ export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  await checkSharedFilesystem(args.find(arg => arg !== "--node-only") ?? process.env.UNKERNEL_BUILD_DIR ?? "dist", {
+  const { federationDirectory } = await import("./federation-inputs.mjs");
+  await checkSharedFilesystem(args.find(arg => arg !== "--node-only") ?? federationDirectory, {
     nodeOnly: args.includes("--node-only"),
   });
 }

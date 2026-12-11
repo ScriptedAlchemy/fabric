@@ -1,15 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkoutRoot, federationDirectory, federationInputs, federationStamp, federationStatus } from "./federation-inputs.mjs";
+import { checkoutRoot, federationInputs, federationStamp, federationStatus } from "./federation-inputs.mjs";
 
 if (process.argv.includes("--when-built")) {
   if (await federationStatus() !== "stale") process.exit(0);
   console.log("Rebuilding the stale federation build.");
 }
 
-const stamp = join(federationDirectory, federationStamp);
-rmSync(stamp, { force: true });
 const before = await federationInputs();
 const outputStamp = join(before.directory, federationStamp);
 rmSync(outputStamp, { force: true });
