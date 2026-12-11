@@ -8,6 +8,7 @@ import type { GuestRoot } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 import { runNativeJob } from "./native-job.ts";
 import type { NativeJobOptions } from "./native-job.ts";
+import { tryRootBuildLock } from "./root-build-lock.ts";
 
 /** The archive cannot become a root: it is missing, not a file, compressed, not a tar, or holds an entry the builder cannot unpack. */
 export class RootArchiveError extends Error {
@@ -386,27 +387,6 @@ function alive(pid: number) {
   }
 }
 
-/**
- * Take the build lock for one cache entry, or return undefined after waiting a moment for its holder.
- * The lock only saves a second build: an entry is published by rename, which is what keeps it whole.
- */
-async function lockEntry(path: string, signal?: AbortSignal) {
-  const mine = `${path}.${randomUUID()}`;
-  await writeFile(mine, String(process.pid), { mode: 0o600 });
-  try {
-    await link(mine, path);
-    return () => rm(path, { force: true });
-  } catch (error) {
-    if (field(error, "code") !== "EEXIST") throw error;
-    const holder = Number(await readFile(path, "utf8").catch(() => "0"));
-    if (holder && !alive(holder)) await rm(path, { force: true });
-    else await sleep(200, undefined, { signal });
-    return undefined;
-  } finally {
-    await rm(mine, { force: true });
-  }
-}
-
 /** Remove what earlier runs left in the cache: this archive's previous images, and the work of builders that died. */
 async function sweep(cacheDir: string, key: string, source: string) {
   for (const name of await readdir(cacheDir)) {
@@ -474,8 +454,8 @@ async function prepare(key: string, source: string, label: string,
       throw error;
     }
   };
-  let unlock: (() => Promise<void>) | undefined;
-  while (!unlock) {
+  let lock: Disposable | undefined;
+  while (!lock) {
     signal?.throwIfAborted();
     const found = await hit();
     if (found) {
@@ -483,8 +463,12 @@ async function prepare(key: string, source: string, label: string,
       signal?.throwIfAborted();
       return deliver(found);
     }
-    unlock = await lockEntry(`${directory}.lock`, signal);
+    // A new suffix avoids opening a pre-upgrade PID lock file as SQLite.
+    lock = await tryRootBuildLock(`${directory}.build.lock`);
+    if (!lock) await sleep(200, undefined, { signal });
   }
+  using held = lock;
+  signal?.throwIfAborted();
   const partial = `${directory}.${process.pid}.partial`;
   let prepared: PreparedRoot;
   try {
@@ -525,7 +509,6 @@ async function prepare(key: string, source: string, label: string,
     }
   } finally {
     await rm(partial, { recursive: true, force: true });
-    await unlock();
   }
   signal?.throwIfAborted();
   return deliver(prepared);

@@ -100,7 +100,7 @@ test("a swept cached fleet image is a miss with no abandoned pin", async t => {
     return link(source, target);
   });
   assert.equal(await cachedRootSource(archive, cacheDir), undefined);
-  assert.deepEqual(await readdir(cacheDir), []);
+  assert.deepEqual((await readdir(cacheDir)).filter(name => !name.endsWith(".build.lock")), []);
 });
 
 test("cancellation after cache acquisition releases the unreturned pin", async t => {
@@ -127,7 +127,7 @@ test("a publication failure releases the image pinned before publication", async
     return rename(source, target);
   });
   await assert.rejects(prepareRoot(archive, { cacheDir }), error => error === reason);
-  assert.deepEqual(await readdir(cacheDir), []);
+  assert.deepEqual((await readdir(cacheDir)).filter(name => !name.endsWith(".build.lock")), []);
 });
 
 test("a replacement cleans dead-process pins and keeps live consumers", async t => {

@@ -165,7 +165,7 @@ vm("two processes that use a new archive at once build one image between them", 
   assert.deepEqual(results.map(result => result.cache).sort(), ["hit", "miss"]);
   assert.equal(results[0].ino, results[1].ino);
   assert.equal(results[0].sha256, results[1].sha256);
-  const [entry] = await readdir(cacheDir);
+  const [entry] = (await readdir(cacheDir)).filter(name => !name.endsWith(".lock"));
   assert.match(entry, /^[a-f0-9]{64}$/);
   assert.equal(await inspect(join(cacheDir, entry, "root.img"), "cat version"), "one\n");
 });
