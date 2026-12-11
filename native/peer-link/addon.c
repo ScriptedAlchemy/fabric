@@ -16,6 +16,8 @@ struct js_request {
     napi_deferred promise;
     napi_ref output, sample;
     void *bytes, *timings;
+    void *buffer_hint;
+    size_t capacity;
     uint64_t submitted, hot_until;
     bool owned;
 };
@@ -31,8 +33,11 @@ static pthread_mutex_t read_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *read_cache[cached_reads];
 static size_t read_cache_size;
 
-static void *get_read_buffer(void)
+static void *get_read_buffer(size_t size)
 {
+    // Ordinary 9P payloads are 4 KiB to roughly 1 MiB. Keep full-size slabs in the reusable pool, but allocate
+    // smaller owned buffers at the requested size so a 4 KiB read does not retain a 1 MiB backing store.
+    if (size < bulk_bytes) return malloc(size);
     pthread_mutex_lock(&read_cache_lock);
     void *bytes = read_cache_size ? read_cache[--read_cache_size] : NULL;
     pthread_mutex_unlock(&read_cache_lock);
@@ -42,13 +47,17 @@ static void *get_read_buffer(void)
 static void release_read_buffer(napi_env env, void *bytes, void *hint)
 {
     (void)env;
-    (void)hint;
-    pthread_mutex_lock(&read_cache_lock);
-    if (read_cache_size < cached_reads) {
-        read_cache[read_cache_size++] = bytes;
-        bytes = NULL;
+    if (!hint) { free(bytes); return; }
+    size_t *size = hint;
+    if (*size == bulk_bytes) {
+        pthread_mutex_lock(&read_cache_lock);
+        if (read_cache_size < cached_reads) {
+            read_cache[read_cache_size++] = bytes;
+            bytes = NULL;
+        }
+        pthread_mutex_unlock(&read_cache_lock);
     }
-    pthread_mutex_unlock(&read_cache_lock);
+    free(size);
     free(bytes);
 }
 
@@ -97,16 +106,17 @@ static napi_value number(napi_env env, double value)
     return result;
 }
 
-/* The backing store holds the read buffer until its last JavaScript view dies.
- * For short reads, expose only the initialized prefix and return the slab. */
-static napi_value read_buffer(napi_env env, void *bytes, size_t length)
+/* The backing store is the size the read asked for, or a full slab for a bulk-sized read, and stays alive until its
+ * last JavaScript view dies. The external buffer length is the initialized prefix, so a short read cannot expose
+ * stale bytes. */
+static napi_value read_buffer(napi_env env, void *bytes, size_t length, size_t capacity, void *hint)
 {
     napi_value result;
-    if (length == bulk_bytes && napi_create_external_buffer(env, length, bytes, release_read_buffer, NULL, &result) == napi_ok) {
+    if (length <= capacity && napi_create_external_buffer(env, length, bytes, release_read_buffer, hint, &result) == napi_ok) {
         return result;
     }
     napi_status status = napi_create_buffer_copy(env, length, bytes, NULL, &result);
-    release_read_buffer(env, bytes, NULL);
+    release_read_buffer(env, bytes, hint);
     return status == napi_ok ? result : NULL;
 }
 
@@ -156,6 +166,7 @@ static napi_value statistics(napi_env env, struct engine *e)
     field(env, result, "reservedBytes", e->registered);
     field(env, result, "rejectedProofs", e->rejected);
     field(env, result, "fallbacks", e->disk_fallbacks);
+    field(env, result, "ownedReads", e->owned_reads);
     field(env, result, "unsupportedNowait", e->unsupported_nowait);
     field(env, result, "uncachedNowait", e->uncached_nowait);
     field(env, result, "wakes", e->wakes);
@@ -221,10 +232,11 @@ static bool drain_requests(napi_env env, struct session *s, bool spin)
             if (status == EINPROGRESS) { waiting = true; continue; }
             reply_settled(s, request->submitted);
             if (status) {
-                if (request->owned) release_read_buffer(env, request->bytes, NULL);
+                if (request->owned) release_read_buffer(env, request->bytes, request->buffer_hint);
                 napi_reject_deferred(env, request->promise, error_value(env, status));
             } else {
-                napi_value value = request->owned ? read_buffer(env, request->bytes, length) : number(env, length);
+                if (request->owned) e->owned_reads++;
+                napi_value value = request->owned ? read_buffer(env, request->bytes, length, request->capacity, request->buffer_hint) : number(env, length);
                 if (value) napi_resolve_deferred(env, request->promise, value);
                 else napi_reject_deferred(env, request->promise, error_value(env, ENOMEM));
             }
@@ -492,7 +504,7 @@ static napi_value submit(napi_env env, struct session *s, struct frame request, 
     int status = link_post(e, lane, request, input, pending.owned ? pending.bytes : NULL, &slot);
     pthread_mutex_unlock(&e->lock);
     if (status) {
-        if (pending.owned) release_read_buffer(env, pending.bytes, NULL);
+        if (pending.owned) release_read_buffer(env, pending.bytes, pending.buffer_hint);
         return throw_error(env, status);
     }
     const uint64_t submitted = now();
@@ -506,11 +518,12 @@ static napi_value submit(napi_env env, struct session *s, struct frame request, 
         if (status != EINPROGRESS) {
             reply_settled(s, submitted);
             if (status) {
-                if (pending.owned) release_read_buffer(env, pending.bytes, NULL);
+                if (pending.owned) release_read_buffer(env, pending.bytes, pending.buffer_hint);
                 return throw_error(env, status);
             }
             if (pending.owned) {
-                napi_value result = read_buffer(env, pending.bytes, length);
+                e->owned_reads++;
+                napi_value result = read_buffer(env, pending.bytes, length, pending.capacity, pending.buffer_hint);
                 return result ? result : throw_error(env, ENOMEM);
             }
             return number(env, length);
@@ -557,16 +570,24 @@ static napi_value invoke(napi_env env, napi_callback_info info)
         return throw_error(env, EINVAL);
     }
     bool owned = output_type == napi_undefined;
+    size_t capacity = bytes;
     if (owned) {
-        if ((op != op_read && op != op_echo) || bytes != bulk_bytes) return throw_error(env, EINVAL);
-        output = get_read_buffer();
+        if ((op != op_read && op != op_echo) || bytes < 1 || bytes > bulk_bytes) return throw_error(env, EINVAL);
+        output = get_read_buffer(bytes);
         if (!output) return throw_error(env, ENOMEM);
+        if (bytes == bulk_bytes) capacity = bulk_bytes;
     } else if (napi_get_buffer_info(env, args[6], &output, &output_size) != napi_ok || output_size < bytes) {
         return throw_error(env, EINVAL);
     }
     struct frame request = { .op = op, .scope = scope, .handle = handle, .offset = offset, .requested = bytes,
         .length = op == op_write ? bytes : 0 };
-    struct js_request pending = { .bytes = output, .timings = sample, .owned = owned };
+    void *buffer_hint = NULL;
+    if (owned) {
+        buffer_hint = malloc(sizeof(size_t));
+        if (!buffer_hint) { free(output); return throw_error(env, ENOMEM); }
+        *(size_t *)buffer_hint = capacity;
+    }
+    struct js_request pending = { .bytes = output, .buffer_hint = buffer_hint, .capacity = capacity, .timings = sample, .owned = owned };
     return submit(env, s, request, output, spin, pending, owned ? NULL : args[6], args[7]);
 }
 

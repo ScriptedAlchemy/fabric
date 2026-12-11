@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSeedCopiesWhatTheTargetLacks(t *testing.T) {
@@ -224,5 +226,207 @@ func TestSeedSharedPublishesCopyFailure(t *testing.T) {
 	second := seedShared(t.Context(), src, dst)
 	if second == nil || !strings.Contains(second.Error(), first.Error()) {
 		t.Fatalf("the waiting member did not receive the copy failure: %v", second)
+	}
+}
+
+func TestInitializeSharedDirSeedOnceAcrossMembers(t *testing.T) {
+	shared := t.TempDir()
+	target := t.TempDir()
+	for _, rel := range []string{"nested/deep"} {
+		if err := os.MkdirAll(filepath.Join(target, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 12 {
+		name := filepath.Join(target, "nested", "deep", fmt.Sprintf("file-%02d", i))
+		if err := os.WriteFile(name, []byte(fmt.Sprintf("content-%d", i)), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(target, "nested", "deep", "file-00"), filepath.Join(target, "hard")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/deep/file-01", filepath.Join(target, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "existing"), []byte("already here"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dirs := [][2]string{{"tmp", target}}
+	firstPaths, err := initializeSharedSeeds(t.Context(), shared, dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := firstPaths["tmp"]
+	for range 2 {
+		nextPaths, err := initializeSharedSeeds(t.Context(), shared, dirs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nextPaths["tmp"] != first {
+			t.Fatalf("published path changed: %q then %q", first, nextPaths["tmp"])
+		}
+	}
+
+	for _, rel := range []string{"nested/deep/file-00", "nested/deep/file-11", "hard", "link", "existing"} {
+		if _, err := os.Lstat(filepath.Join(first, rel)); err != nil {
+			t.Fatalf("published %s: %v", rel, err)
+		}
+	}
+	firstInfo, err := os.Stat(filepath.Join(first, "nested/deep/file-00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hardInfo, err := os.Stat(filepath.Join(first, "hard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstInfo.Sys().(*syscall.Stat_t).Ino != hardInfo.Sys().(*syscall.Stat_t).Ino {
+		t.Fatal("hard link was not preserved by the session seed")
+	}
+}
+
+func TestInitializeSharedDirMetadataDoesNotGrowWithMembers(t *testing.T) {
+	expected := int64(0)
+	for _, members := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("%d-members", members), func(t *testing.T) {
+			shared := t.TempDir()
+			target := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(target, "d1", "d2"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 20 {
+				content := []byte(fmt.Sprintf("seed-file-%02d-%s", i, strings.Repeat("abcdef", i+1)))
+				if err := os.WriteFile(filepath.Join(target, "d1", "d2", fmt.Sprintf("f-%02d", i)), content, 0o640); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Link(filepath.Join(target, "d1", "d2", "f-00"), filepath.Join(target, "link-file")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("d1/d2/f-01", filepath.Join(target, "symlink")); err != nil {
+				t.Fatal(err)
+			}
+
+			metrics := make([]*seedMetadata, members)
+			results := make(chan map[string]string, members)
+			errs := make(chan error, members)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			dirs := [][2]string{{"tmp", target}}
+			for i := range members {
+				metrics[i] = &seedMetadata{}
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-start
+					published, err := initializeSharedSeedsWithMetadata(t.Context(), shared, dirs, metrics[i])
+					if err != nil {
+						errs <- err
+						return
+					}
+					results <- published
+				}(i)
+			}
+			close(start)
+			wg.Wait()
+			close(results)
+			close(errs)
+			for err := range errs {
+				t.Fatal(err)
+			}
+			var total int64
+			initializers := 0
+			for _, metric := range metrics {
+				total += metric.operations
+				if metric.operations != 0 {
+					initializers++
+				}
+			}
+			if initializers != 1 {
+				t.Fatalf("initializers = %d, want one", initializers)
+			}
+			if total == 0 {
+				t.Fatal("the initializer recorded no destination metadata operations")
+			}
+			if expected == 0 {
+				expected = total
+			} else if total != expected {
+				t.Fatalf("metadata operations = %d for %d members, want the one-member count %d", total, members, expected)
+			}
+			t.Logf("members=%d seed-metadata-operations=%d", members, total)
+			got, err := os.ReadFile(filepath.Join(shared, "tmp", "d1", "d2", "f-19"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []byte(fmt.Sprintf("seed-file-19-%s", strings.Repeat("abcdef", 20)))
+			if string(got) != string(want) {
+				t.Fatalf("published bytes = %d, want %d", len(got), len(want))
+			}
+		})
+	}
+}
+
+func TestInitializeSharedDirWaitCanBeCancelled(t *testing.T) {
+	shared := t.TempDir()
+	target := t.TempDir()
+	state := filepath.Join(shared, ".init-session")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(state, "claim"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dirs := [][2]string{{"tmp", target}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := initializeSharedSeeds(ctx, shared, dirs)
+		result <- err
+	}()
+	// The claim is already present, so the caller enters the wait loop immediately. Cancel after scheduling it and
+	// assert the wait is interruptible without an elapsed-time bound.
+	go func() {
+		time.Sleep(time.Millisecond)
+		cancel()
+	}()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting for initializer: %v", err)
+	}
+}
+
+func TestInitializeSharedDirFailureIsTerminalAndPartial(t *testing.T) {
+	shared := t.TempDir()
+	target := t.TempDir()
+	if err := os.Mkdir(filepath.Join(target, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(target, "empty"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(target, "empty"), 0o700) })
+
+	dirs := [][2]string{{"tmp", target}}
+	_, err := initializeSharedSeeds(t.Context(), shared, dirs)
+	if err == nil {
+		t.Fatal("expected initialization failure")
+	}
+	_, err = initializeSharedSeeds(t.Context(), shared, dirs)
+	if err == nil || !strings.Contains(err.Error(), "initializer failed") {
+		t.Fatalf("second member did not receive terminal failure: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shared, "tmp")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a failed initializer published a seed: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(shared, ".init-session")); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, entry := range entries {
+			if entry.IsDir() && entry.Name() == "staging" {
+				t.Fatal("failed staging directory was not removed")
+			}
+		}
 	}
 }

@@ -95,7 +95,9 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
         const operation = read ? peerOperation.read : peerOperation.write;
         const handle = handleId(args[0]);
         const offset = fileOffset(args[1], length);
-        if (native && read && length === filesystemChunkBytes) {
+        // The owned slab is bulk-sized but exposes only the bytes actually read. Every real 9P payload, including
+        // the 1 MiB message cap minus its header, can therefore use retained ownership without an extra copy.
+        if (native && read && length > 0 && length <= filesystemChunkBytes) {
           dispatched = true;
           return await runNative(() => native.invoke(peerOperation.read, stream, handle, offset, length, 25, undefined, sample), deadline);
         }
