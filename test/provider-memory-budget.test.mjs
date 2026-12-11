@@ -243,6 +243,7 @@ test("impossible Wasm CPU and RAM shapes are refused before admission", async t 
   const rejected = await wasm.submit({ cpus: 8, memoryMiB: undefined });
   assert.equal(rejected.status, 400);
   assert.match(rejected.refusal.message, /72 MiB for CPU state alone/);
+  assert.match(rejected.refusal.message, /at least 104 MiB total/);
   assert.deepEqual(requested, []);
   assert.equal(wasm.server.freeCores(), 8);
 
@@ -250,6 +251,9 @@ test("impossible Wasm CPU and RAM shapes are refused before admission", async t 
   assert.equal(implicit.status, 200);
   assert.equal((await events(implicit)).at(-1).status, "done");
   assert.deepEqual(requested, [wasmCpuStateLimit(64)]);
+  assert.equal(wasmCpuStateLimit(64), 3);
+  assert.equal(wasmCpuStateLimit(103), 7);
+  assert.equal(wasmCpuStateLimit(104), 8);
   const view = { state: "ready", ...await wasm.view() };
   const guest = { isolation: "guest", where: { kind: "any" }, command: "true", memoryMiB: 64 };
   assert.equal(placeFleetJob({ ...guest, cpus: 8 }, [view]), undefined);

@@ -40,15 +40,17 @@ export const nativeVmMinimumMiB = 128;
 
 /** The Fabric Wasm kernel reserves 9 MiB of guest RAM for each possible CPU. */
 export const wasmCpuStateMiB = 9;
+/** Leave room for the bundled Linux kernel and base userspace after reserving CPU state. */
+export const wasmGuestReserveMiB = 32;
 
-/** A necessary limit, not a guarantee of boot: CPU state cannot occupy all guest RAM. */
+/** A preflight limit for the bundled guest, not a guarantee that an arbitrary workload fits. */
 export function wasmCpuStateLimit(memoryMiB: number) {
-  return Math.max(0, Math.floor((memoryMiB - 1) / wasmCpuStateMiB));
+  return Math.max(0, Math.floor((memoryMiB - wasmGuestReserveMiB) / wasmCpuStateMiB));
 }
 
 export function wasmCpuStateRefusal(cpus: number, memoryMiB: number) {
   if (cpus <= wasmCpuStateLimit(memoryMiB)) return undefined;
-  return `A ${cpus}-vCPU Wasm guest needs ${cpus * wasmCpuStateMiB} MiB for CPU state alone plus memory for Linux and the workload; ${memoryMiB} MiB leaves room for at most ${wasmCpuStateLimit(memoryMiB)} vCPUs`;
+  return `A ${cpus}-vCPU Wasm guest needs ${cpus * wasmCpuStateMiB} MiB for CPU state alone plus a ${wasmGuestReserveMiB} MiB Linux reserve (at least ${cpus * wasmCpuStateMiB + wasmGuestReserveMiB} MiB total); ${memoryMiB} MiB leaves room for at most ${wasmCpuStateLimit(memoryMiB)} vCPUs`;
 }
 
 export function guestWorkingSetMiB(declaredMiB: number) {

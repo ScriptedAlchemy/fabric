@@ -1,0 +1,22 @@
+{
+  "scope": "Portable Wasm Linux boot sizing on one physical ARM64 host (node-gamma). This tests the bundled kernel and a small shell probe, not a minimum for real workloads, other kernels, or native VMs.",
+  "method": "Built the CLI and Node Federation remote from 100dd174 using existing checked kernel artifacts. Ran fabric run --preset portable --cpus N --memory-mib M --timeout 20s -- /bin/sh -c 'cat /sys/devices/system/cpu/online; grep ^MemTotal /proc/meminfo'. Each boundary pair ran three times with the same kernel; boot times are from guest receipts. Earlier comparison pairs ran once.",
+  "kernelSha256": "19f366068213eb8377ec568f4c78fb2eb0200b673b39f20e9a0bf0563fa2557c",
+  "machineIdSha256": "e3dd7c829e5d610fdcb14bd4f44611dec4583fe19aa66aa909838ec0971a1e9b",
+  "node": "24.23.0",
+  "proposedNonCpuReserveMiB": 32,
+  "boundary": [
+    {"cpus": 3, "memoryMiB": 64, "onlineCpus": 3, "guestMemTotalKiB": 26204, "bootMs": [522.318, 913.280, 814.071]},
+    {"cpus": 4, "memoryMiB": 68, "onlineCpus": 4, "guestMemTotalKiB": 20956, "bootMs": [815.411, 601.465, 610.686]},
+    {"cpus": 6, "memoryMiB": 86, "onlineCpus": 6, "guestMemTotalKiB": 20508, "bootMs": [610.640, 1008.536, 600.283]},
+    {"cpus": 8, "memoryMiB": 104, "onlineCpus": 8, "guestMemTotalKiB": 20124, "bootMs": [1003.674, 1007.461, 796.761]},
+    {"cpus": 12, "memoryMiB": 140, "onlineCpus": 12, "guestMemTotalKiB": 19292, "bootMs": [1027.479, 906.111, 1017.870]}
+  ],
+  "comparison": [
+    {"cpus": 8, "memoryMiB": 64, "result": "refused before boot"},
+    {"cpus": 6, "memoryMiB": 64, "result": "kernel panicked on memory"},
+    {"cpus": 8, "memoryMiB": 80, "result": "kernel panicked on memory"},
+    {"cpus": 8, "memoryMiB": 96, "result": "eight CPUs online; probe exit 137"},
+    {"cpus": 8, "memoryMiB": 128, "result": "passed", "guestMemTotalKiB": 44268}
+  ]
+}
