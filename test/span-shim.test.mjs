@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
 import test from "node:test";
 
 const source = fileURLToPath(new URL("../native/span/shim/", import.meta.url));
@@ -36,6 +37,8 @@ for (const sanitized of [false, true]) {
     };
     const stub = compile("stub");
     const start = compile("start");
+    // Every offloaded process executes these files, so a frame buffer must not sit in their data segment.
+    if (!sanitized) for (const bin of [stub, start]) assert.ok(statSync(bin).size < 1024 * 1024, `${bin} is ${statSync(bin).size} bytes`);
     const wrappedStub = compile("stub", join(fixtures, "span-shim-stub.c"), "-Wl,--wrap=read,--wrap=write");
     const wrappedStart = compile("start", join(fixtures, "span-shim-start.c"),
       "-Wl,--wrap=geteuid,--wrap=getegid,--wrap=setuid,--wrap=setgid,--wrap=setgroups,--wrap=umask,--wrap=setrlimit,--wrap=execve");

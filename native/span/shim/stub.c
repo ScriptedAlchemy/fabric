@@ -279,7 +279,9 @@ int main(void) {
             continue;
         }
         if (marker != '{') shim_invalid();
-        static char line[SHIM_FRAME_MAX] = {'{'};
+        /* No initializer: the 4 MiB buffer belongs in bss, not in the executable's data segment. */
+        static char line[SHIM_FRAME_MAX];
+        line[0] = '{';
         int len = shim_read_line(&reader, line, 1);
         if (len < 0) shim_invalid();
         struct control f = parse_control(line, (size_t)len);
