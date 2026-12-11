@@ -546,7 +546,8 @@ export function startSpan(options: SpanOptions): Span {
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
     const { path, argv, env, cwd } = command;
-    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), path, argv, env, cwd,
+    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), path,
+      argv: Array.isArray(argv) ? [...argv] : argv, env: Array.isArray(env) ? [...env] : env, cwd,
       stdin: io.input ? "stream" : "null-device", supervise: true };
     // The agent ends the span on a frame it cannot parse, so a command it would refuse fails only this call.
     try {
