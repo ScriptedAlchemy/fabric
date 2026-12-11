@@ -201,6 +201,27 @@ test("install fails when systemd refuses the unit", async () => {
   }), /systemd did not load fabric.service[\s\S]*bad-setting/);
 });
 
+test("invalid provider options cannot replace a working service configuration", async () => {
+  const paths = linux("invalid-provider-options");
+  const { calls, run } = callsOf("Linger=yes\n");
+  const deps = { run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node",
+    missingGroups: async () => [], startProblem: ready };
+  await installService(["up", "--name", "working"], deps);
+  const saved = readFileSync(paths.recordPath, "utf8");
+  const unit = readFileSync(paths.unitPath, "utf8");
+  calls.length = 0;
+  for (const args of [
+    ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"],
+    ["--listen", "127.0.0.1:70000"], ["--name", ""], ["--fabric-name", ""],
+    ["--workspace", "missing-separator"], ["--workspace", "work=one", "--workspace", "work=two"],
+  ]) {
+    await assert.rejects(installService(["up", ...args], deps), Error, args.join(" "));
+    assert.equal(readFileSync(paths.recordPath, "utf8"), saved);
+    assert.equal(readFileSync(paths.unitPath, "utf8"), unit);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("a missing kvm group is not reported when the service can open /dev/kvm anyway", async () => {
   const calls: string[] = [];
   const reachable = async (file: string, args: readonly string[]) => {
