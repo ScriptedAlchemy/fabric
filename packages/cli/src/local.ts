@@ -167,7 +167,7 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
     const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
       onBuild: () => report(`fabric: building a root image from ${image?.reference ?? root}. Later runs reuse it.`) };
     prepared = roots.use(image
-      ? await prepareContainerRoot(image.identity, image.reference, archive => exportContainerImage(image, archive, signal), options)
+      ? await prepareContainerRoot(image.identity, image.platform, image.reference, archive => exportContainerImage(image, archive, signal), options)
       : await prepareRoot(root!, options));
     if (prepared.cache === "miss") report(`fabric: built the root image in ${(prepared.buildMs / 1000).toFixed(1)} s.`);
   }

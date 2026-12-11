@@ -15,6 +15,7 @@ import { inspectRootArchive } from "@fabric/guest/root-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { discoverMembership, enrolledPool } from "../packages/cli/src/enrollment.ts";
+import { rootArchitecture } from "../packages/cli/src/fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -35,6 +36,29 @@ async function waitForReleasedSlot(registry, id, signal) {
     await sleep(50, undefined, { signal });
   }
 }
+
+test("a root's architecture selects its providers, and a choice between several platforms is refused", () => {
+  const view = (letter, name, architecture) => {
+    const id = `SHA256:${letter.repeat(64)}`;
+    return { state: "ready", capabilities: { id, name, architecture, backends: [{ kind: "wasm" }, { kind: "native-vm" }],
+      limits: { cores: 8, capacitySlots: 8, maxGuestMemoryMiB: 8192 } },
+    offer: { provider: id, freeCores: 8, freeSlots: 8, freeMemoryMiB: 8192, freeGuestBudgetMiB: 8192, at: 0 } };
+  };
+  const alpha = view("a", "alpha", "arm64"), beta = view("b", "beta", "amd64");
+  const job = { isolation: "guest", where: { kind: "any" }, command: "true", memoryMiB: 512, architecture: "amd64" };
+  assert.equal(placeFleetJob(job, [alpha, beta])?.view, beta);
+  assert.equal(placeFleetJob(job, [alpha]), undefined);
+  assert.equal(placeFleetJob({ ...job, where: { kind: "provider", id: alpha.capabilities.id } }, [alpha, beta]), undefined);
+  assert.equal(placeFleetJob({ ...job, architecture: "arm64" }, [alpha, beta])?.view, alpha);
+
+  assert.equal(rootArchitecture([alpha], undefined, "image app"), "arm64");
+  assert.equal(rootArchitecture([alpha, beta], "amd64", "image app"), "amd64");
+  assert.throws(() => rootArchitecture([alpha, beta], undefined, "image app"),
+    /Choose a platform for image app with --platform\. Ready native VM providers run linux\/amd64 on beta; linux\/arm64 on alpha\.$/);
+  assert.throws(() => rootArchitecture([alpha], "amd64", "image app"),
+    /No ready provider runs linux\/amd64 native VM guests for image app\. Ready native VM providers run linux\/arm64 on alpha\.$/);
+  assert.throws(() => rootArchitecture([], undefined, "image app"), /No ready provider runs native VM guests, which image app needs\.$/);
+});
 
 test("fleet root uploads once, prefers the holder and runs from the read-only root", {
   skip: needsBuild || (native.available ? false : native.reason), timeout: 180_000,

@@ -7,11 +7,12 @@ import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { startSpan } from "@fabric/client/span";
 import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanReport, SpanResult, SpanRunIo } from "@fabric/client/span";
-import { parseExportName } from "@fabric/contract";
-import type { GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
+import { guestPlatform, parseExportName } from "@fabric/contract";
+import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { spanExitCode } from "@fabric/contract/span";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { describe, prepareFleetGuest } from "./fleet.ts";
+import { attachImage, describe, openFleet } from "./fleet.ts";
+import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
 import { publishExport, withdrawExport } from "./share.ts";
@@ -20,7 +21,6 @@ import { UsageError } from "./usage.ts";
 const dayMs = 24 * 60 * 60 * 1000;
 
 type Backend = NonNullable<GuestJob["backend"]>;
-type Fleet = Awaited<ReturnType<typeof prepareFleetGuest>>;
 
 const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 // Every member mounts the span's shared directory here, and the agent binds its tmp, var-tmp and home over /tmp,
@@ -46,10 +46,15 @@ export function spanBackend(value: string | undefined): Backend | undefined {
   throw new UsageError("--backend must be wasm or native-vm.");
 }
 
-export async function selectSpanProviders({ pool }: Fleet, names: readonly string[] = []) {
+/**
+ * The span's member providers: the named ones, or every ready one. A root runs on one instruction set, so without
+ * names only providers of `architecture` are taken when it is given.
+ */
+export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: readonly string[] = [], architecture?: GuestArchitecture) {
   await pool.registry.refresh();
   const views = pool.registry.list();
-  const ready = views.filter((view): view is ReadyProviderView => view.state === "ready");
+  const ready = views.filter((view): view is ReadyProviderView => view.state === "ready" &&
+    (names.length > 0 || !architecture || view.capabilities.architecture === architecture));
   const matching = (name: string) => {
     const matches = ready.filter(view => view.capabilities.name === name || view.capabilities.id === name);
     if (!matches.length) throw new UsageError(`No ready provider named ${name}.`);
@@ -62,6 +67,16 @@ export async function selectSpanProviders({ pool }: Fleet, names: readonly strin
   return selected;
 }
 
+/** Every member boots the same root, so each must run the instruction set its programs need. */
+export function spanRootFits(selected: readonly ReadyProviderView[], architecture: GuestArchitecture | undefined) {
+  if (!architecture) return;
+  const other = selected.find(view => view.capabilities.architecture !== architecture);
+  if (other) {
+    throw new UsageError(`Provider ${other.capabilities.name} runs ${guestPlatform(other.capabilities.architecture)} guests and the span's root is ` +
+      `${guestPlatform(architecture)}. Select providers of one platform with --provider.`);
+  }
+}
+
 async function readAgent() {
   // Loaded on first use, so a program that supplies its own agent never locates a build directory.
   const { buildDir } = await import("./build-dir.ts");
@@ -71,17 +86,15 @@ async function readAgent() {
   });
 }
 
-export async function prepareSpanMembers(fleet: Fleet, selected: readonly ReadyProviderView[], backend: Backend | undefined, agent?: Uint8Array) {
+export async function prepareSpanMembers(selected: readonly ReadyProviderView[], backend: Backend | undefined, agent?: Uint8Array) {
   const wasmOnly = new Set<ProviderId>();
-  await Promise.all(selected.map(async ({ capabilities: { id, name, backends } }) => {
+  for (const { capabilities: { id, name, backends, architecture } } of selected) {
     if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
-    if (backend !== "wasm" && backends.some(offer => offer.kind === "native-vm")) {
-      const { identity: { architecture } } = await fleet.pool.sampleHost(id);
-      if (architecture === "arm64" || architecture === "aarch64") return;
-      if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} reports ${architecture}.`);
+    if (backend !== "wasm" && backends.some(offer => offer.kind === "native-vm") && architecture !== "arm64") {
+      if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} runs ${guestPlatform(architecture)}.`);
       wasmOnly.add(id);
     }
-  }));
+  }
   return { agent: agent ?? await readAgent(), wasmOnly };
 }
 
@@ -250,29 +263,32 @@ export async function spanCommand(args: string[], help: () => void) {
     return write(process.stderr, bytes);
   };
   try {
-    const { request, image, container } = await resolveGuestRequest(requested.request, requested.image, signal);
-    const execute = async (archive: string | undefined) => {
-      await using fleet = await prepareFleetGuest(archive, { signal });
-      const selected = await selectSpanProviders(fleet, values.provider);
-      const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
-      const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
-      if (!origin) throw new UsageError("--origin must name one of the selected span providers.");
-      if (values.origin && providers.filter(({ name }) => values.origin === name).length > 1) {
-        throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
-      }
-      const binaries = await prepareSpanMembers(fleet, selected, pinnedBackend);
-      const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
-      return await runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB }, ...(archive && { root: archive }) },
-        { home: fabricHome(), mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
-          signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
-          output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
-          async diagnostic(provider, bytes) { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
-          listenForSignals(listener) { send = listener; return () => { send = undefined; }; },
-        });
-    };
-    const result = image && container
-      ? await container.withImageArchive(image, signal, execute)
-      : await execute(request.root);
+    const roots = requested.image !== undefined || requested.request.root !== undefined;
+    await using fleet = await openFleet({ signal, roots });
+    const selected = await selectSpanProviders(fleet, values.provider, requested.architecture);
+    let request: GuestRequest;
+    if (requested.image !== undefined) {
+      ({ request } = await attachImage(fleet, requested.request, requested.image, requested.architecture, signal, selected));
+    } else {
+      ({ request } = await resolveGuestRequest(requested.request, undefined, signal));
+      if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(requested.architecture && { architecture: requested.architecture }) });
+    }
+    spanRootFits(selected, fleet.architecture);
+    const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
+    const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
+    if (!origin) throw new UsageError("--origin must name one of the selected span providers.");
+    if (values.origin && providers.filter(({ name }) => values.origin === name).length > 1) {
+      throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
+    }
+    const binaries = await prepareSpanMembers(selected, pinnedBackend);
+    const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
+    const result = await runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB } },
+      { home: fabricHome(), mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
+        signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
+        output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
+        async diagnostic(provider, bytes) { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
+        listenForSignals(listener) { send = listener; return () => { send = undefined; }; },
+      });
     signal.throwIfAborted();
     if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
     for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) {

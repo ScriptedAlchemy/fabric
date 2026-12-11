@@ -81,7 +81,7 @@ test("a root builder wait is cancellable and a failed builder releases its key",
   const cacheDir = await scratch(t);
   const enter = Promise.withResolvers(), finish = Promise.withResolvers();
   const fail = new Error("sentinel export failure");
-  const first = prepareContainerRoot("image", "image", async () => {
+  const first = prepareContainerRoot("image", "linux/arm64", "image", async () => {
     enter.resolve();
     await finish.promise;
     throw fail;
@@ -101,7 +101,7 @@ test("a root builder wait is cancellable and a failed builder releases its key",
     if (type === "Timeout" && context.getStore() === cancel) waiting.resolve();
   } }).enable();
   t.after(() => hook.disable());
-  const second = context.run(cancel, () => prepareContainerRoot("image", "image", () => assert.fail("second builder entered"),
+  const second = context.run(cancel, () => prepareContainerRoot("image", "linux/arm64", "image", () => assert.fail("second builder entered"),
     { cacheDir, signal: cancel.signal }));
   const cancelled = assert.rejects(second, error => error === stopped || error.cause === stopped);
   // Observe the retry timer's registration, then cancel while it is pending.
@@ -111,5 +111,5 @@ test("a root builder wait is cancellable and a failed builder releases its key",
   await cancelled;
   finish.resolve();
   await failed;
-  await assert.rejects(prepareContainerRoot("image", "image", () => Promise.reject(fail), { cacheDir }), error => error === fail);
+  await assert.rejects(prepareContainerRoot("image", "linux/arm64", "image", () => Promise.reject(fail), { cacheDir }), error => error === fail);
 });

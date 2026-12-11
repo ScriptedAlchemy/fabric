@@ -7,7 +7,7 @@ import { TLSSocket } from "node:tls";
 import type { JobScope } from "@fabric/contract/membership";
 import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
-import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
+import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { guestWorkingSetMiB, nativeVmMinimumMiB, wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -342,6 +342,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
   const self = identity.value;
+  const architecture = guestArchitecture(process.arch);
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
   const active = new Map<string, { cpus: number; memoryMiB: number; bootedAt?: number;
     controller: AbortController; member: ProviderId; scope: JobScope }>();
@@ -490,7 +491,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   async function prepareRun(job: Job, id: JobId, scope: JobScope, transfer: JobTransfer, grants: readonly MountGrant[]) {
     if (job.cpus !== undefined && job.cpus > maxJobCpus) throw bad(`cpus must be 1 to ${maxJobCpus}`);
     const memoryMiB = job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0;
-    const mustUseWasm = job.isolation === "guest" && !job.root && (job.backend === "wasm" ||
+    const mustUseWasm = job.isolation === "guest" && !job.root && !job.architecture && (job.backend === "wasm" ||
       job.backend === undefined && (nativeVmUnsupported({ memoryMiB }) !== undefined ||
         !guestBackends?.some(backend => backend.kind === "native-vm")));
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
@@ -517,9 +518,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       if (job.where.kind === "here" || (job.where.kind === "provider" && job.where.id !== self)) {
         throw bad("Guest placement does not match the receiving provider");
       }
-      const backend = job.root ? "native-vm" : job.backend;
+      const backend = job.root || job.architecture ? "native-vm" : job.backend;
       if (backend && !backends.some(candidate => candidate.kind === backend)) {
         throw bad(`This provider has no ${backend} backend`);
+      }
+      if (job.architecture && job.architecture !== architecture) {
+        throw bad(`This provider runs ${guestPlatform(architecture)} guests and the job needs ${guestPlatform(job.architecture)}`);
       }
       const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);

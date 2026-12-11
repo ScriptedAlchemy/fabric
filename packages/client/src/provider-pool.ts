@@ -8,7 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
+import { guestPlatform, guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
 import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
@@ -98,9 +98,12 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");
-  const requiredBackend = job.root ? "native-vm" : job.backend;
+  const requiredBackend = job.root || job.architecture ? "native-vm" : job.backend;
   if (!backends.some(backend => requiredBackend === undefined || requiredBackend === backend.kind)) {
     return { why: `No ${requiredBackend ?? "guest"} backend` };
+  }
+  if (job.architecture && job.architecture !== capabilities.architecture) {
+    return { why: `Runs ${guestPlatform(capabilities.architecture)} guests and the job needs ${guestPlatform(job.architecture)}` };
   }
   if (job.root) {
     if (memoryMiB < 128) return { why: "A root guest needs at least 128 MiB" };

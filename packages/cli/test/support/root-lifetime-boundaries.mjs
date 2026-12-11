@@ -17,3 +17,4 @@ export async function selectSpanProviders() {
 }
 export async function prepareSpanMembers() { return { agent: new Uint8Array(1), wasmOnly: new Set() }; }
 export async function openFleetSpan() { control.opened?.resolve(); return control.span; }
+export function spanRootFits() {}

@@ -27,6 +27,7 @@ import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { guestArchitecture } from "@fabric/contract";
 
 
 
@@ -64,7 +65,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
       },
       address: () => address,
       capabilities: () => ({
-        schema: 1, id: key.id, name, platform: process.platform, workspaces: ["work"],
+        schema: 1, id: key.id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
         release: { name: `fabric_${hash}`, publisher: key.id, version: "0.0.0", artifactManifest: hash },
         backends: [guestBackend], unavailable: [],
         limits: { cores: 1, capacitySlots: slots, maxGuestMemoryMiB: 128, maxSeconds: 10 },
@@ -97,7 +98,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     id: seedKey.id, authority, verify: (token, scope) => authority.verify(token, seedKey.id, scope),
     address: () => seedAddress,
     capabilities: () => ({
-      schema: 1, id: seedKey.id, name: "seed", platform: process.platform, workspaces: ["work"],
+      schema: 1, id: seedKey.id, name: "seed", platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
       release: { name: `fabric_${hash}`, publisher: seedKey.id, version: "0.0.0", artifactManifest: hash },
       backends: [guestBackend], unavailable: [],
       limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },

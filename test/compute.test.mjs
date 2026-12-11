@@ -8,7 +8,8 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { runCommand } from "@fabric/guest/run";
 import { createJobServer } from "@fabric/provider/job-server";
-import { providerFixture, events } from "./provider-fixture.mjs";
+import { guestArchitecture } from "@fabric/contract";
+import { providerFixture, events, wasmBackend } from "./provider-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -189,6 +190,16 @@ test("provider refuses unknown job fields, invalid values and unknown routes", a
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error.name, "NotFound");
   }
+});
+
+test("a provider refuses a guest job for another instruction set before it starts", async t => {
+  const native = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) };
+  const provider = await providerFixture(t, { guestBackends: [wasmBackend, native],
+    startGuest: () => assert.fail("a job for another instruction set reached execution") });
+  const own = guestArchitecture(process.arch), other = own === "arm64" ? "amd64" : "arm64";
+  const refused = await provider.submit({ architecture: other });
+  assert.equal(refused.status, 400);
+  assert.match(refused.refusal.message, new RegExp(`runs linux/${own} guests and the job needs linux/${other}`));
 });
 
 test("provider deadline returns a terminal outcome after releasing its CPU and RAM reservation", { timeout: 10000 }, async t => {

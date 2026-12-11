@@ -4,12 +4,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeJsonText } from "@fabric/contract";
-import type { GuestReceipt } from "@fabric/contract";
+import type { ContainerImageReceipt } from "@fabric/contract";
+import type { ContainerPlatform } from "@fabric/guest/root-image";
 import { isRecord } from "@fabric/contract/wire";
 import type { Command } from "./local.ts";
-
-const architecture = process.arch === "x64" ? "amd64" : process.arch;
-const platform = `linux/${architecture}`;
 
 function docker(args: string[], signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
@@ -37,8 +35,18 @@ function strings(value: unknown): string[] {
   return value;
 }
 
-export async function inspectContainerImage(reference: string, signal: AbortSignal) {
-  const inspect = () => docker(["image", "inspect", "--", reference], signal);
+function imageDescription(output: string) {
+  const decoded = decodeJsonText(output);
+  const value: unknown = decoded.ok && Array.isArray(decoded.value) ? decoded.value[0] : undefined;
+  if (!isRecord(value) || !isRecord(value.Config) || typeof value.Id !== "string" || !/^sha256:[a-f0-9]{64}$/.test(value.Id)) {
+    throw new Error("Docker returned an invalid image description.");
+  }
+  return { Id: value.Id, Config: value.Config, platform: `${String(value.Os)}/${String(value.Architecture)}` };
+}
+
+/** Describe a Docker image for one platform, pulling that platform when the image is missing. */
+export async function inspectContainerImage(reference: string, platform: ContainerPlatform, signal: AbortSignal) {
+  const inspect = (...flags: string[]) => docker(["image", "inspect", ...flags, "--", reference], signal);
   const output = await inspect().catch(async error => {
     signal.throwIfAborted();
     try {
@@ -51,13 +59,19 @@ export async function inspectContainerImage(reference: string, signal: AbortSign
     await docker(["pull", "--platform", platform, "--", reference], signal);
     return inspect();
   });
-  const decoded = decodeJsonText(output);
-  const value: unknown = decoded.ok && Array.isArray(decoded.value) ? decoded.value[0] : undefined;
-  if (!isRecord(value) || !isRecord(value.Config) || typeof value.Id !== "string" || !/^sha256:[a-f0-9]{64}$/.test(value.Id)) {
-    throw new Error("Docker returned an invalid image description.");
-  }
-  if (value.Os !== "linux" || value.Architecture !== architecture) {
-    throw new Error(`Docker image ${reference} is ${value.Os}/${value.Architecture}. Use an image for ${platform}.`);
+  const matches = (description: ReturnType<typeof imageDescription>) => description.platform === platform;
+  let value = imageDescription(output);
+  if (!matches(value)) {
+    // Docker's containerd image store keeps several platforms of one image and describes the host's unless asked.
+    const other = await inspect("--platform", platform).then(imageDescription, () => {
+      signal.throwIfAborted();
+      return undefined;
+    });
+    if (!other || !matches(other)) {
+      throw new Error(`Docker image ${reference} is ${value.platform}, and this run needs ${platform}. ` +
+        `Pull that platform with docker pull --platform ${platform} ${reference}.`);
+    }
+    value = other;
   }
   const { Entrypoint, Cmd, Env, User, WorkingDir } = value.Config;
   const env = Object.fromEntries(strings(Env).map(entry => {
@@ -72,18 +86,17 @@ export async function inspectContainerImage(reference: string, signal: AbortSign
     throw new Error("Docker returned an invalid image configuration.");
   }
   const identity: ContainerImageReceipt["identity"] = `sha256:${value.Id.slice(7)}`;
-  return { reference, identity, command, env, user: User || undefined, cwd: WorkingDir || undefined };
+  return { reference, identity, platform, command, env, user: User || undefined, cwd: WorkingDir || undefined };
 }
 
 export type ContainerImage = Awaited<ReturnType<typeof inspectContainerImage>>;
-export type ContainerImageReceipt = NonNullable<NonNullable<GuestReceipt["root"]>["image"]>;
 
 async function withContainer<T>(image: ContainerImageReceipt, signal: AbortSignal, use: (name: string) => Promise<T>) {
   const name = `fabric-image-${randomUUID()}`;
   signal.throwIfAborted();
   try {
     // Let create settle before cleanup even on interrupt. The daemon may already have allocated the name.
-    await docker(["create", "--platform", platform, "--name", name, "--entrypoint", "/bin/true", image.identity]);
+    await docker(["create", "--platform", image.platform, "--name", name, "--entrypoint", "/bin/true", image.identity]);
     signal.throwIfAborted();
     return await use(name);
   } finally {
@@ -101,15 +114,14 @@ export async function exportContainerImage(image: ContainerImage, archive: strin
   await normalizeContainerArchive(archive, image.cwd, signal);
 }
 
-export async function withImageArchive<T>(image: ContainerImage, signal: AbortSignal, use: (archive: string) => Promise<T>) {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-image-"));
-  try {
-    const archive = join(directory, "root.tar");
-    await exportContainerImage(image, archive, signal);
-    return await use(archive);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+/**
+ * The image's exported filesystem for its platform, kept in FABRIC_HOME/image-archives by image ID and platform. A
+ * later run of the same image exports and reads nothing. Hold the result until the fleet has finished with it.
+ */
+export async function prepareImageArchive(image: ContainerImage, signal: AbortSignal, home: string) {
+  const { prepareContainerArchive } = await import("@fabric/guest/root-image");
+  return prepareContainerArchive(image.identity, image.platform, image.reference, archive => exportContainerImage(image, archive, signal),
+    { cacheDir: join(home, "image-archives"), signal });
 }
 
 /** Docker permits a named group. The native agent takes an explicit numeric GID. */

@@ -46,6 +46,7 @@ export const providerCapabilities = {
   id: providerId,
   name: "provider-a",
   platform: "linux-arm64",
+  architecture: "arm64",
   release: {
     name: `fabric_${digest}`,
     publisher: publisherId,

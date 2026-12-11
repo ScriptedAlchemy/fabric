@@ -4,6 +4,9 @@ export type { RootRdmaFrame, RootRdmaLink, RootRdmaOffer, RootRdmaRequest } from
 export { guestRootBuilder, guestRootHeader, parseGuestRoot, parseGuestRootJson } from "./guest-root.ts";
 export type { GuestRoot, GuestRootOffer } from "./guest-root.ts";
 export {
+  guestArchitecture,
+  guestPlatform,
+  parseGuestPlatform,
   parseExportName,
   parseExportNameJson,
   parseJobId,
@@ -67,8 +70,10 @@ export type {
   CapabilityDescriptor,
   CapabilityVerb,
   CapturedOutput,
+  ContainerImageReceipt,
   Dictionary,
   ExportName,
+  GuestArchitecture,
   GuestFilesystem,
   GuestJob,
   GuestJobInit,

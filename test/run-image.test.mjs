@@ -16,6 +16,8 @@ import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
 const image = "fabric-test/image:current";
+const host = process.arch === "x64" ? "amd64" : process.arch;
+const foreign = host === "arm64" ? "amd64" : "arm64";
 const identity = revision => `sha256:${revision.repeat(64)}`;
 const probe = await checkNative();
 
@@ -31,16 +33,24 @@ import { appendFileSync, copyFileSync, readFileSync, rmSync, writeFileSync } fro
 import { join } from "node:path";
 const args = process.argv.slice(2);
 const directory = ${JSON.stringify(directory)};
+const host = ${JSON.stringify(host)};
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
 if (process.env.FABRIC_TEST_DOCKER === "offline") {
   console.error("Cannot connect to the Docker daemon");
   process.exit(1);
 }
 const current = readFileSync(join(directory, "revision"), "utf8");
+// FABRIC_TEST_DOCKER_ARCH is the platform Docker describes by default. FABRIC_TEST_DOCKER_PLATFORMS lists those
+// that inspect --platform describes, as Docker's containerd store does for a multi-platform image.
+const described = args.includes("--platform") ? args[args.indexOf("--platform") + 1].slice(6) : process.env.FABRIC_TEST_DOCKER_ARCH || host;
+if (args[0] === "image" && args.includes("--platform") && !(process.env.FABRIC_TEST_DOCKER_PLATFORMS ?? "").split(",").includes(described)) {
+  console.error("unknown flag: --platform");
+  process.exit(125);
+}
 switch (args[0]) {
   case "image":
     console.log(JSON.stringify([{
-      Id: "sha256:" + current.repeat(64), Os: "linux", Architecture: process.arch === "x64" ? "amd64" : process.arch,
+      Id: "sha256:" + current.repeat(64), Os: "linux", Architecture: described,
       Config: { User: "dev:team", WorkingDir: "/work/default", Env: ["LABEL=image", "HOME=/image-home"],
         Entrypoint: ["/bin/sh", "-c", 'printf "%s %s %s %s %s\\\\n" "$LABEL" "$PWD" "$(id -u):$(id -g)" "$HOME" "$1"; cat /generation', "image"],
         Cmd: ["default"] },
@@ -61,7 +71,7 @@ switch (args[0]) {
       }
     } else {
       const version = readFileSync(join(directory, args.at(-1)), "utf8").at(-1);
-      copyFileSync(join(directory, version + (process.env.FABRIC_TEST_DOCKER === "alternate" ? "-alternate" : "") + ".tar"), archive);
+      copyFileSync(join(directory, version + ".tar"), archive);
     }
     break;
   }
@@ -69,10 +79,10 @@ switch (args[0]) {
   default: throw new Error("unexpected Docker arguments " + args);
 }
 `, { mode: 0o700 });
-  const commands = async () => (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-  const run = (args, { state, fleet, interrupt } = {}) => {
+  const commands = async () => existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line)) : [];
+  const run = (args, { state, fleet, interrupt, env } = {}) => {
     const child = spawn(process.execPath, [bin, "run", ...args], { cwd: directory, signal: t.signal,
-      env: { ...process.env, FABRIC_HOME: fleet ?? home, PATH: `${directory}:${process.env.PATH}`, TMPDIR: temp, FABRIC_TEST_DOCKER: state ?? "" },
+      env: { ...process.env, FABRIC_HOME: fleet ?? home, PATH: `${directory}:${process.env.PATH}`, TMPDIR: temp, FABRIC_TEST_DOCKER: state ?? "", ...env },
       stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
@@ -111,13 +121,11 @@ switch (args[0]) {
 async function archives(directory) {
   const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
   for (const revision of ["a", "b"]) {
-    for (const [suffix, mtime] of [["", 123], ["-alternate", 456]]) {
-      await writeFile(join(directory, `${revision}${suffix}.tar`), busyboxRoot(busybox, [
-        { path: "generation", data: `${revision}\n` },
-        { path: ".dockerenv", mtime },
-        { path: "work/default", type: "dir", mtime },
-      ]));
-    }
+    await writeFile(join(directory, `${revision}.tar`), busyboxRoot(busybox, [
+      { path: "generation", data: `${revision}\n` },
+      { path: ".dockerenv", mtime: 123 },
+      { path: "work/default", type: "dir", mtime: 123 },
+    ]));
   }
 }
 
@@ -126,6 +134,19 @@ test("a missing Docker daemon names the prepared-archive alternative", async t =
   const result = await run(["--image", image], { state: "offline" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /needs Docker and a reachable daemon.*Use --root/);
+  await clean();
+});
+
+test("a local run needs an image for this host's platform and refuses another before exporting it", async t => {
+  const { run, commands, clean } = await fixture(t);
+  const other = await run(["--image", image, "--", "true"], { env: { FABRIC_TEST_DOCKER_ARCH: foreign } });
+  assert.equal(other.status, 1, other.stderr);
+  assert.match(other.stderr, new RegExp(`is linux/${foreign}, and this run needs linux/${host}\\. Pull that platform with docker pull --platform linux/${host}`));
+  assert.deepEqual((await commands()).map(([action]) => action), ["image", "image"]);
+  const explicit = await run(["--image", image, "--platform", `linux/${foreign}`, "--", "true"]);
+  assert.equal(explicit.status, 2, explicit.stderr);
+  assert.match(explicit.stderr, new RegExp(`A local native VM runs linux/${host} guests\\. Use --preset fleet for linux/${foreign}\\.`));
+  assert.equal((await commands()).length, 2);
   await clean();
 });
 
@@ -146,10 +167,12 @@ exec ${JSON.stringify(executable)} "$@"
   assert.equal(first.status, 0, first.stderr);
   assert.equal(first.stdout, "image /work/default 1000:2002 /image-home default\na\n");
   assert.equal(first.receipt.root.cache, "miss");
-  assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a") });
+  assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a"), platform: `linux/${host}` });
   await writeFile(probes, "");
+  // A multi-platform image in Docker's containerd store: the same ID, described for this host only when asked.
   const second = await run([...args, "--env", "LABEL=explicit", "--cwd", "/tmp", "--user", "0",
-    "--", "/bin/sh", "-c", 'echo "$LABEL $PWD $(id -u)"; cat /generation']);
+    "--", "/bin/sh", "-c", 'echo "$LABEL $PWD $(id -u)"; cat /generation'],
+  { env: { FABRIC_TEST_DOCKER_ARCH: foreign, FABRIC_TEST_DOCKER_PLATFORMS: host } });
   assert.equal(second.status, 0, second.stderr);
   assert.equal(second.stdout, "explicit /tmp 0\na\n");
   assert.deepEqual(second.receipt.root, { sha256: first.receipt.root.sha256, image: first.receipt.root.image, cache: "hit" });
@@ -201,23 +224,63 @@ test("native local mounts read and write live files inside the root, with an exp
   await clean();
 });
 
-test("fleet uses image defaults and reuses a provider's root across fresh exports", {
-  skip: !probe.available ? "needs KVM" : unixSocketUnavailable || needsFederationBuild,
-  timeout: 120_000,
+test("fleet refuses an image before Docker when no ready provider runs a platform for it", {
+  skip: unixSocketUnavailable || needsFederationBuild, timeout: 60_000,
 }, async t => {
-  const { directory, run, clean } = await fixture(t);
+  const { run, commands } = await fixture(t);
+  const previous = process.env.FABRIC_NATIVE_IMAGE_DIR;
+  let started;
+  try {
+    // Without a native image every loopback provider is Wasm-only.
+    process.env.FABRIC_NATIVE_IMAGE_DIR = join(import.meta.dirname, "missing-native-image");
+    started = await startLoopbackFleet(t.signal);
+  } finally {
+    if (previous === undefined) delete process.env.FABRIC_NATIVE_IMAGE_DIR;
+    else process.env.FABRIC_NATIVE_IMAGE_DIR = previous;
+  }
+  await using cluster = started;
+  const none = await run(["--preset", "fleet", "--image", image], { fleet: cluster.home });
+  assert.equal(none.status, 2, none.stderr);
+  assert.match(none.stderr, /No ready provider runs native VM guests, which image fabric-test\/image:current needs\./);
+  const explicit = await run(["--preset", "fleet", "--platform", `linux/${foreign}`, "--image", image], { fleet: cluster.home });
+  assert.equal(explicit.status, 2, explicit.stderr);
+  assert.match(explicit.stderr, new RegExp(`No ready provider runs linux/${foreign} native VM guests for image fabric-test/image:current\\.`));
+  assert.deepEqual(await commands(), []);
+});
+
+test("fleet exports an image ID once for its providers' platform and prepares a retag anew", {
+  skip: !probe.available ? "needs KVM" : unixSocketUnavailable || needsFederationBuild,
+  timeout: 180_000,
+}, async t => {
+  const { directory, revision, run, commands, clean } = await fixture(t);
   await archives(directory);
   await using cluster = await startLoopbackFleet(t.signal);
   const args = ["--preset", "fleet", "--image", image, "--memory-mib", "512", "--cpus", "2"];
+  const count = async action => (await commands()).filter(([name]) => name === action).length;
   const first = await run(args, { fleet: cluster.home });
   assert.equal(first.status, 0, first.stderr);
   assert.equal(first.stdout, "image /work/default 1000:2002 /image-home default\na\n");
   assert.equal(first.receipt.root.cache, "miss");
-  assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a") });
+  assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a"), platform: `linux/${host}` });
+  assert.match(first.stderr, /received \d+ root archive bytes/);
+  assert.equal(await count("export"), 1);
   await clean();
-  const second = await run(args, { fleet: cluster.home, state: "alternate" });
+  // The same image ID neither exports nor reads its archive again, and the provider already holds its root.
+  const second = await run(args, { fleet: cluster.home });
   assert.equal(second.status, 0, second.stderr);
   assert.deepEqual(second.receipt.root, { sha256: first.receipt.root.sha256, image: first.receipt.root.image, cache: "hit" });
   assert.doesNotMatch(second.stderr, /received .*root archive bytes/);
+  assert.equal(await count("export"), 1);
+  await clean();
+  await writeFile(revision, "b");
+  const retagged = await run(args, { fleet: cluster.home });
+  assert.equal(retagged.status, 0, retagged.stderr);
+  assert.equal(retagged.stdout, "image /work/default 1000:2002 /image-home default\nb\n");
+  assert.equal(retagged.receipt.root.cache, "miss");
+  assert.equal(retagged.receipt.root.image.identity, identity("b"));
+  assert.equal(await count("export"), 2);
+  for (const command of await commands()) {
+    if (command[0] === "create") assert.equal(command[command.indexOf("--platform") + 1], `linux/${host}`);
+  }
   await clean();
 });

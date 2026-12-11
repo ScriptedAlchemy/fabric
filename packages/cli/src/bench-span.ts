@@ -8,12 +8,12 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { captureOutput } from "@fabric/contract";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { buildDir, resultsDir } from "./build-dir.ts";
-import { describe, prepareFleetGuest } from "./fleet.ts";
+import { attachImage, describe, openFleet } from "./fleet.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
 import { publishExport } from "./share.ts";
-import { openFleetSpan, prepareSpanMembers, rootCommand, runFleetSpan, selectSpanProviders, spanBackend } from "./span.ts";
+import { openFleetSpan, prepareSpanMembers, rootCommand, runFleetSpan, selectSpanProviders, spanBackend, spanRootFits } from "./span.ts";
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
@@ -76,7 +76,6 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   if (requested.mounts.some(mount => mount.at === spanMount)) throw new UsageError(`The benchmark reserves the guest mount path ${spanMount}.`);
   const output = values["output-dir"] && spanOutputPath(values["output-dir"]);
   const manifest = values.manifest && parseSpanManifest(await readFile(values.manifest, "utf8"));
-  const { request, image, container } = await resolveGuestRequest(requested.request, requested.image, signal);
   await using fixture = count === undefined ? undefined : await startLoopbackFleet(signal);
   if (fixture) for (let i = 2; i <= members; i++) await fixture.join(`fleet-${i}`);
   const home = fixture?.home ?? fabricHome();
@@ -86,12 +85,19 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   let opened: Awaited<ReturnType<typeof openSpanRecord>> | undefined;
   try {
     const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;
-    const work = mix ?? (output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB));
-    const run = async (archive: string | undefined) => {
-      await using fleet = await prepareFleetGuest(archive, { home, signal });
-      let selected = await selectSpanProviders(fleet, values.provider);
+    const work = mix ?? (output && manifest ? { command: requested.request.command!, output, expected: manifest } : prepareSpanHashes(jobMiB));
+    const run = async () => {
+      await using fleet = await openFleet({ home, signal, roots: requested.image !== undefined || requested.request.root !== undefined });
+      let selected = await selectSpanProviders(fleet, values.provider, requested.architecture);
       if (!values.provider) selected = selected.filter(({ capabilities }) => capabilities.backends.some(offer => offer.kind === backend))
         .sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name)).slice(0, members);
+      const { request, image } = requested.image !== undefined
+        ? await attachImage(fleet, requested.request, requested.image, requested.architecture, signal, selected)
+        : { ...await resolveGuestRequest(requested.request, undefined, signal), image: undefined };
+      if (requested.image === undefined && request.root !== undefined) {
+        await fleet.attach({ archive: request.root, ...(requested.architecture && { architecture: requested.architecture }) });
+      }
+      spanRootFits(selected, fleet.architecture);
       const [first, second, ...others] = selected;
       if (!first || !second || selected.length !== members) throw new Error(`The span benchmark needs ${members} ready ${backend} providers.`);
       const originCpus = members * cpus;
@@ -105,7 +111,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       }
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
-      const binaries = await prepareSpanMembers(fleet, selected, backend);
+      const binaries = await prepareSpanMembers(selected, backend);
       const { sampleFleetHost } = await import(/* webpackIgnore: true */ "@fabric/bench/fleet");
       const sample = () => Promise.all([sampleFleetHost(), ...providers.map(p => fleet.pool.sampleHost(p.id))]);
       const [clientHost, ...physical] = await sample();
@@ -118,7 +124,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
         const guestFor = ({ cpus, command, env, memoryMiB, matched }: SpanBenchRun & { matched?: true }) =>
           ({ ...request, command, size: { ...request.size, cpus, ...(memoryMiB !== undefined &&
             { memoryMiB: matched ? memoryMiB : Math.min(memoryMiB, request.size.memoryMiB ?? memoryMiB) }) },
-          env: { ...request.env, ...env }, ...(archive && { root: archive }) });
+          env: { ...request.env, ...env } });
 
         function ordinary(job: ScheduledJob, timings: { submitted: number; accepted?: number; booted?: number }): SpanBenchAttempt {
           const { outcome, provider } = job;
@@ -265,7 +271,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
         response.destroy();
       }
     };
-    const record = image && container ? await container.withImageArchive(image, signal, run) : await run(request.root);
+    const record = await run();
     if (!record) {
       console.log(`${opened!.path()} already holds every planned run. Use another --out directory for a new series.`);
       if (opened!.exitStatus !== 0) console.error("The saved series contains failed runs.");

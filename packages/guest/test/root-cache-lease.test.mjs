@@ -149,8 +149,8 @@ test("container cache hits keep the image while exporting nothing", async t => {
   const { archive, cacheDir } = await fixture(t);
   let exports = 0;
   const exportArchive = async output => { exports++; await fsPromises.copyFile(archive, output); };
-  await using first = await prepareContainerRoot("container-identity", "fixture", exportArchive, { cacheDir });
-  await using second = await prepareContainerRoot("container-identity", "fixture", exportArchive, { cacheDir });
+  await using first = await prepareContainerRoot("container-identity", "linux/arm64", "fixture", exportArchive, { cacheDir });
+  await using second = await prepareContainerRoot("container-identity", "linux/arm64", "fixture", exportArchive, { cacheDir });
   assert.equal(exports, 1);
   assert.equal(second.cache, "hit");
   assert.equal(await stamp(second.image), first.sha256);

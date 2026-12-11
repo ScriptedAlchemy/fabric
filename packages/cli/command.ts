@@ -36,8 +36,8 @@ and 3 when an arm was skipped. Speed exits 3 when it could make no measurement.
 The report gives the reason for a skip.`;
 
 const synopsis = `Usage
-  fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
-  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--mount EXPORT:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -64,6 +64,11 @@ The first local run of an archive builds a read-only image from it under FABRIC_
 reuse the image, so a run unpacks nothing. What the guest writes stays in its RAM and is gone when it stops.
 --root needs a native VM in the local or fleet preset. Fleet runs stream the archive to the
 selected provider on first use and reuse its image by SHA-256.
+--platform linux/ARCH selects the image's platform, and a native VM runs only its own. A local run uses
+this host's. A fleet run or span uses the one platform its ready native providers run, places the guest only on
+providers of that platform, and refuses to choose between several. A fleet run keeps the image's exported
+filesystem in FABRIC_HOME/image-archives by image ID and platform, so a later run of the same image exports nothing.
+With --root, --platform places the guest only on providers of that platform.
 --cwd, --env and --user set the command's working directory, environment and user. Repeat --env to set
 several variables. With --root, the user is looked up in the root's /etc/passwd and HOME comes from that entry.
 --timeout stops the command after a duration in ms, s, m or h. Without it a local native VM run is

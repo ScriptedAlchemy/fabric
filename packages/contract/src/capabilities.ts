@@ -1,6 +1,7 @@
 import {
   exportNameAt,
   filesystemPathAt,
+  guestArchitectureAt,
   jobIdAt,
   providerIdAt,
   publisherIdAt,
@@ -91,7 +92,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
-    ["schema", "id", "name", "platform", "release", "backends", "unavailable", "limits", "workspaces"],
+    ["schema", "id", "name", "platform", "architecture", "release", "backends", "unavailable", "limits", "workspaces"],
     path,
   );
   if (unexpected) return unexpected;
@@ -112,6 +113,10 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!platformField.ok) return platformField;
   const platform = stringAt(platformField.value, child(path, "platform"), true);
   if (!platform.ok) return platform;
+  const architectureField = fieldAt(record.value, "architecture", path);
+  if (!architectureField.ok) return architectureField;
+  const architecture = guestArchitectureAt(architectureField.value, child(path, "architecture"));
+  if (!architecture.ok) return architecture;
 
   const releaseField = fieldAt(record.value, "release", path);
   if (!releaseField.ok) return releaseField;
@@ -217,6 +222,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     id: id.value,
     name: name.value,
     platform: platform.value,
+    architecture: architecture.value,
     release: {
       name: releaseName.value,
       publisher: publisher.value,

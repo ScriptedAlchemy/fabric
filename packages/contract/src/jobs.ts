@@ -1,6 +1,7 @@
 import { guestRootAt } from "./guest-root.ts";
 import { jobTransfersAt } from "./transfer.ts";
-import { absolutePathAt, exportNameAt, jobIdAt, providerIdAt, sha256At, workspaceNameAt, workspacePathAt } from "./identifiers.ts";
+import { absolutePathAt, exportNameAt, guestArchitectureAt, guestPlatform, jobIdAt, parseGuestPlatform, providerIdAt, sha256At,
+  workspaceNameAt, workspacePathAt } from "./identifiers.ts";
 import {
   arrayAt,
   booleanAt,
@@ -51,6 +52,7 @@ const guestJobFields = [
   "user",
   "mounts",
   "root",
+  "architecture",
 ] as const;
 const processJobFields = [...commonJobFields, "isolation", "where"] as const;
 
@@ -331,6 +333,14 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     if (!root.ok) return root;
     job.root = root.value;
   }
+  if (Object.hasOwn(record, "architecture")) {
+    if (where.kind === "here" || job.backend === "wasm") {
+      return fail(child(path, "architecture"), "invalid-value", "An architecture selects a native-vm guest on a fleet provider.");
+    }
+    const architecture = guestArchitectureAt(record.architecture, child(path, "architecture"));
+    if (!architecture.ok) return architecture;
+    job.architecture = architecture.value;
+  }
   return ok(job);
 }
 
@@ -561,7 +571,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
         const imagePath = child(rootPath, "image");
         const description = recordAt(rootRecord.value.image, imagePath);
         if (!description.ok) return description;
-        const unexpectedImage = onlyFields(description.value, ["reference", "identity"], imagePath);
+        const unexpectedImage = onlyFields(description.value, ["reference", "identity", "platform"], imagePath);
         if (unexpectedImage) return unexpectedImage;
         const reference = textWithoutNulAt(description.value.reference, child(imagePath, "reference"));
         if (!reference.ok) return reference;
@@ -572,7 +582,11 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
         }
         const imageDigest = sha256At(identity.slice(7), child(imagePath, "identity"));
         if (!imageDigest.ok) return imageDigest;
-        image = { reference: reference.value, identity: `sha256:${imageDigest.value}` };
+        const platformField = fieldAt(description.value, "platform", imagePath);
+        if (!platformField.ok) return platformField;
+        const architecture = parseGuestPlatform(platformField.value);
+        if (!architecture.ok) return fail(child(imagePath, "platform"), "invalid-value", architecture.error.message);
+        image = { reference: reference.value, identity: `sha256:${imageDigest.value}`, platform: guestPlatform(architecture.value) };
       }
       if (cache.value === "miss") {
         const buildField = fieldAt(rootRecord.value, "buildMs", rootPath);

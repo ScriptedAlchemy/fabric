@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  guestArchitecture,
+  guestPlatform,
   parseCapabilityDescriptor,
+  parseGuestPlatform,
   parseJob,
   parseJobOutcome,
   parseOffer,
@@ -101,6 +104,25 @@ test("parseProviderCapabilities rejects contradictory and mismatched data", () =
   const fraction = copy(providerCapabilities);
   fraction.limits.cores = 1.5;
   errorAt(parseProviderCapabilities(fraction), "$.limits.cores");
+
+  const { architecture: _, ...unstated } = providerCapabilities;
+  errorAt(parseProviderCapabilities(unstated), "$.architecture");
+  errorAt(parseProviderCapabilities({ ...providerCapabilities, architecture: "x86_64/v2" }), "$.architecture");
+});
+
+test("a guest job's architecture pins a native VM of that instruction set on a fleet provider", () => {
+  const pinned = parseJob({ ...guestJob, architecture: "amd64" });
+  assert.equal(pinned.ok && pinned.value.isolation === "guest" ? pinned.value.architecture : undefined, "amd64");
+  errorAt(parseJob({ ...guestJob, architecture: "AMD64" }), "$.architecture");
+  errorAt(parseJob({ ...guestJob, backend: "wasm", architecture: "arm64" }), "$.architecture");
+  errorAt(parseJob({ ...guestJob, where: { kind: "here" }, architecture: "arm64" }), "$.architecture");
+  errorAt(parseJob({ ...processJob, architecture: "arm64" }), "$.architecture");
+  assert.equal(guestArchitecture("x64"), "amd64");
+  assert.equal(guestArchitecture("arm64"), "arm64");
+  assert.equal(guestPlatform(guestArchitecture("x64")), "linux/amd64");
+  assert.deepEqual(parseGuestPlatform("linux/arm64"), { ok: true, value: "arm64" });
+  assert.equal(parseGuestPlatform("linux/arm/v7").ok, false);
+  assert.equal(parseGuestPlatform("windows/amd64").ok, false);
 });
 
 test("parsers keep __proto__ keys as data instead of changing prototypes", () => {
@@ -193,6 +215,13 @@ test("parseReceipt separates guest and process observations", () => {
   errorAt(parseReceipt({ ...rooted, root: { sha256: "9c1f", cache: "hit" } }), "$.root.sha256");
   errorAt(parseReceipt({ ...guestReceipt, root: rooted.root }), "$.root");
   errorAt(parseReceipt({ ...processReceipt, root: rooted.root }), "$.root");
+
+  const image = { reference: "app:latest", identity: `sha256:${"a".repeat(64)}`, platform: "linux/arm64" };
+  const imaged = { ...rooted, root: { ...rooted.root, image } };
+  assert.deepEqual(parseReceipt(imaged), { ok: true, value: imaged });
+  const { platform: _, ...unplatformed } = image;
+  errorAt(parseReceipt({ ...rooted, root: { ...rooted.root, image: unplatformed } }), "$.root.image.platform");
+  errorAt(parseReceipt({ ...rooted, root: { ...rooted.root, image: { ...image, platform: "linux/arm/v7" } } }), "$.root.image.platform");
 });
 
 test("job receipts require actual links and identify the transfer each link carried", () => {

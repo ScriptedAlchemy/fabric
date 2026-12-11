@@ -7,7 +7,7 @@ import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { withdrawExport } from "../packages/cli/src/share.ts";
-import { openFleetSpan, prepareSpanMembers } from "../packages/cli/src/span.ts";
+import { openFleetSpan, prepareSpanMembers, spanRootFits } from "../packages/cli/src/span.ts";
 import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -20,13 +20,16 @@ const native = kvm ? await checkNative() : undefined;
 const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)\" = sleep ] || continue; " +
   "case \"$(cut -d \" \" -f3 \"$p/stat\" 2>/dev/null)\" in \"\"|Z) ;; *) n=$((n + 1)) ;; esac; done; echo \"$n\"";
 
-test("an unpinned span member on a non-ARM64 native provider runs in Wasm, and a pinned native-vm span refuses it", async () => {
-  const fleet = { pool: { sampleHost: async id => ({ identity: { architecture: id === "X64" ? "x64" : "arm64" } }) } };
+test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
   const offers = [{ kind: "native-vm" }, { kind: "wasm" }];
-  const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers } }, { capabilities: { id: "X64", name: "x64", backends: offers } }];
+  const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers, architecture: "arm64" } },
+    { capabilities: { id: "X64", name: "x64", backends: offers, architecture: "amd64" } }];
   const agent = new Uint8Array(1);
-  assert.deepEqual([...(await prepareSpanMembers(fleet, selected, undefined, agent)).wasmOnly], ["X64"]);
-  await assert.rejects(prepareSpanMembers(fleet, selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 reports x64/);
+  assert.deepEqual([...(await prepareSpanMembers(selected, undefined, agent)).wasmOnly], ["X64"]);
+  await assert.rejects(prepareSpanMembers(selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 runs linux\/amd64/);
+  // Every member boots the same root, so a root's platform must be every member's.
+  assert.doesNotThrow(() => spanRootFits(selected, undefined));
+  assert.throws(() => spanRootFits(selected, "arm64"), /Provider x64 runs linux\/amd64 guests and the span's root is linux\/arm64/);
 });
 
 test("a span's export and scratch directory go once its member jobs settle, with or without a close", { skip: built }, async t => {

@@ -12,6 +12,7 @@ import { computeMembership } from "@fabric/provider/membership-service";
 import { MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { guestArchitecture } from "@fabric/contract";
 
 export const wasmBackend = { kind: "wasm", cost: "emulated", wasmKernel: "a".repeat(64), jit: false };
 
@@ -36,7 +37,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
       if (credential !== token) throw new MembershipError(401, "A current member grant is required");
       return key.id;
     },
-    capabilities: () => ({ schema: 1, id: key.id, name: host.name ?? "test", platform: process.platform,
+    capabilities: () => ({ schema: 1, id: key.id, name: host.name ?? "test", platform: process.platform, architecture: guestArchitecture(process.arch),
       workspaces: Object.keys(workspaces ?? {}),
       release: { name: `fabric_${"a".repeat(64)}`, publisher: key.id, version: "0.0.0", artifactManifest: "a".repeat(64) },
       backends: [...guestBackends,

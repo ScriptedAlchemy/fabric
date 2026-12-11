@@ -14,7 +14,7 @@ import type { StartPeerApplication } from "@fabric/application/peer";
 import type { ApplicationHost } from "@fabric/application/types";
 import { peerOperation } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
-import { guestRootBuilder, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
+import { guestArchitecture, guestRootBuilder, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import type { ProviderId } from "@fabric/contract";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
@@ -327,7 +327,7 @@ async function launch({ command, args, home }: Launch) {
       }) });
     }
     const capabilities = parseProviderCapabilities({
-      schema: 1, id, name, platform: process.platform,
+      schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch),
       release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),

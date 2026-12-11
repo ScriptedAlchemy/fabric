@@ -3,7 +3,8 @@ import { writeSync } from "node:fs";
 import { hostname } from "node:os";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
-import { parseReceipt } from "@fabric/contract";
+import { guestArchitecture, guestPlatform, parseGuestPlatform, parseReceipt } from "@fabric/contract";
+import type { GuestArchitecture } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
@@ -20,6 +21,7 @@ export const guestOptions = {
   "memory-mib": { type: "string" },
   root: { type: "string" },
   image: { type: "string" },
+  platform: { type: "string" },
   cwd: { type: "string" },
   env: { type: "string", multiple: true },
 } as const;
@@ -52,7 +54,7 @@ function parseRunArgs(args: string[]) {
 
 type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] extends { multiple: true } ? string[] : string }
   & { user?: string; timeout?: string };
-type RequestedGuest = Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] };
+export type RequestedGuest = Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] };
 
 export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portable" | "fleet", [file, ...argv]: string[]) {
   const mounts = [];
@@ -81,6 +83,16 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
   if (root !== undefined || image !== undefined) {
     if (preset === "portable") throw new UsageError(`The portable preset runs a wasm guest, which cannot start from ${image === undefined ? "a root archive" : "a Docker image"}. Use the local or fleet preset.`);
   }
+  let architecture: GuestArchitecture | undefined;
+  if (flags.platform !== undefined) {
+    if (root === undefined && image === undefined) throw new UsageError("--platform selects the platform of an --image or --root.");
+    const parsed = parseGuestPlatform(flags.platform);
+    if (!parsed.ok) throw new UsageError("--platform needs linux/ARCH, such as linux/arm64 or linux/amd64.");
+    architecture = parsed.value;
+    if (preset === "local" && architecture !== hostArchitecture) {
+      throw new UsageError(`A local native VM runs ${guestPlatform(hostArchitecture)} guests. Use --preset fleet for ${flags.platform}.`);
+    }
+  }
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");
   const deadlineMs = flags.deadline === undefined ? 60_000 : duration("deadline", flags.deadline);
@@ -108,14 +120,19 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
     ...(file && { command: [file, ...argv] }), size, ...(root !== undefined && { root }), ...(cwd !== undefined && { cwd }),
     ...(env && { env: Object.fromEntries(env) }), ...(user !== undefined && { user }),
     ...(flags.timeout !== undefined && { timeoutMs: duration("timeout", flags.timeout) }) };
-  return { request, image, localMounts, mounts, deadlineMs };
+  return { request, image, architecture, localMounts, mounts, deadlineMs };
 }
 
-export async function resolveGuestRequest(requested: RequestedGuest, reference: string | undefined, signal: AbortSignal) {
-  const container = reference === undefined ? undefined : await import("./container-image.ts");
-  const image = container && await container.inspectContainerImage(reference!, signal);
+/** The instruction set of this host, which is the only one its native VM runs. */
+export const hostArchitecture = guestArchitecture(process.arch);
+
+/** Apply a Docker image's defaults, for the platform the guest will run, to the request. */
+export async function resolveGuestRequest(requested: RequestedGuest, source: { reference: string; platform: `linux/${string}` } | undefined,
+  signal: AbortSignal) {
+  const container = source === undefined ? undefined : await import("./container-image.ts");
+  const image = container && await container.inspectContainerImage(source!.reference, source!.platform, signal);
   const command = requested.command ?? image?.command;
-  if (!command) throw new UsageError(`Image ${reference} has no default command. Pass a Linux command after --.`);
+  if (!command) throw new UsageError(`Image ${source?.reference} has no default command. Pass a Linux command after --.`);
   const request: GuestRequest = { ...requested, command };
   if (image) {
     if (!requested.cwd && image.cwd) request.cwd = image.cwd;
@@ -132,7 +149,7 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
     help();
     return 0;
   }
-  const { request: requested, image: reference, preset, localMounts, reportFd, mounts, deadlineMs } = options;
+  const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([cancelled, stdioError.signal]);
   let reading = false;
@@ -175,14 +192,13 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
     signal.throwIfAborted();
-    const { request, image, container } = await resolveGuestRequest(requested, reference, signal);
-    const imageReceipt = image && { reference: image.reference, identity: image.identity };
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      return image && imageReceipt
-        ? await container!.withImageArchive(image, signal, root => runFleet({ ...request, root }, io, { mounts, deadlineMs, image: imageReceipt }))
-        : await runFleet(request, io, { mounts, deadlineMs });
+      return await runFleet(requested, reference, architecture, io, { mounts, deadlineMs });
     }
+    const { request, image } = await resolveGuestRequest(requested,
+      reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
+    const imageReceipt = image && { reference: image.reference, identity: image.identity, platform: image.platform };
     const { localNative, localWasm } = await import("./local.ts");
     let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {

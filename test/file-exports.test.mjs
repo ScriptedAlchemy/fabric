@@ -19,6 +19,7 @@ import { computeMembership } from "@fabric/provider/membership-service";
 import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { guestArchitecture } from "@fabric/contract";
 
 const job = "job-one";
 
@@ -49,7 +50,7 @@ async function openFabric(t, beforeMemberView = () => {}) {
     id: seedKey.id, authority, verify: (token, scope) => authority.verify(token, seedKey.id, scope),
     address: () => address,
     capabilities: () => ({
-      schema: 1, id: seedKey.id, name: "seed", platform: process.platform, workspaces: ["work"],
+      schema: 1, id: seedKey.id, name: "seed", platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
       release: { name: `fabric_${hash}`, publisher: seedKey.id, version: "0.0.0", artifactManifest: hash },
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },

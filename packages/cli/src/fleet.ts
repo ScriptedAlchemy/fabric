@@ -6,14 +6,15 @@ import { probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rd
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { parseArgs } from "node:util";
-import { parseFleetJobJson } from "@fabric/contract";
-import type { GuestJob, JobEvent, Mount, ProviderId } from "@fabric/contract";
+import { guestPlatform, parseFleetJobJson } from "@fabric/contract";
+import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestRoot, JobEvent, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./enrollment.ts";
-import type { ContainerImageReceipt } from "./container-image.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
+import { resolveGuestRequest } from "./run.ts";
+import type { RequestedGuest } from "./run.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { duration, UsageError } from "./usage.ts";
 
@@ -116,19 +117,76 @@ interface FleetGuestOptions {
   onStdin?: GuestIo["onStdin"];
 }
 
-/** assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given. */
-export async function prepareFleetGuest(archive: string | undefined, { home, signal, assetBase }: { home?: string; signal: AbortSignal; assetBase?: URL }) {
-  await using roots = new AsyncDisposableStack();
-  const helper = archive === undefined ? undefined :
-    await rootRdmaHelper(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal);
+/** A root for fleet guests: an uncompressed tar, what it holds when known, and the instruction set its programs need. */
+export interface FleetRoot {
+  readonly archive: string;
+  readonly root?: GuestRoot;
+  readonly architecture?: GuestArchitecture;
+  /** Keeps `archive` until the fleet has closed. */
+  readonly lease?: AsyncDisposable;
+}
+
+const runsNative = (view: ReadyProviderView) => view.capabilities.backends.some(backend => backend.kind === "native-vm");
+
+/** The ready providers that run native VM guests. */
+async function readyNativeProviders(pool: EnrolledProviderPool) {
+  await pool.registry.refresh();
+  return pool.registry.list().filter((view): view is ReadyProviderView => view.state === "ready" && runsNative(view));
+}
+
+/**
+ * The instruction set a root runs on: the explicit one, or the one every eligible provider runs. A root's programs
+ * run only on their own instruction set, so a choice between several is refused before anything is exported.
+ */
+export function rootArchitecture(eligible: readonly ReadyProviderView[], explicit: GuestArchitecture | undefined, subject: string) {
+  const byArchitecture = Map.groupBy(eligible, view => view.capabilities.architecture);
+  if (explicit) {
+    if (!byArchitecture.has(explicit)) {
+      throw new UsageError(`No ready provider runs ${guestPlatform(explicit)} native VM guests for ${subject}.${describeArchitectures(byArchitecture)}`);
+    }
+    return explicit;
+  }
+  const [only, ...others] = byArchitecture.keys();
+  if (!only) throw new UsageError(`No ready provider runs native VM guests, which ${subject} needs.`);
+  if (others.length) {
+    throw new UsageError(`Choose a platform for ${subject} with --platform.${describeArchitectures(byArchitecture)}`);
+  }
+  return only;
+}
+
+function describeArchitectures(byArchitecture: Map<GuestArchitecture, readonly ReadyProviderView[]>) {
+  if (!byArchitecture.size) return "";
+  return ` Ready native VM providers run ${[...byArchitecture].sort(([a], [b]) => a.localeCompare(b))
+    .map(([architecture, views]) => `${guestPlatform(architecture)} on ${views.map(view => view.capabilities.name).join(", ")}`).join("; ")}.`;
+}
+
+/**
+ * Open this machine's enrolled fleet. With `roots`, the fleet is ready to send a root, which `attach` then supplies
+ * once. assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given.
+ */
+export async function openFleet({ home, signal, assetBase, roots: withRoots }: { home?: string; signal: AbortSignal; assetBase?: URL; roots: boolean }) {
+  const helper = withRoots ? await rootRdmaHelper(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal) : undefined;
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
-  const cached = roots.use(archive === undefined || !helper ? undefined :
-    await cachedRootSource(archive, join(home ?? fabricHome(), "roots")).catch(() => undefined));
-  const root = archive === undefined ? undefined : cached?.root ?? await inspectRootArchive(archive, signal);
+  const fleetHome = home ?? fabricHome();
+  // What `attach` leases lives until every scheduled job has settled and the fleet closes.
+  const roots = new AsyncDisposableStack();
+  let archive: string | undefined;
+  let root: GuestRoot | undefined;
+  let architecture: GuestArchitecture | undefined;
+  let cached: Awaited<ReturnType<typeof cachedRootSource>>;
+  async function attach(source: FleetRoot) {
+    if (!withRoots) throw new Error("This fleet was opened without roots.");
+    if (archive !== undefined) throw new Error("The fleet already has a root.");
+    if (source.lease) roots.use(source.lease);
+    cached = roots.use(helper ? await cachedRootSource(source.archive, join(fleetHome, "roots")).catch(() => undefined) : undefined);
+    root = source.root ?? cached?.root ?? await inspectRootArchive(source.archive, signal);
+    architecture = source.architecture;
+    archive = source.archive;
+  }
   const local = declaredLinks(pool.self);
   const rootRdma: NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["rootRdma"] =
-    archive === undefined || !helper ? undefined : async (offer, root, target, signal) => {
+    !helper ? undefined : async (offer, root, target, signal) => {
       const { candidates } = await selectTransports(local, target, { kind: "rocev2", probe });
       signal.throwIfAborted();
       const image = cached?.builder === offer.builder ? cached : undefined;
@@ -139,7 +197,7 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
           request: { links: [link], ...(image && { builder: image.builder }) },
           failed: () => invalidateTransportSelection(local, target, "rocev2"),
           async send(ports: readonly number[], secret: string, signal: AbortSignal) {
-            const child = startRootRdma(helper.path, ["send", image?.image ?? archive, String(image ? root.imageBytes : root.archiveBytes),
+            const child = startRootRdma(helper.path, ["send", image?.image ?? archive!, String(image ? root.imageBytes : root.archiveBytes),
               root.sha256, String(defaultMemoryFloorMiB()), link.sender, link.receiver, String(ports[0])], secret, signal);
             try {
               const line = await child.lines.next();
@@ -162,14 +220,16 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
     { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin">) {
     if (closing) throw new Error("The prepared fleet is closed");
+    if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
     const guests = requests.map(({ command, size, cwd, env, user, timeoutMs }): GuestJob => ({
-      ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
-      ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
+      ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(architecture && { architecture }),
+      ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
       ...(provider && { where: { kind: "provider", id: provider } }), ...(backend && { backend }), ...(mounts?.length && { mounts }),
     }));
+    const path = archive;
     const scheduled = pool.schedule(guests, { signal, deadlineMs,
       ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
-      ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
+      ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
       ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
       ...(onRootTransfer && { onRootTransfer }),
       ...(onEvent && { onEvent }), ...(onStdin && { onStdin }),
@@ -178,12 +238,12 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
     try { return await scheduled; }
     finally { pending.delete(scheduled); }
   }
-  const pinned = roots.move();
   let closed: Promise<void> | undefined;
-  return { pool, root, scheduleMany, [Symbol.asyncDispose]() {
-    closing = true;
-    return closed ??= Promise.allSettled([...pending]).then(() => pinned.disposeAsync());
-  }, async schedule(request: Omit<GuestRequest, "root">,
+  return { pool, home: fleetHome, get root() { return root; }, get architecture() { return architecture; }, attach, scheduleMany,
+    [Symbol.asyncDispose]() {
+      closing = true;
+      return closed ??= Promise.allSettled([...pending]).then(() => roots.disposeAsync());
+    }, async schedule(request: Omit<GuestRequest, "root">,
     { onEvent, onStdin, ...options }: FleetGuestOptions) {
     const [job] = await scheduleMany([request], { ...options,
       ...(onEvent && { onEvent: (_index, event) => onEvent(event) }),
@@ -194,17 +254,63 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
   } };
 }
 
+export type Fleet = Awaited<ReturnType<typeof openFleet>>;
+
+/** Open the fleet with a root archive, or with none. */
+export async function prepareFleetGuest(source: string | FleetRoot | undefined, options: { home?: string; signal: AbortSignal; assetBase?: URL }) {
+  const fleet = await openFleet({ ...options, roots: source !== undefined });
+  try {
+    if (source !== undefined) await fleet.attach(typeof source === "string" ? { archive: source } : source);
+    return fleet;
+  } catch (error) {
+    await fleet[Symbol.asyncDispose]();
+    throw error;
+  }
+}
+
+/**
+ * Resolve a request's Docker image for the platform of the native providers it may run on, every ready one unless
+ * `among` names them, apply the image's defaults, and attach its retained archive to the fleet. Nothing is pulled or
+ * exported when the platform cannot be chosen.
+ */
+export async function attachImage(fleet: Fleet, requested: RequestedGuest, reference: string, explicit: GuestArchitecture | undefined,
+  signal: AbortSignal, among?: readonly ReadyProviderView[]) {
+  const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
+  const architecture = rootArchitecture(eligible, explicit, `image ${reference}`);
+  const { request, image, container } = await resolveGuestRequest(requested, { reference, platform: guestPlatform(architecture) }, signal);
+  const prepared = await container!.prepareImageArchive(image!, signal, fleet.home);
+  try {
+    await fleet.attach({ archive: prepared.archive, root: prepared.root, architecture, lease: prepared });
+  } catch (error) {
+    await prepared[Symbol.asyncDispose]();
+    throw error;
+  }
+  return { request, image: image! };
+}
+
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
 export async function scheduleFleetGuest(request: GuestRequest, options: FleetGuestOptions & { home?: string }) {
   await using fleet = await prepareFleetGuest(request.root, options);
   return await fleet.schedule(request, options);
 }
 
-export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report, onStdin }: GuestIo,
-  { mounts, deadlineMs, image }: { mounts: readonly Mount[]; deadlineMs: number; image?: ContainerImageReceipt }) {
+export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
+  { signal, stdout, stderr, report, onStdin }: GuestIo, { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
+  const roots = reference !== undefined || requested.root !== undefined;
+  await using fleet = await openFleet({ signal, roots });
+  let request: GuestRequest, image: ContainerImageReceipt | undefined;
+  if (reference !== undefined) {
+    const attached = await attachImage(fleet, requested, reference, architecture, signal);
+    request = attached.request;
+    const { reference: name, identity, platform } = attached.image;
+    image = { reference: name, identity, platform };
+  } else {
+    request = (await resolveGuestRequest(requested, undefined, signal)).request;
+    if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
+  }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await scheduleFleetGuest(request, { signal, mounts, deadlineMs, onStdin, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
+  const job = await fleet.schedule(request, { signal, mounts, deadlineMs, onStdin, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {

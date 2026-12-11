@@ -1,6 +1,7 @@
 import { fail, jsonParser, ok, stringAt } from "./validation.ts";
 import type {
   ExportName,
+  GuestArchitecture,
   JobId,
   ParseResult,
   ProviderId,
@@ -103,6 +104,32 @@ export function absolutePathAt(value: unknown, path: string): ParseResult<`/${st
     return fail(path, "invalid-value", "Expected an absolute normalized path.");
   }
   return ok(text.value as `/${string}`);
+}
+
+export const guestArchitectureAt = brandedString<GuestArchitecture>(
+  "a Linux platform architecture such as amd64 or arm64",
+  (value) => /^[a-z][a-z0-9]{1,15}$/.test(value),
+);
+
+const nodeArchitectures: Readonly<Partial<Record<string, string>>> = { x64: "amd64", ia32: "386", ppc64: "ppc64le" };
+
+/** The architecture a container platform names for a Node.js `process.arch`. */
+export function guestArchitecture(nodeArch: string): GuestArchitecture {
+  const parsed = guestArchitectureAt(nodeArchitectures[nodeArch] ?? nodeArch, "$");
+  if (!parsed.ok) throw new TypeError(`Unknown architecture ${nodeArch}.`);
+  return parsed.value;
+}
+
+/** The architecture of a `linux/ARCH` platform. Fabric guests have no platform variants. */
+export function parseGuestPlatform(value: unknown): ParseResult<GuestArchitecture> {
+  if (typeof value !== "string" || !value.startsWith("linux/")) {
+    return fail("$", "invalid-value", "Expected a platform such as linux/amd64 or linux/arm64.");
+  }
+  return guestArchitectureAt(value.slice(6), "$");
+}
+
+export function guestPlatform(architecture: GuestArchitecture): `linux/${string}` {
+  return `linux/${architecture}`;
 }
 
 export function parseProviderId(value: unknown): ParseResult<ProviderId> {

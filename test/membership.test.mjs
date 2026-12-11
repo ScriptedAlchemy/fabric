@@ -25,6 +25,7 @@ import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provide
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { guestArchitecture } from "@fabric/contract";
 
 const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
 const guestJob = command => ({ isolation: "guest", command, args: [], where: { kind: "any" } });
@@ -48,12 +49,12 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const gate = new EventEmitter();
   let server;
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
-    hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: process.arch,
+    hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: guestArchitecture(process.arch), architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
     offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: staleGuestOffer ? 128 : Math.min(64, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
     capabilities: () => ({
-      schema: 1, id, name, platform: process.platform, workspaces: Object.keys(workspaces),
+      schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
       backends: [guestBackend, { kind: "process", cost: "host-user", user: "fixture" }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },

@@ -1,11 +1,12 @@
 import type { SpanMember, SpanProvider, SpanReport } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
 import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run";
+import { parseGuestPlatform } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { prepareFleetGuest } from "./fleet.ts";
+import { attachImage, openFleet } from "./fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
 import { resolveGuestRequest } from "./run.ts";
-import { openFleetSpan, prepareSpanMembers, selectSpanProviders } from "./span.ts";
+import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
 
 export interface OpenSpanOptions {
   /** Provider names or IDs, one member each. Every ready provider when absent. */
@@ -21,6 +22,11 @@ export interface OpenSpanOptions {
   image?: string;
   /** An uncompressed root filesystem tar to boot every member from. Native VM members only. */
   root?: string;
+  /**
+   * The platform of the image or root, such as linux/arm64. Without providers, only providers of this platform are
+   * members. Absent, an image takes the one platform of the selected providers.
+   */
+  platform?: string;
   /** Fabric exports every member mounts at the same path. */
   mounts?: readonly { export: string; at: string; mode?: "ro" | "rw" }[];
   /** The FABRIC_HOME of the running provider whose enrollment submits the members. */
@@ -48,28 +54,36 @@ export interface OpenSpan {
 
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
 export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan> {
-  const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, mounts = [], home,
+  const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
     deadlineMs = 60_000, onDiagnostic, agent, assetBase } = options;
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
   const native = image !== undefined || root !== undefined;
   if (native && backend === "wasm") throw new TypeError("A span with an image or a root needs native-vm.");
   const pinned = native ? "native-vm" : backend;
+  const architecture = platform === undefined ? undefined : parseGuestPlatform(platform);
+  if (architecture && !native) throw new TypeError("platform selects the platform of an image or a root.");
+  if (architecture && !architecture.ok) throw new TypeError("platform must be linux/ARCH, such as linux/arm64.");
+  const explicit = architecture?.value;
   const parsed = mounts.map(mount => parseMountArgument(`${mount.export}:${mount.at}${mount.mode ? `:${mount.mode}` : ""}`));
   const signal = options.signal ?? new AbortController().signal;
-  const { request, image: inspected, container } = await resolveGuestRequest(
-    { command: ["/bin/sh"], size: { ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }) }, ...(root !== undefined && { root }) },
-    image, signal);
+  const requested = { command: ["/bin/sh"] as const, size: { ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }) },
+    ...(root !== undefined && { root }) };
   const opened = Promise.withResolvers<OpenSpan>();
-  const start = async (archive: string | undefined) => {
-    await using fleet = await prepareFleetGuest(archive, { ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }) });
-    const selected = await selectSpanProviders(fleet, names);
+  const start = async () => {
+    await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native });
+    const selected = await selectSpanProviders(fleet, names, explicit);
+    const { request } = image !== undefined
+      ? await attachImage(fleet, requested, image, explicit, signal, selected)
+      : await resolveGuestRequest(requested, undefined, signal);
+    if (root !== undefined) await fleet.attach({ archive: root, ...(explicit && { architecture: explicit }) });
+    spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const matches = originName === undefined ? providers.slice(0, 1) : providers.filter(({ id, name }) => originName === id || originName === name);
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
-    const binaries = await prepareSpanMembers(fleet, selected, pinned, agent);
+    const binaries = await prepareSpanMembers(selected, pinned, agent);
     const size = { ...request.size, memoryMiB: request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB)) };
-    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size, ...(archive !== undefined && { root: archive }) },
+    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size },
       { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) });
     try {
@@ -87,12 +101,12 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
       opened.reject(error);
       throw error;
     } finally {
-      // The span's export and scratch directory, and then the image archive, go once every member has ended,
-      // however the span ended.
+      // The span's export and scratch directory, and then the fleet and the image archive it holds, go once every
+      // member has ended, however the span ended.
       await span.ended();
     }
   };
-  const lifetime: Promise<void> = inspected && container ? container.withImageArchive(inspected, signal, start) : start(request.root);
+  const lifetime: Promise<void> = start();
   lifetime.catch(error => opened.reject(error));
   return opened.promise;
 }

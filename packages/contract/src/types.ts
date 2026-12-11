@@ -24,6 +24,8 @@ export type WorkspaceName = Brand<string, "WorkspaceName">;
 export type WorkspacePath = Brand<`/workspace/${string}`, "WorkspacePath">;
 export type ExportName = Brand<string, "ExportName">;
 export type ReleaseName = Brand<`fabric_${string}`, "ReleaseName">;
+/** An instruction set as Linux container platforms name it, such as amd64 or arm64. */
+export type GuestArchitecture = Brand<string, "GuestArchitecture">;
 
 export interface ParseError {
   readonly kind: "parse-error";
@@ -97,6 +99,8 @@ export interface GuestJob extends JobCommon {
   readonly user?: string | number;
   readonly mounts?: readonly Mount[];
   readonly root?: GuestRoot;
+  /** Runs the job in a native VM on a provider of this instruction set. A root's programs run only on their own. */
+  readonly architecture?: GuestArchitecture;
 }
 
 export interface ProcessJob extends JobCommon {
@@ -104,6 +108,7 @@ export interface ProcessJob extends JobCommon {
   readonly where: { readonly kind: "workspace"; readonly cwd: WorkspacePath };
   readonly mounts?: never;
   readonly root?: never;
+  readonly architecture?: never;
   readonly backend?: never;
   readonly memoryMiB?: never;
   readonly user?: never;
@@ -155,7 +160,7 @@ export interface GuestReceipt extends ReceiptCommon {
    * Present when a native VM guest ran in a root filesystem built from an archive. `sha256` is the
    * archive's. A miss built the root image for this run and says how long that took.
    */
-  readonly root?: { readonly image?: { readonly reference: string; readonly identity: `sha256:${string}` } } & (
+  readonly root?: { readonly image?: ContainerImageReceipt } & (
     | { readonly sha256: Sha256; readonly cache: "hit" }
     | { readonly sha256: Sha256; readonly cache: "miss"; readonly buildMs: number });
 }
@@ -246,11 +251,20 @@ export type JobEvent = CloseUnion<
 /** The events a provider sends as JSON. Output travels as raw bytes beside them. */
 export type JobStatusEvent = Exclude<JobEvent, { readonly type: "output" }>;
 
+/** The Docker image a root came from. `identity` is the image ID, and `platform` the one its filesystem was exported for. */
+export interface ContainerImageReceipt {
+  readonly reference: string;
+  readonly identity: `sha256:${string}`;
+  readonly platform: `linux/${string}`;
+}
+
 export interface ProviderCapabilities {
   readonly schema: 1;
   readonly id: ProviderId;
   readonly name: string;
   readonly platform: string;
+  /** The instruction set of the provider's native guests, the host's own. */
+  readonly architecture: GuestArchitecture;
   readonly release: {
     readonly name: ReleaseName;
     readonly publisher: PublisherId;

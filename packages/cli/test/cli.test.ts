@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { mainModule as bin } from "../src/build-dir.ts";
 
 const missing = mkdtempSync(join(tmpdir(), "fabric-cli-empty-"));
+const hostArchitecture = process.arch === "x64" ? "amd64" : process.arch;
+const foreignArchitecture = hostArchitecture === "arm64" ? "amd64" : "arm64";
 test.after(() => rmSync(missing, { recursive: true }));
 
 function call(...args: string[]) {
@@ -56,7 +58,8 @@ test("a batch line beginning with a brace explains the JSON interpretation", () 
 test("each subcommand's help prints only its own usage and notes", () => {
   for (const [args, notes] of [
     [["run", "--help"], [/^local prefers a native VM/m, /^Run reports go to stderr/m, /^--root starts the guest in the root filesystem/m,
-      /--root needs a native VM in the local or fleet preset/, /a local native VM run is\nstopped after one hour/]],
+      /--root needs a native VM in the local or fleet preset/, /a local native VM run is\nstopped after one hour/,
+      /^--platform linux\/ARCH selects the image's platform/m]],
     [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
     [["doctor", "-h"], []],
@@ -170,6 +173,11 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--preset", "fleet", "--image", "node:24", "--mount", ".:/work"],
       /live local directory mount needs --preset local.*Fleet jobs mount Fabric exports by name/],
     [["run", "--image", "node:24", "--mount", "fixtures:/work"], /native process and cannot mount an export/],
+    [["run", "--platform", "linux/arm64", "--", "true"], /--platform selects the platform of an --image or --root\./],
+    [["run", "--preset", "fleet", "--root", "root.tar", "--platform", "arm64", "--", "true"], /--platform needs linux\/ARCH, such as linux\/arm64/],
+    [["run", "--preset", "fleet", "--image", "node:24", "--platform", "linux/arm/v7"], /--platform needs linux\/ARCH/],
+    [["run", "--image", "node:24", "--platform", `linux/${foreignArchitecture}`],
+      new RegExp(`A local native VM runs linux/${hostArchitecture} guests\\. Use --preset fleet for linux/${foreignArchitecture}\\.`)],
     [["run", "--mount", "./fixture:/work:bad", "--", "true"], /live local directory/],
     [["run", "--root", "root.tar", "--mount", "fixtures:/work", "--", "true"], /native process and cannot mount an export/],
     [["run", "--cwd", "work", "--", "true"], /--cwd needs an absolute path in the guest\./],
