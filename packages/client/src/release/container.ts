@@ -17,7 +17,7 @@ const nodeRequire = createRequire(import.meta.url);
 const NO_DIRECTORY = "/dev/null";
 
 interface Containers {
-  readonly latest: Map<Sha256, CachedRelease>;
+  readonly releases: Map<Sha256, Map<string, CachedRelease>>;
   readonly entries: Map<Sha256, Promise<unknown>>;
 }
 
@@ -26,12 +26,18 @@ interface Containers {
 const containersKey = Symbol.for("fabric.release.containers");
 function containers(): Containers {
   const global = globalThis as typeof globalThis & { [containersKey]?: Containers };
-  global[containersKey] ??= { latest: new Map(), entries: new Map() };
+  global[containersKey] ??= { releases: new Map(), entries: new Map() };
   return global[containersKey];
 }
 
 export function registerRelease(release: CachedRelease): void {
-  containers().latest.set(release.digest, release);
+  const releases = containers().releases;
+  let copies = releases.get(release.digest);
+  if (copies === undefined) {
+    copies = new Map();
+    releases.set(release.digest, copies);
+  }
+  copies.set(release.manifestUrl, release);
 }
 
 function unverified(path: string, message: string): ReleaseRefused {
@@ -47,18 +53,31 @@ function releaseRequire(release: CachedRelease): (specifier: string) => unknown 
 
 /** Bytes of one file of an adopted release, read from its verified cache. */
 async function verifiedChunk(digest: Sha256, url: string): Promise<Response> {
-  const release = containers().latest.get(digest);
-  const pathname = decodeURIComponent(new URL(url).pathname);
-  const marker = `/${digest}/`;
-  const at = pathname.indexOf(marker);
-  if (release === undefined || at < 0) throw unverified(url, "The release container asked for a file outside its verified cache");
-  const relative = manifestPathFor(release, pathname.slice(at + marker.length));
-  try {
-    return new Response(Buffer.from(await readReleaseFile(release, relative)));
-  } catch (error) {
-    if (error instanceof ReleaseRefused) throw error;
-    throw unverified(relative, `${relative} could not be read from the verified cache`);
+  const copies = containers().releases.get(digest);
+  const parsed = new URL(url);
+  // The Node chunk loader represents file: entries as https://file URLs.
+  // Only their admitted cache path is used; this hook never reads that origin.
+  const pathname = decodeURIComponent(parsed.pathname);
+  const available = [...(copies?.values() ?? [])];
+  const requested = available.find(release => pathname.startsWith(decodeURIComponent(new URL(".", release.manifestUrl).pathname)));
+  if (requested === undefined) throw unverified(url, "The release container asked for a file outside its verified cache");
+  const root = decodeURIComponent(new URL(".", requested.manifestUrl).pathname);
+  const relative = manifestPathFor(requested, pathname.slice(root.length));
+  // Prefer the cache named by the container. Other owners of this exact digest
+  // can supply a verified copy when that consumer has removed its cache.
+  const candidates = [requested, ...available.filter(release => release !== requested)];
+  for (const release of candidates) {
+    try {
+      return new Response(Buffer.from(await readReleaseFile(release, relative)));
+    } catch (error) {
+      if (error instanceof ReleaseRefused) {
+        if (error.kind !== "unverified-load") throw error;
+      } else if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+        throw unverified(relative, `${relative} could not be read from the verified cache`);
+      }
+    }
   }
+  throw unverified(url, "The release file is missing from every admitted cache");
 }
 
 /**

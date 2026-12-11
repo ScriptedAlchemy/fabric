@@ -16,6 +16,7 @@ import {
 import { readFederationManifest } from "./federation-manifest.ts";
 import { ReleaseRefused } from "./refusal.ts";
 import { field } from "@fabric/contract/wire";
+import { untilAbort } from "../abort.ts";
 
 export interface ReleasePin {
   readonly publisher: PublisherId;
@@ -47,6 +48,20 @@ export interface CacheReleaseOptions {
 interface PlannedFile {
   readonly path: string;
   readonly bytes: Uint8Array;
+}
+
+const preparations = new Map<string, Promise<CachedRelease>>();
+
+function serializePreparation(directory: string, signal: AbortSignal | undefined, run: () => Promise<CachedRelease>): Promise<CachedRelease> {
+  // Each caller still verifies its own pin and contract. Serial preparation
+  // lets a follower validate the files its predecessor fetched, rather than
+  // transfer them again. Unrelated cache directories and digests do not wait.
+  const previous = preparations.get(directory) ?? Promise.resolve();
+  const task = previous.catch(() => {}).then(() => untilAbort(run, signal));
+  preparations.set(directory, task);
+  const clear = () => { if (preparations.get(directory) === task) preparations.delete(directory); };
+  task.then(clear, clear);
+  return untilAbort(() => task, signal);
 }
 
 const STICKY = 0o1000;
@@ -150,6 +165,30 @@ async function verifiedSourceFile(source: string | ReleaseFileSource, file: Arti
   return bytes;
 }
 
+async function cachedFile(release: CachedRelease, file: ArtifactManifest["files"][number]): Promise<Uint8Array | undefined> {
+  const cached = await readFile(join(release.directory, stampPath(file.path, release.digest))).catch((error: unknown) => {
+    if (field(error, "code") !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (cached === undefined) return;
+  const relocatable = isExecutable(file.path) || file.path === "mf-manifest.json";
+  const original = relocatable ? normalizeBytes(cached, release.digest) : cached;
+  if (original.byteLength !== file.bytes || sha256(original) !== file.sha256) {
+    throw new ReleaseRefused("digest-mismatch", { path: file.path, message: "Cached release bytes no longer match the sealed file" });
+  }
+  return cached;
+}
+
+async function prepareExecutable(release: CachedRelease, file: ArtifactManifest["files"][number], planned: PlannedFile[], signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  const cached = await cachedFile(release, file);
+  if (cached !== undefined) return cached;
+  const bytes = stampBytes(await verifiedSourceFile(release.source, file, signal), release.digest);
+  signal?.throwIfAborted();
+  planned.push({ path: stampPath(file.path, release.digest), bytes });
+  return bytes;
+}
+
 export async function cacheRelease(source: string | ReleaseFileSource, options: CacheReleaseOptions): Promise<CachedRelease> {
   const { signal } = options;
   signal?.throwIfAborted();
@@ -171,49 +210,8 @@ export async function cacheRelease(source: string | ReleaseFileSource, options: 
   }
   options.prepare?.(parsed.value);
 
-  const federationFile = parsed.value.files.find(file => file.path === "mf-manifest.json");
-  if (federationFile === undefined) {
-    throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "The federation manifest is missing from the artifact manifest" });
-  }
-  const federationBytes = await verifiedSourceFile(source, federationFile, signal);
-  const federation = readFederationManifest(federationBytes);
-  if (federation === undefined) {
-    throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "mf-manifest.json is not a Module Federation manifest" });
-  }
-  const listed = new Set(parsed.value.files.map((file) => file.path));
-  for (const capability of Object.values(parsed.value.capabilities)) {
-    if (capability === undefined) continue;
-    if (!federation.exposes.some((expose) => expose.path === capability.expose)) {
-      throw new ReleaseRefused("missing-expose", {
-        path: capability.expose,
-        message: `${capability.expose} is claimed by the artifact manifest and missing from the federation manifest`,
-      });
-    }
-  }
-  for (const script of [...federation.exposes.flatMap((expose) => expose.scripts), ...federation.sharedScripts]) {
-    if (!listed.has(script) && ![...listed].some((path) => path.endsWith(`/${script}`))) {
-      throw new ReleaseRefused("invalid-manifest", {
-        path: script,
-        message: "A federation chunk is missing from the artifact manifest",
-      });
-    }
-  }
-
-  const planned: PlannedFile[] = [{ path: "artifact-manifest.json", bytes: manifestBytes }];
-  const queue = parsed.value.files.filter((file) => isExecutable(file.path) || file.path === "mf-manifest.json");
-  for (const file of queue) {
-    const sourceBytes = file === federationFile ? federationBytes : await verifiedSourceFile(source, file, signal);
-    planned.push({ path: stampPath(file.path, digest), bytes: stampBytes(sourceBytes, digest) });
-  }
-
-  signal?.throwIfAborted();
   const directory = join(options.cache, digest);
-  await ensurePrivate(directory);
-  for (const file of planned) {
-    await mkdir(dirname(join(directory, file.path)), { recursive: true, mode: 0o700 });
-    await writeImmutable(join(directory, file.path), file.bytes);
-  }
-  return {
+  const release: CachedRelease = {
     digest,
     name: releaseNameFor(digest),
     publisher: parsed.value.publisher,
@@ -222,6 +220,55 @@ export async function cacheRelease(source: string | ReleaseFileSource, options: 
     manifest: parsed.value,
     manifestUrl: pathToFileURL(join(directory, "mf-manifest.json")).href,
   };
+  return serializePreparation(join(await realpath(options.cache), digest), signal, async () => {
+    const planned: PlannedFile[] = [];
+    const cachedManifest = await readReleaseFile(release, "artifact-manifest.json", signal).catch((error: unknown) => {
+      if (field(error, "code") !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (cachedManifest === undefined) planned.push({ path: "artifact-manifest.json", bytes: manifestBytes });
+    const federationFile = parsed.value.files.find(file => file.path === "mf-manifest.json");
+    if (federationFile === undefined) {
+      throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "The federation manifest is missing from the artifact manifest" });
+    }
+    const federationBytes = await prepareExecutable(release, federationFile, planned, signal);
+    const federation = readFederationManifest(normalizeBytes(federationBytes, digest));
+    if (federation === undefined) {
+      throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "mf-manifest.json is not a Module Federation manifest" });
+    }
+    const listed = new Set(parsed.value.files.map((file) => file.path));
+    for (const capability of Object.values(parsed.value.capabilities)) {
+      if (capability === undefined) continue;
+      if (!federation.exposes.some((expose) => expose.path === capability.expose)) {
+        throw new ReleaseRefused("missing-expose", {
+          path: capability.expose,
+          message: `${capability.expose} is claimed by the artifact manifest and missing from the federation manifest`,
+        });
+      }
+    }
+    for (const script of [...federation.exposes.flatMap((expose) => expose.scripts), ...federation.sharedScripts]) {
+      if (!listed.has(script) && ![...listed].some((path) => path.endsWith(`/${script}`))) {
+        throw new ReleaseRefused("invalid-manifest", {
+          path: script,
+          message: "A federation chunk is missing from the artifact manifest",
+        });
+      }
+    }
+
+    for (const file of parsed.value.files) {
+      if (isExecutable(file.path)) await prepareExecutable(release, file, planned, signal);
+    }
+
+    signal?.throwIfAborted();
+    await ensurePrivate(directory);
+    for (const file of planned) {
+      signal?.throwIfAborted();
+      await mkdir(dirname(join(directory, file.path)), { recursive: true, mode: 0o700 });
+      signal?.throwIfAborted();
+      await writeImmutable(join(directory, file.path), file.bytes);
+    }
+    return release;
+  });
 }
 
 export async function readReleaseFile(release: CachedRelease, manifestPath: string, signal?: AbortSignal): Promise<Uint8Array> {
@@ -238,22 +285,15 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
     throw new ReleaseRefused("invalid-manifest", { path: manifestPath, message: "The artifact manifest does not list this file" });
   }
   const cachedPath = join(release.directory, stampPath(manifestPath, release.digest));
-  const cached = await readFile(cachedPath).catch((error: unknown) => {
-    if (field(error, "code") !== "ENOENT") throw error;
-    return undefined;
-  });
-  if (cached !== undefined) {
-    if (sha256(normalizeBytes(cached, release.digest)) !== entry.sha256) {
-      throw new ReleaseRefused("digest-mismatch", { path: manifestPath, message: "Cached release bytes no longer match the sealed file" });
-    }
-    return cached;
-  }
+  const cached = await cachedFile(release, entry);
+  const relocatable = isExecutable(manifestPath) || manifestPath === "mf-manifest.json";
+  if (cached !== undefined) return cached;
   // Adoption caches every executable, so a missing one was removed afterwards.
   if (isExecutable(manifestPath)) {
     throw new ReleaseRefused("unverified-load", { path: manifestPath, message: `${manifestPath} is missing from the verified cache` });
   }
   const sourceBytes = await verifiedSourceFile(release.source, entry, signal);
-  const stamped = stampBytes(sourceBytes, release.digest);
+  const stamped = relocatable ? stampBytes(sourceBytes, release.digest) : sourceBytes;
   await mkdir(dirname(cachedPath), { recursive: true, mode: 0o700 });
   await writeImmutable(cachedPath, stamped);
   return stamped;
