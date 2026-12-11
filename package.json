@@ -14,7 +14,7 @@
     "test": "node scripts/test.mjs",
     "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
-    "build:packages": "rslib build",
+    "build:packages": "node scripts/build-packages.mjs",
     "build:cli": "rslib build --lib command && npm run link:cli",
     "link:cli": "npm rebuild --workspace @fabric/cli --ignore-scripts",
     "build:federation": "node scripts/build-federation.mjs",
