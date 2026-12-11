@@ -630,15 +630,15 @@ npm run gate
 
 `npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
 
-Select exact repository test paths and optionally match test names with a regular expression:
+Select files, directories or quoted globs for a focused run. `--project` selects `node`, `federation` or `browser`, and `--test-name-pattern` filters test names in either runner. Unmatched paths and unsupported options fail before any suite starts.
 
 ```sh
-npm test -- packages/contract/test/span.test.ts --test-name-pattern 'span parses'
-npm test -- --project federation test/rstest/federation/federation-http.test.ts
-npm test -- --project browser
+npm test -- packages/application/test/contract.test.ts
+npm test -- 'packages/contract/test/*.test.ts' --test-name-pattern 'parses|rejects'
+npm test -- --project federation test/rstest/federation/release-gate.test.mjs
 ```
 
-The project defaults to `node` when selectors are supplied. Unknown flags and files outside the selected project are refused. `npm test` still runs all pretest build preparation before any selection. For a source-only Node test that needs no build, run `node scripts/check-installed-dependencies.mjs && node --test FILE` from the checkout instead. Tests that need a build still check its freshness themselves.
+After a current build, `node scripts/test.mjs` accepts the same selectors without rerunning npm's preparation steps. With no selectors, `npm test` keeps the complete Node and Rstest gate.
 
 `npm run gate` starts with a clean build of the packages, CLI and remotes. It then runs the tests, demo smokes, portable filesystem smoke and native VM checks. Supply the subtree kernels in `build/` and the host's native VM image before running the gate. On a host without Chromium, the gate runs the Node portion of the portable filesystem and consumer smokes and reports the skipped browser checks.
 
