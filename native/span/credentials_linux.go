@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"syscall"
 	"unsafe"
 )
+
+var errCredentialWireLimit = errors.New("credentials exceed Span wire limits")
 
 const (
 	rlimInfinity  = ^uint64(0)
@@ -24,11 +27,35 @@ func (s Spawn) hasCredentials() bool {
 // callerCredentials reads what a redirected process must start with: the caller's effective uid and gid, its
 // supplementary groups, umask and every resource limit.
 func callerCredentials(tid int) (Spawn, error) {
-	var c Spawn
 	status, err := os.ReadFile("/proc/" + strconv.Itoa(tid) + "/status")
 	if err != nil {
-		return c, err
+		return Spawn{}, err
 	}
+	c, err := credentialsFromStatus(status)
+	if err != nil {
+		return Spawn{}, err
+	}
+	for resource := range rlimResources {
+		var l syscall.Rlimit
+		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRLIMIT64, uintptr(tid), uintptr(resource), 0, uintptr(unsafe.Pointer(&l)), 0, 0); e != 0 {
+			return Spawn{}, e
+		}
+		soft, err := wireLimit(l.Cur)
+		if err != nil {
+			return Spawn{}, err
+		}
+		hard, err := wireLimit(l.Max)
+		if err != nil {
+			return Spawn{}, err
+		}
+		c.Rlimits = append(c.Rlimits, Rlimit{Resource: resource, Soft: soft, Hard: hard})
+	}
+	return c, nil
+}
+
+func credentialsFromStatus(status []byte) (Spawn, error) {
+	var c Spawn
+	var err error
 	fields := map[string][]string{}
 	for _, line := range strings.Split(string(status), "\n") {
 		if name, value, ok := strings.Cut(line, ":"); ok {
@@ -49,7 +76,10 @@ func callerCredentials(tid int) (Spawn, error) {
 	if c.GID, err = id("Gid"); err != nil {
 		return c, err
 	}
-	groups := []uint32{}
+	if err := checkGroupCount(len(fields["Groups"])); err != nil {
+		return Spawn{}, fmt.Errorf("%w: %v", errCredentialWireLimit, err)
+	}
+	groups := make([]uint32, 0, len(fields["Groups"]))
 	for _, g := range fields["Groups"] {
 		n, err := strconv.ParseUint(g, 10, 32)
 		if err != nil {
@@ -66,21 +96,6 @@ func callerCredentials(tid int) (Spawn, error) {
 		return c, err
 	}
 	c.Umask = ptrTo(int(umask))
-	for resource := range rlimResources {
-		var l syscall.Rlimit
-		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRLIMIT64, uintptr(tid), uintptr(resource), 0, uintptr(unsafe.Pointer(&l)), 0, 0); e != 0 {
-			return c, e
-		}
-		soft, err := wireLimit(l.Cur)
-		if err != nil {
-			return c, err
-		}
-		hard, err := wireLimit(l.Max)
-		if err != nil {
-			return c, err
-		}
-		c.Rlimits = append(c.Rlimits, Rlimit{Resource: resource, Soft: soft, Hard: hard})
-	}
 	return c, nil
 }
 
@@ -92,7 +107,7 @@ func wireLimit(n uint64) (*uint64, error) {
 		return nil, nil
 	}
 	if n > maxLimit {
-		return nil, fmt.Errorf("limit %d cannot be carried", n)
+		return nil, fmt.Errorf("%w: rlimit %d beyond 2^53-1", errCredentialWireLimit, n)
 	}
 	return &n, nil
 }

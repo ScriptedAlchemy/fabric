@@ -1,13 +1,49 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 )
+
+func TestPlacementCredentialsPreserveGroupsThroughWireLimit(t *testing.T) {
+	for _, count := range []int{63, 64, 65} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			groups := make([]uint32, count)
+			var status strings.Builder
+			status.WriteString("Uid:\t1 2 3 4\nGid:\t5 6 7 8\nUmask:\t0027\nGroups:")
+			for i := range groups {
+				groups[i] = uint32(100 + i)
+				fmt.Fprintf(&status, " %d", groups[i])
+			}
+			c, err := credentialsFromStatus([]byte(status.String()))
+			if count > 64 {
+				if !errors.Is(err, errCredentialWireLimit) || c.hasCredentials() {
+					t.Fatalf("unrepresentable groups must leave the exec local, got %+v, %v", c, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.ID, c.Root, c.Path, c.Cwd, c.Stdin = "child", "root", "/bin/true", "/", StdinNull
+			c.Argv, c.Env = []string{c.Path}, []string{}
+			got, err := Decode(Encode(c))
+			if err != nil || !reflect.DeepEqual(got, c) {
+				t.Fatalf("credentials did not survive the wire: got %+v, %v", got, err)
+			}
+			if *c.UID != 2 || *c.GID != 6 || *c.Umask != 0o27 || !reflect.DeepEqual(*c.Groups, groups) {
+				t.Fatalf("credential values changed: %+v", c)
+			}
+		})
+	}
+}
 
 // TestMain lets startAs run this test binary in its __start role.
 func TestMain(m *testing.M) {
@@ -41,7 +77,8 @@ func TestStartAsAppliesUmaskAndLimits(t *testing.T) {
 	devnull, _ := os.Open(os.DevNull)
 	defer devnull.Close()
 	s := Spawn{ID: "t", Root: "r", Argv: []string{"sh", "-c", "umask; ulimit -n; id -u"}, Env: []string{"PATH=/usr/bin:/bin"}, Cwd: "/",
-		UID: ptrTo(uint32(os.Geteuid())), Umask: ptrTo(0o27), Rlimits: []Rlimit{{Resource: syscall.RLIMIT_NOFILE, Soft: ptrTo[uint64](123), Hard: ptrTo[uint64](123)}}}
+		Stdin: StdinNull,
+		UID:   ptrTo(uint32(os.Geteuid())), Umask: ptrTo(0o27), Rlimits: []Rlimit{{Resource: syscall.RLIMIT_NOFILE, Soft: ptrTo[uint64](123), Hard: ptrTo[uint64](123)}}}
 	process, err := startAs("/bin/sh", s, []*os.File{devnull, w, w}, &syscall.SysProcAttr{Setpgid: true})
 	w.Close()
 	if err != nil {

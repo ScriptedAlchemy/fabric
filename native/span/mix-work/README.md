@@ -42,8 +42,11 @@ to compress Linux 6.12.120. A full Linux compilation is a separate span experime
 because it takes too long for repeated mixed runs. Gzip compresses the same source
 archive once. Pigz uses six workers and compresses it three times. The harness
 decodes each compressed output independently and checks the decoded SHA-256
-against the pinned archive. The probe measures 200 monotonic deadlines at
-50 ms intervals.
+against the pinned archive. The probe measures at least 200 monotonic deadlines
+at 50 ms intervals and continues through the other jobs in the shared-guest
+arms. Its solo and batch windows remain fixed. Records distinguish each job's
+overlap with the probe during setup and execution, so a short observation is
+not presented as evidence about a longer job.
 
 The BusyBox smoke tier uses `mix-work`, the static ARM64 workload fixture built
 beside the span agent. It exercises the same launch, verification and reporting

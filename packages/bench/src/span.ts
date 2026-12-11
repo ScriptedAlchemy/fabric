@@ -10,7 +10,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
 import { armOrder, hash, isSha256 } from "./derive.ts";
 import { replaceBenchmarkFile, writeBenchmarkFile } from "./record.ts";
-import { mixJobCommand, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
+import { mixJobCommand, mixProbeOverlap, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
 import type { MixJob, MixTier, SpanMix } from "./span-mix.ts";
 import type { HostLoad, MachineIdentity } from "./types.ts";
 
@@ -212,6 +212,7 @@ export interface SpanMeasurement {
   loadBefore: SpanHostLoad[];
   loadAfter: SpanHostLoad[];
   jobs?: MixJobMeasurement[];
+  probeOverlap?: ReturnType<typeof mixProbeOverlap>;
 }
 
 function median(samples: number[]) {
@@ -374,7 +375,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const loadBefore = await options.sampleLoad();
       const start = performance.now();
       const env = { FABRIC_SPAN_OUTPUT: `${guestDirectory}/${work.output}`,
-        ...(workload === "mix" && { FABRIC_SPAN_RUN: guestDirectory }) };
+        ...(workload === "mix" && { FABRIC_SPAN_RUN: guestDirectory, FABRIC_SPAN_PROBE_STOP: "" }) };
       const run = (members: SpanProvider[], count: number, command = work.command) => options.run({ providers: members, cpus: count, command, supervise, env });
       let attempts: PromiseSettledResult<SpanBenchAttempt>[];
       if (arm === "batch" && options.workload === "mix") {
@@ -435,7 +436,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const proof = await verify(output, { ...work, expected });
       const rootStderr = results.flatMap(result => result.stderr ? [result.stderr] : []);
       const jobs = !measured ? undefined : await Promise.all(measured.map(async ({ id }, index): Promise<MixJobMeasurement> => {
-        const observation = await readMixObservation(directory, id, mix!.tier);
+        const observation = await readMixObservation(directory, id, mix!.tier, arm !== "alone" && arm !== "batch");
         const jobErrors = [...proof.issues].flatMap(([path, issue]) => path.startsWith(`${id}/`) ? [issue] : []);
         const outputCorrect = jobErrors.length === 0;
         if (observation.error) jobErrors.unshift(observation.error);
@@ -450,24 +451,31 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         if (dispatchFailure) jobErrors.unshift(dispatchFailure);
         const main = arm === "batch" ? outcome?.provider : remoteRoot?.provider ?? (observation.status !== null ? origin : undefined);
         const placement = [...new Map([...(main ? [main] : []), ...completed.map(record => record.provider)].map(p => [p.id, p])).values()];
-        const alone = baseline.get(id);
         return { ...observation, stderr: observation.stderr || outcome?.stderr || "", id, providers: placement,
-          routed: routed.map(record => record.id), outputCorrect,
-          slowdown: alone && arm !== "alone" && observation.durationMs !== null && !jobErrors.length ? observation.durationMs / alone : null, errors: jobErrors };
+          routed: routed.map(record => record.id), outputCorrect, slowdown: null, errors: jobErrors };
       }));
       const issues = new Set(proof.issues.values());
       const jobErrors = jobs?.flatMap(job => job.errors.flatMap(error => issues.has(error) ? [] : [`${job.id}: ${error}`])) ?? [];
       return { round, arm, ...(solo && { job: solo }), wallMs, workMs, workIntervals, roots, exitCode: roots.map(spanExitCode).find(code => code !== 0) ?? 0,
         records, memberReceipts: members, agentDiagnostics, hashes: proof.hashes,
         errors: [...errors, ...jobErrors, ...proof.issues.values()], loadBefore, loadAfter,
-        ...(jobs && { jobs, ...(rootStderr.length > 0 && { rootStderr }) }) };
+        ...(jobs && { jobs, probeOverlap: mixProbeOverlap(jobs), ...(rootStderr.length > 0 && { rootStderr }) }) };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   }
 
   function assemble(): SpanBenchmarkRecord {
-    const { runs } = done;
+    // --only can measure an arm before its solo runs, even across sessions.
+    // Derive the ratios from all baselines known now without changing earlier progress snapshots.
+    const withSlowdowns = (run: SpanMeasurement): SpanMeasurement => !run.jobs ? run : {
+      ...run, jobs: run.jobs.map(job => {
+        const alone = baseline.get(job.id);
+        const slowdown = alone && job.durationMs !== null && !job.errors.length ? job.durationMs / alone : null;
+        return { ...job, slowdown };
+      }),
+    };
+    const runs = done.runs.map(withSlowdowns);
     const remaining = steps.filter(step => !finished(step)).length;
     const range = (samples: number[]) => samples.length ? [Math.min(...samples), Math.max(...samples)] : null;
     // A job counts in its arm whenever its own output and exit passed, even if another job in that run failed.
@@ -518,10 +526,12 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         "Before and after each arm and each solo job, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",
         "The record is rewritten after every run. A rerun with the same plan and output directory keeps the finished runs and measures the missing ones, so runs in one record may come from several client sessions.",
         ...(workload === "mix" ? [mixStartMethod,
-          "Each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations. The mix makespan includes setup.",
+          "By default each job runs alone first, in a fresh guest on the first member. Job setup and execution use that member's /proc/uptime. Slowdown compares execution durations whenever both samples are available, regardless of measurement order. The mix makespan includes setup.",
           mix?.tier === "real" ? "Real programs run in native guests with an offline tools image. Guest project setup creates the checkout and copies prepared dependencies onto the shared tree." : "The BusyBox fixture is a smoke test for the mix record and runs unchanged on both backends.",
           "The batch uses separate guests for the independent top-level jobs. It keeps a build's compile-and-run graph, the threads in one process, and the pipe-connected stages inside their submitting guest.",
-          "Job placement combines a known or inferred job origin with its successful tagged hub records. The probe records positive lateness against absolute 50 ms monotonic deadlines.",
+          "Job placement combines a known or inferred job origin with its successful tagged hub records.",
+          "The probe observes 50 ms monotonic deadlines until all other jobs exit on shared-guest arms, retaining at most 256 uniformly selected deadlines. Solo and batch probes have a fixed window so that a queued job cannot wait for an active probe to free its slot.",
+          "Exporter-side setup, start and result file timestamps report approximate probe overlap with each job's setup and work, excluding admission and boot. Missing markers leave overlap unknown. Wake percentiles describe the probe's own window, not only active work.",
         ] : ["Span uses coherent mounts and shares one root process tree."]),
         "The export owner checks each output against its expected SHA-256. Compressed results also record the independent digest after decoding."],
       doesNotShow: ["Other workloads or backends.", "A physical network comparison when both providers are on the same host.",
@@ -533,7 +543,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
           "Which placement would be best. The span places individual execs and the batch places whole jobs.",
         ] : [])],
       ...(mix && { mix: { tier: mix.tier, inputHashes: mix.inputHashes, jobs: mix.jobs, alone: done.alone } }),
-      warmup: done.warmup, runs, summary };
+      warmup: done.warmup.map(withSlowdowns), runs, summary };
   }
 
   const known = new Set<string>([...(mix ? ["alone"] : []), ...arms]);

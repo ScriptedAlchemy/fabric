@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { hash } from "./derive.ts";
@@ -19,6 +19,7 @@ const largeMiB = 48;
 const processCount = 2048;
 const packageFiles = 2048;
 const probeSamples = 100;
+const retainedProbeSamples = 256;
 const block = Buffer.alloc(1 << 20);
 
 export const mixJobs = [
@@ -61,6 +62,8 @@ function zeroHash(mib: number, prefix = "") {
 function launcher() {
   return `failed=0
 pids=
+probe=
+export FABRIC_SPAN_PROBE_STOP="$FABRIC_SPAN_RUN/probe-stop"
 for job do
   case "$job" in
     build|project-build|c-build) export FABRIC_SPAN=local ;;
@@ -68,9 +71,19 @@ for job do
   esac
   export FABRIC_SPAN_MIX_JOB="$job"
   "${input}/$job" &
-  pids="$pids $!"
+  case "$job" in
+    probe) probe=$! ;;
+    *) pids="$pids $!" ;;
+  esac
 done
 for pid in $pids; do wait "$pid" || failed=1; done
+if [ -n "$probe" ]; then
+  if ! : > "$FABRIC_SPAN_PROBE_STOP"; then
+    kill "$probe" 2>/dev/null
+    failed=1
+  fi
+  wait "$probe" || failed=1
+fi
 exit "$failed"`;
 }
 
@@ -90,6 +103,7 @@ out="$FABRIC_SPAN_OUTPUT/${job}"
 scratch="$FABRIC_SPAN_RUN/${job}"
 mkdir -p "$out" "$scratch" || exit 1
 read -r setup_start _ </proc/uptime || exit 1
+: > "$scratch/setup" || exit 1
 (
   set -e
 ${setup}
@@ -105,8 +119,7 @@ exit "$status"
 }
 
 function probeBody(samples: number) {
-  return `"${input}/mix-work" probe ${samples} > "$scratch/samples"
-awk '{ print $1 }' "$scratch/samples" > "$out/deadlines.txt"`;
+  return `"${input}/mix-work" probe ${samples} "$scratch/samples" "\${FABRIC_SPAN_PROBE_STOP:-}" > "$out/deadlines.txt"`;
 }
 
 function probeHash(samples: number) {
@@ -222,7 +235,7 @@ function percentile(samples: readonly number[], p: number) {
   return samples[Math.ceil(samples.length * p) - 1]!;
 }
 
-export async function readMixObservation(run: string, id: MixJob, tier: MixTier) {
+export async function readMixObservation(run: string, id: MixJob, tier: MixTier, followWorkload: boolean) {
   const directory = join(run, id);
   const read = (file: string) => readFile(join(directory, file), "utf8").catch(error => {
     if (error.code === "ENOENT") return "";
@@ -231,6 +244,11 @@ export async function readMixObservation(run: string, id: MixJob, tier: MixTier)
   const [start, result, stderr, stdout, raw] = await Promise.all([
     read("start"), read("result"), read("stderr"), read("stdout"), id === "probe" ? read("samples") : "",
   ]);
+  const timestamp = (file: string) => stat(join(directory, file)).then(info => info.mtimeMs, error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  const [setupAt, workAt, endAt] = await Promise.all(["setup", "start", "result"].map(timestamp));
   const began = /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?)\n$/.exec(start);
   const ended = /^(\d+(?:\.\d+)?) (\d+)\n$/.exec(result);
   const elapsed = began && ended ? Math.round((Number(ended[1]) - Number(began[2])) * 1000) : -1;
@@ -238,18 +256,47 @@ export async function readMixObservation(run: string, id: MixJob, tier: MixTier)
   const status = ended ? Number(ended[2]) : null;
   const error = status !== null && status !== 0 ? `Job exited ${status}${began ? "" : " during setup"}`
     : status === null || elapsed < 0 ? "Missing or invalid job timing and exit status" : undefined;
-  const samples = raw.trimEnd().split("\n").map((line, i) => {
+  const [header, ...lines] = raw.trimEnd().split("\n");
+  const count = Number(/^count (\d+)$/.exec(header ?? "")?.[1]);
+  let previous = 0;
+  const samples = lines.map(line => {
     const [deadline, late, extra] = line.split(" ");
-    return Number(deadline) === (i + 1) * 50 && late !== undefined && /^\d+$/.test(late) && extra === undefined
-      ? Number(late) / 1e6 : NaN;
+    const index = Number(deadline) / 50;
+    if (!Number.isSafeInteger(index) || index <= previous || index > count || late === undefined || !/^\d+$/.test(late) || extra !== undefined) {
+      return { deadlineMs: NaN, lateMs: NaN };
+    }
+    previous = index;
+    return { deadlineMs: Number(deadline), lateMs: Number(late) / 1e6 };
   });
-  const probeValid = samples.length === (tier === "real" ? realProbeSamples : probeSamples) && samples.every(Number.isFinite);
-  const sorted = probeValid ? samples.toSorted((a, b) => a - b) : [];
+  const minimum = tier === "real" ? realProbeSamples : probeSamples;
+  const probeValid = Number.isSafeInteger(count * 50) && (followWorkload ? count >= minimum : count === minimum)
+    && samples.length === Math.min(count, retainedProbeSamples) && samples.every((sample, index) =>
+      Number.isFinite(sample.lateMs) && (count > retainedProbeSamples || sample.deadlineMs === (index + 1) * 50));
+  const sorted = probeValid ? samples.map(sample => sample.lateMs).sort((a, b) => a - b) : [];
   return { durationMs: elapsed >= 0 ? elapsed : null, setupMs, status, stderr: stderr.trimEnd(),
+    exporterTimeline: { setupAt: setupAt ?? null, workAt: workAt ?? null, endAt: endAt ?? null },
     ...(status !== 0 && stdout && { stdout: stdout.trimEnd() }),
     error: error ?? (id === "probe" && !probeValid ? "Missing or invalid probe samples" : undefined),
     ...(id === "probe" && { probe: probeValid
-      ? { sampleCount: samples.length, lateMs: samples, p50Ms: percentile(sorted, .5), p95Ms: percentile(sorted, .95), p99Ms: percentile(sorted, .99) } : null }) };
+      ? { mode: followWorkload ? "until-workload-exit" as const : "fixed-window" as const, durationMs: count * 50,
+        observedDeadlines: count, sampleCount: samples.length, lateMs: samples.map(sample => sample.lateMs),
+        deadlineMs: samples.map(sample => sample.deadlineMs),
+        p50Ms: percentile(sorted, .5), p95Ms: percentile(sorted, .95), p99Ms: percentile(sorted, .99) } : null }) };
+}
+
+type MixObservation = Awaited<ReturnType<typeof readMixObservation>>;
+
+/** Times come from file mtimes on the export owner, not different guests' clocks. */
+export function mixProbeOverlap(jobs: readonly (MixObservation & { id: MixJob })[]) {
+  const probe = jobs.find(job => job.id === "probe");
+  const interval = probe?.probe && probe.exporterTimeline.workAt !== null && probe.exporterTimeline.endAt !== null
+    ? [probe.exporterTimeline.workAt, probe.exporterTimeline.endAt] as const : null;
+  return jobs.filter(job => job.id !== "probe").map(({ id, exporterTimeline: { setupAt, workAt, endAt } }) => {
+    const overlap = (first: number | null, last: number | null) =>
+      !interval || first === null || last === null || first > last || interval[0] > interval[1] ? null
+        : Math.max(0, Math.min(last, interval[1]) - Math.max(first, interval[0]));
+    return { id, setupMs: overlap(setupAt, workAt), workMs: overlap(workAt, endAt) };
+  });
 }
 
 export const mixStartMethod = "The mix launches every job at once, without a deliberate delay.";

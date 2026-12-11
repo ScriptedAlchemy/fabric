@@ -62,6 +62,7 @@ An exec stays local when any of these hold:
 - it is an `execveat` with any flag or relative to a descriptor;
 - the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;
+- its credentials do not fit the Span wire format, including more than 64 supplementary groups or a finite resource limit beyond 2^53−1. The supervisor reports `credentials-local` and does not change the caller's credentials;
 - fd 0 cannot be recreated on another member: only a read-only `/dev/null` and an anonymous pipe already at EOF are eligible. A pipe with pending bytes or a writer, or a regular file whose position a parent could share, stays local even with `FABRIC_SPAN=remote`. GNU make gives its parallel jobs that do not own stdin a drained pipe. The supervisor polls the task's own open file with `pidfd_getfd` and does not read it;
 - it inherits a descriptor above 2 without close-on-exec, which the other member could not give it;
 - fd 1 or 2 is a pipe or socket other than those the root command was started with, so a job's pipeline stays together;

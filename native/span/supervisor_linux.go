@@ -484,6 +484,9 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	}
 	creds, err := callerCredentials(tid)
 	if err != nil {
+		if errors.Is(err, errCredentialWireLimit) {
+			return local(ReasonCredentials)
+		}
 		return local(ReasonUnreadable)
 	}
 	r.spawn = creds

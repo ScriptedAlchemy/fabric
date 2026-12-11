@@ -1,11 +1,14 @@
 package main
 
 import (
+	"container/list"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -14,16 +17,24 @@ import (
 // cgroup. On another member each root has a cgroup, and each process placed there for it one inside that. Without
 // cgroup v2, or the right to make a cgroup, ending a command signals its process group only.
 type cgroups struct {
-	base  string
-	next  int
-	roots map[string]*rootGroup
+	base    string
+	mu      sync.Mutex
+	next    int
+	roots   map[string]*rootGroup
+	pending list.List
+	remove  func(string) error
+	stop    chan struct{}
+	done    chan struct{}
 }
 
 // rootGroup is the cgroup of one root on this member and the placed processes' cgroups inside it.
 type rootGroup struct {
 	dir    string
-	placed map[string]bool // each placed process's cgroup, true while the process runs
+	placed map[string]*list.Element // nil for running leaves; deferred removals point into pending
+	reap   *list.Element            // deferred removal of this root, not its leaves
 }
+
+type cgroupRemoval struct{ root, dir string }
 
 // newCgroups makes the member's own cgroup inside the one it runs in. It returns nil when it cannot.
 func newCgroups() *cgroups {
@@ -39,16 +50,19 @@ func newCgroups() *cgroups {
 	if os.Mkdir(base, 0o755) != nil {
 		return nil
 	}
-	return &cgroups{base: base, roots: map[string]*rootGroup{}}
+	c := &cgroups{base: base, roots: map[string]*rootGroup{}, remove: syscall.Rmdir,
+		stop: make(chan struct{}), done: make(chan struct{})}
+	go c.reap()
+	return c
 }
 
-// root returns the cgroup of a root, made on first use. The caller holds m.mu.
+// root returns the cgroup of a root, made on first use. The caller holds c.mu.
 func (c *cgroups) root(id string) (*rootGroup, error) {
 	if g, ok := c.roots[id]; ok {
 		return g, nil
 	}
 	c.next++
-	g := &rootGroup{dir: filepath.Join(c.base, "r"+strconv.Itoa(c.next)), placed: map[string]bool{}}
+	g := &rootGroup{dir: filepath.Join(c.base, "r"+strconv.Itoa(c.next)), placed: map[string]*list.Element{}}
 	if err := os.Mkdir(g.dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -56,7 +70,7 @@ func (c *cgroups) root(id string) (*rootGroup, error) {
 	return g, nil
 }
 
-// place makes a cgroup inside the root's for one process placed here. The caller holds m.mu.
+// place makes a cgroup inside the root's for one process placed here. The caller holds c.mu.
 func (c *cgroups) place(root string) (string, error) {
 	g, err := c.root(root)
 	if err != nil {
@@ -65,51 +79,130 @@ func (c *cgroups) place(root string) (string, error) {
 	c.next++
 	dir := filepath.Join(g.dir, "p"+strconv.Itoa(c.next))
 	if err := os.Mkdir(dir, 0o755); err != nil {
+		c.retireRoot(root, g)
 		return "", err
 	}
-	g.placed[dir] = true
+	g.placed[dir] = nil
 	return dir, nil
 }
 
-// exited records that the process in dir has exited and removes the root's cgroups that hold no process. A cgroup
-// that still holds one, such as a daemon the command left running, stays until it empties or the member stops. The
-// root is forgotten once its own cgroup is gone. The caller holds m.mu.
+// pin creates and opens the process's cgroup under the cgroup lock, separate from the member's routing lock.
+func (c *cgroups) pin(s Spawn) (string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	root := rootOf(s)
+	var dir string
+	if s.Supervise {
+		g, err := c.root(root)
+		if err != nil {
+			return "", -1
+		}
+		dir = g.dir
+	} else {
+		var err error
+		dir, err = c.place(root)
+		if err != nil {
+			return "", -1
+		}
+	}
+	fd, err := openCgroup(dir)
+	if err != nil {
+		c.retire(root, dir)
+		return "", -1
+	}
+	return dir, fd
+}
+
+// exited only tries the completed leaf. A leaf containing a daemon must remain available for root cancellation.
 func (c *cgroups) exited(root, dir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retire(root, dir)
+}
+
+func (c *cgroups) retire(root, dir string) {
 	g, ok := c.roots[root]
 	if !ok {
 		return
 	}
-	if _, ok := g.placed[dir]; ok {
-		g.placed[dir] = false
-	}
-	for d, running := range g.placed {
-		if !running && syscall.Rmdir(d) == nil {
-			delete(g.placed, d)
+	if dir != g.dir {
+		if prior, ok := g.placed[dir]; !ok || prior != nil {
+			return
 		}
+		if c.remove(dir) != nil {
+			g.placed[dir] = c.pending.PushBack(cgroupRemoval{root, dir})
+			return
+		}
+		delete(g.placed, dir)
 	}
-	if len(g.placed) == 0 && syscall.Rmdir(g.dir) == nil {
+	c.retireRoot(root, g)
+}
+
+func (c *cgroups) retireRoot(root string, g *rootGroup) {
+	if len(g.placed) != 0 || g.reap != nil {
+		return
+	}
+	if c.remove(g.dir) == nil {
 		delete(c.roots, root)
+	} else {
+		g.reap = c.pending.PushBack(cgroupRemoval{root, g.dir})
 	}
 }
 
-// end kills every process of a root on this member and reports whether there was a cgroup to kill. The caller holds
-// m.mu.
+// reapBatch retries a bounded number of orphan leaves and roots in FIFO order. A daemon with a
+// long lifetime goes to the back so it doesn't prevent other deferred cgroups from being reclaimed.
+func (c *cgroups) reapBatch(limit int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for n := min(limit, c.pending.Len()); n > 0; n-- {
+		entry := c.pending.Front()
+		item := c.pending.Remove(entry).(cgroupRemoval)
+		g := c.roots[item.root]
+		if item.dir == g.dir {
+			g.reap = nil
+			c.retireRoot(item.root, g)
+		} else {
+			g.placed[item.dir] = nil
+			c.retire(item.root, item.dir)
+		}
+	}
+}
+
+func (c *cgroups) reap() {
+	defer close(c.done)
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.stop:
+			return
+		case <-tick.C:
+			c.reapBatch(32)
+		}
+	}
+}
+
+// end kills every process of a root on this member and reports whether there was a cgroup to kill.
 func (c *cgroups) end(root string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	g, ok := c.roots[root]
 	return ok && killCgroup(g.dir) == nil
 }
 
 // close kills what is left, waits until it has exited and removes the member's cgroups.
 func (c *cgroups) close() {
+	close(c.stop)
+	<-c.done
 	killCgroup(c.base)
 	waitEmpty(c.base)
-	for id, g := range c.roots {
+	for _, g := range c.roots {
 		for d := range g.placed {
-			g.placed[d] = false
+			c.remove(d)
 		}
-		c.exited(id, "")
+		c.remove(g.dir)
 	}
-	syscall.Rmdir(c.base)
+	c.remove(c.base)
 }
 
 func openCgroup(dir string) (int, error) {

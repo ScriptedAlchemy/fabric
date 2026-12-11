@@ -24,6 +24,7 @@ const (
 	ReasonUnreadable  Reason = "unreadable"   // the caller's memory could not be read or written
 	ReasonDevShm      Reason = "dev-shm"      // path, argv or environment names /dev/shm, which each member keeps to itself
 
+	ReasonCredentials  Reason = "credentials-local" // the caller's credentials cannot be carried by the wire
 	ReasonTTY          Reason = "stdin-tty"
 	ReasonStdin        Reason = "stdin-local" // an input descriptor whose semantics cannot be carried to another member
 	ReasonInherited    Reason = "inherited-descriptor"

@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
 import { fingerprintDirectory } from "../src/fingerprint.ts";
+import { mixCommand, mixProbeOverlap, readMixObservation } from "../src/span-mix.ts";
 import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanExitStatusFor, spanMount, spanPlan, writeSpanRecord } from "@fabric/bench/span";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
+const exec = promisify(execFile);
 
 const hostIdentity = id => ({ id, hardwareModel: "fixture", cores: 10, platform: "linux", architecture: "arm64" });
 const executionFor = (providers, backend = "wasm") => ({
@@ -128,7 +132,7 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
     await writeFile(join(dir, "start"), "5.00 5.00\n");
     await writeFile(join(dir, "result"), `${alone ? "6.00" : "7.00"} ${fail ? 1 : 0}\n`);
     if (id === "probe") {
-      await writeFile(join(dir, "samples"), Array.from({ length: 100 }, (_, i) => `${(i + 1) * 50} ${(i + 1) * 10000}\n`).join(""));
+      await writeFile(join(dir, "samples"), "count 100\n" + Array.from({ length: 100 }, (_, i) => `${(i + 1) * 50} ${(i + 1) * 10000}\n`).join(""));
     }
     if (fail) await writeFile(join(dir, "stderr"), "shared program: cannot execute\n");
     else await writeFile(join(out, "proof"), id === "threads" ? gzipSync(id) : id);
@@ -214,6 +218,77 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
   assert.deepEqual(await readdir(root), []);
 });
 
+test("mixed Span signals the concurrent probe only after the other jobs exit, also on failure", { timeout: 10_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-probe-launch-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "build"), `#!/bin/sh
+set -e
+: "\${FABRIC_SPAN_PROBE_STOP:?missing stop marker path}"
+while [ ! -e "$FABRIC_SPAN_RUN/probe-started" ]; do
+  [ -d "$FABRIC_SPAN_RUN" ] || exit 1
+  sleep .01
+done
+[ ! -e "$FABRIC_SPAN_PROBE_STOP" ]
+: > "$FABRIC_SPAN_RUN/build-stopped"
+exit 7
+`, { mode: 0o755 });
+  await writeFile(join(root, "probe"), `#!/bin/sh
+set -e
+: "\${FABRIC_SPAN_PROBE_STOP:?missing stop marker path}"
+: > "$FABRIC_SPAN_RUN/probe-started"
+while [ ! -e "$FABRIC_SPAN_PROBE_STOP" ]; do
+  [ -d "$FABRIC_SPAN_RUN" ] || exit 1
+  sleep .01
+done
+[ -e "$FABRIC_SPAN_RUN/build-stopped" ]
+: > "$FABRIC_SPAN_RUN/probe-stopped"
+`, { mode: 0o755 });
+  const [shell, flag, launcher, ...args] = mixCommand(mixJobs.filter(job => job.id === "build" || job.id === "probe"));
+  const result = exec(shell, [flag, launcher.replaceAll(`${spanMount}/mix-input/`, "$FABRIC_SPAN_RUN/"), ...args], {
+    env: { ...process.env, FABRIC_SPAN_RUN: root }, signal: t.signal,
+  });
+  await assert.rejects(result, error => error.code === 1);
+  assert.ok((await readdir(root)).includes("probe-stopped"), "the probe saw the stop marker after the failed worker exited");
+});
+
+test("mixed Span distinguishes setup from execution when reporting probe coverage", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-probe-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const base = 1_800_000_000;
+  async function observe(id, { setup, start, end }) {
+    const directory = join(root, id);
+    await mkdir(directory);
+    for (const [file, withOffset, text] of [
+      ["setup", setup, ""], ["start", start, "2.00 3.00\n"], ["result", end, "10.00 0\n"],
+    ]) {
+      if (withOffset === null) continue;
+      const path = join(directory, file);
+      await writeFile(path, text);
+      await utimes(path, base + withOffset, base + withOffset);
+    }
+    if (id === "probe") {
+      await writeFile(join(directory, "samples"),
+        "count 140\n" + Array.from({ length: 140 }, (_, i) => `${(i + 1) * 50} 10000\n`).join(""));
+    }
+    return { id, ...await readMixObservation(root, id, "base", true) };
+  }
+  const probe = await observe("probe", { setup: 5, start: 5, end: 12 });
+  assert.equal(probe.probe.mode, "until-workload-exit");
+  assert.equal(probe.probe.durationMs, 7000);
+  assert.equal(probe.probe.observedDeadlines, 140);
+  assert.equal(probe.probe.sampleCount, 140);
+  assert.equal((await readMixObservation(root, "probe", "base", false)).probe, null, "a fixed batch window cannot claim extended coverage");
+  const build = await observe("build", { setup: 1, start: 10, end: 12 });
+  const packageJob = await observe("package", { setup: 0, start: 1, end: 3 });
+  const incomplete = await observe("large", { setup: 0, start: 10, end: null });
+  assert.deepEqual(mixProbeOverlap([probe, build, packageJob, incomplete]), [
+    { id: "build", setupMs: 5000, workMs: 2000 },
+    { id: "package", setupMs: 0, workMs: 0 },
+    { id: "large", setupMs: 5000, workMs: null },
+  ]);
+  assert.deepEqual(mixProbeOverlap([build]), [{ id: "build", setupMs: null, workMs: null }]);
+});
+
 test("a span benchmark writes each run as it ends, and a rerun with the same plan measures only the missing runs, chosen arms first", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-resume-"));
   const out = await mkdtemp(join(tmpdir(), "test-span-records-"));
@@ -271,6 +346,67 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   await assert.rejects(session(1, ["batch"]), /Unknown arm batch\. This benchmark has one, wide, span\./);
   assert.equal(await findSpanRecord(out, { ...plan, rounds: 3 }), undefined, "another plan starts its own record");
   assert.deepEqual((await readdir(out)).filter(name => name.endsWith(".json")).length, 1);
+});
+
+test("mixed Span persists slowdown ratios when solo baselines arrive after the measured arm", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-late-baseline-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["alpha", "beta"].map(id => ({ id, name: id }));
+  const physicalHosts = ["A", "B"].map(hostIdentity);
+  const jobs = mixJobs.filter(({ id }) => id === "build" || id === "threads");
+  const expected = new Map(jobs.map(({ id }) => [`${id}/proof`, digest(id)]));
+  const configuration = {
+    root, providers, physicalHosts, rounds: 1, cpus: 5, backend: "wasm", workload: "mix",
+    execution: executionFor(providers),
+    work: { command: ["/bin/together"], expected, output: "out", tier: "base", jobs,
+      inputHashes: { helper: digest("fixture"), scripts: digest("scripts"), tree: digest("inputs"), package: digest("package") } },
+    method: "fixture",
+    exporter: { providerId: "alpha", host: physicalHosts[0] }, clientHost: physicalHosts[0],
+    sampleLoad: async () => [],
+    signal: t.signal,
+    async run({ command, providers: members, env, supervise }) {
+      const solo = jobs.find(({ id }) => command[0] === `${spanMount}/mix-input/${id}`);
+      const failed = solo?.id === "build";
+      for (const { id } of solo ? [solo] : jobs) {
+        const dir = join(root, env.FABRIC_SPAN_RUN.slice(spanMount.length + 1), id);
+        const out = join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), id);
+        await mkdir(dir);
+        await mkdir(out);
+        await writeFile(join(dir, "start"), "5.00 5.00\n");
+        await writeFile(join(dir, "result"), `${solo ? "6.00" : "7.00"} ${failed ? 1 : 0}\n`);
+        await writeFile(join(out, "proof"), id);
+      }
+      return { exit: { status: failed ? 1 : 0 }, work: { start: 10, end: 20 },
+        records: supervise ? [{ id: "remote", provider: members[1], argv0: `${spanMount}/mix-input/threads`,
+          label: "threads", exit: { status: 0 } }] : [],
+        agentDiagnostics: members.map(provider => ({ provider, text: `fabric-span: member=${provider.name}` })),
+        members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })) };
+    },
+  };
+  async function session(directory, only, snapshots) {
+    const opened = await openSpanRecord(directory, spanPlan({ ...configuration, tier: "base", warmup: true }));
+    const record = await runSpanBenchmark({ ...configuration, only, previous: opened.previous, async onRun(progress) {
+      const file = await opened.write(progress);
+      snapshots.push(membershipWire.document(await readFile(file)));
+    } });
+    return record;
+  }
+  const ratios = record => [...record.warmup, ...record.runs].map(run => run.jobs.map(({ id, slowdown }) => [id, slowdown]));
+  const summary = record => record.summary.find(({ arm }) => arm === "span").jobs
+    .map(({ id, aloneMs, medianMs, medianSlowdown }) => [id, aloneMs, medianMs, medianSlowdown]);
+  const oneSession = [], splitSessions = [];
+  const together = await session(join(root, "single"), ["span", "alone"], oneSession);
+  const first = await session(join(root, "split"), ["span"], splitSessions);
+  assert.deepEqual(ratios(first), [jobs.map(({ id }) => [id, null]), jobs.map(({ id }) => [id, null])]);
+  const resumed = await session(join(root, "split"), ["alone"], splitSessions);
+  const aloneFirst = await session(join(root, "reference"), ["alone", "span"], []);
+  assert.deepEqual(ratios(resumed), [jobs.map(({ id }) => [id, id === "threads" ? 2 : null]), jobs.map(({ id }) => [id, id === "threads" ? 2 : null])]);
+  assert.deepEqual(summary(resumed), jobs.map(({ id }) => id === "threads" ? [id, 1000, 2000, 2] : [id, null, 2000, null]));
+  for (const record of [together, aloneFirst, oneSession.at(-1), splitSessions.at(-1)]) {
+    assert.deepEqual(ratios(record), ratios(resumed));
+    assert.deepEqual(summary(record), summary(resumed));
+  }
+  assert.deepEqual(ratios(first), ratios(splitSessions[1]), "resume does not mutate the original progress");
 });
 
 test("completed span records preserve warm-up, solo and measured failures on every reopen", async t => {

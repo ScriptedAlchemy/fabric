@@ -8,7 +8,7 @@ export const realJobs = [
   { id: "project-test", represents: "42 offline Fabric Node test files with 268 tests", cpus: 5, memoryMiB: 3072 },
   { id: "c-build", represents: "Compile and link zstd 1.5.7 and run the resulting compressor", cpus: 8, memoryMiB: 2048 },
   { id: "gzip", represents: "Single-thread gzip compression of the Linux source archive", cpus: 1, memoryMiB: 512 },
-  { id: "probe", represents: "200 monotonic wake deadlines at 50 ms intervals", cpus: 1, memoryMiB: 256 },
+  { id: "probe", represents: "At least 200 monotonic wake deadlines at 50 ms intervals", cpus: 1, memoryMiB: 256 },
 ] as const;
 
 export const realProbeSamples = 200;

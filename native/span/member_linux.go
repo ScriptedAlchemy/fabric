@@ -133,11 +133,11 @@ func (m *member) handle(f Frame) {
 	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
 		r := m.routes[frameID(f)]
+		m.mu.Unlock()
 		if s, ok := f.(Signal); ok && r == nil && s.Signal == int(syscall.SIGKILL) && m.cg != nil {
 			// A root that has exited here, or whose processes this member runs, may have left processes behind.
 			m.cg.end(s.ID)
 		}
-		m.mu.Unlock()
 		if r != nil {
 			r.deliver(f)
 		}
@@ -221,37 +221,17 @@ func (m *member) stop() {
 	}
 	if m.cg != nil {
 		// Nothing of a command outlives its member, a descendant that left its session included.
-		m.mu.Lock()
 		m.cg.close()
-		m.mu.Unlock()
 	}
 }
 
 // cgroupFor makes the cgroup a process starts in: its root's own for a root command, a new one inside its root's for
 // a process placed here. It returns the cgroup and a descriptor to start the process in it, or "" and -1.
 func (m *member) cgroupFor(s Spawn) (string, int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.cg == nil {
 		return "", -1
 	}
-	dir := ""
-	if s.Supervise {
-		if g, err := m.cg.root(s.ID); err == nil {
-			dir = g.dir
-		}
-	} else if d, err := m.cg.place(s.Root); err == nil {
-		dir = d
-	}
-	if dir == "" {
-		return "", -1
-	}
-	fd, err := openCgroup(dir)
-	if err != nil {
-		m.cg.exited(rootOf(s), dir)
-		return "", -1
-	}
-	return dir, fd
+	return m.cg.pin(s)
 }
 
 // discardCgroup removes the cgroup of a process that did not start.
@@ -259,9 +239,7 @@ func (m *member) discardCgroup(s Spawn, dir string) {
 	if dir == "" {
 		return
 	}
-	m.mu.Lock()
 	m.cg.exited(rootOf(s), dir)
-	m.mu.Unlock()
 }
 
 // rootOf is the id of the root command a spawn belongs to.
@@ -470,10 +448,10 @@ func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
 		m.mu.Lock()
 		delete(m.routes, id)
 		delete(m.procs, p)
+		m.mu.Unlock()
 		if p.cgroup != "" {
 			m.cg.exited(p.root, p.cgroup)
 		}
-		m.mu.Unlock()
 		if err != nil {
 			m.toHub.push(exitError(id, err))
 			return

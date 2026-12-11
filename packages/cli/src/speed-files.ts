@@ -19,13 +19,20 @@ export const pageWork = [
   { size: 2 * bytesPerMiB, requesters: 1 }, { size: 2 * bytesPerMiB, requesters: 4 },
 ] as const;
 
+const speedFileMiB = (sizeMiB: number) => Math.max(sizeMiB, 2);
+
+export function speedPageReadOffset(sizeMiB: number, requestSize: number, index: number) {
+  const blocks = Math.floor(speedFileMiB(sizeMiB) * bytesPerMiB / requestSize);
+  return (index % blocks) * requestSize;
+}
+
 export async function publishSpeedFiles(sizeMiB: number, peer: string, name: string, signal: AbortSignal, ready: () => void) {
   const directory = await mkdtemp(join(fabricHome(), ".speed-export-"));
   try {
     const file = await open(join(directory, "source"), "wx", 0o600);
     try {
       const block = Buffer.alloc(bytesPerMiB, 0x53);
-      for (let i = 0; i < Math.max(sizeMiB, 2); i++) {
+      for (let i = 0; i < speedFileMiB(sizeMiB); i++) {
         signal.throwIfAborted();
         await file.writeFile(block);
       }
@@ -86,7 +93,7 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
       const reads = Math.min(256, Math.max(4, Math.ceil(bytes / size / requesters)));
       const from = performance.now();
       await Promise.all(lanes.slice(0, requesters).map(async lane => {
-        for (let i = 0; i < reads; i++) await lane.read((i * size) % Math.max(size, bytes), size);
+        for (let i = 0; i < reads; i++) await lane.read(speedPageReadOffset(sizeMiB, size, i), size);
       }));
       const elapsed = performance.now() - from;
       samples.push({ size, requesters, reads, ms: elapsed });

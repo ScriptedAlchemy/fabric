@@ -224,6 +224,14 @@ func Decode(line []byte) (Frame, error) {
 
 func validSignal(n int) bool { return n >= 1 && n <= 64 }
 
+func checkGroupCount(count int) error {
+	const maxGroups = 64
+	if count > maxGroups {
+		return fmt.Errorf("%d supplementary groups, more than %d", count, maxGroups)
+	}
+	return nil
+}
+
 func validate(f Frame) error {
 	id := func(id string) error {
 		if id == "" {
@@ -252,8 +260,10 @@ func validate(f Frame) error {
 		if !(v.Stdin == StdinNull || (v.Supervise && v.Stdin == StdinStream) || (!v.Supervise && v.Stdin == StdinEOF)) {
 			return fmt.Errorf("invalid stdin mode %q for this spawn", v.Stdin)
 		}
-		if v.Groups != nil && len(*v.Groups) > 64 {
-			return fmt.Errorf("%d supplementary groups, more than 64", len(*v.Groups))
+		if v.Groups != nil {
+			if err := checkGroupCount(len(*v.Groups)); err != nil {
+				return err
+			}
 		}
 		if v.Umask != nil && (*v.Umask < 0 || *v.Umask > 0o777) {
 			return fmt.Errorf("umask %d out of range", *v.Umask)
