@@ -40,7 +40,7 @@
     "@module-federation/rsbuild-plugin": "2.9.7",
     "@module-federation/rstest": "2.9.7",
     "@rsbuild/core": "2.3.10",
-    "@rslib/core": "1.1.1",
+    "@rslib/core": "1.1.2",
     "@rstest/browser": "0.12.6",
     "@rstest/core": "0.12.6",
     "@types/node": "24.19.5",
