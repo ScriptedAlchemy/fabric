@@ -78,16 +78,16 @@ node scripts/installed-demos.mjs pnpm  # pnpm
 
 ## Application packages without kernels
 
-The application runtime needs the client and contract packages, with no guest SDK, Wasm images, Docker or native helper. Build the TypeScript packages and select its dependency closure:
+The application runtime needs the client, peer and contract packages, with no guest SDK, Wasm images, Docker or native helper. Build the TypeScript packages and select its dependency closure:
 
 ```sh
 npm ci --ignore-scripts
 npm run typecheck
-npm run build:packages -- --lib application --lib client --lib contract
+npm run build:packages -- --lib application --lib client --lib peer --lib contract
 node scripts/pack.mjs release/application --packages application
 ```
 
-This produces three tarballs: contract, client and application. Install them together in a consuming project:
+This produces four tarballs: contract, peer, client and application. Install them together in a consuming project:
 
 ```sh
 npm install /path/to/release/application/*.tgz
@@ -95,7 +95,7 @@ npm install /path/to/release/application/*.tgz
 
 All exports point to compiled JavaScript, including the worker bootstrap entry. The application demo builds and loads real Federation releases with `kernels: []`; these releases retain the same artifact pinning and byte verification as guest releases. [Application usage](packages/application/README.md)
 
-`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs all seven packages.
+`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs every published package.
 
 ## Publish
 
