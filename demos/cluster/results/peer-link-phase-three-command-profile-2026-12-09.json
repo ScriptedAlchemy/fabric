@@ -1,0 +1,470 @@
+{
+  "scope": "Host API timing for a single small-class command on the 10.203.12 RoCEv2 cable at fd4190e2. This echo isolates dispatch around the native addon. It does not measure pinned TLS admission, application service time, guest startup, or stream throughput.",
+  "method": [
+    "Built a private copy of the peer addon with cc -O3. The command entry point accepted the existing 88-byte timing buffer used by native reads. The reply carried the exporter verify duration in the existing verifyNs field. The progress thread and its Node notifications were unchanged.",
+    "Started the private addon on the Acer at 10.203.12.2 with an ephemeral port and a random 32-byte lane key. Connected from node-beta at 10.203.12.1. Sent 64-byte application commands using the addon directly, with one outstanding request. The exporter echoed bytes from a JavaScript promise continuation and added its callback-to-continuation interval to the reply.",
+    "In each of three successive connections, the Acer requested first and node-beta requested second. Each direction sent 15 warmups and 100 measured commands. Waited between directions using timers. Neither host was pinned and no workload was added to the installed services.",
+    "Used same-host monotonic clock differences. Values are median, p95 and p99 in microseconds. Percentiles are nearest rank. Quantiles for separate intervals cannot be added. The installed HTTPS path was not sampled in this echo experiment."
+  ],
+  "kernelSha256": "53a3c376a6fe906e70109f3bb7b4fbaa8ac4cf89371eea8093b1e355bf5f3798",
+  "kernel": "Both hosts reported 7.0.0-1027-nvidia. Hash is of the vmlinuz from the matching cached installed package on each host. No guest kernel ran.",
+  "hostLoad": {
+    "beforeSetup": {
+      "atLocal": "01:20:45",
+      "acer": [
+        31.58,
+        36.96,
+        46.98
+      ],
+      "node-beta": [
+        4.06,
+        3.33,
+        3.75
+      ]
+    },
+    "afterRuns": {
+      "atLocal": "01:38:32",
+      "acer": [
+        35.57,
+        34.19,
+        38.87
+      ],
+      "node-beta": [
+        0.21,
+        0.82,
+        2.23
+      ]
+    }
+  },
+  "intervals": {
+    "total": "JavaScript call to continuation after reply",
+    "post": "Requester engine setup, signing and send post",
+    "exchange": "Requester engine setup to reply receive callback before verification",
+    "exporterService": "Exporter receive callback to right before receive repost and reply send post",
+    "exporterVerify": "Exporter receive callback through reply-independent request verification",
+    "exporterJs": "Exporter JavaScript callback entry to its reply continuation",
+    "exporterDispatchResidual": "Exporter service minus exporter verify and exporter JS. Includes engine-to-loop scheduling, N-API preparation and reply setup. It does not isolate the TSFN wake from lock acquisition and handoff work.",
+    "transportResidual": "Exchange minus requester post and exporter service. Includes wire transit, completion polling and both hosts waking for CQ events, as well as exporter reply repost, signing and posting. It does not isolate wire transit or the first wake.",
+    "requesterVerify": "Requester receive callback through reply verification",
+    "requesterDispatch": "Requester verification to addon collection. Includes engine-to-loop wake, lock acquisition and earlier work in the TSFN callback.",
+    "requesterCopy": "Requester addon copy before returning the receive slot",
+    "requesterToJs": "Requester addon collection to JavaScript continuation. Includes copy, slot repost and promise resolution."
+  },
+  "runs": [
+    {
+      "connection": 1,
+      "requester": "acer",
+      "requestAddress": "10.203.12.2",
+      "replyAddress": "10.203.12.1",
+      "creditRetries": 0,
+      "microseconds": {
+        "total": [
+          396.98,
+          1459.62,
+          2186.27
+        ],
+        "post": [
+          5.34,
+          12.32,
+          15.55
+        ],
+        "exchange": [
+          335.59,
+          1086.32,
+          2068.18
+        ],
+        "exporterService": [
+          214.78,
+          762.22,
+          826.56
+        ],
+        "exporterVerify": [
+          1.26,
+          17.7,
+          28.51
+        ],
+        "exporterJs": [
+          5.64,
+          15.38,
+          33.22
+        ],
+        "exporterDispatchResidual": [
+          204.88,
+          741.44,
+          787.1
+        ],
+        "transportResidual": [
+          54.92,
+          462.42,
+          1223.86
+        ],
+        "requesterVerify": [
+          1.85,
+          12.13,
+          19.65
+        ],
+        "requesterDispatch": [
+          21.13,
+          210.82,
+          986.9
+        ],
+        "requesterCopy": [
+          0.74,
+          1.12,
+          1.34
+        ],
+        "requesterToJs": [
+          10.26,
+          23.44,
+          30.0
+        ]
+      }
+    },
+    {
+      "connection": 1,
+      "requester": "node-beta",
+      "requestAddress": "10.203.12.1",
+      "replyAddress": "10.203.12.2",
+      "creditRetries": 0,
+      "microseconds": {
+        "total": [
+          50.32,
+          167.52,
+          463.06
+        ],
+        "post": [
+          2.11,
+          2.61,
+          5.01
+        ],
+        "exchange": [
+          32.93,
+          127.33,
+          141.81
+        ],
+        "exporterService": [
+          22.34,
+          55.47,
+          79.82
+        ],
+        "exporterVerify": [
+          1.22,
+          1.86,
+          14.93
+        ],
+        "exporterJs": [
+          0.88,
+          5.41,
+          10.38
+        ],
+        "exporterDispatchResidual": [
+          18.7,
+          50.4,
+          63.68
+        ],
+        "transportResidual": [
+          7.26,
+          102.67,
+          111.09
+        ],
+        "requesterVerify": [
+          1.2,
+          12.32,
+          12.88
+        ],
+        "requesterDispatch": [
+          8.34,
+          14.48,
+          382.5
+        ],
+        "requesterCopy": [
+          0.18,
+          0.26,
+          0.64
+        ],
+        "requesterToJs": [
+          3.29,
+          7.42,
+          12.3
+        ]
+      }
+    },
+    {
+      "connection": 2,
+      "requester": "acer",
+      "requestAddress": "10.203.12.2",
+      "replyAddress": "10.203.12.1",
+      "creditRetries": 0,
+      "microseconds": {
+        "total": [
+          35.41,
+          73.9,
+          168.02
+        ],
+        "post": [
+          2.37,
+          6.93,
+          9.17
+        ],
+        "exchange": [
+          20.61,
+          33.15,
+          143.18
+        ],
+        "exporterService": [
+          11.59,
+          15.42,
+          128.48
+        ],
+        "exporterVerify": [
+          0.67,
+          0.77,
+          0.88
+        ],
+        "exporterJs": [
+          0.67,
+          3.23,
+          5.14
+        ],
+        "exporterDispatchResidual": [
+          9.98,
+          13.9,
+          124.43
+        ],
+        "transportResidual": [
+          6.3,
+          7.6,
+          12.54
+        ],
+        "requesterVerify": [
+          0.94,
+          1.3,
+          1.44
+        ],
+        "requesterDispatch": [
+          8.05,
+          21.7,
+          31.39
+        ],
+        "requesterCopy": [
+          0.13,
+          0.56,
+          1.09
+        ],
+        "requesterToJs": [
+          3.46,
+          9.46,
+          15.2
+        ]
+      }
+    },
+    {
+      "connection": 2,
+      "requester": "node-beta",
+      "requestAddress": "10.203.12.1",
+      "replyAddress": "10.203.12.2",
+      "creditRetries": 0,
+      "microseconds": {
+        "total": [
+          39.46,
+          293.58,
+          530.51
+        ],
+        "post": [
+          1.71,
+          5.7,
+          6.27
+        ],
+        "exchange": [
+          27.92,
+          150.22,
+          188.08
+        ],
+        "exporterService": [
+          17.61,
+          51.14,
+          115.09
+        ],
+        "exporterVerify": [
+          1.55,
+          2.1,
+          8.59
+        ],
+        "exporterJs": [
+          0.75,
+          5.6,
+          11.34
+        ],
+        "exporterDispatchResidual": [
+          15.02,
+          46.32,
+          104.32
+        ],
+        "transportResidual": [
+          7.14,
+          124.31,
+          169.95
+        ],
+        "requesterVerify": [
+          0.73,
+          5.78,
+          6.35
+        ],
+        "requesterDispatch": [
+          5.18,
+          105.98,
+          338.91
+        ],
+        "requesterCopy": [
+          0.08,
+          0.66,
+          0.86
+        ],
+        "requesterToJs": [
+          2.3,
+          9.81,
+          10.96
+        ]
+      }
+    },
+    {
+      "connection": 3,
+      "requester": "acer",
+      "requestAddress": "10.203.12.2",
+      "replyAddress": "10.203.12.1",
+      "creditRetries": 0,
+      "microseconds": {
+        "total": [
+          500.01,
+          1533.06,
+          1633.26
+        ],
+        "post": [
+          4.88,
+          7.78,
+          11.02
+        ],
+        "exchange": [
+          424.16,
+          1418.05,
+          1522.22
+        ],
+        "exporterService": [
+          216.02,
+          600.16,
+          650.4
+        ],
+        "exporterVerify": [
+          11.11,
+          28.11,
+          53.09
+        ],
+        "exporterJs": [
+          7.17,
+          18.0,
+          32.03
+        ],
+        "exporterDispatchResidual": [
+          200.99,
+          564.72,
+          607.76
+        ],
+        "transportResidual": [
+          83.26,
+          851.22,
+          1098.93
+        ],
+        "requesterVerify": [
+          6.71,
+          14.37,
+          16.21
+        ],
+        "requesterDispatch": [
+          28.36,
+          233.01,
+          329.42
+        ],
+        "requesterCopy": [
+          0.69,
+          1.07,
+          1.18
+        ],
+        "requesterToJs": [
+          9.66,
+          23.17,
+          45.82
+        ]
+      }
+    },
+    {
+      "connection": 3,
+      "requester": "node-beta",
+      "requestAddress": "10.203.12.1",
+      "replyAddress": "10.203.12.2",
+      "creditRetries": 0,
+      "microseconds": {
+        "total": [
+          208.62,
+          1438.56,
+          1731.03
+        ],
+        "post": [
+          1.38,
+          20.74,
+          21.25
+        ],
+        "exchange": [
+          103.64,
+          926.21,
+          1346.8
+        ],
+        "exporterService": [
+          44.95,
+          282.67,
+          649.44
+        ],
+        "exporterVerify": [
+          1.9,
+          12.72,
+          15.65
+        ],
+        "exporterJs": [
+          2.03,
+          14.64,
+          18.77
+        ],
+        "exporterDispatchResidual": [
+          38.7,
+          262.51,
+          638.51
+        ],
+        "transportResidual": [
+          26.49,
+          738.72,
+          858.59
+        ],
+        "requesterVerify": [
+          1.99,
+          28.54,
+          31.49
+        ],
+        "requesterDispatch": [
+          15.5,
+          470.78,
+          566.54
+        ],
+        "requesterCopy": [
+          0.11,
+          2.02,
+          2.16
+        ],
+        "requesterToJs": [
+          2.98,
+          27.22,
+          27.92
+        ]
+      }
+    }
+  ],
+  "finding": "The exporter dispatch residual was the largest nonoverlapping measured interval at the median in six runs. Its Acer-requesting median ranged from 10 to 205 microseconds. Requester dispatch reached 987 microseconds at p99. There were no credit retries. The results locate delay around the native-to-JavaScript handoff, but do not split scheduler delay from work before and after it or attribute the full Phase 5 gap against HTTPS."
+}
