@@ -7,7 +7,7 @@ import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
 import { installed, mainModule, nodeBuildDir } from "./build-dir.ts";
-import { providerFlagOptions } from "./provider-options.ts";
+import { parseProviderOptions } from "./provider-options.ts";
 import { serviceUsage, UsageError } from "./usage.ts";
 
 const execute = promisify(execFile);
@@ -182,20 +182,13 @@ export async function readServiceRecord(path: string): Promise<ServiceRecord> {
   }
 }
 
-function hasFlag(args: readonly string[], flag: string): boolean {
-  return args.some(arg => arg === flag || arg.startsWith(`${flag}=`));
-}
-
 export function parseServiceInstall(args: readonly string[]): { command: "up" | "join"; args: string[] } {
   const [command, ...rest] = args;
   if (command !== "up" && command !== "join") throw new UsageError(`fabric service install needs up or join.\nUsage\n${serviceUsage}`);
   try {
-    parseArgs({ args: rest, options: providerFlagOptions });
+    parseProviderOptions(command, rest);
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
-  }
-  if ((command === "up" && hasFlag(rest, "--invite-file")) || (command === "join" && hasFlag(rest, "--fabric-name"))) {
-    throw new UsageError("Use an invite to choose the fabric when joining");
   }
   return { command, args: rest };
 }

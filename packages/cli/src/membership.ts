@@ -3,9 +3,9 @@ import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { access, readFile, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
-import { connect, isIPv4 } from "node:net";
+import { connect } from "node:net";
 import type { Server } from "node:net";
-import { availableParallelism, hostname, networkInterfaces, userInfo } from "node:os";
+import { availableParallelism, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -37,7 +37,6 @@ import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provide
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
-import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
@@ -46,7 +45,7 @@ import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
-import { providerFlagOptions } from "./provider-options.ts";
+import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { discoverMembership, localControl, locator } from "./enrollment.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
@@ -71,10 +70,7 @@ export async function listenAddress(
   routeSource = defaultRouteSource,
   speed = interfaceSpeedMbps,
 ): Promise<{ host: string; port: number; advertise: string; links: readonly LinkInterface[] }> {
-  const match = /^([^:]+):(\d+)$/.exec(value);
-  const host = match?.[1];
-  const port = Number(match?.[2]);
-  if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
+  const { host, port } = parseProviderListen(value);
   const available = hostLinks(interfaces, speed);
   if (host !== "0.0.0.0") return { host, port, advertise: host, links: available.filter(link => link.address === host) };
   const addresses = Object.entries(interfaces ?? networkInterfaces()).flatMap(([name, entries]) =>
@@ -101,17 +97,6 @@ export async function listenAddress(
 
 const virtualInterface = /^(utun|tun|tap|wg|tailscale|zt|ppp|ipsec|gif|stf|awdl|llw|anpi|docker|br-|veth|virbr|vmnet|vboxnet|bridge|cni|flannel|podman)/;
 const privateLan = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
-
-function mounts(values: string[] = []) {
-  const pairs = values.map(spec => {
-    const at = spec.indexOf("=");
-    if (at < 1 || at === spec.length - 1) throw new Error("--workspace requires NAME=DIR");
-    return [membershipName(spec.slice(0, at)), resolve(spec.slice(at + 1))];
-  });
-  const result: Record<string, string> = Object.fromEntries(pairs);
-  if (Object.keys(result).length !== pairs.length) throw new Error("Each workspace name may be configured once");
-  return result;
-}
 
 const onLoopback = (url: string) => new URL(url).hostname === "127.0.0.1";
 async function storedEnrollment(path: string) {
@@ -166,24 +151,10 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
 }
 
 async function launch({ command, args, home }: Launch) {
-  const { values } = parseArgs({ args, options: providerFlagOptions });
+  const { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, name, workspaces } = parseProviderOptions(command, args);
   const cpus = availableParallelism();
-  const cap = values["max-jobs"];
-  const maxJobs = cap === undefined ? cpus : Number(cap);
-  if (cap !== undefined && (!/^\d+$/.test(cap) || !Number.isSafeInteger(maxJobs) || maxJobs < 1)) {
-    throw new Error("--max-jobs must be a positive integer");
-  }
-  const concurrency = Math.min(cpus, maxJobs);
-  const memoryBudgetMiB = providerMemoryBudget(values["memory-budget-mib"] === undefined ? undefined : Number(values["memory-budget-mib"]));
-  const floor = values["memory-floor-mib"];
-  const memoryFloorMiB = floor === undefined ? undefined : Number(floor);
-  if (floor !== undefined && (!/^\d+$/.test(floor) || !Number.isSafeInteger(memoryFloorMiB))) {
-    throw new Error("--memory-floor-mib must be a non-negative integer");
-  }
-  if ((command === "up" && values["invite-file"]) || (command === "join" && values["fabric-name"])) throw new Error("Use an invite to choose the fabric when joining");
+  const concurrency = Math.min(cpus, maxJobs ?? cpus);
   const { host, port, advertise, links } = await listenAddress(values.listen ?? "0.0.0.0:0");
-  const name = membershipName(values.name ?? hostname().split(".")[0]);
-  const workspaces = mounts(values.workspace);
   const identity = await providerIdentity(home);
   const { id } = identity;
   const statePath = join(home, savedState.enrollment.file);

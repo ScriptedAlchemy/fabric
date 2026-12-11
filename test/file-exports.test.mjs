@@ -5,10 +5,14 @@ import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { duplexPair } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { PeerSessions } from "@fabric/peer";
+import { PeerFrames } from "@fabric/peer/frames";
+import { LeaseAdmissions } from "@fabric/peer/lease";
+import { encodePeerHeader, peerOperation } from "@fabric/contract/peer";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFileExports, mountTeardownMs } from "@fabric/provider/file-exports";
 import { computeMembership } from "@fabric/provider/membership-service";
@@ -120,6 +124,39 @@ test("a sharing provider issues a job grant and serves the file to that recipien
       assert.deepEqual((await fs.readdir(`/${name}`)).map(entry => entry.name).sort(), names);
     }
   } finally { await fs.close(); }
+});
+
+test("a mount cancelled before its handler starts does not retain its peer session", async t => {
+  const fabric = await openFabric(t);
+  const member = await fabric.enroll("cancelled-reader");
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: [member.id], ttlMs: 60_000 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "ro" });
+  assert.equal(grant.status, 200);
+
+  const [socket, sender] = duplexPair();
+  const completed = Promise.withResolvers();
+  let session;
+  const frames = new PeerFrames(socket, false, async (header, body, signal) => {
+    const reply = await fabric.files.handlePeer(session, header, body, signal);
+    if (header.operation === peerOperation.mount) completed.resolve({ reply, cancelled: signal.aborted });
+    return reply;
+  });
+  session = { peer: member.id, frames, admissions: new LeaseAdmissions() };
+  t.after(() => { frames.close(); sender.destroy(); });
+  sender.resume();
+  const body = Buffer.from(JSON.stringify(grant.body));
+  const header = (sequence, operation, length) => Buffer.from(encodePeerHeader({
+    sequence, request: sequence, direction: 0, operation, stream: 1, handle: 0, offset: 0n, requested: 0,
+    length, error: 0, serviceNs: 0n, readNs: 0n, verifyNs: 0n, tag: new Uint8Array(16),
+  }));
+  // Both ordinary frames arrive in one read. Reset runs before the deferred mount handler starts.
+  sender.write(Buffer.concat([header(1n, peerOperation.mount, body.length), body, header(2n, peerOperation.reset, 0)]));
+  const result = await completed.promise;
+  assert.equal(result.cancelled, true);
+  assert.ok(JSON.parse(Buffer.from(result.reply.body).toString()).error, "a cancelled mount must be refused");
+  // Let the frame handler's completion return its own credit; a leaked mount would still retain the session.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frames.idle, true);
 });
 
 test("file grants name the refusal for an unknown export, the wrong mode, the wrong recipient, expiry, and revocation", async t => {

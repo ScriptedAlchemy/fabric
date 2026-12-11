@@ -1,4 +1,10 @@
+import { isIPv4 } from "node:net";
+import { hostname } from "node:os";
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
 import type { ParseArgsOptionsConfig } from "node:util";
+import { membershipName } from "@fabric/contract/membership";
+import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 
 /** Flags shared by `fabric up` and `fabric join`. `fabric service install` records the same set. */
 export const providerFlagOptions = {
@@ -14,3 +20,42 @@ export const providerFlagOptions = {
   "memory-floor-mib": { type: "string" },
   "max-jobs": { type: "string" },
 } satisfies ParseArgsOptionsConfig;
+
+/** Validate the endpoint without probing interfaces or opening a listener. */
+export function parseProviderListen(value: string) {
+  const match = /^([^:]+):(\d+)$/.exec(value);
+  const host = match?.[1];
+  const port = Number(match?.[2]);
+  if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
+  return { host, port };
+}
+
+/** Installation and startup accept the same options before writing configuration or identity state. */
+export function parseProviderOptions(command: "up" | "join", args: readonly string[]) {
+  const { values } = parseArgs({ args: [...args], options: providerFlagOptions });
+  const cap = values["max-jobs"];
+  const maxJobs = cap === undefined ? undefined : Number(cap);
+  if (cap !== undefined && (!/^\d+$/.test(cap) || !Number.isSafeInteger(maxJobs) || maxJobs! < 1)) {
+    throw new Error("--max-jobs must be a positive integer");
+  }
+  const memoryBudgetMiB = providerMemoryBudget(values["memory-budget-mib"] === undefined ? undefined : Number(values["memory-budget-mib"]));
+  const floor = values["memory-floor-mib"];
+  const memoryFloorMiB = floor === undefined ? undefined : Number(floor);
+  if (floor !== undefined && (!/^\d+$/.test(floor) || !Number.isSafeInteger(memoryFloorMiB))) {
+    throw new Error("--memory-floor-mib must be a non-negative integer");
+  }
+  if ((command === "up" && values["invite-file"] !== undefined) || (command === "join" && values["fabric-name"] !== undefined)) {
+    throw new Error("Use an invite to choose the fabric when joining");
+  }
+  parseProviderListen(values.listen ?? "0.0.0.0:0");
+  const name = membershipName(values.name ?? hostname().split(".")[0]);
+  if (values["fabric-name"] !== undefined) membershipName(values["fabric-name"]);
+  const pairs = (values.workspace ?? []).map(spec => {
+    const at = spec.indexOf("=");
+    if (at < 1 || at === spec.length - 1) throw new Error("--workspace requires NAME=DIR");
+    return [membershipName(spec.slice(0, at)), resolve(spec.slice(at + 1))];
+  });
+  const workspaces: Record<string, string> = Object.fromEntries(pairs);
+  if (Object.keys(workspaces).length !== pairs.length) throw new Error("Each workspace name may be configured once");
+  return { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, name, workspaces };
+}
