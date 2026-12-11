@@ -17,7 +17,7 @@ import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contrac
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
-import type { GuestRoots } from "./guest-roots.ts";
+import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
 
@@ -90,7 +90,7 @@ export interface ProviderLimits {
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
 type ExecuteJob = (cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent,
-  member: ProviderId) => Promise<ContractOutcome>;
+  member: ProviderId, root?: GuestRootImage) => Promise<ContractOutcome>;
 
 interface WorkspaceStream {
   prepare(job: ProcessJob, id: JobId, provider: ProviderId, transfer: JobTransfer): Promise<
@@ -536,10 +536,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
         env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
       const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
-      return async (cpus, context, send, member) => {
+      return async (cpus, context, send, _member, root) => {
         send({ type: "accepted", job: id, provider: self });
-        await using root = digest ? roots?.acquire(digest, id, member) : undefined;
-        if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const result = await executeGuest({ ...requestJob, cpus, ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {
@@ -590,7 +588,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   }
 
   async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId, scope: JobScope,
-    run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>, input: ReturnType<typeof jobStdin> | undefined) {
+    run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>,
+    input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined) {
+    await using pinnedRoot = root;
     const { cpus, controller, release } = admitted;
     if (session.frames.signal.aborted) {
       // The submitter left before the job started.
@@ -608,7 +608,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     let outcome: ContractOutcome;
     try {
       signal.throwIfAborted();
-      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), member);
+      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), member, pinnedRoot);
     } catch (error) {
       outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
@@ -666,11 +666,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
       const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit);
+      const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
+      const root = digest ? roots?.acquire(digest, id, member) : undefined;
+      if (digest && !root) {
+        admitted.release();
+        throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
+      }
       const input = stdin ? jobStdin(AbortSignal.any([admitted.controller.signal, session.frames.signal])) : undefined;
       jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
-      setImmediate(() => void streamPeerJob(session, frame.stream, id, scope, run, member, admitted, input)
+      setImmediate(() => void streamPeerJob(session, frame.stream, id, scope, run, member, admitted, input, root)
         .finally(() => jobs.delete(frame.stream)));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {

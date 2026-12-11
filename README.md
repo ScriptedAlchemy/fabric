@@ -134,7 +134,7 @@ When both hosts have the [Linux ARM64 RoCEv2 helper](RELEASING.md#what-runs-from
 
 RoCE admission and the one-time session key use pinned TLS. The RoCE payload is plaintext with keyed chunk digests. For a disk image the receiver verifies that the bytes match what the admitted sender sent for that archive identity. Enrolled senders are trusted to have built the disk from the named archive. A receiver can boot a verified image from RAM while it is written to disk.
 
-Each provider counts stored images and staging against a 64 GiB cap and leaves 10 GiB free on the cache filesystem at admission. Durable images stay available across provider restarts. When space runs out, stop the provider before removing unused digest files from `FABRIC_HOME/fleet-roots`. Interrupted or mismatched transfers leave no cache entry.
+Each provider counts stored images and staging against a 64 GiB cap and leaves 10 GiB free on the cache filesystem at admission. Durable images stay available across provider restarts. If a new root needs room, the provider reclaims the least recently used idle images and logs the bytes reclaimed. It protects images in active use or being persisted, and gives a newly staged image up to five minutes for its staging job to acquire it. A stale cache offer can be retried as an admission refusal. Interrupted or mismatched transfers leave no cache entry.
 
 Every result names its backend. Its receipt names the provider that ran the job, the backend, the image digest and the timings. The backend is `native-vm`, emulated `wasm`, or a native process.
 

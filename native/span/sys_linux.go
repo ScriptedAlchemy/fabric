@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -133,48 +135,134 @@ func (m taskMemory) Close() { m.f.Close() }
 const maxString = 1 << 17
 
 func (m taskMemory) cString(addr uint64) (string, error) {
-	var out []byte
-	buf := make([]byte, 256)
-	for len(out) < maxString {
-		n, err := m.f.ReadAt(buf, int64(addr)+int64(len(out)))
-		if n == 0 {
-			if err == nil {
-				err = errors.New("short read")
+	r := newExecMemory(m.f, os.Getpagesize())
+	return r.cString(addr)
+}
+
+func (m taskMemory) stringArray(addr uint64) ([]string, error) {
+	r := newExecMemory(m.f, os.Getpagesize())
+	return r.stringArray(addr)
+}
+
+// execMemory is an ephemeral read cache for one exec vector or path. A page is
+// never read through a boundary, and a short read only makes its prefix usable.
+// Do not reuse bytes from another notification.
+type execMemory struct {
+	mem   io.ReaderAt
+	size  uint64
+	next  int
+	pages [8]execPage
+}
+
+type execPage struct {
+	base uint64
+	data []byte
+	n    int
+	err  error
+}
+
+func newExecMemory(mem io.ReaderAt, pageSize int) *execMemory {
+	return &execMemory{mem: mem, size: uint64(pageSize)}
+}
+
+func (r *execMemory) slab(addr uint64) ([]byte, error) {
+	if addr > math.MaxInt64 {
+		return nil, errors.New("invalid task address")
+	}
+	base := addr - addr%r.size
+	offset := int(addr - base)
+	for i := range r.pages {
+		if p := &r.pages[i]; p.data != nil && p.base == base {
+			if offset < p.n {
+				return p.data[offset:p.n], nil
 			}
+			return nil, p.err
+		}
+	}
+	p := &r.pages[r.next]
+	r.next = (r.next + 1) % len(r.pages)
+	if p.data == nil {
+		p.data = make([]byte, int(r.size))
+	}
+	p.base = base
+	p.n, p.err = r.mem.ReadAt(p.data, int64(base))
+	if p.err == nil {
+		p.err = io.ErrUnexpectedEOF
+	}
+	if offset >= p.n {
+		return nil, p.err
+	}
+	return p.data[offset:p.n], nil
+}
+
+func (r *execMemory) cString(addr uint64) (string, error) {
+	var out []byte
+	for len(out) < maxString {
+		buf, err := r.slab(addr + uint64(len(out)))
+		if err != nil {
 			return "", err
 		}
-		if k := bytes.IndexByte(buf[:n], 0); k >= 0 {
+		buf = buf[:min(len(buf), maxString-len(out))]
+		if k := bytes.IndexByte(buf, 0); k >= 0 {
+			if len(out) == 0 {
+				return string(buf[:k]), nil
+			}
 			return string(append(out, buf[:k]...)), nil
 		}
-		out = append(out, buf[:n]...)
+		out = append(out, buf...)
 	}
 	return "", errors.New("string too long")
 }
 
 // stringArray reads a NULL-terminated array of string pointers such as argv or envp.
-func (m taskMemory) stringArray(addr uint64) ([]string, error) {
+func (r *execMemory) stringArray(addr uint64) ([]string, error) {
 	out := []string{}
 	if addr == 0 {
 		return out, nil
 	}
-	var word [8]byte
-	for i := uint64(0); ; i++ {
-		if i > 1<<16 {
-			return nil, errors.New("array too long")
-		}
-		if _, err := m.f.ReadAt(word[:], int64(addr+8*i)); err != nil {
-			return nil, err
-		}
-		p := binary.LittleEndian.Uint64(word[:])
-		if p == 0 {
-			return out, nil
-		}
-		s, err := m.cString(p)
+	// Copy the current batch of pointers before looking up strings. A string
+	// read may evict and reuse the pointer page's cache slot.
+	var pointers [512]uint64
+	for i := 0; i <= 1<<16; {
+		buf, err := r.slab(addr)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		n := min(len(buf)/8, len(pointers), (1<<16)+1-i)
+		if n == 0 {
+			// An unaligned pointer may straddle two readable pages. Read
+			// the missing bytes without crossing any other boundary.
+			var word [8]byte
+			used := copy(word[:], buf)
+			rest, err := r.slab(addr + uint64(used))
+			if err != nil {
+				return nil, err
+			}
+			if len(rest) < 8-used {
+				return nil, io.ErrUnexpectedEOF
+			}
+			copy(word[used:], rest)
+			pointers[0] = binary.LittleEndian.Uint64(word[:])
+			n = 1
+		} else {
+			for j := range n {
+				pointers[j] = binary.LittleEndian.Uint64(buf[j*8:])
+			}
+		}
+		for _, p := range pointers[:n] {
+			if p == 0 {
+				return out, nil
+			}
+			s, err := r.cString(p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s)
+		}
+		addr += uint64(8 * n)
+		i += n
 	}
+	return nil, errors.New("array too long")
 }
 
 const (

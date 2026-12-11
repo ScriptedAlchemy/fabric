@@ -33,6 +33,50 @@ test("RDMA root staging validates endpoints and wire frames", () => {
   assert.equal(parseRootRdmaFrame(JSON.stringify({ status: "connect", ports: [1234], secret: "weak" })).ok, false);
 });
 
+test("root staging reclaims idle durable entries without evicting leased images", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-root-reclaim-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const storage = join(directory, "store");
+  const helper = join(directory, "helper.mjs");
+  const idle = "b".repeat(64);
+  const active = "c".repeat(64);
+  const cap = archive.imageBytes * 2;
+  const options = { cap, floor: 0, rdma: { helper: { path: helper, interfaces }, nativeDigest: identity, memoryDirectory: directory } };
+  await (await openGuestRoots(storage, {}, { cap, floor: 0 })).settled();
+  await Promise.all([idle, active].map(digest => writeFile(join(storage, digest), Buffer.alloc(archive.imageBytes))));
+  await writeFile(helper, `#!${process.execPath}
+import { readFileSync, writeFileSync } from "node:fs";
+readFileSync(0);
+process.stdout.write("READY 31337\\n");
+writeFileSync(process.argv[3], Buffer.alloc(Number(process.argv[4]), 7));
+process.stdout.write("OK 0\\n");
+`, { mode: 0o700 });
+  const logs = [];
+  const roots = await openGuestRoots(storage, {}, { ...options, log: message => logs.push(message) });
+  t.after(() => roots.settled());
+  const member = (await providerFixture(t, { directory })).key.id;
+  const lease = roots.acquire(active, randomUUID(), member);
+  assert.ok(lease);
+  await using held = lease;
+  const { builder } = roots.offer().rdma;
+  assert.equal(roots.offer().stagingBytes, archive.imageBytes);
+  const job = randomUUID();
+  const result = await roots.stageRdma({ links, builder }, archive, job, member, t.signal, 100, 0, () => {
+    assert.equal(roots.has(idle), false, "the stale offer is retired before the transfer");
+    assert.equal(roots.acquire(idle, randomUUID(), member), undefined);
+    assert.equal(roots.has(active), true);
+    assert.equal(roots.offer().stagingBytes, 0, "an active staging operation is exclusive");
+  });
+  assert.ok(typeof result === "object" && "transferMs" in result, JSON.stringify(result));
+  assert.deepEqual(await readFile(held.image), Buffer.alloc(archive.imageBytes));
+  assert.ok(logs.some(message => message.includes(`reclaimed ${archive.imageBytes} bytes`)));
+  assert.equal(roots.offer().stagingBytes, 0, "staging ownership and the active lease protect the full cache");
+  await using staged = roots.acquire(archive.sha256, job, member);
+  assert.equal(staged.receipt.cache, "miss");
+  await roots.settled();
+  assert.deepEqual((await readdir(storage)).sort(), [archive.sha256, active].sort());
+});
+
 test("pinned RoCE staging falls back before verification and publishes only complete compatible images", { timeout: 15_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-rdma-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

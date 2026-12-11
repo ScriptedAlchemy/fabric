@@ -16,6 +16,7 @@ const MiB = 2 ** 20;
 const GiB = 2 ** 30;
 const stagingCap = 64 * GiB;
 const diskFloor = 10 * GiB;
+const stagingOwnerMs = 5 * 60_000;
 
 export interface GuestRootImage {
   image: string;
@@ -38,13 +39,17 @@ interface RootEntry {
   path: string;
   bytes: number;
   users: number;
-  built?: { job: JobId; member: ProviderId; ms: number; transfer: JobTransfer };
+  built?: { job: JobId; member: ProviderId; ms: number; transfer: JobTransfer; reservedUntil: number };
   memory?: { users: number };
+  persisting?: true;
+  used?: true;
 }
 
 /** One enrolled provider owns this directory under its exclusively bound FABRIC_HOME. */
 export async function openGuestRoots(directory: string, native: Omit<Parameters<typeof buildFleetRoot>[3], "signal">,
-  { cap = stagingCap, floor = diskFloor, rdma }: { cap?: number; floor?: number; rdma?: RdmaReceiver } = {}) {
+  { cap = stagingCap, floor = diskFloor, rdma, log }: {
+    cap?: number; floor?: number; rdma?: RdmaReceiver; log?: (message: string) => void;
+  } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const staging = join(directory, ".upload");
   await rm(staging, { recursive: true, force: true });
@@ -80,15 +85,54 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   const flushes = new Set<Promise<void>>();
   const rdmaOffer = memory && rdma && { builder: rootBuilderIdentity(rdma.nativeDigest) };
 
-  function freeBytes() {
+  function freeBytes(reclaimable = 0) {
     const { bavail, bsize } = statfsSync(directory);
-    return Math.max(0, Math.min(cap - stored, bavail * bsize - floor - pendingDiskBytes));
+    return Math.max(0, Math.min(cap - stored, bavail * bsize - floor - pendingDiskBytes) + reclaimable);
+  }
+
+  function idle(entry: RootEntry) {
+    // Give the upload's job a bounded handoff window even if it has not acquired the image yet.
+    return !entry.users && !entry.memory && !entry.persisting &&
+      (!entry.built || entry.used || entry.built.reservedUntil <= performance.now());
+  }
+
+  async function reclaim(required: number, signal: AbortSignal) {
+    let reclaimed = 0;
+    try {
+      for (const [digest, entry] of images) {
+        if (!idle(entry)) continue;
+        if (required <= freeBytes()) break;
+        signal.throwIfAborted();
+        // Remove the offer synchronously before unlinking. An acquire either got
+        // here first and pinned the entry, or now sees a cache miss.
+        images.delete(digest);
+        try {
+          await rm(entry.path);
+        } catch (error) {
+          if (!(error instanceof Error && Reflect.get(error, "code") === "ENOENT")) {
+            images.set(digest, entry);
+            throw error;
+          }
+        }
+        stored -= entry.bytes;
+        reclaimed += entry.bytes;
+      }
+    } finally {
+      if (reclaimed) log?.(`fabric: reclaimed ${reclaimed} bytes of idle root images`);
+    }
+  }
+
+  function stagingBytes() {
+    let reclaimable = 0;
+    for (const entry of images.values()) if (idle(entry)) reclaimable += entry.bytes;
+    return freeBytes(reclaimable);
   }
 
   function persistImage(digest: Sha256, entry: RootEntry) {
     const source = entry.path;
     const partial = join(directory, `.persist.${digest}`);
     const target = join(directory, digest);
+    entry.persisting = true;
     pendingDiskBytes += entry.bytes;
     const flushed = (async () => {
       try {
@@ -105,7 +149,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         rdma?.log?.(`fabric: Could not persist ${digest}: ${String(error)}`);
       } finally {
         pendingDiskBytes -= entry.bytes;
-        await rm(partial, { force: true });
+        try { await rm(partial, { force: true }); }
+        finally { delete entry.persisting; }
       }
     })();
     flushes.add(flushed);
@@ -119,7 +164,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     imageOnly: boolean, reserveMiB: number, transfer: JobTransfer, receive: ReceiveRoot): Promise<Staged | string> {
     if (preparing) return "This provider is already preparing a root";
     const required = root.imageBytes + (imageOnly ? 0 : root.archiveBytes);
-    const free = freeBytes();
+    const free = stagingBytes();
     if (required > free) return `Root staging needs ${required} bytes of disk space, with ${free} available within the cache cap and disk floor`;
 
     const rdmaPath = reserveMiB > 0 && memory ? join(memory, root.sha256) : undefined;
@@ -128,6 +173,10 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     preparing = finished.promise;
     pinnedMiB = reserveMiB;
     try {
+      signal.throwIfAborted();
+      await reclaim(required, signal);
+      const available = freeBytes();
+      if (required > available) return `Root staging needs ${required} bytes of disk space, with ${available} available after reclamation`;
       await mkdir(staging, { mode: 0o700 });
       signal.throwIfAborted();
       const archive = !imageOnly && rdmaPath ? rdmaPath : join(staging, "root.tar");
@@ -146,7 +195,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       }
       signal.throwIfAborted();
       const entry: RootEntry = {
-        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, users: 0, built: { job, member, ms: buildMs, transfer },
+        path: imageOnly ? image : join(directory, root.sha256), bytes: root.imageBytes, users: 0,
+        built: { job, member, ms: buildMs, transfer, reservedUntil: performance.now() + stagingOwnerMs },
       };
       if (imageOnly) {
         entry.memory = { users: 0 };
@@ -166,7 +216,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
 
   return {
     offer(): GuestRootOffer {
-      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : freeBytes(), ...(rdmaOffer && { rdma: rdmaOffer }) };
+      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : stagingBytes(), ...(rdmaOffer && { rdma: rdmaOffer }) };
     },
     pinnedMiB: () => pinnedMiB,
     async settled() {
@@ -180,7 +230,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const found = images.get(sha256);
       if (!found) return false;
       if (found.built?.job !== job || found.built.member !== member) throw new Error("Root is owned by another job");
-      if (found.users || found.memory) throw new Error("Root is still in use or being persisted");
+      if (found.users || found.memory || found.persisting) throw new Error("Root is still in use or being persisted");
       images.delete(sha256);
       try {
         await rm(found.path);
@@ -200,9 +250,16 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         : { sha256, cache: "hit" };
       const image = found.path;
       const resident = found.memory;
+      if (built) found.used = true;
       found.users++;
+      // The oldest idle images are considered first.
+      images.delete(sha256);
+      images.set(sha256, found);
       if (resident) resident.users++;
+      let released = false;
       return { image, receipt, ...(built && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
+        if (released) return;
+        released = true;
         found.users--;
         if (resident && --resident.users === 0 && found.path !== image) {
           await rm(image, { force: true }).catch(error => rdma?.log?.(`fabric: Could not clean up ${image}: ${String(error)}`));

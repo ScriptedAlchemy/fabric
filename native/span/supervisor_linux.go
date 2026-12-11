@@ -402,12 +402,22 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	}
 	agent := s.launchers[tgid] || s.stubs[tgid]
 	delete(s.launchers, tgid)
+	remoteCapacity := m.capacity
 	m.mu.Unlock()
 	if agent {
 		return local(ReasonAgent)
 	}
+	// Without a peer, continue the original syscall without reading its arguments
+	// or descriptors. The kernel still checks the exec, exactly as on the host.
+	if remoteCapacity <= 0 {
+		return local(ReasonNoRemoteSlot)
+	}
 	pathArg, argvArg, envArg := n.Args[0], n.Args[1], n.Args[2]
 	if n.Nr == nrExecveat {
+		// Flags alone are enough to rule these out; no need to read the path.
+		if n.Args[4] != 0 {
+			return local(ReasonExecAt)
+		}
 		pathArg, argvArg, envArg = n.Args[1], n.Args[2], n.Args[3]
 	}
 	mem, err := openTaskMemory(tid)
@@ -427,7 +437,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	}
 	// Every execveat flag fails the stub's exec, or answers for the stub file, before the kernel opens it: unknown flags
 	// give EINVAL on 6.12, AT_EXECVE_CHECK returns after the open on 7.3, and AT_SYMLINK_NOFOLLOW judges the wrong file.
-	if n.Nr == nrExecveat && (n.Args[4] != 0 || (int32(n.Args[0]) != atFdcwd && !path.IsAbs(file))) {
+	if n.Nr == nrExecveat && int32(n.Args[0]) != atFdcwd && !path.IsAbs(file) {
 		return local(ReasonExecAt)
 	}
 	// An exec after setuid past RLIMIT_NPROC fails with EAGAIN before the open.
@@ -440,6 +450,9 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		return local(ReasonUnreadable)
 	}
 	facts.Preference = preferenceFromEnv(env)
+	if facts.Preference == PreferLocal {
+		return local(ReasonOptOut)
+	}
 	facts.StdinTTY = stdinIsTerminal(tid)
 	facts.InheritsDescriptor = inheritsDescriptor(tid)
 	facts.StdioPipe = s.stdioPipe(tid)

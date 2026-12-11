@@ -1,10 +1,139 @@
 package main
 
 import (
+	"encoding/binary"
+	"fmt"
+	"io"
 	"os"
+	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 )
+
+type taskReadFixture struct {
+	data  []byte
+	reads int
+}
+
+func (m *taskReadFixture) ReadAt(dst []byte, off int64) (int, error) {
+	m.reads++
+	if off < 0 || off >= int64(len(m.data)) {
+		return 0, io.EOF
+	}
+	n := copy(dst, m.data[off:])
+	if n < len(dst) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestExecVectorReadCounts(t *testing.T) {
+	for _, page := range []int{4096, 65536} {
+		for _, count := range []int{0, 100, 1000} {
+			t.Run(fmt.Sprintf("%d/%d", page, count), func(t *testing.T) {
+				for _, prefix := range []string{"arg-", "env="} {
+					base := page * 4
+					m := &taskReadFixture{data: make([]byte, base+32*count+page)}
+					want := make([]string, count)
+					for i := range count {
+						want[i] = fmt.Sprintf("%s%d", prefix, i)
+						addr := base + i*32
+						binary.LittleEndian.PutUint64(m.data[page+i*8:], uint64(addr))
+						copy(m.data[addr:], want[i])
+					}
+					got, err := newExecMemory(m, page).stringArray(uint64(page))
+					if err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("%s: read %d of %d entries: %v", prefix, len(got), count, err)
+					}
+					expected := 1 + (count*8)/page
+					if count != 0 {
+						expected += (32*count-1)/page + 1
+					}
+					// One read per vector or data page for this packed fixture. The
+					// previous reader made 2N+1 ReadAt calls for short strings.
+					if m.reads != expected {
+						t.Fatalf("%s: read %d times, want %d", prefix, m.reads, expected)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestExecMemoryBoundaries(t *testing.T) {
+	const page = 4096
+	m := &taskReadFixture{data: make([]byte, 3*page+10)}
+	copy(m.data[page-2:], "four\x00")
+	copy(m.data[3*page+4:], "end\x00")
+	copy(m.data[3*page+8:], "xx")
+	r := newExecMemory(m, page)
+	for _, tc := range []struct {
+		addr uint64
+		want string
+	}{
+		{page - 2, "four"},
+		{3*page + 4, "end"},
+	} {
+		if got, err := r.cString(tc.addr); got != tc.want || err != nil {
+			t.Fatalf("string at %#x = %q, %v", tc.addr, got, err)
+		}
+	}
+	if _, err := r.cString(3*page + 8); err == nil {
+		t.Fatal("unterminated string must not use bytes beyond a short read")
+	}
+	if _, err := r.cString(^uint64(0)); err == nil {
+		t.Fatal("out-of-range address was accepted")
+	}
+	// A vector with one pointer crossing the page boundary. The next NULL
+	// terminates the vector, regardless of what follows in that page.
+	binary.LittleEndian.PutUint64(m.data[2*page-4:], page-2)
+	if got, err := newExecMemory(m, page).stringArray(2*page - 4); err != nil || !reflect.DeepEqual(got, []string{"four"}) {
+		t.Fatalf("split pointer = %q, %v", got, err)
+	}
+}
+
+func TestExecVectorPreservesBytesAndFirstPreference(t *testing.T) {
+	const page = 4096
+	env := []string{"FABRIC_SPAN=remote", "FABRIC_SPAN=local", "X=\xff"}
+	m := &taskReadFixture{data: make([]byte, 2*page)}
+	for i, s := range env {
+		addr := page + i*32
+		binary.LittleEndian.PutUint64(m.data[64+i*8:], uint64(addr))
+		copy(m.data[addr:], s)
+	}
+	got, err := newExecMemory(m, page).stringArray(64)
+	if err != nil || !reflect.DeepEqual(got, env) || preferenceFromEnv(got) != PreferRemote || allText(got...) {
+		t.Fatalf("env read changed raw bytes or preference: %q, %v", got, err)
+	}
+	copy(m.data[page:], "FABRIC_SPAN=local\x00")
+	got, err = newExecMemory(m, page).stringArray(64)
+	if err != nil || preferenceFromEnv(got) != PreferLocal {
+		t.Fatalf("next exec did not see its new preference: %q, %v", got, err)
+	}
+	readCount := m.reads
+	if empty, err := newExecMemory(m, page).stringArray(0); err != nil || len(empty) != 0 || m.reads != readCount {
+		t.Fatalf("null vector was read: %q, %v", empty, err)
+	}
+	binary.LittleEndian.PutUint64(m.data[64:], uint64(len(m.data)))
+	if got, err := newExecMemory(m, page).stringArray(64); err == nil {
+		t.Fatalf("unreadable pointer was accepted: %q", got)
+	}
+	binary.LittleEndian.PutUint64(m.data[len(m.data)-8:], 2*page-20)
+	copy(m.data[len(m.data)-20:], strings.Repeat("A", 10)+"\x00")
+	if got, err := newExecMemory(m, page).stringArray(uint64(len(m.data) - 8)); err == nil {
+		t.Fatalf("missing vector terminator was accepted: %q", got)
+	}
+}
+
+func TestNoPeerContinuesExecWithoutReadingItsArgs(t *testing.T) {
+	s := &supervisor{m: &member{cpus: 1}}
+	tid := syscall.Gettid()
+	redirect, decision, tgid := s.decide(-1, &seccompNotif{Pid: uint32(tid), Nr: nrExecve}, tid, "root")
+	if redirect != nil || decision != (Decision{Local, ReasonNoRemoteSlot}) || tgid != os.Getpid() || !countsAsLoad(decision.Reason) {
+		t.Fatalf("no-peer continuation: redirect %v, decision %+v, tgid %d", redirect, decision, tgid)
+	}
+}
 
 func TestPlacedInputRejectsNullDescriptorsWithDifferentSemantics(t *testing.T) {
 	for _, tc := range []struct {

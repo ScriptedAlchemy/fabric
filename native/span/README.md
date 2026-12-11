@@ -71,6 +71,11 @@ An exec stays local when any of these hold:
 - its path, argv, environment or working directory contains `/dev/shm`, which is private to each member. The supervisor checks this only once load has chosen another member, so the reasons line counts `dev-shm` for the execs it kept back and not for those that stayed by load;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
 
+Without remote capacity the supervisor continues the original syscall before reading its arguments or
+descriptors and reports `no-remote-slot`. With a peer, an explicit `FABRIC_SPAN=local` skips descriptor
+inspection and is not counted by load. The supervisor reads argument and environment vectors in page
+batches and does not reuse their bytes across exec notifications.
+
 Otherwise the decision is by load. The origin's load is the number of processes the supervisor itself kept here by load that have not exited. It watches each one through a pidfd. A process counts once however many times it execs, and stops counting when it exits or one of its later execs is redirected. While that count is below the member's vCPUs the exec stays local. Then it goes to whichever side has fewer processes per vCPU: redirected processes outstanding over the vCPUs in the last `capacity` frame, against the origin's count over its own vCPUs. A tie stays local. 80 jobs started at once on 5 and 5 vCPUs split 40 and 40, and `make -j10` holds five on each.
 
 The rule does not read `procs_running`. It counts each runnable task, so a job's pipeline weighs two or three times what one outstanding remote job weighs, and in `hub-local` it also counts the other member's work. Load from processes outside the supervised tree is not counted. `FABRIC_SPAN=remote` skips the output pipeline and load checks, which the tests use to place a process remotely.

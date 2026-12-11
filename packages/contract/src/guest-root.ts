@@ -13,7 +13,7 @@ export interface GuestRoot {
 
 export interface GuestRootOffer {
   readonly cached: readonly Sha256[];
-  /** Bytes available for the archive and the complete image together. */
+  /** Bytes available for the archive and the complete image together, including reclaimable idle images. */
   readonly stagingBytes: number;
   readonly rdma?: RootRdmaOffer;
 }

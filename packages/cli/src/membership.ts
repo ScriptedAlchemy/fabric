@@ -319,7 +319,7 @@ async function launch({ command, args, home }: Launch) {
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
     if (native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
-      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { ...(rdma && {
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { log: message => process.stderr.write(`${message}\n`), ...(rdma && {
         rdma: { helper: rdma.helper, nativeDigest: native.imageDigest, memoryDirectory: "/dev/shm",
           log: message => process.stderr.write(`${message}\n`) },
       }) });
