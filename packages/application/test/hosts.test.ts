@@ -3,6 +3,7 @@ import { setTimeout } from "node:timers/promises";
 import test from "node:test";
 import { createHttpApplicationHost, serveApplicationHost } from "../src/http.ts";
 import { createWorkerApplicationHost } from "../src/worker.ts";
+import { capability, createApplicationFabric, Int, unary } from "../src/index.ts";
 import { createHost } from "./fixtures/host.ts";
 import type { ApplicationHost } from "../src/types.ts";
 
@@ -71,6 +72,94 @@ test("HTTP host sessions prevent stale observers from executing after a server r
   const attached = await createHttpApplicationHost({ url: secondServer.url, token });
   t.after(() => attached.dispose());
   assert.equal(await attached.invoke("counter", "add", 2), 2);
+});
+
+test("a lost HTTP create cannot be reconciled on a replacement host", async t => {
+  const contract = capability("counter", 1, { add: unary(Int, Int, "Add.") });
+  const first = createHost({ id: "same-id" });
+  const { promise: created, resolve: confirmCreated } = Promise.withResolvers<void>();
+  const { promise: reply, resolve: releaseReply } = Promise.withResolvers<void>();
+  const server = await serveApplicationHost({ host: { ...first, async create(...args) {
+    const info = await first.create(...args);
+    confirmCreated();
+    await reply;
+    return info;
+  } }, token });
+  const client = await createHttpApplicationHost({ url: server.url, token });
+  t.after(async () => { releaseReply(); await client.dispose(); await server.close(); await first.dispose(); });
+  const fabric = createApplicationFabric({ hosts: [client] });
+  const abort = new AbortController();
+  const reason = new Error("stop waiting for create reply");
+  const rejected = assert.rejects(fabric.create({ name: "counter", contract }, { signal: abort.signal }), error => error === reason);
+  await created;
+  abort.abort(reason);
+  await rejected;
+  releaseReply();
+  assert.equal((await first.inspect("counter")).name, "counter");
+  await server.close();
+  const replacement = createHost({ id: first.id });
+  await replacement.create({ name: "counter", capability: "counter", configuration: 19 });
+  const restarted = await serveApplicationHost({ host: replacement, token, port: Number(new URL(server.url).port) });
+  t.after(async () => { await restarted.close(); await replacement.dispose(); });
+  await assert.rejects(fabric.dispose(), error => error instanceof AggregateError &&
+    error.errors[0]?.errors[0]?.errors[0]?.message.includes("session changed"));
+  assert.equal(await replacement.invoke("counter", "get", {}), 19);
+  assert.equal((await first.inspect("counter")).name, "counter");
+});
+
+test("an interrupted HTTP create is reconciled on its original host without replay", async t => {
+  const contract = capability("counter", 1, { add: unary(Int, Int, "Add.") });
+  const host = createHost({ id: "http-host" });
+  const { promise: created, resolve: confirmCreated } = Promise.withResolvers<void>();
+  const { promise: reply, resolve: releaseReply } = Promise.withResolvers<void>();
+  let creates = 0, cancels = 0;
+  const server = await serveApplicationHost({ host: { ...host, async create(...args) {
+    creates++;
+    const info = await host.create(...args);
+    confirmCreated();
+    await reply;
+    return info;
+  }, async cancelCreate(name, creation) {
+    cancels++;
+    return host.cancelCreate!(name, creation);
+  } }, token });
+  const client = await createHttpApplicationHost({ url: server.url, token });
+  t.after(async () => { releaseReply(); await client.dispose(); await server.close(); await host.dispose(); });
+  const fabric = createApplicationFabric({ hosts: [client] });
+  const abort = new AbortController();
+  const opening = assert.rejects(fabric.create({ name: "counter", contract }, { signal: abort.signal }), /stop waiting/);
+  await created;
+  abort.abort(new Error("stop waiting for create reply"));
+  await opening;
+  await fabric.dispose();
+  await assert.rejects(host.inspect("counter"), /not running/);
+  assert.deepEqual([creates, cancels], [1, 1]);
+});
+
+test("HTTP create rejection before dispatch or at the host leaves no uncertain reservation", async t => {
+  const contract = capability("counter", 1, { add: unary(Int, Int, "Add.") });
+  const host = createHost({ id: "http-host" });
+  await host.create({ name: "taken", capability: "counter", configuration: 5 });
+  let creates = 0, cancels = 0;
+  const server = await serveApplicationHost({ host: { ...host, async create(...args) {
+    creates++;
+    return host.create(...args);
+  }, async cancelCreate(name, creation) {
+    cancels++;
+    return host.cancelCreate!(name, creation);
+  } }, token });
+  const client = await createHttpApplicationHost({ url: server.url, token, maxMessageBytes: 2048 });
+  t.after(async () => { await client.dispose(); await server.close(); await host.dispose(); });
+  const fabric = createApplicationFabric({ hosts: [client] });
+  await assert.rejects(fabric.create({ name: "too-large", contract, configuration: "x".repeat(4096) }), /exceeds 2048/);
+  await assert.rejects(fabric.close("too-large"), /does not belong/);
+  assert.equal(creates, 0);
+  await assert.rejects(fabric.create({ name: "taken", contract }), /already been used/);
+  assert.equal(creates, 1);
+  await assert.rejects(fabric.close("taken"), /does not belong/);
+  await fabric.dispose();
+  assert.equal(cancels, 0);
+  assert.equal(await host.invoke("taken", "get", {}), 5);
 });
 
 test("HTTP cancellation ends the call without destroying or replaying its service", async t => {

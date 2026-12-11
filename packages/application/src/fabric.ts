@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import {
   parseApplicationServiceInfo,
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
 import { applicationVerb, isApplicationContract, type ApplicationContract } from "./contract.ts";
-import { ApplicationError, throwIfAborted, untilApplicationAbort } from "./errors.ts";
+import { ApplicationCreateNotSent, ApplicationError, throwIfAborted, untilApplicationAbort } from "./errors.ts";
 import type {
   ApplicationCallOptions,
   ApplicationFabric,
@@ -28,6 +29,7 @@ interface ManagedService {
   info?: ApplicationServiceInfo;
   placementHost?: string;
   ownedHost?: ApplicationHost;
+  uncertainCreate?: { readonly host: ApplicationHost; readonly creation: string };
   dependencies: readonly ApplicationServiceReference[];
   closing?: Promise<void>;
 }
@@ -47,6 +49,33 @@ function ref(value: ApplicationServiceReference): ApplicationServiceReference {
   const parsed = parseApplicationServiceReference(value);
   if (!parsed.ok) throw new ApplicationError("invalid-reference", `${parsed.error.path}: ${parsed.error.message}`);
   return parsed.value;
+}
+
+function snapshotDefinition<C extends ApplicationContract>(definition: ContractServiceDefinition<C>): ContractServiceDefinition<C> {
+  // Validate/copy JSON and resource bindings now, before placement or dependency lookup can await.
+  // Managed dependency names are intentionally resolved later, so they are not part of this request yet.
+  const { name, contract, release, configuration, resources, dependencies, placement } = definition;
+  const parsed = parseApplicationServiceRequest({
+    name, capability: contract.id, contractVersion: contract.version,
+    ...(release === undefined ? {} : { release }),
+    ...(configuration === undefined ? {} : { configuration }),
+    ...(resources === undefined ? {} : { resources }),
+  });
+  if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
+  const placed = placement === undefined ? undefined : { ...placement };
+  if (placed?.with !== undefined && typeof placed.with !== "string") {
+    // Keep all placement keys, so validation still refuses ambiguous placements.
+    Object.assign(placed, { with: ref(placed.with) });
+  }
+  return {
+    name, contract,
+    ...(parsed.value.release === undefined ? {} : { release: parsed.value.release }),
+    ...(parsed.value.configuration === undefined ? {} : { configuration: parsed.value.configuration }),
+    ...(parsed.value.resources === undefined ? {} : { resources: parsed.value.resources }),
+    ...(placed === undefined ? {} : { placement: placed }),
+    ...(dependencies === undefined ? {} : { dependencies: Object.fromEntries(Object.entries(dependencies).map(([alias, target]) =>
+      [alias, typeof target === "string" ? target : ref(target)])) }),
+  };
 }
 
 export function createApplicationFabric(options: ApplicationFabricOptions = {}): ApplicationFabric {
@@ -242,9 +271,11 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     for (const resource of Object.values(definition.resources ?? {})) {
       if (!host.resources.includes(resource)) throw new ApplicationError("resource-unavailable", `Resource ${resource} does not belong to host ${host.id}`);
     }
+    const creation = randomUUID();
     const parsed = parseApplicationServiceRequest({
       name: definition.name,
       capability: service.contract.id,
+      creation,
       ...(definition.release === undefined ? {} : { release: definition.release }),
       contractVersion: service.contract.version,
       ...(definition.configuration === undefined ? {} : { configuration: definition.configuration }),
@@ -253,7 +284,18 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     });
     if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
     throwIfAborted(signal);
-    const created = await host.create(parsed.value, { signal });
+    service.uncertainCreate = { host, creation };
+    let created: ApplicationServiceInfo;
+    try {
+      created = await host.create(parsed.value, { signal });
+      delete service.uncertainCreate;
+    } catch (error) {
+      if (error instanceof ApplicationCreateNotSent) {
+        delete service.uncertainCreate;
+        throw error.cause;
+      }
+      throw error;
+    }
     service.ownedHost = host;
     let info: ApplicationServiceInfo;
     try {
@@ -293,6 +335,17 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
         try { await closeManaged(dependent, true); } catch (error) { failures.push(error); }
       }
       await service.opening.catch(() => undefined);
+      if (service.uncertainCreate !== undefined) {
+        const { host, creation } = service.uncertainCreate;
+        try {
+          if (host.cancelCreate === undefined) throw new ApplicationError("create-unresolved",
+            `Ownership of ${host.id}/${service.name} is uncertain and this host cannot reconcile creation ${creation}`);
+          await host.cancelCreate(service.name, creation);
+          delete service.uncertainCreate;
+        } catch (error) {
+          failures.push(new AggregateError([error], `Ownership of ${host.id}/${service.name} is unresolved`));
+        }
+      }
       if (service.ownedHost !== undefined) {
         try {
           await service.ownedHost.close(service.name);
@@ -319,20 +372,20 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     if (!isApplicationContract(definition.contract)) {
       throw new ApplicationError("invalid-contract", "A service contract must be built with capability().");
     }
-    if (services.has(definition.name)) throw new ApplicationError("service-exists", `Application service ${definition.name} already belongs to this fabric`);
+    const snapshot = snapshotDefinition(definition);
+    if (services.has(snapshot.name)) throw new ApplicationError("service-exists", `Application service ${snapshot.name} already belongs to this fabric`);
     const service: ManagedService = {
-      name: definition.name,
-      // A copy, so later edits to the caller's object cannot change a starting service.
-      definition: { ...definition },
-      contract: definition.contract,
+      name: snapshot.name,
+      definition: snapshot,
+      contract: snapshot.contract,
       lifetime: new AbortController(),
       dependencies: [],
       opening: Promise.resolve().then(() => start(service, callOptions)),
     };
-    services.set(definition.name, service);
+    services.set(service.name, service);
     try { return observer(await service.opening, service.contract) as TypedServiceHandle<C>; }
     catch (error) {
-      if (!service.ownedHost && services.get(definition.name) === service) services.delete(definition.name);
+      if (!service.ownedHost && !service.uncertainCreate && services.get(service.name) === service) services.delete(service.name);
       throw error;
     }
   }

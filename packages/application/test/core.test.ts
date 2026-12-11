@@ -93,6 +93,50 @@ test("local resources and dependencies keep object identity while instances pres
   } finally { await fabric.dispose(); await host.dispose(); }
 });
 
+test("service submission snapshots nested options before placement and dependency awaits", async () => {
+  const store = {};
+  let context: ApplicationModuleContext | undefined;
+  const local = createLocalApplicationHost({ id: "left", resources: { store }, load: counterLoader({
+    opened(_, supplied) { context = supplied; },
+  }) });
+  const source = await local.create({ name: "source", capability: Counter.id });
+  const colocate = await local.create({ name: "colocate", capability: Counter.id });
+  const inspecting = deferred<void>(), continueInspection = deferred<void>();
+  const left = { ...local, async inspect(name: string) {
+    if (name === colocate.name) {
+      inspecting.resolve();
+      await continueInspection.promise;
+    }
+    return local.inspect(name);
+  } };
+  const right = createLocalApplicationHost({ id: "right", load: counterLoader() });
+  const fabric = createApplicationFabric({ hosts: [left, right] });
+  const placement = { with: { host: "left", name: "colocate" } };
+  const dependencies = { source: { host: "left", name: "source" } };
+  const resources = { cache: "store" };
+  const configuration = { nested: [{ value: 7 }] };
+  try {
+    const opening = fabric.create({ name: "client", contract: Counter, placement, dependencies, resources, configuration });
+    placement.with.host = "right";
+    configuration.nested[0]!.value = 8;
+    await Promise.race([inspecting.promise, opening]);
+    dependencies.source.name = "unrelated";
+    resources.cache = "unrelated";
+    configuration.nested.push({ value: 9 });
+    continueInspection.resolve();
+    const service = await opening;
+    assert.equal(service.info.host, "left");
+    assert.equal(context?.dependencies.source, local.localInstance(source.name));
+    assert.equal(context?.resources.cache, store);
+    assert.equal(JSON.stringify(context?.configuration), '{"nested":[{"value":7}]}');
+  } finally {
+    continueInspection.resolve();
+    await fabric.dispose();
+    await right.dispose();
+    await local.dispose();
+  }
+});
+
 test("detaching observers and disposing an attaching fabric preserve a host-owned service", async () => {
   const host = createLocalApplicationHost({ id: "shared", load: counterLoader() });
   await host.create({ name: "counter", capability: "example.counter" });
@@ -511,6 +555,62 @@ test("a pending coordinator name is reserved before its host creates anything", 
   await opening;
   assert.equal(opened, 1);
   await fabric.dispose();
+  await host.dispose();
+});
+
+test("an uncertain create is retained and disposal reconciles it without replay", async () => {
+  let creates = 0, closes = 0, namedCloses = 0;
+  const host = createLocalApplicationHost({ id: "host", load: counterLoader({ closed() { closes++; } }) });
+  const fabric = createApplicationFabric({ hosts: [{
+    ...host,
+    async create(...args) {
+      creates++;
+      await host.create(...args);
+      throw new Error("create response lost");
+    },
+    async close(name) { namedCloses++; await host.close(name); },
+  }] });
+  await assert.rejects(fabric.create({ name: "owned", contract: Counter }), /response lost/);
+  await assert.rejects(fabric.create({ name: "owned", contract: Counter }), /already belongs/);
+  assert.equal((await host.inspect("owned")).name, "owned");
+  await fabric.dispose();
+  await assert.rejects(host.inspect("owned"), /not running/);
+  assert.deepEqual([creates, closes, namedCloses], [1, 1, 0]);
+  await host.dispose();
+});
+
+test("a lost create may be overtaken by cleanup, which fences only its identity", async () => {
+  let opens = 0;
+  const host = createLocalApplicationHost({ id: "host", load: counterLoader({ opened() { opens++; } }) });
+  let delayed: Parameters<typeof host.create>[0] | undefined;
+  const fabric = createApplicationFabric({ hosts: [{
+    ...host,
+    async create(request) { delayed = request; throw new Error("create outstanding on the transport"); },
+  }] });
+  await assert.rejects(fabric.create({ name: "counter", contract: Counter }), /outstanding/);
+  await fabric.close("counter");
+  assert.ok(delayed);
+  await assert.rejects(host.create(delayed), /not dispatched/);
+  assert.equal(opens, 0);
+  await host.create({ name: "counter", capability: Counter.id });
+  assert.ok(delayed.creation);
+  await host.cancelCreate!("counter", delayed.creation);
+  assert.equal(await host.invoke("counter", "value", {}), 0);
+  await fabric.dispose();
+  await host.dispose();
+});
+
+test("an unprovable create remains unresolved when its host offers no reconciliation", async () => {
+  const host = createLocalApplicationHost({ id: "host", load: counterLoader() });
+  const { cancelCreate: _omitted, ...operations } = host;
+  const fabric = createApplicationFabric({ hosts: [{
+    ...operations,
+    async create(...args) { await host.create(...args); throw new Error("create response lost"); },
+  }] });
+  await assert.rejects(fabric.create({ name: "owned", contract: Counter }), /response lost/);
+  await assert.rejects(fabric.dispose(), error => error instanceof AggregateError &&
+    error.errors[0]?.errors[0]?.message === "Ownership of host/owned is unresolved");
+  assert.equal((await host.inspect("owned")).name, "owned");
   await host.dispose();
 });
 

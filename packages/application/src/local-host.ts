@@ -5,7 +5,7 @@ import {
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
-import { ApplicationError, throwIfAborted, untilApplicationAbort } from "./errors.ts";
+import { ApplicationCreateNotSent, ApplicationError, createBeforeDispatch, throwIfAborted, untilApplicationAbort } from "./errors.ts";
 import type {
   ApplicationCallOptions,
   ApplicationHost,
@@ -262,6 +262,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       try { await rollback; } catch (failure) {
         throw new AggregateError([error, failure], `Starting ${request.name} failed and cleanup reported errors`);
       }
+      if (request.creation !== undefined) throw new ApplicationCreateNotSent(error);
       throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -283,6 +284,9 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
     return instance.closing;
   }
 
+  // Keep fences for the host's lifetime: cancellation can overtake a delayed create request.
+  const cancelledCreations = new Set<string>();
+  const creationKey = (name: string, creation: string) => `${name}/${creation}`;
   const host: LocalApplicationHost = {
     id: options.id,
     kind: "local",
@@ -299,21 +303,32 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       return () => { connectors.delete(resolve); };
     },
     async create(value, callOptions = {}) {
-      openHost();
-      throwIfAborted(callOptions.signal);
       const parsed = parseApplicationServiceRequest(value);
       if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
       const request = parsed.value;
-      if (instances.has(request.name) || usedNames.has(request.name)) {
-        throw new ApplicationError("service-exists", `${options.id}/${request.name} has already been used; choose a new instance name`);
-      }
-      assertAcyclic(request.name, request);
+      createBeforeDispatch(request.creation !== undefined, () => {
+        openHost();
+        throwIfAborted(callOptions.signal);
+        if (request.creation !== undefined && cancelledCreations.has(creationKey(request.name, request.creation))) {
+          throw new ApplicationError("service-closed", `${options.id}/${request.name} creation was cancelled`);
+        }
+        if (instances.has(request.name) || usedNames.has(request.name)) {
+          throw new ApplicationError("service-exists", `${options.id}/${request.name} has already been used; choose a new instance name`);
+        }
+        assertAcyclic(request.name, request);
+      });
       const instance: Instance = {
         request, lifetime: new AbortController(), dependents: new Set(), dependencies: [], active: new Set(), acquisitions: new Set(),
         opening: Promise.resolve().then(() => start(instance, callOptions.signal)),
       };
       instances.set(request.name, instance);
       return instance.opening;
+    },
+    async cancelCreate(name, creation) {
+      reference(options.id, name);
+      cancelledCreations.add(creationKey(name, creation));
+      const instance = instances.get(name);
+      if (instance?.request.creation === creation) await closeInstance(name, instance);
     },
     async inspect(name) {
       const instance = find(name);
