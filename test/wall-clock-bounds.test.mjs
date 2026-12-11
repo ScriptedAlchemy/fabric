@@ -26,7 +26,7 @@ export function wallClockBound(line, today = new Date().toISOString().slice(0, 1
 
 // Bounds that existed when this check arrived. Lower a count when you remove one. Do not raise one.
 const existing = {
-  "test/membership.test.mjs": 4,
+  "test/membership.test.mjs": 1,
   "test/native-job.test.mjs": 2,
 };
 

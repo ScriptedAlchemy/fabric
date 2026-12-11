@@ -410,16 +410,20 @@ test("registry adds late peers and retains unreachable owners and conflicts", as
   assert.equal(await authority.revoke(gamma.key.id), true);
 });
 
-test("a member that stopped answering delays a refresh once, then is probed without being waited for", async t => {
+test("a member that stopped answering delays a refresh once, then is probed without being waited for", { timeout: 10_000 }, async t => {
   const { dir, seed, reader, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"], { beta: dir });
-  // A powered-off host fails a connection only after seconds. The grant for its probe stands in for that wait.
-  let failAfterMs;
+  // Hold each grant until the test explicitly lets the probe fail.
+  const blocked = () => ({ entered: Promise.withResolvers(), release: Promise.withResolvers() });
+  let gate;
   let probes = 0;
+  let seedFailure;
   const client = { ...reader, async grant(audience, scope, signal) {
-    if (audience === beta.key.id && scope === "discovery" && failAfterMs !== undefined) {
+    if (audience === seed.address.id && scope === "discovery" && seedFailure) throw new Error(seedFailure);
+    if (audience === beta.key.id && scope === "discovery" && gate) {
       probes++;
-      await delay(failAfterMs);
+      gate.entered.resolve();
+      await gate.release.promise;
       throw new Error("connect EHOSTUNREACH");
     }
     return reader.grant(audience, scope, signal);
@@ -429,29 +433,54 @@ test("a member that stopped answering delays a refresh once, then is probed with
   await registry.refresh({ waitForUnreachable: false });
   assert.deepEqual([state(seed.address.id), state(beta.key.id)], ["ready", "ready"]);
 
-  failAfterMs = 600;
-  let started = performance.now();
-  await registry.refresh({ waitForUnreachable: false });
-  assert.ok(performance.now() - started >= 550, "a member that answered last time is waited for");
+  const views = registry.watch(t.signal)[Symbol.asyncIterator]();
+  t.after(() => views.return());
+  const untilView = async matches => {
+    for (;;) {
+      const next = await views.next();
+      assert.equal(next.done, false, "the expected provider view must arrive");
+      if (matches(next.value)) return;
+    }
+  };
+  const untilSeedFailure = () => untilView(view => view.state === "unreachable" && view.id === seed.address.id && view.why === seedFailure);
+  const track = promise => {
+    let finished = false;
+    void promise.then(() => { finished = true; }, () => { finished = true; });
+    return () => finished;
+  };
+  gate = blocked();
+  t.after(() => gate?.release.resolve());
+  seedFailure = "first seed probe";
+  const first = registry.refresh({ waitForUnreachable: false });
+  const firstFinished = track(first);
+  await gate.entered.promise;
+  await untilSeedFailure();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(firstFinished(), false, "the first refresh still waits for the previously reachable member");
+  gate.release.resolve();
+  await first;
   assert.equal(state(beta.key.id), "unreachable");
 
-  started = performance.now();
+  seedFailure = undefined;
+  gate = blocked();
   await registry.refresh({ waitForUnreachable: false });
+  await untilView(view => view.state === "ready" && view.capabilities.id === seed.address.id);
   await registry.refresh({ waitForUnreachable: false });
-  assert.ok(performance.now() - started < 400, `two refreshes took ${performance.now() - started} ms beside a dead member`);
   assert.equal(state(seed.address.id), "ready");
   assert.equal(probes, 2, "the unanswered probe is joined, not repeated");
 
-  started = performance.now();
-  await registry.refresh();
-  assert.ok(performance.now() - started >= 150, "a plain refresh still waits for every member");
-
-  failAfterMs = undefined;
-  for (let attempt = 0; attempt < 100 && state(beta.key.id) !== "ready"; attempt++) {
-    await registry.refresh({ waitForUnreachable: false });
-    await delay(20);
-  }
-  assert.equal(state(beta.key.id), "ready", "the member is seen again without a waited probe");
+  seedFailure = "plain refresh seed probe";
+  const all = registry.refresh();
+  const allFinished = track(all);
+  await untilSeedFailure();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(allFinished(), false, "a plain refresh waits for the in-flight unreachable probe");
+  gate.release.resolve();
+  await all;
+  gate = undefined;
+  seedFailure = undefined;
+  await registry.refresh({ waitForUnreachable: false });
+  await untilView(view => view.state === "ready" && view.capabilities.id === beta.key.id);
 });
 
 test("discovered workspace routes to one owner, refuses missing approval and never chooses between claimants", async t => {
