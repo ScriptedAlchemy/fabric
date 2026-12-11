@@ -29,6 +29,17 @@ func sharedDirs(home string) [][2]string {
 	return dirs
 }
 
+// seedMetadata counts destination metadata operations the exporter would receive while publishing a seed.
+type seedMetadata struct {
+	operations int64
+}
+
+func (m *seedMetadata) count() {
+	if m != nil {
+		m.operations++
+	}
+}
+
 // sealRoot gives a member the file tree a span promises. The places programs write by convention become directories
 // of the span's shared storage, each starting with what the root holds there, and every other writable mount becomes
 // read-only, so a write the other members could not see fails with EROFS instead of diverging. The stub's mount point
@@ -41,19 +52,22 @@ func sealRoot(ctx context.Context, shared, home string) error {
 		}
 	}
 	for _, dir := range dirs {
-		source := path.Join(shared, dir[0])
 		if err := os.MkdirAll(dir[1], 0o755); err != nil {
 			return err
 		}
+	}
+	published, err := initializeSharedSeeds(ctx, shared, dirs)
+	if err != nil {
+		return fmt.Errorf("initialize shared directories: %w", err)
+	}
+	for _, dir := range dirs {
+		target := dir[1]
 		// A home that is a symbolic link is bound and seeded where it points, so the link keeps working.
-		if resolved, err := filepath.EvalSymlinks(dir[1]); err == nil {
-			dir[1] = resolved
+		if resolved, err := filepath.EvalSymlinks(target); err == nil {
+			target = resolved
 		}
-		if err := seedShared(ctx, dir[1], source); err != nil {
-			return fmt.Errorf("copy %s to the span's %s: %w", dir[1], dir[0], err)
-		}
-		if err := syscall.Mount(source, dir[1], "", syscall.MS_BIND, ""); err != nil {
-			return fmt.Errorf("bind %s over %s: %w", source, dir[1], err)
+		if err := syscall.Mount(published[dir[0]], target, "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind %s over %s: %w", published[dir[0]], target, err)
 		}
 	}
 	if err := createStubMountPoint(); err != nil {
@@ -68,6 +82,131 @@ func sealRoot(ctx context.Context, shared, home string) error {
 		}
 	}
 	return nil
+}
+
+// initializeSharedSeeds chooses one initializer for all of a span's shared directories. The shared parent is fresh
+// for every session and visible to every member. The winner publishes each complete tree under its shared name and
+// only then writes the session ready marker. Losers wait for that marker and bind the finished directories.
+func initializeSharedSeeds(ctx context.Context, shared string, dirs [][2]string) (map[string]string, error) {
+	return initializeSharedSeedsWithMetadata(ctx, shared, dirs, nil)
+}
+
+func initializeSharedSeedsWithMetadata(ctx context.Context, shared string, dirs [][2]string, metadata *seedMetadata) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	state := filepath.Join(shared, ".init-session")
+	claim := filepath.Join(state, "claim")
+	ready := filepath.Join(state, "ready")
+	failed := filepath.Join(state, "error")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return nil, err
+	}
+	if message, err := os.ReadFile(failed); err == nil {
+		return nil, fmt.Errorf("initializer failed: %s", strings.TrimSpace(string(message)))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if paths, err := publishedSharedSeeds(shared, dirs); err == nil {
+		if _, err := os.Stat(ready); err == nil {
+			return paths, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err := os.Mkdir(claim, 0o700); err == nil {
+		paths := map[string]string{}
+		staging := map[string]string{}
+		for _, dir := range dirs {
+			name, target := dir[0], dir[1]
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+			}
+			resolvedTarget := target
+			if resolved, err := filepath.EvalSymlinks(target); err == nil {
+				resolvedTarget = resolved
+			}
+			stage := filepath.Join(state, name+".staging")
+			if err := os.RemoveAll(stage); err != nil {
+				return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+			}
+			if err := os.MkdirAll(stage, 0o700); err != nil {
+				return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+			}
+			staging[name] = stage
+			if err := seedWithMetadata(ctx, resolvedTarget, stage, metadata); err != nil {
+				return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+			}
+			published := filepath.Join(shared, name)
+			if err := os.Rename(stage, published); err != nil {
+				return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+			}
+			paths[name] = published
+		}
+		pending := filepath.Join(state, "ready-pending")
+		if err := os.WriteFile(pending, []byte("ready\n"), 0o600); err != nil {
+			return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+		}
+		if err := os.Rename(pending, ready); err != nil {
+			return nil, failSharedSeeds(state, failed, shared, dirs, staging, err)
+		}
+		_ = os.Remove(claim)
+		return paths, nil
+	} else if !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if message, err := os.ReadFile(failed); err == nil {
+			return nil, fmt.Errorf("initializer failed: %s", strings.TrimSpace(string(message)))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if _, err := os.Stat(ready); err == nil {
+			return publishedSharedSeeds(shared, dirs)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func publishedSharedSeeds(shared string, dirs [][2]string) (map[string]string, error) {
+	paths := map[string]string{}
+	for _, dir := range dirs {
+		path := filepath.Join(shared, dir[0])
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("published seed %s is not a directory", path)
+		}
+		paths[dir[0]] = path
+	}
+	return paths, nil
+}
+
+func failSharedSeeds(state, failed, shared string, dirs [][2]string, staging map[string]string, cause error) error {
+	for _, stage := range staging {
+		_ = os.RemoveAll(stage)
+	}
+	for _, dir := range dirs {
+		_ = os.RemoveAll(filepath.Join(shared, dir[0]))
+	}
+	pending := filepath.Join(state, "failed")
+	_ = os.WriteFile(pending, []byte(cause.Error()), 0o600)
+	_ = os.Rename(pending, failed)
+	_ = os.Remove(filepath.Join(state, "claim"))
+	return cause
 }
 
 // seedShared gives one member the copy, and the others its result. The span owns a fresh shared parent for its
@@ -118,6 +257,10 @@ func seedShared(ctx context.Context, src, dst string) error {
 // seed copies what src holds into dst, leaving anything dst already has. Modes are kept exactly and hard links stay
 // links. Owners are the export's. Only the member that claimed this shared directory writes it before hello.
 func seed(ctx context.Context, src, dst string) error {
+	return seedWithMetadata(ctx, src, dst, nil)
+}
+
+func seedWithMetadata(ctx context.Context, src, dst string, metadata *seedMetadata) error {
 	linked := map[[2]uint64]string{}
 	type directory struct {
 		path string
@@ -143,18 +286,21 @@ func seed(ctx context.Context, src, dst string) error {
 			if rel != "." && mountPoint(name) {
 				return fs.SkipDir
 			}
+			metadata.count()
 			if err := os.Mkdir(target, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 				return err
 			}
 			// The export's owner must still be able to create the descendants. Restore the image's
 			// mode only after the whole tree is copied, children before parents, including on error.
 			dirs = append(dirs, directory{target, mode})
+			metadata.count()
 			return os.Chmod(target, mode|0o700)
 		case entry.Type()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(name)
 			if err != nil {
 				return err
 			}
+			metadata.count()
 			if err := os.Symlink(link, target); err != nil && !errors.Is(err, fs.ErrExist) {
 				return err
 			}
@@ -162,6 +308,7 @@ func seed(ctx context.Context, src, dst string) error {
 			st := info.Sys().(*syscall.Stat_t)
 			key := [2]uint64{st.Dev, st.Ino}
 			if first, ok := linked[key]; ok {
+				metadata.count()
 				if err := os.Link(first, target); err != nil && !errors.Is(err, fs.ErrExist) {
 					return err
 				}
@@ -170,11 +317,12 @@ func seed(ctx context.Context, src, dst string) error {
 			if st.Nlink > 1 {
 				linked[key] = target
 			}
-			return copyNew(name, target, mode)
+			return copyNewWithMetadata(name, target, mode, metadata)
 		}
 		return nil
 	})
 	for i := len(dirs) - 1; i >= 0; i-- {
+		metadata.count()
 		err = errors.Join(err, os.Chmod(dirs[i].path, dirs[i].mode))
 	}
 	return errors.Join(err, ctx.Err())
@@ -182,6 +330,11 @@ func seed(ctx context.Context, src, dst string) error {
 
 // copyNew copies a regular file to a name that does not exist yet and gives it mode, whatever the umask.
 func copyNew(src, dst string, mode fs.FileMode) error {
+	return copyNewWithMetadata(src, dst, mode, nil)
+}
+
+func copyNewWithMetadata(src, dst string, mode fs.FileMode, metadata *seedMetadata) error {
+	metadata.count()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return nil
@@ -202,6 +355,7 @@ func copyNew(src, dst string, mode fs.FileMode) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
+	metadata.count()
 	return os.Chmod(dst, mode)
 }
 

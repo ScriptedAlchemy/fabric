@@ -24,6 +24,8 @@ export interface PeerEngineStats {
   hot: number;
   /** Moving average of the gap between commands this side handled. The loop stays awake when it is under 5 ms. */
   commandGapNs: number;
+  /** Owned read completions from the Linux peer-link addon. */
+  ownedReads?: number;
   /** Moving average of the time this side's replies took. A pending call keeps the loop awake for 1.25 times it. */
   replyTimeNs: number;
 }
