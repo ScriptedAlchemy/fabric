@@ -99,7 +99,8 @@ switch (args[0]) {
     assert.deepEqual((await readdir(directory)).filter(name => name.startsWith("fabric-image-")), []);
     assert.deepEqual(await readdir(temp), []);
     const roots = join(home, "roots");
-    if (existsSync(roots)) for (const name of await readdir(roots)) {
+    // Each image key keeps its build lock file beside the image directory.
+    if (existsSync(roots)) for (const name of (await readdir(roots)).filter(name => !name.endsWith(".build.lock"))) {
       assert.match(name, /^[a-f0-9]{64}$/);
       assert.deepEqual((await readdir(join(roots, name))).sort(), ["root.img", "root.json"]);
     }

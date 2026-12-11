@@ -54,7 +54,7 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   assert.equal(second.stdout, "tool ran\n");
   assert.doesNotMatch(second.stderr, /building|built/);
   assert.deepEqual(second.receipt.root, { sha256, cache: "hit" });
-  assert.equal((await readdir(join(home, "roots"))).length, 1);
+  assert.equal((await readdir(join(home, "roots"))).filter(name => !name.endsWith(".build.lock")).length, 1);
 
   const missingCommand = await fabric(home, "--root", archive, "--", "pnpm", "-r", "test");
   assert.equal(missingCommand.status, 127);
