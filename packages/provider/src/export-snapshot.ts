@@ -1,21 +1,45 @@
-import { execFile } from "node:child_process";
-import { chmod, lstat, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, copyFile, link, lstat, lutimes, mkdir, mkdtemp, opendir, readdir, readlink, realpath, rm, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 
-function copyTree(source: string, destination: string, signal?: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const child = execFile("cp", ["-a", "--", source, destination], error => {
-      signal?.removeEventListener("abort", stop);
-      if (signal?.aborted) reject(signal.reason);
-      else if (error) reject(error);
-      else resolve();
-    });
-    // Wait for cp to close before cleaning up the destination.
-    const stop = () => { child.kill(); };
-    signal?.addEventListener("abort", stop, { once: true });
-    if (signal?.aborted) stop();
-  });
+/**
+ * Copies a tree with its hard links, symbolic links, modes and times. One routine runs on every platform, because
+ * `cp -a` keeps hard links on Linux and drops them on macOS. A file is cloned where the filesystem can, and copied
+ * where it cannot, so the copy never shares bytes that a later write to the source could change.
+ */
+async function copyTree(source: string, destination: string, signal?: AbortSignal) {
+  const linked = new Map<string, string>();
+  const copy = async (from: string, to: string): Promise<void> => {
+    signal?.throwIfAborted();
+    const entry = await lstat(from, { bigint: true });
+    const times = [Number(entry.atimeNs) / 1e9, Number(entry.mtimeNs) / 1e9] as const;
+    const mode = Number(entry.mode & 0o7777n);
+    if (entry.isSymbolicLink()) {
+      await symlink(await readlink(from), to);
+      await lutimes(to, ...times);
+    } else if (entry.isDirectory()) {
+      // A directory may be read-only, so it takes its own mode only after its entries exist.
+      await mkdir(to, { mode: 0o700 });
+      for await (const child of await opendir(from)) await copy(join(from, child.name), join(to, child.name));
+      await chmod(to, mode);
+      await utimes(to, ...times);
+    } else if (entry.isFile()) {
+      const identity = `${entry.dev}:${entry.ino}`;
+      const first = entry.nlink > 1n ? linked.get(identity) : undefined;
+      if (first !== undefined) {
+        await link(first, to);
+        return;
+      }
+      await copyFile(from, to, constants.COPYFILE_FICLONE);
+      await chmod(to, mode);
+      await utimes(to, ...times);
+      if (entry.nlink > 1n) linked.set(identity, to);
+    } else {
+      throw new TypeError(`Cannot snapshot ${from}: an export snapshot holds files, directories and symbolic links`);
+    }
+  };
+  await copy(source, destination);
 }
 
 async function permitRemoval(path: string): Promise<void> {
