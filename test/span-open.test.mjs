@@ -7,7 +7,7 @@ import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { withdrawExport } from "../packages/cli/src/share.ts";
-import { openFleetSpan, prepareSpanMembers, spanRootFits } from "../packages/cli/src/span.ts";
+import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "../packages/cli/src/span.ts";
 import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -19,6 +19,16 @@ const native = kvm ? await checkNative() : undefined;
 // Counts live processes named sleep in the member that runs the probe. A killed one its parent has not yet reaped is not counted.
 const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)\" = sleep ] || continue; " +
   "case \"$(cut -d \" \" -f3 \"$p/stat\" 2>/dev/null)\" in \"\"|Z) ;; *) n=$((n + 1)) ;; esac; done; echo \"$n\"";
+
+test("a span that names no providers takes the ready ones in name order, whatever order discovery listed them", async () => {
+  const view = (id, name, state = "ready") => ({ state, capabilities: { id, name, architecture: "arm64" } });
+  // Discovery lists a provider when its probe answers, so this order changes from run to run.
+  const listed = [view("B", "fleet-2"), view("Z", "fleet-1"), view("A", "fleet-1"), view("C", "fleet-0", "unreachable")];
+  const pool = { registry: { refresh: async () => {}, list: () => listed } };
+  const ids = async (...selection) => (await selectSpanProviders({ pool }, ...selection)).map(({ capabilities }) => capabilities.id);
+  assert.deepEqual(await ids(), ["A", "Z", "B"]);
+  assert.deepEqual(await ids(["B", "A"]), ["B", "A"], "named providers keep the caller's order");
+});
 
 test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
   const offers = [{ kind: "native-vm" }, { kind: "wasm" }];

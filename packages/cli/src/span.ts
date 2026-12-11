@@ -61,7 +61,13 @@ export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: 
     if (matches.length !== 1) throw new UsageError(`Multiple ready providers are named ${name}. Use their provider IDs.`);
     return matches[0]!;
   };
-  const selected = names.length ? names.map(matching) : ready;
+  // Discovery lists providers in the order their probes answered. A span that names none takes them in name order,
+  // then ID order, so its members and its default origin do not depend on which probe answered first.
+  const ordered = (a: ReadyProviderView, b: ReadyProviderView) => {
+    const [left, right] = [a, b].map(({ capabilities: { name, id } }) => [name, id] as const);
+    return left![0] < right![0] ? -1 : left![0] > right![0] ? 1 : left![1] < right![1] ? -1 : left![1] > right![1] ? 1 : 0;
+  };
+  const selected = names.length ? names.map(matching) : ready.toSorted(ordered);
   if (!selected.length) throw new Error("No Fabric providers are ready.");
   if (new Set(selected.map(view => view.capabilities.id)).size !== selected.length) throw new UsageError("Select each span provider once.");
   return selected;
