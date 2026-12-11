@@ -77,7 +77,7 @@ vm("a built image keeps the archive's owners, modes, links, symlink owners, devi
   const directory = await scratch(t);
   const archive = join(directory, "root.tar");
   await writeFile(archive, tar(fidelity));
-  const root = await prepareRoot(archive, { cacheDir: join(directory, "roots") });
+  await using root = await prepareRoot(archive, { cacheDir: join(directory, "roots") });
   assert.equal(root.cache, "miss");
   assert.equal(root.sha256, digest(await readFile(archive)));
   const listed = await inspect(root.image, `ls -a | tr '\\n' ' '; echo
@@ -116,7 +116,7 @@ vm("a built image has an inode for every entry of an archive of many small files
     for (let file = 0; file < 1000; file++) entries.push({ path: `many/${group}/${file}` });
   }
   await writeFile(archive, tar([{ path: "many", type: "dir" }, ...entries]));
-  const root = await prepareRoot(archive, { cacheDir: join(directory, "roots") });
+  await using root = await prepareRoot(archive, { cacheDir: join(directory, "roots") });
   assert.equal(await inspect(root.image, "find many -type f | wc -l"), "60000\n");
 });
 
@@ -126,25 +126,30 @@ vm("a second use of an archive is a cache hit that builds nothing, and a replace
   await writeFile(archive, tar([{ path: "version", data: "one\n" }]));
   let builds = 0;
   const prepare = () => prepareRoot(archive, { cacheDir, onBuild: () => { builds++; } });
-  const first = await prepare();
+  await using first = await prepare();
   assert.equal(first.cache, "miss");
   assert.ok(first.buildMs > 0);
   const built = await stat(first.image);
-  const second = await prepare();
-  assert.deepEqual(second, { image: first.image, sha256: first.sha256, cache: "hit" });
+  await using second = await prepare();
+  assert.deepEqual([second.sha256, second.cache], [first.sha256, "hit"]);
+  assert.notEqual(second.image, first.image, "each consumer owns its link");
+  assert.equal((await stat(second.image)).ino, built.ino);
   assert.equal(builds, 1);
   const kept = await stat(first.image);
   assert.deepEqual([kept.ino, kept.mtimeMs], [built.ino, built.mtimeMs]);
 
   await writeFile(archive, tar([{ path: "version", data: "two\n" }]));
   await utimes(archive, new Date(), new Date(Date.now() + 5000));
-  const replaced = await prepare();
+  await using replaced = await prepare();
   assert.equal(replaced.cache, "miss");
   assert.equal(replaced.sha256, digest(await readFile(archive)));
   assert.notEqual(replaced.sha256, first.sha256);
   assert.equal(await inspect(replaced.image, "cat version"), "two\n");
+  assert.equal(await inspect(first.image, "cat version"), "one\n");
+  await first[Symbol.asyncDispose]();
   await assert.rejects(stat(first.image), { code: "ENOENT" });
-  assert.deepEqual(await readdir(cacheDir), [replaced.image.split("/").at(-2)]);
+  assert.equal(await inspect(second.image, "cat version"), "one\n");
+  assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 1);
 });
 
 vm("two processes that use a new archive at once build one image between them", async t => {
@@ -152,14 +157,17 @@ vm("two processes that use a new archive at once build one image between them", 
   const archive = join(directory, "root.tar"), cacheDir = join(directory, "roots");
   await writeFile(archive, tar([{ path: "version", data: "one\n" }]));
   const script = `import { prepareRoot } from "@fabric/guest/root-image";
-    console.log(JSON.stringify(await prepareRoot(${JSON.stringify(archive)}, { cacheDir: ${JSON.stringify(cacheDir)} })));`;
+    import { stat } from "node:fs/promises";
+    await using root = await prepareRoot(${JSON.stringify(archive)}, { cacheDir: ${JSON.stringify(cacheDir)} });
+    console.log(JSON.stringify({ cache: root.cache, sha256: root.sha256, ino: String((await stat(root.image, { bigint: true })).ino) }));`;
   const run = async () => JSON.parse((await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script])).stdout);
   const results = await Promise.all([run(), run()]);
   assert.deepEqual(results.map(result => result.cache).sort(), ["hit", "miss"]);
-  assert.equal(results[0].image, results[1].image);
+  assert.equal(results[0].ino, results[1].ino);
   assert.equal(results[0].sha256, results[1].sha256);
-  assert.deepEqual(await readdir(cacheDir), [results[0].image.split("/").at(-2)]);
-  assert.equal(await inspect(results[0].image, "cat version"), "one\n");
+  const [entry] = await readdir(cacheDir);
+  assert.match(entry, /^[a-f0-9]{64}$/);
+  assert.equal(await inspect(join(cacheDir, entry, "root.img"), "cat version"), "one\n");
 });
 
 vm("a build that was killed leaves nothing a later run mistakes for an image", async t => {
@@ -177,10 +185,10 @@ vm("a build that was killed leaves nothing a later run mistakes for an image", a
   builder.kill("SIGKILL");
   await exited;
   assert.ok((await readdir(cacheDir)).some(name => name.endsWith(".lock")));
-  const root = await prepareRoot(archive, { cacheDir });
+  await using root = await prepareRoot(archive, { cacheDir });
   assert.equal(root.cache, "miss");
   assert.equal(await inspect(root.image, "cat version"), "one\n");
-  assert.deepEqual(await readdir(cacheDir), [root.image.split("/").at(-2)]);
+  assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 1);
 });
 
 /** A root image built from the BusyBox root, in a cache directory that lasts for one test. */
@@ -189,7 +197,9 @@ async function busyboxImage(t, extra) {
   const archive = join(directory, "root.tar"), cacheDir = join(directory, "roots");
   const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
   await writeFile(archive, busyboxRoot(busybox, extra));
-  return { directory, archive, cacheDir, root: await prepareRoot(archive, { cacheDir }) };
+  const root = await prepareRoot(archive, { cacheDir });
+  t.after(() => root[Symbol.asyncDispose]());
+  return { directory, archive, cacheDir, root };
 }
 
 vm("a job with a root runs the root's command as the root's user, in its directory, on an overlay", async t => {
@@ -250,9 +260,9 @@ vm("a host directory mounts inside the root, and a running guest keeps its image
   const busybox = cpioFile(gunzipSync(await readFile(join(probe.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
   await writeFile(archive, busyboxRoot(busybox, [{ path: "version", data: "two\n" }]));
   await utimes(archive, new Date(), new Date(Date.now() + 5000));
-  const replaced = await prepareRoot(archive, { cacheDir });
+  await using replaced = await prepareRoot(archive, { cacheDir });
   assert.equal(replaced.cache, "miss");
-  await assert.rejects(stat(root.image), { code: "ENOENT" });
+  assert.equal(await inspect(root.image, "cat version"), "one\n");
   await writeFile(join(shared, "go"), "");
   assert.equal((await running).stdout.toString(), "from the host\none\n");
   assert.equal((await runNativeJob("cat", ["/version"], { root: replaced })).stdout.toString(), "two\n");

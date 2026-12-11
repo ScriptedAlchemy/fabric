@@ -168,13 +168,14 @@ const localNativeTimeoutMs = 3_600_000;
 
 export async function localNative({ command, size, root, cwd, env, user, timeoutMs = localNativeTimeoutMs }: GuestRequest,
   { signal, stdout, stderr, report, onStdin }: GuestIo, mounts?: NativeGuestOptions["mounts"], image?: ContainerImage) {
+  await using roots = new AsyncDisposableStack();
   let prepared;
   if (root !== undefined || image !== undefined) {
     const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
       onBuild: () => report(`fabric: building a root image from ${image?.reference ?? root}. Later runs reuse it.`) };
-    prepared = image
+    prepared = roots.use(image
       ? await prepareContainerRoot(image.identity, image.reference, archive => exportContainerImage(image, archive, signal), options)
-      : await prepareRoot(root!, options);
+      : await prepareRoot(root!, options));
     if (prepared.cache === "miss") report(`fabric: built the root image in ${(prepared.buildMs / 1000).toFixed(1)} s.`);
   }
   let startupMs: number | undefined;
