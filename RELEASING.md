@@ -4,18 +4,19 @@
 
 ## Commit previews
 
-After the smoke checks pass on `main`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all seven compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
+After the smoke checks pass on `main`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
 
 Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. To retry a commit on `main`, dispatch **Unkernel smoke test** on that branch. The preview job signs the tarball checksums with GitHub Actions OIDC and saves them and the Sigstore bundle as the `preview-checksums` workflow artifact. It installs the published CLI in an empty directory and boots a portable Linux guest before reporting the link.
 
 ## What a release contains
 
-The pack script produces a tarball for each of the seven Fabric packages below. The demo projects and root workspace stay private. All versions stay `0.0.0` until a release number is chosen.
+The pack script produces a tarball for each of the eight Fabric packages below. The demo projects and root workspace stay private. All versions stay `0.0.0` until a release number is chosen.
 
 | Package | Packed | Contents | Packed / unpacked |
 | --- | --- | --- | --- |
 | `@fabric/contract` | yes | Compiled wire types and parsers | 30 KiB / 153 KiB |
 | `@fabric/guest` | yes | Compiled guest runtime: native VM jobs, kernel info, assets, and the bundled unkernel SDK JavaScript | 932 KiB / 3.1 MiB |
+| `@fabric/peer` | yes | Pinned peer sessions, file mounts and transport lifecycle | Printed by each pack |
 | `@fabric/client` | yes | Compiled enrolled fleet and workspace clients, filesystem access, verified releases and remote loading | 42 KiB / 165 KiB |
 | `@fabric/application` | yes | Persistent capability services, local/worker/HTTP hosts, placement and lifecycle management | Printed by each pack |
 | `@fabric/provider` | yes | Compiled job admission, workspace, filesystem and membership servers | 26 KiB / 108 KiB |
@@ -83,7 +84,7 @@ The application runtime needs the client, peer and contract packages, with no gu
 ```sh
 npm ci --ignore-scripts
 npm run typecheck
-npm run build:packages -- --lib application --lib client --lib peer --lib contract
+npm run build:packages -- --packages application
 node scripts/pack.mjs release/application --packages application
 ```
 
@@ -95,7 +96,7 @@ npm install /path/to/release/application/*.tgz
 
 All exports point to compiled JavaScript, including the worker bootstrap entry. The application demo builds and loads real Federation releases with `kernels: []`; these releases retain the same artifact pinning and byte verification as guest releases. [Application usage](packages/application/README.md)
 
-`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs every published package.
+`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The package builder and packer use the same transitive workspace dependency closure. The builder includes the guest vendor bundle or CLI command bundle when its selected packages need them. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs all eight packages.
 
 ## Publish
 

@@ -1,6 +1,6 @@
 import { defineConfig } from "@rslib/core";
 
-const packages = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"];
+import { published as packages } from "./scripts/package-scope.mjs";
 
 function preserveRuntimeUrls(config) {
   config.module.parser ??= {};
