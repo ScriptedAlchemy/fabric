@@ -75,6 +75,13 @@ func frameWriter(o *outbox[Frame], w io.Writer) error {
 // frameReader calls handle for each line read from r. A line that does not decode, or is longer than maxLine, ends it
 // with an error.
 func frameReader(r io.Reader, handle func(Frame)) error {
+	return frameReaderChecked(r, func(f Frame) error {
+		handle(f)
+		return nil
+	})
+}
+
+func frameReaderChecked(r io.Reader, handle func(Frame) error) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := readLine(br)
@@ -86,7 +93,9 @@ func frameReader(r io.Reader, handle func(Frame)) error {
 			if derr != nil {
 				return &protocolError{line, derr}
 			}
-			handle(f)
+			if err := handle(f); err != nil {
+				return err
+			}
 		}
 		if err == io.EOF {
 			return nil

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"sync"
 	"syscall"
 )
 
@@ -32,13 +33,17 @@ func runStub() int {
 		return 255
 	}
 	conn := c.(*net.UnixConn)
+	defer conn.Close()
 	toSupervisor := newOutbox[Frame]()
 	go frameWriter(toSupervisor, conn)
+	output := [3]*stubOutput{nil, newStubOutput(os.Stdout, toSupervisor.push), newStubOutput(os.Stderr, toSupervisor.push)}
 
 	var self Spawn
-	ended := make(chan Exit, 1)
-	var closed [3]bool
-	err = frameReader(conn, func(f Frame) {
+	var ended *Exit
+	err = frameReaderChecked(conn, func(f Frame) error {
+		if ended != nil {
+			return errors.New("received a frame after process exit")
+		}
 		switch v := f.(type) {
 		case Spawn:
 			self = v
@@ -51,45 +56,123 @@ func runStub() int {
 				}
 			}()
 		case Out:
-			if closed[v.FD] {
-				return
-			}
-			out := os.Stdout
-			if v.FD == 2 {
-				out = os.Stderr
-			}
-			closed[v.FD] = deliverOutput(out, v, toSupervisor.push)
+			return output[v.FD].push(v)
 		case Exit:
-			select {
-			case ended <- v:
-			default:
-			}
+			ended = &v
 		}
+		return nil
 	})
-	select {
-	case e := <-ended:
-		return finish(self, e)
-	default:
+	clean := err == nil && ended != nil
+	for _, stream := range output[1:] {
+		stream.finish(clean)
 	}
-	if err == nil {
-		err = errors.New("the supervisor closed the connection")
+	if clean {
+		// Reaping the stub is observable by its parent. Preserve the established ordering:
+		// output received before a clean Exit is delivered before that parent can reap the stub.
+		for _, stream := range output[1:] {
+			<-stream.done
+		}
+		return finish(self, *ended)
 	}
-	fmt.Fprintln(os.Stderr, "fabric-span: stub:", err)
+	// A transport failure must not wait on either inherited descriptor, including
+	// stderr. Returning ends the stub and drops any blocked descriptor writers.
 	return 255
+}
+
+// Each descriptor has one writer and its own credit window. The receive loop never
+// waits for a descriptor. `bytes` includes the batch already removed by the writer
+// until it has been delivered, so decoding can never accumulate a second window.
+type stubOutput struct {
+	ready              sync.Cond
+	pending            Out
+	bytes              int
+	finishing, stopped bool
+	dest               io.Writer
+	send               func(Frame)
+	done               chan struct{}
+}
+
+func newStubOutput(dest io.Writer, send func(Frame)) *stubOutput {
+	s := &stubOutput{dest: dest, send: send, done: make(chan struct{})}
+	s.ready.L = &sync.Mutex{}
+	go s.write()
+	return s
+}
+
+func (s *stubOutput) push(frame Out) error {
+	s.ready.L.Lock()
+	defer s.ready.L.Unlock()
+	if s.stopped || len(frame.Data) == 0 {
+		return nil
+	}
+	if s.bytes+len(frame.Data) > initialCredit {
+		return fmt.Errorf("stub fd %d exceeded its output credit", frame.FD)
+	}
+	s.bytes += len(frame.Data)
+	if len(s.pending.Data) == 0 {
+		s.pending = frame
+	} else {
+		// Copy adjacent fragments into a batch so a burst of tiny frames does
+		// not reserve a queue node per byte of the credit window.
+		s.pending.Data = append(s.pending.Data, frame.Data...)
+	}
+	s.ready.Signal()
+	return nil
+}
+
+func (s *stubOutput) finish(drain bool) {
+	s.ready.L.Lock()
+	defer s.ready.L.Unlock()
+	s.finishing = true
+	if !drain {
+		s.stopped = true
+		s.pending = Out{}
+	}
+	s.ready.Signal()
+}
+
+func (s *stubOutput) write() {
+	defer close(s.done)
+	for {
+		s.ready.L.Lock()
+		for len(s.pending.Data) == 0 && !s.finishing {
+			s.ready.Wait()
+		}
+		frame := s.pending
+		s.pending = Out{}
+		s.ready.L.Unlock()
+		if len(frame.Data) == 0 {
+			return
+		}
+		n, err := s.dest.Write(frame.Data)
+		failed := err != nil || n != len(frame.Data)
+		s.ready.L.Lock()
+		s.bytes -= len(frame.Data)
+		if s.stopped {
+			s.ready.L.Unlock()
+			return
+		}
+		if failed {
+			s.stopped = true
+			s.pending = Out{}
+		}
+		outputReply(frame, n, failed, s.send)
+		s.ready.L.Unlock()
+		if failed {
+			return
+		}
+	}
 }
 
 // Credit only the bytes the destination accepted. A terminal write failure closes
 // this route; a later frame must not keep sending into the failed destination.
-func deliverOutput(out io.Writer, frame Out, send func(Frame)) bool {
-	n, err := out.Write(frame.Data)
+func outputReply(frame Out, n int, failed bool, send func(Frame)) {
 	if n > 0 {
 		send(Credit{ID: frame.ID, FD: frame.FD, Bytes: int64(n)})
 	}
-	if err != nil || n != len(frame.Data) {
+	if failed {
 		send(Closed{ID: frame.ID, FD: frame.FD})
-		return true
 	}
-	return false
 }
 
 func truncate(s string, n int) string {

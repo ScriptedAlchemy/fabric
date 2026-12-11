@@ -10,7 +10,7 @@ import { MembershipError } from "./membership-store.ts";
 import { captureOutput, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
-import { guestWorkingSetMiB, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { guestWorkingSetMiB, nativeVmMinimumMiB, wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { encodePeerJobInputReply, encodePeerJobPieces, encodePeerJobReply, jobInputError, parsePeerJobInput, parsePeerJobStart, peerBulkBytes, peerJobControl, peerJobPieceBytes,
   peerJobPieces, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contract/peer";
@@ -319,9 +319,6 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
 
 const failure = (status: number, name: string, message: string) => new RequestError(status, { name, message });
 
-/** The reference native image does not boot below this. */
-const nativeVmMinimumMiB = 128;
-
 /** Why a guest job needs the Wasm guest even where native-vm is ready, or undefined. Decided before the job starts. */
 export function nativeVmUnsupported(job: { readonly memoryMiB?: number | undefined }) {
   if (job.memoryMiB !== undefined && job.memoryMiB < nativeVmMinimumMiB) {
@@ -331,11 +328,11 @@ export function nativeVmUnsupported(job: { readonly memoryMiB?: number | undefin
 }
 
 /** Why a guest job needs a native VM, or undefined. Decided before the job starts. */
-export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined }) {
+export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; readonly cpus?: number | undefined }) {
   if (job.memoryMiB !== undefined && job.memoryMiB > wasmGuestMaximumMiB) {
     return `A wasm guest takes at most ${wasmGuestMaximumMiB} MiB and this job asked for ${job.memoryMiB} MiB`;
   }
-  return undefined;
+  return job.cpus === undefined || job.memoryMiB === undefined ? undefined : wasmCpuStateRefusal(job.cpus, job.memoryMiB);
 }
 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
@@ -391,14 +388,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   }
 
   function admit(id: JobId, scope: JobScope, member: ProviderId,
-    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {}) {
+    requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
+    cpuLimit = maxJobCpus) {
     if (busy()) {
       retry();
       throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
     }
 
     const available = freeCores();
-    const cpus = requestedCpus ?? Math.min(available, maxJobCpus);
+    const cpus = requestedCpus ?? Math.min(available, cpuLimit);
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     const memory = freeGuestBudgetMiB();
     if (memoryMiB > memory) {
@@ -491,9 +489,13 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
   async function prepareRun(job: Job, id: JobId, scope: JobScope, transfer: JobTransfer, grants: readonly MountGrant[]) {
     if (job.cpus !== undefined && job.cpus > maxJobCpus) throw bad(`cpus must be 1 to ${maxJobCpus}`);
+    const memoryMiB = job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0;
+    const mustUseWasm = job.isolation === "guest" && !job.root && (job.backend === "wasm" ||
+      job.backend === undefined && (nativeVmUnsupported({ memoryMiB }) !== undefined ||
+        !guestBackends?.some(backend => backend.kind === "native-vm")));
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
-    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute,
-      memoryMiB: job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0 };
+    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB,
+      cpuLimit: mustUseWasm ? Math.min(maxJobCpus, wasmCpuStateLimit(memoryMiB)) : maxJobCpus };
 
     async function prepareWorkspace(): Promise<ExecuteJob> {
       if (!workspaceStream || job.isolation !== "process") throw bad("A workspace submission carries a process job");
@@ -523,14 +525,13 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
       const digest = job.root?.sha256;
       if (digest && !roots?.has(digest)) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
-      const wasmLimit = wasmUnsupported(job);
-      if (wasmLimit) {
+      const wasmLimit = wasmUnsupported({ cpus: job.cpus, memoryMiB });
+      if (wasmLimit && backend !== "native-vm") {
         if (job.backend === "wasm") throw bad(`${wasmLimit}. Use the native-vm backend`);
         if (!backends.some(backend => backend.kind === "native-vm")) throw bad(`${wasmLimit}. This provider has no native-vm backend`);
-        const needsWasm = nativeVmUnsupported(job);
+        const needsWasm = nativeVmUnsupported({ memoryMiB });
         if (needsWasm) throw bad(`${wasmLimit}. ${needsWasm}`);
       }
-      const memoryMiB = job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB);
       if (memoryMiB < 64 || memoryMiB > config.maxMemoryMiB) throw bad(`memoryMiB must be 64 to ${config.maxMemoryMiB}`);
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
         env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
@@ -664,7 +665,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       // A submitter that abandoned this call before admission sends a cancel nobody would receive.
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
-      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs);
+      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit);
       const input = stdin ? jobStdin(AbortSignal.any([admitted.controller.signal, session.frames.signal])) : undefined;
       jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter

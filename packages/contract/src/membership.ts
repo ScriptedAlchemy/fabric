@@ -35,6 +35,21 @@ export const maxProviderLinks = 8;
 
 /** The most RAM an emulated Wasm guest is given. A larger guest runs only in a native VM. */
 export const wasmGuestMaximumMiB = 2048;
+/** The reference native image does not boot below this. */
+export const nativeVmMinimumMiB = 128;
+
+/** The Fabric Wasm kernel reserves 9 MiB of guest RAM for each possible CPU. */
+export const wasmCpuStateMiB = 9;
+
+/** A necessary limit, not a guarantee of boot: CPU state cannot occupy all guest RAM. */
+export function wasmCpuStateLimit(memoryMiB: number) {
+  return Math.max(0, Math.floor((memoryMiB - 1) / wasmCpuStateMiB));
+}
+
+export function wasmCpuStateRefusal(cpus: number, memoryMiB: number) {
+  if (cpus <= wasmCpuStateLimit(memoryMiB)) return undefined;
+  return `A ${cpus}-vCPU Wasm guest needs ${cpus * wasmCpuStateMiB} MiB for CPU state alone plus memory for Linux and the workload; ${memoryMiB} MiB leaves room for at most ${wasmCpuStateLimit(memoryMiB)} vCPUs`;
+}
 
 export function guestWorkingSetMiB(declaredMiB: number) {
   return Math.min(256, declaredMiB);

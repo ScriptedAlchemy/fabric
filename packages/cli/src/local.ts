@@ -3,7 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
@@ -95,12 +95,16 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   }
   const { machine, kernel, cpus: limit, wasmKernel } = await prepareWasm();
   if ((size.cpus ?? 1) > limit) throw new Error(`The wasm guest brings up at most ${limit} CPUs here and this run asked for ${size.cpus}`);
+  const memoryMiB = size.memoryMiB ?? resources.memoryMiB;
+  const cpus = size.cpus ?? Math.min(limit, wasmCpuStateLimit(memoryMiB));
+  const stateRefusal = wasmCpuStateRefusal(cpus || 1, memoryMiB);
+  if (stateRefusal) throw new Error(stateRefusal);
   signal.throwIfAborted();
   let vm: Awaited<ReturnType<Machine["boot"]>> | undefined;
   let result, observed, jit, bootMs, execMs, startupMs;
   let stopMs = 0;
   try {
-    vm = await machine.boot(kernel, { memoryMiB: size.memoryMiB ?? resources.memoryMiB, cpus: size.cpus ?? limit, signal });
+    vm = await machine.boot(kernel, { memoryMiB, cpus, signal });
     const probe = await vm.exec(...guestProbe, { signal });
     if (probe.exitCode !== 0) throw new Error(`Could not read Wasm guest CPU and memory: ${probe.stderr}`);
     observed = parseGuestProbe(probe.stdout);

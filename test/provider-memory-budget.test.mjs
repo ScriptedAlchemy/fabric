@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { parseOffer } from "@fabric/contract";
+import { wasmCpuStateLimit, wasmCpuStateRefusal } from "@fabric/contract/membership";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
@@ -231,6 +232,45 @@ test("a guest above the wasm limit is placed only where a native VM can run it",
   assert.equal(placeFleetJob(mounted, [view([wasm, native])]).memoryMiB, 32_768);
   assert.equal(placeFleetJob(mounted, [view([wasm])]), undefined);
   assert.equal(placeFleetJob({ ...job, memoryMiB: 2048, backend: "wasm" }, [view([wasm, native])]).memoryMiB, 2048);
+});
+
+test("impossible Wasm CPU and RAM shapes are refused before admission", async t => {
+  const requested = [];
+  const wasm = await providerFixture(t, {
+    limits: { maxCpus: 8, maxMemoryMiB: 64 },
+    startGuest: job => { requested.push(job.cpus); return {}; },
+  });
+  const rejected = await wasm.submit({ cpus: 8, memoryMiB: undefined });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.refusal.message, /72 MiB for CPU state alone/);
+  assert.deepEqual(requested, []);
+  assert.equal(wasm.server.freeCores(), 8);
+
+  const implicit = await wasm.submit({ cpus: undefined, memoryMiB: 64 });
+  assert.equal(implicit.status, 200);
+  assert.equal((await events(implicit)).at(-1).status, "done");
+  assert.deepEqual(requested, [wasmCpuStateLimit(64)]);
+  const view = { state: "ready", ...await wasm.view() };
+  const guest = { isolation: "guest", where: { kind: "any" }, command: "true", memoryMiB: 64 };
+  assert.equal(placeFleetJob({ ...guest, cpus: 8 }, [view]), undefined);
+  assert.equal(placeFleetJob({ ...guest, cpus: 1 }, [view]).cpus, 1);
+  assert.match(wasmCpuStateRefusal(256, 2048), /2304 MiB for CPU state alone/);
+
+  const native = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) };
+  const dual = await providerFixture(t, {
+    limits: { maxCpus: 16 }, guestBackends: [wasmBackend, native],
+    startGuest: job => { requested.push(job.cpus); return { backend: native }; },
+  });
+  const dualView = { state: "ready", ...await dual.view() };
+  const wide = { ...guest, cpus: 16, memoryMiB: 128 };
+  assert.equal(placeFleetJob({ ...wide, backend: "wasm" }, [dualView]), undefined);
+  assert.equal(placeFleetJob({ ...wide, backend: "native-vm" }, [dualView]).cpus, 16);
+  assert.equal((await dual.submit({ ...wide, backend: "wasm" })).status, 400);
+  assert.equal((await dual.submit({ ...guest, cpus: 8 })).status, 400, "64 MiB would use Wasm even on the dual provider");
+  const accepted = await dual.submit({ ...wide, backend: "native-vm" });
+  assert.equal(accepted.status, 200);
+  assert.equal((await events(accepted)).at(-1).status, "done");
+  assert.deepEqual(requested, [wasmCpuStateLimit(64), 16]);
 });
 
 test("typed workspace processes do not reserve guest RAM", { skip: process.platform === "win32", timeout: 10000 }, async t => {
