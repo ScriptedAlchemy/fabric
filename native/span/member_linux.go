@@ -34,6 +34,13 @@ type member struct {
 	cg       *cgroups // nil without cgroup v2 or the right to make a cgroup
 	tally    tally
 	running  sync.WaitGroup
+
+	// Processes wait in startQueue for one of at most maxStarting starters, so a slow start never holds the frame
+	// reader. startHook is for tests: it runs at each startStage of a start.
+	startQueue   []*starting
+	starters     int
+	startersDone sync.WaitGroup
+	startHook    func(*starting, startStage)
 }
 
 // tally is the member's own accounting, printed to stderr when it stops.
@@ -128,18 +135,20 @@ func (m *member) handle(f Frame) {
 		m.capacity = v.Remote
 		m.mu.Unlock()
 	case Spawn:
-		if v.Supervise {
-			m.startSupervised(rootSpawn(v, m.ownEnv()))
-		} else {
-			m.startPlain(v)
-		}
+		m.mu.Lock()
+		m.enqueue(v)
+		m.mu.Unlock()
 	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
 		r := m.routes[frameID(f)]
 		m.mu.Unlock()
-		if s, ok := f.(Signal); ok && r == nil && s.Signal == int(syscall.SIGKILL) && m.cg != nil {
-			// A root that has exited here, or whose processes this member runs, may have left processes behind.
-			m.cg.end(s.ID)
+		if s, ok := f.(Signal); ok && r == nil && s.Signal == int(syscall.SIGKILL) {
+			// A root that has exited here, or whose processes this member runs, may have left processes behind, and
+			// may have processes still starting here.
+			m.killStarts(s.ID)
+			if m.cg != nil {
+				m.cg.end(s.ID)
+			}
 		}
 		if r != nil {
 			r.deliver(f)
@@ -203,7 +212,11 @@ func frameID(f Frame) string {
 }
 
 // stop ends every process this member runs and waits for them, so no supervised exec is left without a listener.
+// The frame reader has returned, so no start is queued after this.
 func (m *member) stop() {
+	// A start in progress is killed, and the starters report each queued start as killed without starting it.
+	m.killStarts("")
+	m.startersDone.Wait()
 	m.mu.Lock()
 	if m.cg != nil {
 		killCgroup(m.cg.base)
@@ -374,29 +387,43 @@ func spawnExecutable(s Spawn) (string, error) {
 	return "", result
 }
 
-func (m *member) startPlain(s Spawn) {
+func (m *member) startPlain(st *starting) {
+	s := st.spawn
 	m.mu.Lock()
 	m.tally.spawned++
 	m.mu.Unlock()
+	if st.isKilled() {
+		m.startFailed(st, nil)
+		return
+	}
 	// Only the root command's path is searched on PATH. A redirected exec's path is the caller's, which the kernel
 	// resolves against the cwd, and an interpreter gets it unchanged as the script's name.
 	file := s.Path
 	if s.Supervise {
 		var err error
 		if file, err = spawnExecutable(s); err != nil {
-			m.toHub.push(exitError(s.ID, &os.PathError{Op: "exec", Path: s.Path, Err: err}))
+			m.startFailed(st, &os.PathError{Op: "exec", Path: s.Path, Err: err})
 			return
 		}
 	}
 	fds, err := newPipes(s.Stdin)
 	if err != nil {
-		m.toHub.push(exitError(s.ID, err))
+		m.startFailed(st, err)
 		return
 	}
 	cgroup, cgroupFD := m.cgroupFor(s)
+	if !st.pinned(cgroup) {
+		if cgroupFD >= 0 {
+			syscall.Close(cgroupFD)
+		}
+		m.discardCgroup(s, cgroup)
+		fds.closeAll()
+		m.startFailed(st, nil)
+		return
+	}
 	var process *os.Process
 	if s.hasCredentials() {
-		process, err = startAs(file, s, fds.child[:], m.procAttr(cgroupFD, nil))
+		process, err = startAs(file, s, fds.child[:], m.procAttr(cgroupFD, nil), st.forked)
 	} else {
 		var cred *syscall.Credential
 		if s.Supervise {
@@ -410,17 +437,20 @@ func (m *member) startPlain(s Spawn) {
 	if err != nil {
 		m.discardCgroup(s, cgroup)
 		fds.closeAll()
-		m.toHub.push(exitError(s.ID, err))
+		m.startFailed(st, err)
 		return
 	}
-	m.run(s, process, fds, cgroup)
+	m.run(st, process, fds, cgroup)
 }
 
 // run streams a started process's descriptors and reports its exit once both outputs reach end of file.
-func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
+// The process's route stays its start, which hands it the frames held so far.
+func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup string) {
 	for _, f := range fds.child {
 		f.Close()
 	}
+	m.hook(st, startForked)
+	s := st.spawn
 	id := s.ID
 	p := &proc{m: m, id: id, root: rootOf(s), cgroup: cgroup, pid: process.Pid, out: [3]*allowance{nil, newAllowance(), newAllowance()},
 		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}}
@@ -429,10 +459,10 @@ func (m *member) run(s Spawn, process *os.Process, fds *pipes, cgroup string) {
 		go m.writeInput(p, fds.parent[0])
 	}
 	m.mu.Lock()
-	m.routes[id] = p
 	m.procs[p] = struct{}{}
 	m.mu.Unlock()
 	m.running.Add(1)
+	st.handOver(p)
 	var outputs sync.WaitGroup
 	for fd := 1; fd <= 2; fd++ {
 		outputs.Add(1)

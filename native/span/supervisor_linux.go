@@ -215,7 +215,8 @@ func (s *supervisor) drop(r *redirect) {
 }
 
 // startSupervised runs a root command under the exec filter through the launcher role.
-func (m *member) startSupervised(sp Spawn) {
+func (m *member) startSupervised(st *starting) {
+	sp := st.spawn
 	m.mu.Lock()
 	m.tally.supervised++
 	if m.sup == nil {
@@ -228,12 +229,12 @@ func (m *member) startSupervised(sp Spawn) {
 	sup := m.sup
 	m.mu.Unlock()
 	if sup == nil {
-		m.startPlain(sp)
+		m.startPlain(st)
 		return
 	}
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
-		m.toHub.push(exitError(sp.ID, err))
+		m.startFailed(st, err)
 		return
 	}
 	ours, theirs := os.NewFile(uintptr(pair[0]), "launch"), os.NewFile(uintptr(pair[1]), "launch")
@@ -241,11 +242,21 @@ func (m *member) startSupervised(sp Spawn) {
 	fds, err := newPipes(sp.Stdin)
 	if err != nil {
 		theirs.Close()
-		m.toHub.push(exitError(sp.ID, err))
+		m.startFailed(st, err)
 		return
 	}
 	self, _ := os.Executable()
 	cgroup, cgroupFD := m.cgroupFor(sp)
+	if !st.pinned(cgroup) {
+		theirs.Close()
+		if cgroupFD >= 0 {
+			syscall.Close(cgroupFD)
+		}
+		m.discardCgroup(sp, cgroup)
+		fds.closeAll()
+		m.startFailed(st, nil)
+		return
+	}
 	m.mu.Lock()
 	for _, f := range fds.child[1:] {
 		if target, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil {
@@ -265,17 +276,18 @@ func (m *member) startSupervised(sp Spawn) {
 	if err != nil {
 		m.discardCgroup(sp, cgroup)
 		fds.closeAll()
-		m.toHub.push(exitError(sp.ID, err))
+		m.startFailed(st, err)
 		return
 	}
+	st.forked(process)
 	ours.Write(append(Encode(sp), '\n'))
 	listener, err := receiveFD(int(ours.Fd()))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fabric-span: launcher for %s sent no listener: %v\n", sp.ID, err)
-	} else {
+	if err == nil {
 		go sup.watch(listener, sp.ID)
+	} else if !st.isKilled() {
+		fmt.Fprintf(os.Stderr, "fabric-span: launcher for %s sent no listener: %v\n", sp.ID, err)
 	}
-	m.run(sp, process, fds, cgroup)
+	m.run(st, process, fds, cgroup)
 }
 
 // runLauncher is the child that installs the filter, hands its listener to the member and execs the root command.

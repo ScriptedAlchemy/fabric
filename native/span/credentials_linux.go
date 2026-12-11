@@ -113,8 +113,9 @@ func wireLimit(n uint64) (*uint64, error) {
 }
 
 // startAs starts file for a spawn that carries credentials through the __start role, which applies them and execs it.
-// An exec that fails is returned as the error os.StartProcess would give.
-func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr) (*os.Process, error) {
+// An exec that fails is returned as the error os.StartProcess would give. forked, when not nil, gets the child as soon
+// as it exists, before the exec it waits for.
+func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, forked func(*os.Process)) (*os.Process, error) {
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -127,6 +128,9 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr) (
 	theirs.Close()
 	if err != nil {
 		return nil, err
+	}
+	if forked != nil {
+		forked(process)
 	}
 	s.Path = file
 	ours.Write(append(Encode(s), '\n'))
