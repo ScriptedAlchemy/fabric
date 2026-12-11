@@ -1,0 +1,404 @@
+{
+  "scope": "Single-host KVM on node-gamma. A native guest reads through two TLS identities over loopback. The exporter and mount client share a Node process. Cold refers to the guest cache. The host has just written the fixture. The workload is a metadata scan and hashed read of a synthetic tree. Compiler workloads, separate provider memory footprints, RDMA and physical network links are outside the measurement.",
+  "method": [
+    "Build the checkout and ARM64 native VM image. Use the same image and software for both modes. The mutable arm is a live export with a read-only grant.",
+    "Run ~/fabric-hw/span-e/guard timed immutable-mount-RUN -- node scripts/immutable-mount-bench.mjs MODE once for each arm in the recorded order: mutable, immutable, mutable, immutable.",
+    "Each run creates one fresh 512-file tree of 2 MiB in 16 directories and starts a fresh one-vCPU, 256 MiB native guest. In one mount it scans metadata and verifies the aggregate SHA-256 on one cold pass and three repeated passes. Fixture generation and TLS server setup precede the timer. Staging times publication. Startup includes publication, grant, bind, guest boot and mount. Total also includes the four passes and guest shutdown.",
+    "Count the exporter operations and both directions of Fabric peer headers and payloads for each pass. The peer byte count excludes TLS and network framing. Snapshot storage is the allocated bytes of the staging directory, including its empty-directory baseline. RSS is the combined Node process sample before staging and after shutdown."
+  ],
+  "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+  "imageSha256": "25b166fc15271ad9b088f5e93574358108f785e8614112ed7e404fc33829bf19",
+  "source": "c6de4799",
+  "runs": [
+    {
+      "run": 1,
+      "mode": "mutable",
+      "host": "node-gamma",
+      "loadBefore": [
+        6.41,
+        11.19,
+        18.24
+      ],
+      "loadAfter": [
+        7.6,
+        11.28,
+        18.2
+      ],
+      "protocol": "tls",
+      "mountOptions": "ro,relatime,aname=fs1,cache=0x5,access=client,directio,noxattr,msize=1048576,trans=fd,rfd=7,wfd=7",
+      "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+      "imageSha256": "25b166fc15271ad9b088f5e93574358108f785e8614112ed7e404fc33829bf19",
+      "stagingMs": 19.200669000000005,
+      "stagedDiskBytes": 4096,
+      "startupMs": 245.84846,
+      "totalMs": 9108.392888999999,
+      "timings": {
+        "queuedMs": 0,
+        "bootMs": 135.811132,
+        "execMs": 8846.76,
+        "stopMs": 7.531918999999107
+      },
+      "rssBefore": 108945408,
+      "rssAfter": 325152768,
+      "passes": [
+        {
+          "pass": 0,
+          "ms": 1777.332888,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2181,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4202874,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 1,
+          "ms": 2065.9306829999996,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2180,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4203353,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 2,
+          "ms": 2168.153722,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2180,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4203840,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 3,
+          "ms": 2832.0496510000003,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2180,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4203840,
+          "fileReadBytes": 2097152
+        }
+      ]
+    },
+    {
+      "run": 2,
+      "mode": "immutable",
+      "host": "node-gamma",
+      "loadBefore": [
+        8.34,
+        11.22,
+        18.03
+      ],
+      "loadAfter": [
+        8.34,
+        11.22,
+        18.03
+      ],
+      "protocol": "tls",
+      "snapshot": "bc932c1f-2981-44b9-a15c-8f7d8fbc953e",
+      "mountOptions": "ro,relatime,aname=fs1,cache=0xf,access=client,ignoreqv,noxattr,msize=1048576,trans=fd,rfd=7,wfd=7",
+      "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+      "imageSha256": "25b166fc15271ad9b088f5e93574358108f785e8614112ed7e404fc33829bf19",
+      "stagingMs": 37.99832999999998,
+      "stagedDiskBytes": 2174976,
+      "startupMs": 259.12138200000004,
+      "totalMs": 2822.56071,
+      "timings": {
+        "queuedMs": 0,
+        "bootMs": 125.6687,
+        "execMs": 2518.375,
+        "stopMs": 8.175247000000127
+      },
+      "rssBefore": 109391872,
+      "rssAfter": 182460416,
+      "passes": [
+        {
+          "pass": 0,
+          "ms": 1331.080856,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 563,
+            "readdir": 34,
+            "walk": 528,
+            "open": 512,
+            "read": 512,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 3002139,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 1,
+          "ms": 513.9440770000001,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 34,
+            "readdir": 34,
+            "walk": 0,
+            "open": 512,
+            "read": 0,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 407945,
+          "fileReadBytes": 0
+        },
+        {
+          "pass": 2,
+          "ms": 330.0324099999998,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 34,
+            "readdir": 34,
+            "walk": 0,
+            "open": 512,
+            "read": 0,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 408432,
+          "fileReadBytes": 0
+        },
+        {
+          "pass": 3,
+          "ms": 339.029129,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 34,
+            "readdir": 34,
+            "walk": 0,
+            "open": 512,
+            "read": 0,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 408432,
+          "fileReadBytes": 0
+        }
+      ]
+    },
+    {
+      "run": 3,
+      "mode": "mutable",
+      "host": "node-gamma",
+      "loadBefore": [
+        8.34,
+        11.22,
+        18.03
+      ],
+      "loadAfter": [
+        8.2,
+        11.09,
+        17.91
+      ],
+      "protocol": "tls",
+      "mountOptions": "ro,relatime,aname=fs1,cache=0x5,access=client,directio,noxattr,msize=1048576,trans=fd,rfd=7,wfd=7",
+      "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+      "imageSha256": "25b166fc15271ad9b088f5e93574358108f785e8614112ed7e404fc33829bf19",
+      "stagingMs": 19.96063699999999,
+      "stagedDiskBytes": 4096,
+      "startupMs": 214.698829,
+      "totalMs": 8219.130450999999,
+      "timings": {
+        "queuedMs": 0,
+        "bootMs": 114.76243,
+        "execMs": 7988.34,
+        "stopMs": 11.396591000000626
+      },
+      "rssBefore": 107331584,
+      "rssAfter": 323506176,
+      "passes": [
+        {
+          "pass": 0,
+          "ms": 2317.064852,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2181,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4205625,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 1,
+          "ms": 1688.079546,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2180,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4205327,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 2,
+          "ms": 2090.0702140000003,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2180,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4205814,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 3,
+          "ms": 1890.4332050000003,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 2180,
+            "readdir": 34,
+            "walk": 1584,
+            "open": 512,
+            "read": 1536,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 4205814,
+          "fileReadBytes": 2097152
+        }
+      ]
+    },
+    {
+      "run": 4,
+      "mode": "immutable",
+      "host": "node-gamma",
+      "loadBefore": [
+        8.2,
+        11.09,
+        17.91
+      ],
+      "loadAfter": [
+        8.34,
+        11.07,
+        17.87
+      ],
+      "protocol": "tls",
+      "snapshot": "9edf0cd8-6ac0-467c-bb3c-9fab75068fb6",
+      "mountOptions": "ro,relatime,aname=fs1,cache=0xf,access=client,ignoreqv,noxattr,msize=1048576,trans=fd,rfd=7,wfd=7",
+      "kernelSha256": "9fba9c98099a2164325340a96c32793fc7bd3177e7ff1446a7a0db5489389184",
+      "imageSha256": "25b166fc15271ad9b088f5e93574358108f785e8614112ed7e404fc33829bf19",
+      "stagingMs": 40.23165700000001,
+      "stagedDiskBytes": 2174976,
+      "startupMs": 225.796362,
+      "totalMs": 2676.900846,
+      "timings": {
+        "queuedMs": 0,
+        "bootMs": 112.78058900000002,
+        "execMs": 2413.052,
+        "stopMs": 6.0277430000001
+      },
+      "rssBefore": 117346304,
+      "rssAfter": 177836032,
+      "passes": [
+        {
+          "pass": 0,
+          "ms": 1279.8176569999998,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 563,
+            "readdir": 34,
+            "walk": 528,
+            "open": 512,
+            "read": 512,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 3003602,
+          "fileReadBytes": 2097152
+        },
+        {
+          "pass": 1,
+          "ms": 405.24506799999995,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 34,
+            "readdir": 34,
+            "walk": 0,
+            "open": 512,
+            "read": 0,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 408791,
+          "fileReadBytes": 0
+        },
+        {
+          "pass": 2,
+          "ms": 303.182941,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 34,
+            "readdir": 34,
+            "walk": 0,
+            "open": 512,
+            "read": 0,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 409278,
+          "fileReadBytes": 0
+        },
+        {
+          "pass": 3,
+          "ms": 422.2910810000003,
+          "digest": "0cf9d529996c11258d99de0b1b4e554ada760f7dbce30f200afb050afc7eed2d",
+          "operations": {
+            "mount": 0,
+            "getattr": 34,
+            "readdir": 34,
+            "walk": 0,
+            "open": 512,
+            "read": 0,
+            "closeFile": 512
+          },
+          "peerFrameBytes": 409278,
+          "fileReadBytes": 0
+        }
+      ]
+    }
+  ]
+}

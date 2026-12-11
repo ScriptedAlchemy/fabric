@@ -33,6 +33,7 @@ export interface SpanMemberReceipt {
   processes: number;
   cpuMs: number | null;
   transfers: GuestReceipt["transfers"];
+  mounts?: GuestReceipt["mounts"];
   warning?: string;
   timings: {
     admissionMs?: number;
@@ -670,7 +671,7 @@ export function startSpan(options: SpanOptions): Span {
         return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
           ...(backend && { backend }), ...(member.warning && { warning: member.warning }), processes: used.length,
           cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),
-          transfers: member.receipt?.transfers ?? [], timings: {
+          transfers: member.receipt?.transfers ?? [], ...(member.receipt?.mounts && { mounts: member.receipt.mounts }), timings: {
             ...(member.admissionMs !== undefined && { admissionMs: member.admissionMs }),
             ...(member.bootedMs !== undefined && { bootedMs: member.bootedMs }),
             ...(member.helloAt !== undefined && member.deliveryAt !== undefined && { agentDeliveryMs: member.helloAt - member.deliveryAt }),

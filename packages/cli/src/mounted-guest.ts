@@ -8,7 +8,7 @@ import type { GuestExecutionContext, GuestExecutionJob } from "@fabric/provider/
 type MountGuest = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => Promise<Awaited<ReturnType<typeof openPeerMount>>>;
 
 type MountableGuest = Parameters<typeof execPiped>[0] & {
-  mount(at: string, filesystem: object, options?: { readOnly?: boolean; cache?: "none" }): Promise<unknown>;
+  mount(at: string, filesystem: object, options?: { readOnly?: boolean; cache?: "none" | "immutable" }): Promise<unknown>;
   exec(file: string, args: readonly string[], options?: {
     signal?: AbortSignal;
     input?: string | Uint8Array;
@@ -45,8 +45,8 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     for (const mount of mounts) {
       const fs = await mountFilesystem(mount, signal);
       opened.push({ at: mount.at, fs });
-      // A native guest always mounts uncached. A Wasm guest caches for up to a second unless the job needs coherent reads.
-      await untilAbort(() => vm.mount(mount.at, fs, { readOnly: mount.mode === "ro", ...(mount.coherent && { cache: "none" as const }) }), signal);
+      const cache = mount.snapshot ? "immutable" : mount.coherent ? "none" : undefined;
+      await untilAbort(() => vm.mount(mount.at, fs, { readOnly: mount.mode === "ro", ...(cache && { cache }) }), signal);
     }
     const probe = await untilAbort(() => vm.exec(...guestProbe, { signal }), signal);
     if (probe.exitCode !== 0) throw new Error(`Could not read the guest CPU and memory: ${probe.stderr}`);

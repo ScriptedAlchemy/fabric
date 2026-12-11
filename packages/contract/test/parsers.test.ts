@@ -7,6 +7,7 @@ import {
   parseGuestPlatform,
   parseJob,
   parseJobOutcome,
+  parseMountGrant,
   parseOffer,
   parseProviderCapabilities,
   parseReceipt,
@@ -284,4 +285,25 @@ test("all boundary parsers return errors instead of throwing for malformed input
       if (!result.ok) assert.equal(typeof result.error.path, "string");
     }
   }
+});
+
+test("snapshot identity is validated in jobs, mount grants and guest receipts", () => {
+  const snapshot = "c6fb5e40-8292-4c45-8f08-e2467f71cd16";
+  const mount = { export: "fixtures", at: "/work", mode: "ro", snapshot };
+  const job = { ...guestJob, mounts: [mount] };
+  const receipt = { ...guestReceipt, mounts: [mount] };
+  assert.deepEqual(parseJob(job), { ok: true, value: job });
+  assert.deepEqual(parseReceipt(receipt), { ok: true, value: receipt });
+  errorAt(parseJob({ ...job, mounts: [{ ...mount, snapshot: snapshot.toUpperCase() }] }), "$.mounts[0].snapshot");
+  errorAt(parseJob({ ...job, mounts: [{ ...mount, mode: "rw" }] }), "$.mounts[0].mode");
+  errorAt(parseJob({ ...job, mounts: [{ ...mount, coherent: true }] }), "$.mounts[0].coherent");
+  errorAt(parseReceipt({ ...receipt, mounts: [mount, mount] }), "$.mounts[1].at");
+  errorAt(parseReceipt({ ...receipt, mounts: [{ ...mount, snapshot: "" }] }), "$.mounts[0].snapshot");
+  const grant = {
+    export: mount.export, snapshot, job: guestReceipt.job, mode: "ro",
+    exporter: guestReceipt.provider.id, url: "https://127.0.0.1:7700/", token: "grant", expiresAt: 10,
+  };
+  assert.deepEqual(parseMountGrant(grant), { ok: true, value: grant });
+  errorAt(parseMountGrant({ ...grant, mode: "rw" }), "$.mode");
+  errorAt(parseMountGrant({ ...grant, snapshot: null }), "$.snapshot");
 });

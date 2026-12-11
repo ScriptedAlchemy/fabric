@@ -98,7 +98,7 @@ type JobMount = {
   tag: string;
   path: string;
   readOnly: boolean;
-} & ({ type: "virtiofs" | "9p" } | { type: "export"; msize: number });
+} & ({ type: "virtiofs" | "9p" } | { type: "export"; msize: number; immutable?: true });
 
 export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   cpus?: number;
@@ -108,7 +108,8 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   bootTimeoutMs?: number;
   maxOutputBytes?: number;
   mounts?: readonly Mount[];
-  exportMounts?: readonly { fs: Fs; guest: string; readOnly?: boolean }[];
+  /** An immutable export must be read-only and backed by an unchanging filesystem. */
+  exportMounts?: readonly { fs: Fs; guest: string; readOnly?: boolean; immutable?: boolean }[];
   disks?: readonly Disk[];
   /** Not called once the job stops: after its signal aborts, its deadline passes or it fails. Output already read is dropped. */
   onStdout?: (data: Buffer) => unknown;
@@ -145,7 +146,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 5;
+export const nativeJobProtocol = 6;
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
@@ -437,9 +438,10 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
   signal?.throwIfAborted();
   const mounts = await validateMounts(options.mounts ?? []);
   const checkMountPath = mountPaths(new Set(mounts.map(({ path }) => path)));
-  const exports = (options.exportMounts ?? []).map(({ fs, guest, readOnly = false }, index) => {
+  const exports = (options.exportMounts ?? []).map(({ fs, guest, readOnly = false, immutable }, index) => {
     checkMountPath(guest, readOnly);
-    return { fs, path: guest, tag: `fabric.export${index}`, readOnly };
+    if (immutable && !readOnly) throw new TypeError("Immutable exports are read-only");
+    return { fs, path: guest, tag: `fabric.export${index}`, readOnly, ...(immutable && { immutable: true as const }) };
   });
   const ports = exports.map(({ tag }) => tag);
   const disks = await validateDisks([
@@ -457,7 +459,9 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     cpus, memoryMiB, disks };
   const payload = jobPayload(command, args, options, [
     ...mounts.map(({ tag, path, readOnly }) => ({ tag, path, readOnly, type: vz ? "virtiofs" as const : "9p" as const })),
-    ...exports.map(({ tag, path, readOnly }) => ({ tag, path, readOnly, type: "export" as const, msize })),
+    ...exports.map(({ tag, path, readOnly, immutable }) => ({
+      tag, path, readOnly, type: "export" as const, msize, ...(immutable && { immutable }),
+    })),
   ]);
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
   const vmArgs = vz

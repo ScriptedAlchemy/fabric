@@ -2,8 +2,8 @@
 // answers admitted or refused, then sends the job's events, raw output and outcome as jobEvent calls on its own
 // streams, each waiting for this side's acknowledgement.
 import { randomUUID } from "node:crypto";
-import { parseJobId } from "@fabric/contract";
-import type { GuestJob, JobEvent, JobId, JobOutcome, MountGrant, ProcessJob } from "@fabric/contract";
+import { parseJobId, parseMount } from "@fabric/contract";
+import type { GuestJob, JobEvent, JobId, JobOutcome, Mount, MountGrant, ParseResult, ProcessJob } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { encodePeerJobInput, encodePeerJobStart, jobInputError, jobInputWriter, parsePeerJobInputReply, parsePeerJobReply,
@@ -54,6 +54,16 @@ function jobWriter(session: PeerSession, stream: number, signal: AbortSignal): P
     const parsed = parsePeerJobInputReply(reply);
     if (!parsed.ok) throw jobInputError("InvalidJobInput");
     if (parsed.value) throw jobInputError(parsed.value);
+  });
+}
+
+function sameMounts(expected: readonly ParseResult<Mount>[], actual: readonly Mount[]) {
+  return expected.length === actual.length && expected.every((parsed, index) => {
+    if (!parsed.ok) return false;
+    const mount = parsed.value;
+    const receipt = actual[index]!;
+    return receipt.at === mount.at && receipt.export === mount.export && receipt.mode === mount.mode &&
+      receipt.snapshot === mount.snapshot && receipt.coherent === mount.coherent;
   });
 }
 
@@ -201,6 +211,7 @@ export class PeerJobClient {
   async runGuest(target: ProviderAddress, grant: string, job: GuestJob, signal: AbortSignal, onEvent: ObserveJob,
     { id, grants, onStdin }: { readonly id: JobId; readonly grants: readonly MountGrant[]; onStdin?: (writer: PeerJobWriter) => void }): Promise<JobOutcome> {
     const provider = target.id;
+    const mounts = (job.mounts ?? []).map(parseMount);
     let result: PeerJobResult;
     try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants, ...(onStdin && { stdin: true }) },
       { signal, onEvent, ...(onStdin && { onStdin }) }); }
@@ -218,7 +229,7 @@ export class PeerJobClient {
         outcome.receipt.kind !== "guest" || outcome.receipt.provider.id !== provider ||
         ((job.root || job.backend === "native-vm") && outcome.receipt.backend.kind !== "native-vm") ||
         (job.backend === "wasm" && outcome.receipt.backend.kind !== "wasm") ||
-        outcome.receipt.root?.sha256 !== job.root?.sha256) {
+        outcome.receipt.root?.sha256 !== job.root?.sha256 || !sameMounts(mounts, outcome.receipt.mounts ?? [])) {
       return { status: "lost", provider, reason: "Guest receipt does not match the submission" };
     }
     return outcome;

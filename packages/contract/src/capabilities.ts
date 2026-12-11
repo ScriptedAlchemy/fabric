@@ -1,5 +1,6 @@
 import {
   exportNameAt,
+  exportSnapshotAt,
   filesystemPathAt,
   guestArchitectureAt,
   jobIdAt,
@@ -288,7 +289,7 @@ export function parseMountGrant(value: unknown): ParseResult<MountGrant> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["export", "mode", "job", "exporter", "url", "token", "expiresAt"], path);
+  const unexpected = onlyFields(record.value, ["export", "mode", "job", "exporter", "url", "token", "expiresAt", "snapshot"], path);
   if (unexpected) return unexpected;
 
   const exportField = fieldAt(record.value, "export", path);
@@ -299,6 +300,9 @@ export function parseMountGrant(value: unknown): ParseResult<MountGrant> {
   if (!modeField.ok) return modeField;
   const mode = literalAt(modeField.value, ["ro", "rw"] as const, child(path, "mode"));
   if (!mode.ok) return mode;
+  const snapshot = Object.hasOwn(record.value, "snapshot") ? exportSnapshotAt(record.value.snapshot, child(path, "snapshot")) : ok(undefined);
+  if (!snapshot.ok) return snapshot;
+  if (snapshot.value && mode.value !== "ro") return fail(child(path, "mode"), "invalid-value", "Snapshot mounts are read-only.");
   const jobField = fieldAt(record.value, "job", path);
   if (!jobField.ok) return jobField;
   const job = jobIdAt(jobField.value, child(path, "job"));
@@ -326,6 +330,7 @@ export function parseMountGrant(value: unknown): ParseResult<MountGrant> {
     exporter: exporter.value,
     url: url.value,
     token: token.value,
+    ...(snapshot.value && { snapshot: snapshot.value }),
     expiresAt: expiresAt.value,
   });
 }

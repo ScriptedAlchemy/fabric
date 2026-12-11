@@ -19,7 +19,9 @@
 // the guest to be written back (.agents/js.md has numbers). With
 // { cache: "none" } the guest asks the host at every lookup, stat and read,
 // so a change another client finished shows at once, at the cost of a
-// round trip each.
+// round trip each. With { cache: "immutable", readOnly: true } the guest
+// keeps its local cache for a sealed filesystem. A restore must provide the
+// same sealed version of any mount that uses this cache policy.
 //
 // Snapshots (inline mode): a mount survives a restore with its open files.
 // At the snapshot point each 9p session is quiet (every guest task is
@@ -50,8 +52,8 @@ export interface MountOptions {
 	timeout?: number;
 	/** How long a handler may take before the guest's request fails with ETIMEDOUT (and a log line), in ms; 0 for never. Default 30000. */
 	requestTimeout?: number;
-	/** "timed": reuse names, attributes and pages for up to 1 s. "none": ask the host every time, so changes made by another client show at once. Default "timed". */
-	cache?: "timed" | "none";
+	/** Default "timed". "none" sees live changes immediately. "immutable" keeps local caches and requires a sealed, read-only filesystem. */
+	cache?: "timed" | "none" | "immutable";
 }
 
 export interface MountSpec extends MountOptions {
@@ -346,7 +348,12 @@ export class MountTable {
 		if (this.#down) throw new MountError("ECONNABORTED", "the kernel exited");
 		const p = normalizeMountPath(path);
 		const fs = toFs(src);
-		if (opts.cache !== undefined && opts.cache !== "timed" && opts.cache !== "none") throw new MountError("EINVAL", `cache ${JSON.stringify(opts.cache)}: "timed" or "none"`);
+		const { cache } = opts;
+		if (cache !== undefined && cache !== "timed" && cache !== "none" && cache !== "immutable") {
+			throw new MountError("EINVAL", `cache ${JSON.stringify(cache)}: "timed", "none" or "immutable"`);
+		}
+		if (cache === "immutable" && !opts.readOnly) throw new MountError("EINVAL", "Immutable mounts are read-only");
+		const cacheArgs = cache === "immutable" ? ["immutable"] : cache === "none" ? ["nocache"] : [];
 		if (this.#mounts.has(p)) throw new MountError("EBUSY", `${p}: already mounted by this SDK`);
 		if (!this.#server) {
 			try {
@@ -366,7 +373,7 @@ export class MountTable {
 		const timeout = opts.timeout ?? DEFAULT_TIMEOUT_MS;
 		let r: ExecResult<string>;
 		try {
-			r = await guestRun(vsock, KWBOX, ["9p", exp.name, p, ...(opts.readOnly ? ["ro"] : []), ...(opts.cache === "none" ? ["nocache"] : [])], timeout);
+			r = await guestRun(vsock, KWBOX, ["9p", exp.name, p, ...(opts.readOnly ? ["ro"] : []), ...cacheArgs], timeout);
 		} catch (e) {
 			const code = e instanceof PtyError ? e.code : "";
 			const msg = (e as Error)?.message ?? String(e);

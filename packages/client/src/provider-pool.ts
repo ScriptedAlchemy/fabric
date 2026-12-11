@@ -62,6 +62,7 @@ interface ScheduleOptions {
 
 interface Exporter {
   readonly target: ProviderAddress;
+  readonly snapshot: Mount["snapshot"];
   /** Providers that may receive grants, or "enrolled" for every member. Undefined when the exporter does not say. */
   readonly allow: "enrolled" | readonly ProviderId[] | undefined;
 }
@@ -197,7 +198,7 @@ export class EnrolledProviderPool {
       const targets = this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
       return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
         Effect.catch(error => message(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
-        Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow }))),
+        Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow, snapshot: item.snapshot }))),
       ), { concurrency: "unbounded" }).pipe(Effect.map(published => {
         const found = Map.groupBy(published.flat(), exporter => exporter.name);
         return { key, exports: new Map(names.map((name): [ExportName, Exporter | string] => {
@@ -213,7 +214,8 @@ export class EnrolledProviderPool {
     return Effect.flatMap(this.#exports(mounts.map(mount => mount.export)), ({ key, exports }) => Effect.forEach(mounts, mount => {
       const exporter = exports.get(mount.export);
       if (typeof exporter !== "object") return Effect.fail(unavailable(new Error(exporter ?? `unknown export ${mount.export}`)));
-      return request(stop => requestFileGrant(exporter.target, key, { export: mount.export, audience, job, mode: mount.mode }, stop));
+      return request(stop => requestFileGrant(exporter.target, key, { export: mount.export, audience, job, mode: mount.mode,
+        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
     }));
   }
 
@@ -239,6 +241,7 @@ export class EnrolledProviderPool {
         for (const mount of job.mounts ?? []) {
           const exporter = typeof exports === "string" ? exports : exports.get(mount.export);
           if (typeof exporter !== "object") return { refusal: { export: mount.export, why: exporter ?? `unknown export ${mount.export}` } };
+          if (exporter.snapshot !== mount.snapshot) return { refusal: { export: mount.export, why: `Snapshot ID does not match export ${mount.export}` } };
           if (Array.isArray(exporter.allow)) limits.push({ export: mount.export, ids: exporter.allow });
         }
         const [first] = limits;

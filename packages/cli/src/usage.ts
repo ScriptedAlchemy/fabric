@@ -22,7 +22,7 @@ The service runs the same Node binary and CLI entry that performed the install. 
 On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
 A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
 
-export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--ttl DURATION]";
+export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION]";
 
 export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N] [--report-fd FD]";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";

@@ -31,12 +31,12 @@ function fileOffset(value: unknown, length: number) {
 }
 
 export async function openPeerMount(sessions: PeerSessions, target: ProviderAddress, value: unknown,
-  expected: Pick<MountGrant, "export" | "job" | "mode">, signal: AbortSignal) {
+  expected: Pick<MountGrant, "export" | "job" | "mode" | "snapshot">, signal: AbortSignal) {
   const parsed = parseMountGrant(value);
   if (!parsed.ok) throw fault("EINVAL", parsed.error.message);
   const grant = parsed.value;
   if (grant.exporter !== target.id || grant.job !== expected.job || grant.export !== expected.export || grant.mode !== expected.mode ||
-      !grant.url.startsWith("https://")) throw fault("EACCES", "Invalid approved mount grant");
+      grant.snapshot !== expected.snapshot || !grant.url.startsWith("https://")) throw fault("EACCES", "Invalid approved mount grant");
   if (grant.expiresAt <= Date.now()) throw fault("EACCES", "Mount grant expired");
   const session = await sessions.connect(target, signal);
   const stream = session.frames.newStream();

@@ -116,12 +116,12 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
   try {
     for (const mount of job.mounts ?? []) {
       const { close, transfer, ...fs } = await openMount(mount, signal);
-      mounts.push({ fs, close, transfer, at: mount.at, readOnly: mount.mode === "ro" });
+      mounts.push({ fs, close, transfer, guest: mount.at, readOnly: mount.mode === "ro", immutable: mount.snapshot !== undefined });
     }
     const env = job.env;
     const result = await nativeGuest([job.command, ...job.args], {
       cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
-      exportMounts: mounts.map(({ fs, at, readOnly }) => ({ fs, guest: at, readOnly })),
+      exportMounts: mounts.map(({ fs, guest, readOnly, immutable }) => ({ fs, guest, readOnly, immutable })),
       onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
       // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
       onStdout: data => onEvent({ type: "output", stream: "stdout", data }),
@@ -135,7 +135,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
     if (!image.ok) throw new Error(`Invalid native image digest. ${image.error.message}`);
     const { observed, timings: { bootMs, execMs, stopMs } } = result;
     return {
-      transfers: mounts.flatMap(({ at, transfer }) => transfer(at) ?? []),
+      transfers: mounts.flatMap(({ guest, transfer }) => transfer(guest) ?? []),
       exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.toString(), stderr: result.stderr.toString(),
       truncated: result.truncated,
       backend: { ...result.backend, nativeLinuxImage: image.value },
@@ -224,8 +224,8 @@ async function launch({ command, args, home }: Launch) {
           const published = await files.publish(document, response);
           response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
           response.write(`${JSON.stringify(published)}\n`);
-          response.on("close", () => { files.unpublish(published.name); });
-          if (response.destroyed) files.unpublish(published.name);
+          response.on("close", () => { files.unpublish(published.name, response); });
+          if (response.destroyed) files.unpublish(published.name, response);
         } catch (error) {
           if (response.headersSent || response.destroyed) return;
           const status = error instanceof MembershipError ? error.status : 400;
@@ -357,7 +357,7 @@ async function launch({ command, args, home }: Launch) {
         const current = authority ? [address, ...authority.providers()] : await client?.providers(signal).catch(() => []) ?? [];
         const url = new URL(grant.value.url).origin;
         const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };
-        return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id }, signal);
+        return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id, ...(mount.snapshot && { snapshot: mount.snapshot }) }, signal);
       };
       let why = nativeVmUnsupported(job) ?? (native.available ? undefined : native.reason);
       if (job.backend !== "wasm" && why === undefined) {

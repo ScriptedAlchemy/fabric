@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 5
+	protocol    = 6
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -42,11 +42,12 @@ const (
 )
 
 type mount struct {
-	Tag      string `json:"tag"`
-	Type     string `json:"type"`
-	Path     string `json:"path"`
-	ReadOnly bool   `json:"readOnly"`
-	Msize    int    `json:"msize"`
+	Tag       string `json:"tag"`
+	Type      string `json:"type"`
+	Path      string `json:"path"`
+	ReadOnly  bool   `json:"readOnly"`
+	Msize     int    `json:"msize"`
+	Immutable bool   `json:"immutable"`
 }
 
 // rootSpec names the disk that holds the job's root filesystem.
@@ -381,6 +382,9 @@ func errorCode(err error) string {
 // The 9p fd transport uses kernel_read and kernel_write. The virtio port
 // supports userspace I/O, so a socketpair bridges it to the kernel client.
 func mountExport(entry mount, flags uintptr) (func(), error) {
+	if entry.Immutable && flags&syscall.MS_RDONLY == 0 {
+		return nil, fmt.Errorf("immutable exports are read-only")
+	}
 	fd, err := openPort(entry.Tag, syscall.O_NONBLOCK)
 	if err != nil {
 		return nil, err
@@ -411,7 +415,11 @@ func mountExport(entry mount, flags uintptr) (func(), error) {
 	// is unmapped. directio keeps read and write unbuffered, and lookups and
 	// stats still ask the host, so a guest sees another guest's finished
 	// change at its next command, as with cache=none.
-	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=%d,aname=fs1,cache=mmap,directio,noxattr,access=client", pair[0], pair[0], entry.Msize)
+	cache := "cache=mmap,directio"
+	if entry.Immutable {
+		cache = "cache=loose,ignoreqv"
+	}
+	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,version=9p2000.L,msize=%d,aname=fs1,%s,noxattr,access=client", pair[0], pair[0], entry.Msize, cache)
 	if err := syscall.Mount(entry.Tag, entry.Path, "9p", flags, data); err != nil {
 		closeBridge()
 		return nil, err

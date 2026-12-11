@@ -1,10 +1,9 @@
 import type { SpanMember, SpanProvider, SpanReport } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
 import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run";
-import { parseGuestPlatform } from "@fabric/contract";
+import { parseGuestPlatform, parseMount } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { attachImage, openFleet } from "./fleet.ts";
-import { parseMountArgument } from "./mount-argument.ts";
 import { resolveGuestRequest } from "./run.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
 
@@ -27,8 +26,8 @@ export interface OpenSpanOptions {
    * members. Absent, an image takes the one platform of the selected providers.
    */
   platform?: string;
-  /** Fabric exports every member mounts at the same path. */
-  mounts?: readonly { export: string; at: string; mode?: "ro" | "rw" }[];
+  /** Fabric exports every member mounts at the same path. Snapshot IDs select read-only inputs. */
+  mounts?: readonly { export: string; at: string; mode?: "ro" | "rw"; snapshot?: string }[];
   /** The FABRIC_HOME of the running provider whose enrollment submits the members. */
   home?: string;
   /** How long admission and startup may take. */
@@ -65,7 +64,12 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
   if (architecture && !native) throw new TypeError("platform selects the platform of an image or a root.");
   if (architecture && !architecture.ok) throw new TypeError("platform must be linux/ARCH, such as linux/arm64.");
   const explicit = architecture?.value;
-  const parsed = mounts.map(mount => parseMountArgument(`${mount.export}:${mount.at}${mount.mode ? `:${mount.mode}` : ""}`));
+  const parsed = mounts.map(({ export: name, at, mode, snapshot }) => {
+    const mount = parseMount({ export: name, at, mode: mode ?? (snapshot === undefined ? "rw" : "ro"),
+      ...(snapshot !== undefined && { snapshot }) });
+    if (!mount.ok) throw new TypeError(mount.error.message);
+    return mount.value;
+  });
   const signal = options.signal ?? new AbortController().signal;
   const requested = { command: ["/bin/sh"] as const, size: { ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }) },
     ...(root !== undefined && { root }) };

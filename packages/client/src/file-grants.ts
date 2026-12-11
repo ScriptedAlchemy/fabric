@@ -1,5 +1,5 @@
-import { parseExportName, parseMountGrant, parseProviderId } from "@fabric/contract";
-import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
+import { parseExportName, parseExportSnapshot, parseMountGrant, parseProviderId } from "@fabric/contract";
+import type { MountGrant, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
@@ -31,16 +31,15 @@ export async function listFileExports(target: ProviderAddress, key: IdentityKey,
     if (item === null || typeof item !== "object" || !("name" in item) || !("mode" in item)) return [];
     const name = parseExportName(item.name);
     if (!name.ok || (item.mode !== "ro" && item.mode !== "rw")) return [];
-    return [{ name: name.value, mode: item.mode, allow: "allow" in item ? parseAudience(item.allow) : undefined }];
+    const snapshot = "snapshot" in item ? parseExportSnapshot(item.snapshot) : undefined;
+    if (snapshot && (!snapshot.ok || item.mode !== "ro")) throw new Error("The exporter returned an unreadable snapshot ID");
+    return [{ name: name.value, mode: item.mode, allow: "allow" in item ? parseAudience(item.allow) : undefined, snapshot: snapshot?.value }];
   });
 }
 
 export async function requestFileGrant(target: ProviderAddress, key: IdentityKey, request: {
-  readonly export: ExportName;
   readonly audience: ProviderId;
-  readonly job: JobId;
-  readonly mode: "ro" | "rw";
-}, signal?: AbortSignal) {
+} & Pick<MountGrant, "export" | "job" | "mode" | "snapshot">, signal?: AbortSignal) {
   const response = await pinnedRequest(target, "/v1/files/grants", {
     signal: signal && AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
@@ -49,6 +48,8 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
   if (response.statusCode !== 200) throw refusal(document, response.statusCode);
   const grant = parseMountGrant(document);
   if (!grant.ok) throw new Error(grant.error.message);
+  if (grant.value.snapshot !== request.snapshot || grant.value.export !== request.export || grant.value.mode !== request.mode ||
+      grant.value.job !== request.job || grant.value.exporter !== target.id) throw new Error("The exporter returned a grant for a different mount");
   return grant.value;
 }
 

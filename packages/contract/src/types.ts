@@ -23,6 +23,7 @@ export type JobId = Brand<string, "JobId">;
 export type WorkspaceName = Brand<string, "WorkspaceName">;
 export type WorkspacePath = Brand<`/workspace/${string}`, "WorkspacePath">;
 export type ExportName = Brand<string, "ExportName">;
+export type ExportSnapshotId = Brand<string, "ExportSnapshotId">;
 export type ReleaseName = Brand<`fabric_${string}`, "ReleaseName">;
 /** An instruction set as Linux container platforms name it, such as amd64 or arm64. */
 export type GuestArchitecture = Brand<string, "GuestArchitecture">;
@@ -69,6 +70,8 @@ export interface Mount {
   readonly mode: "ro" | "rw";
   /** The guest sees a change that another guest finished on this export at its next lookup, stat or read. */
   readonly coherent?: true;
+  /** The sealed version to mount read-only. */
+  readonly snapshot?: ExportSnapshotId;
 }
 
 export type GuestPlacement = CloseUnion<
@@ -154,6 +157,7 @@ export interface GuestReceipt extends ReceiptCommon {
     readonly cpuList: string;
     readonly memoryMiB: number;
   };
+  readonly mounts?: readonly Mount[];
   /** Present when the provider rule preferred native-vm and ran the job in Wasm instead. */
   readonly fallback?: { readonly from: "native-vm"; readonly why: string };
   /**
@@ -375,6 +379,7 @@ export interface ArtifactManifest {
 
 export interface MountGrant {
   readonly export: ExportName;
+  readonly snapshot?: ExportSnapshotId;
   readonly mode: "ro" | "rw";
   readonly job: JobId;
   readonly exporter: ProviderId;

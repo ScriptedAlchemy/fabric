@@ -33,7 +33,7 @@ export interface GuestExecutionJob {
   user?: GuestJob["user"];
   backend?: GuestJob["backend"];
   root?: { image: string };
-  mounts?: readonly { at: Mount["at"]; mode: "ro" | "rw"; coherent?: true; grant: MountGrant }[];
+  mounts?: readonly (Omit<Mount, "export"> & { grant: MountGrant })[];
 }
 
 /** Local adapter output, converted to a parsed contract receipt before it leaves the provider. */
@@ -155,12 +155,12 @@ function executionEnvironment(environment: GuestJob["env"]): GuestExecutionJob["
 function grantedMounts(grants: readonly MountGrant[], mounts: readonly Mount[], job: JobId) {
   if (!grants.length) throw bad("A guest mount needs a grant from the exporting provider");
   if (grants.length !== mounts.length) throw bad("Each guest mount needs its own grant");
-  return mounts.map((mount, index) => {
+  return mounts.map(({ export: name, ...mount }, index) => {
     const grant = grants[index]!;
-    if (grant.export !== mount.export || grant.mode !== mount.mode || grant.job !== job) {
+    if (grant.export !== name || grant.mode !== mount.mode || grant.job !== job || grant.snapshot !== mount.snapshot) {
       throw bad("The mount grant does not match this guest job");
     }
-    return { at: mount.at, mode: mount.mode, ...(mount.coherent && { coherent: true as const }), grant };
+    return { ...mount, grant };
   });
 }
 
@@ -563,6 +563,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
           ...(root && { root: root.receipt }),
+          ...(mounts && { mounts: job.mounts }),
           transfers: [transfer, ...(root?.transfer ? [root.transfer] : []), ...(result.transfers ?? [])],
           decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: backend ? "pinned" : "provider-rule" } });
         if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);

@@ -417,6 +417,8 @@ fabric: refused · mount-denied · unknown export fixtures
 
 The exporting provider always receives grants for its own export. `--allow ID` adds one more recipient each time it is given, and `--allow-all-members` adds every member. Fleet placement sends a mount job only to a provider that receives grants for every export the job mounts. When no ready provider does, the job is refused with `mount-denied` before it is submitted, and the message names the providers that may mount. A workspace command cannot mount an export, and file locks stay inside each guest. The [share demo](demos/share/README.md) lists what the checks cover.
 
+Publish stable inputs with `fabric share DIR --as NAME --snapshot`. Keep the source still while the provider copies it. The share prints a snapshot ID. Pass `--mount NAME@SNAPSHOT:/inputs` to a fleet run or span, set `snapshot` on a batch mount, or use `openSpan({ mounts: [{ export: NAME, at: "/inputs", snapshot: SNAPSHOT }] })`. Each guest mounts that version read-only and caches its metadata and file pages. Job and Span member receipts include the snapshot ID. Keep outputs on a writable mount. To publish new bytes alongside an existing snapshot, share the directory again under a new name and use the new ID. The provider removes its copy when the share ends.
+
 ### The browser
 
 ```sh

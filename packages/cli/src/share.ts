@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { parseExportName } from "@fabric/contract";
+import { parseExportName, parseExportSnapshot } from "@fabric/contract";
 import { membershipBodyLimit, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import { httpRequest, membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { ExportAudience } from "@fabric/provider/file-exports";
@@ -55,7 +55,10 @@ function describedExport(value: unknown) {
     (record.mode !== "ro" && record.mode !== "rw") || !audience) {
     throw new UsageError("The provider returned an unreadable export.");
   }
-  return { directory: record.directory, name: record.name, exporter: record.exporter, mode: record.mode, allow: audience };
+  const snapshot = Object.hasOwn(record, "snapshot") ? parseExportSnapshot(record.snapshot) : undefined;
+  if (snapshot && (!snapshot.ok || record.mode !== "ro")) throw new UsageError("The provider returned an unreadable snapshot ID.");
+  return { directory: record.directory, name: record.name, exporter: record.exporter, mode: record.mode, allow: audience,
+    ...(snapshot && { snapshot: snapshot.value }) };
 }
 
 async function control(home: string, method: string, path: string, body?: unknown) {
@@ -85,7 +88,7 @@ function parseShareCommand(args: readonly string[]) {
       args: [...args], allowPositionals: true,
       options: {
         as: { type: "string" }, allow: { type: "string", multiple: true }, "allow-all-members": { type: "boolean" },
-        mode: { type: "string", default: "rw" }, ttl: { type: "string", default: "10m" },
+        mode: { type: "string" }, snapshot: { type: "boolean" }, ttl: { type: "string", default: "10m" },
       },
     }));
   } catch (error) {
@@ -94,7 +97,9 @@ function parseShareCommand(args: readonly string[]) {
   const [dir] = positionals;
   if (!dir || positionals.length !== 1) throw new UsageError(`Usage: ${shareUsage}`);
   if (values["allow-all-members"] && values.allow?.length) throw new UsageError("Use either --allow or --allow-all-members.");
-  if (values.mode !== "ro" && values.mode !== "rw") throw new UsageError("--mode must be ro or rw.");
+  const mode = values.mode ?? (values.snapshot ? "ro" : "rw");
+  if (mode !== "ro" && mode !== "rw") throw new UsageError("--mode must be ro or rw.");
+  if (values.snapshot && mode !== "ro") throw new UsageError("--snapshot requires read-only mode.");
   const root = resolve(dir);
   const name = parseExportName(values.as ?? basename(root));
   if (!name.ok) throw new UsageError(`Invalid export name: ${name.error.message} Use --as NAME to choose one.`);
@@ -102,11 +107,11 @@ function parseShareCommand(args: readonly string[]) {
     try { return membershipProviderId(id); }
     catch { throw new UsageError(`--allow needs a provider id. ${id} is not one.`); }
   });
-  return { root, name: name.value, mode: values.mode, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true } as const;
+  return { root, name: name.value, mode, snapshot: values.snapshot, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true } as const;
 }
 
 export async function publishExport(home: string, options: {
-  name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number;
+  name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number; snapshot?: true;
 }) {
   const response = await control(home, "POST", "/exports", options);
   if (response.statusCode !== 200) {
@@ -116,6 +121,7 @@ export async function publishExport(home: string, options: {
   }
   try {
     const published = describedExport(membershipWire.document(new TextEncoder().encode(await firstLine(response))));
+    if (Boolean(published.snapshot) !== Boolean(options.snapshot)) throw new UsageError("The provider did not confirm the requested export mode.");
     return { published, response };
   } catch (error) {
     response.destroy();
@@ -125,7 +131,7 @@ export async function publishExport(home: string, options: {
 
 export async function shareCommand(args: readonly string[], log = console.log, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const { root, name, mode, ttlMs, recipients, everyone } = parseShareCommand(args);
+  const { root, name, mode, snapshot, ttlMs, recipients, everyone } = parseShareCommand(args);
   const info = await stat(root).catch(error => {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     throw new UsageError(code === "ENOENT" ? `No such directory ${root}.` : error instanceof Error ? error.message : String(error));
@@ -134,8 +140,9 @@ export async function shareCommand(args: readonly string[], log = console.log, s
   const home = fabricHome();
   const { enrollment } = await controlDocument(home, "GET", "/", membershipWire.local);
   const allow = everyone ? "enrolled" : recipients?.length ? recipients : [enrollment.access.id];
-  const { response, published } = await publishExport(home, { name, directory: root, mode, allow, ttlMs });
+  const { response, published } = await publishExport(home, { name, directory: root, mode, allow, ttlMs, ...(snapshot && { snapshot: true }) });
   log(`Exporting ${published.directory} as ${JSON.stringify(published.name)} from ${published.exporter}, ${published.mode === "rw" ? "read-write" : "read-only"}.`);
+  if (published.snapshot) log(`Mount this snapshot with --mount ${published.name}@${published.snapshot}:/guest/path.`);
   log(`Mount grants are issued to ${audienceText(published.allow)}. Each job gets its own grant, valid for that job only.`);
   await new Promise<void>(resolve => {
     if (response.destroyed) { resolve(); return; }

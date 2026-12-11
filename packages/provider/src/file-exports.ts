@@ -1,9 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAbsolute, relative, sep } from "node:path";
 import { TLSSocket } from "node:tls";
 import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
-import { parseExportName, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
+import { parseExportName, parseExportSnapshot, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
 import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
@@ -12,12 +14,13 @@ import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
-import type { ExportName, JobId, MountGrant, ProviderId } from "@fabric/contract";
+import type { ExportName, ExportSnapshotId, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { createFilesystemOperations, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
 import { FileGrantStore } from "./file-grant-store.ts";
+import { copyExportSnapshot } from "./export-snapshot.ts";
 
 /** Keep the request readable on refusal so the route can send its 413 before closing the connection. */
 export async function readFileGrantBody(request: IncomingMessage, maxBytes = membershipBodyLimit) {
@@ -34,7 +37,7 @@ export async function readFileGrantBody(request: IncomingMessage, maxBytes = mem
   return Buffer.concat(chunks, size);
 }
 
-export const fileRefusals = ["unknown export", "expired grant", "wrong mode", "wrong recipient", "revoked member"] as const;
+export const fileRefusals = ["unknown export", "expired grant", "wrong mode", "wrong recipient", "revoked member", "wrong snapshot"] as const;
 export type FileRefusal = (typeof fileRefusals)[number];
 
 export type ExportAudience = { readonly kind: "enrolled" } | { readonly kind: "providers"; readonly ids: readonly ProviderId[] };
@@ -45,6 +48,7 @@ export interface FilePublication {
   readonly mode: "ro" | "rw";
   readonly allow: ExportAudience;
   readonly ttlMs: number;
+  readonly snapshot?: true;
 }
 
 export interface PublishedExport {
@@ -55,11 +59,13 @@ export interface PublishedExport {
   readonly ttlMs: number;
   readonly exporter: ProviderId;
   readonly url: string;
+  readonly snapshot?: ExportSnapshotId;
 }
 
 const maxGrantTtlMs = 24 * 60 * 60 * 1000;
 const refusalStatus: Record<FileRefusal, number> = {
   "unknown export": 404,
+  "wrong snapshot": 409,
   "expired grant": 403,
   "wrong mode": 403,
   "wrong recipient": 403,
@@ -70,11 +76,11 @@ function hash(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function record(value: unknown, fields: readonly string[]) {
+function record(value: unknown, fields: readonly string[], optional: readonly string[]) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Expected an export document");
   const entries = Object.keys(value);
   for (const field of fields) if (!entries.includes(field)) throw new TypeError(`Missing export field ${field}`);
-  for (const field of entries) if (!fields.includes(field)) throw new TypeError(`Unexpected export field ${field}`);
+  for (const field of entries) if (!fields.includes(field) && !optional.includes(field)) throw new TypeError(`Unexpected export field ${field}`);
   return value as Record<string, unknown>;
 }
 
@@ -84,11 +90,14 @@ function modeOf(value: unknown): "ro" | "rw" {
 }
 
 export function parseFilePublication(value: unknown): FilePublication {
-  const document = record(value, ["name", "directory", "mode", "allow", "ttlMs"]);
+  const document = record(value, ["name", "directory", "mode", "allow", "ttlMs"], ["snapshot"]);
   const name = parseExportName(document.name);
   if (!name.ok) throw new TypeError(name.error.message);
   if (typeof document.directory !== "string" || !document.directory.startsWith("/")) throw new TypeError("Export a directory by its absolute path");
   const mode = modeOf(document.mode);
+  const snapshot = Object.hasOwn(document, "snapshot");
+  if (snapshot && document.snapshot !== true) throw new TypeError("Expected snapshot to be true");
+  if (snapshot && mode !== "ro") throw new TypeError("Snapshot exports are read-only");
   let allow: ExportAudience;
   if (document.allow === "enrolled") allow = { kind: "enrolled" };
   else if (Array.isArray(document.allow) && document.allow.length > 0) {
@@ -103,18 +112,25 @@ export function parseFilePublication(value: unknown): FilePublication {
   if (typeof document.ttlMs !== "number" || !Number.isSafeInteger(document.ttlMs) || document.ttlMs < 1 || document.ttlMs > maxGrantTtlMs) {
     throw new TypeError("ttlMs must be a positive duration of at most 24 hours");
   }
-  return { name: name.value, directory: document.directory, mode, allow, ttlMs: document.ttlMs };
+  return { name: name.value, directory: document.directory, mode, allow, ttlMs: document.ttlMs,
+    ...(snapshot && { snapshot: true }) };
 }
 
 function parseGrantRequest(value: unknown) {
-  const document = record(value, ["export", "audience", "job", "mode"]);
+  const document = record(value, ["export", "audience", "job", "mode"], ["snapshot"]);
   const name = parseExportName(document.export);
   if (!name.ok) throw new TypeError(name.error.message);
   const audience = parseProviderId(document.audience);
   if (!audience.ok) throw new TypeError(audience.error.message);
   const job = parseJobId(document.job);
   if (!job.ok) throw new TypeError(job.error.message);
-  return { export: name.value, audience: audience.value, job: job.value, mode: modeOf(document.mode) };
+  let snapshot: ExportSnapshotId | undefined;
+  if (Object.hasOwn(document, "snapshot")) {
+    const parsed = parseExportSnapshot(document.snapshot);
+    if (!parsed.ok) throw new TypeError(parsed.error.message);
+    snapshot = parsed.value;
+  }
+  return { export: name.value, audience: audience.value, job: job.value, mode: modeOf(document.mode), snapshot };
 }
 
 export function fileGrantDecision(input: {
@@ -159,7 +175,7 @@ export function createFileExports(options: {
   liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>>;
   signal?: AbortSignal;
 }) {
-  type LiveExport = FilePublication & {
+  type LiveExport = PublishedExport & {
     readonly url: string;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
     closeScope: Awaited<ReturnType<typeof createFilesystemOperations>>["closeScope"];
@@ -169,6 +185,19 @@ export function createFileExports(options: {
   const published = new Map<ExportName, LiveExport>();
   const publishing = new Map<ExportName, Promise<PublishedExport>>();
   const retiring = new Set<Promise<void>>();
+  const liveDirectories = new Set<{ path: string }>();
+  const snapshotDirectories = new Set<{ path: string }>();
+  const contains = (parent: string, path: string) => {
+    const suffix = relative(parent, path);
+    return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
+  };
+  const overlaps = (directories: typeof liveDirectories, path: string) =>
+    [...directories].some(dir => contains(dir.path, path) || contains(path, dir.path));
+  function reserve(directories: typeof liveDirectories, path: string) {
+    const directory = { path };
+    directories.add(directory);
+    return () => { directories.delete(directory); };
+  }
   const grants = new FileGrantStore<Issued>();
   const holders = new Map<ExportName, ServerResponse>();
   const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
@@ -228,7 +257,7 @@ export function createFileExports(options: {
     const entry = published.get(grant.export);
     if (!entry) throw filesystemAccessError(404, "unknown export");
     if (!issued || issued.export !== grant.export || issued.job !== grant.job || issued.mode !== grant.mode ||
-        grant.exporter !== options.exporter || grant.url !== entry.url || issued.expiresAt !== grant.expiresAt) {
+        grant.exporter !== options.exporter || grant.url !== entry.url || issued.expiresAt !== grant.expiresAt || grant.snapshot !== entry.snapshot) {
       throw filesystemAccessError(403, "Invalid grant for this export and job");
     }
     if (issued.audience !== recipient) throw filesystemAccessError(403, "wrong recipient");
@@ -469,7 +498,9 @@ export function createFileExports(options: {
       }
     },
     list() {
-      return [...published.values()].map(entry => ({ name: entry.name, mode: entry.mode, allow: entry.allow }));
+      return [...published.values()].map(({ name, mode, allow, snapshot }) => ({
+        name, mode, allow, ...(snapshot && { snapshot }),
+      }));
     },
 
     async publish(value: unknown, hold?: ServerResponse): Promise<PublishedExport> {
@@ -484,36 +515,65 @@ export function createFileExports(options: {
       const pending = Promise.resolve().then(async () => {
         if (closing) throw new MembershipError(503, "The file exports are shutting down");
         const url = new URL(`/v1/files/${publication.name}/`, options.origin()).href;
-        const server = await createFilesystemOperations(publication.directory);
-        if (closing) {
-          await server.close();
-          throw new MembershipError(503, "The file exports are shutting down");
+        const { snapshot: seal, ...requested } = publication;
+        const id = seal ? parseExportSnapshot(randomUUID()) : undefined;
+        if (id && !id.ok) throw new Error(id.error.message);
+        const source = await realpath(requested.directory);
+        if (overlaps(snapshotDirectories, source)) throw new MembershipError(409, "Export directory overlaps private snapshot storage");
+        const stopped = new AbortController();
+        const end = () => stopped.abort(new Error("The export publication ended"));
+        if (hold?.destroyed) end();
+        else hold?.once("close", end);
+        const signal = options.signal ? AbortSignal.any([options.signal, stopped.signal]) : stopped.signal;
+        const copy = id ? await copyExportSnapshot(source, path => {
+          if (contains(source, path) || overlaps(liveDirectories, path)) {
+            throw new MembershipError(409, "Private snapshot storage is inside an export directory");
+          }
+          return reserve(snapshotDirectories, path);
+        }, signal).finally(() => hold?.off("close", end)) : undefined;
+        if (!id) hold?.off("close", end);
+        const unreserve = copy ? undefined : reserve(liveDirectories, source);
+        const description = { ...requested, exporter: options.exporter, url, ...(id && { snapshot: id.value }) };
+        try {
+          const server = await createFilesystemOperations(copy?.directory ?? source);
+          if (closing || hold?.destroyed) {
+            await server.close();
+            throw new MembershipError(503, "The export publication ended");
+          }
+          const entry: LiveExport = {
+            ...description, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
+            async close() {
+              try { await server.close(); }
+              finally {
+                unreserve?.();
+                await copy?.close();
+              }
+            },
+          };
+          published.set(requested.name, entry);
+          if (hold) holders.set(requested.name, hold);
+          return description;
+        } catch (error) {
+          unreserve?.();
+          await copy?.close();
+          throw error;
         }
-        const entry: LiveExport = {
-          ...publication, url, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot, close: server.close,
-        };
-        published.set(publication.name, entry);
-        if (hold) holders.set(publication.name, hold);
-        return {
-          name: entry.name, directory: entry.directory, mode: entry.mode, allow: entry.allow,
-          ttlMs: entry.ttlMs, exporter: options.exporter, url,
-        };
       });
       publishing.set(publication.name, pending);
       try { return await pending; }
       finally { publishing.delete(publication.name); }
     },
 
-    unpublish(name: string) {
+    unpublish(name: string, hold?: ServerResponse) {
       const parsed = parseExportName(name);
-      if (!parsed.ok || !published.has(parsed.value)) return false;
+      if (!parsed.ok || !published.has(parsed.value) || (hold && holders.get(parsed.value) !== hold)) return false;
       const entry = published.get(parsed.value)!;
       published.delete(parsed.value);
       for (const [scope, grant] of grants) if (grant.export === parsed.value) grants.delete(scope);
       const held = holders.get(parsed.value);
       holders.delete(parsed.value);
       held?.end();
-      const closed = Promise.all([...bindings].flatMap(binding => binding.export === entry ? [release(binding)] : []))
+      const closed = Promise.allSettled([...bindings].flatMap(binding => binding.export === entry ? [release(binding)] : []))
         .then(() => entry.close()).catch(() => {});
       retiring.add(closed);
       void closed.then(() => retiring.delete(closed));
@@ -564,7 +624,7 @@ export function createFileExports(options: {
           const entry = published.get(asked.export);
           const refusal = fileGrantDecision({
             caller, audience: asked.audience, mode: asked.mode, published: entry, accepted: await options.liveMembers(),
-          });
+          }) ?? (entry?.snapshot !== asked.snapshot ? "wrong snapshot" : undefined);
           if (refusal || !entry || closing || published.get(asked.export) !== entry) {
             const reason = refusal ?? "unknown export";
             json(response, refusalStatus[reason], { error: reason });
@@ -575,6 +635,7 @@ export function createFileExports(options: {
           const expiresAt = now + entry.ttlMs;
           const grant = parseMountGrant({
             export: entry.name, mode: asked.mode, job: asked.job, exporter: options.exporter, url: entry.url, token, expiresAt,
+            ...(entry.snapshot && { snapshot: entry.snapshot }),
           });
           if (!grant.ok) throw new TypeError(grant.error.message);
           grants.set(hash(token), { export: entry.name, job: asked.job, mode: asked.mode, audience: asked.audience, expiresAt });

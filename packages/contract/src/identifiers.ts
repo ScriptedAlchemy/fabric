@@ -1,6 +1,7 @@
 import { fail, jsonParser, ok, stringAt } from "./validation.ts";
 import type {
   ExportName,
+  ExportSnapshotId,
   GuestArchitecture,
   JobId,
   ParseResult,
@@ -70,6 +71,10 @@ export const workspaceNameAt = brandedString<WorkspaceName>(
 export const exportNameAt = brandedString<ExportName>(
   "a safe export name of at most 64 characters",
   (value) => safeName.test(value),
+);
+export const exportSnapshotAt = brandedString<ExportSnapshotId>(
+  "a lowercase version 4 UUID",
+  (value) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value),
 );
 export const releaseNameAt = brandedString<ReleaseName>(
   "fabric_ followed by the 64-digit lowercase release digest",
@@ -158,6 +163,10 @@ export function parseWorkspacePath(value: unknown): ParseResult<WorkspacePath> {
 
 export function parseExportName(value: unknown): ParseResult<ExportName> {
   return exportNameAt(value, "$");
+}
+
+export function parseExportSnapshot(value: unknown): ParseResult<ExportSnapshotId> {
+  return exportSnapshotAt(value, "$");
 }
 
 export function parseReleaseName(value: unknown): ParseResult<ReleaseName> {

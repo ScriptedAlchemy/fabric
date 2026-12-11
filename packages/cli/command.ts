@@ -8,7 +8,7 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
   fabric bench span --workload mix [--tier base|real] [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] [--no-warmup] [--max-runs N] [--only ARM,...] [--batch-rounds N] [--matched-controls] ${benchFlags}
   fabric bench span [--workload hash] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] [--matched-controls] ${benchFlags}
-  fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] [--matched-controls] -- COMMAND [ARG ...]
+  fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]] [--matched-controls] -- COMMAND [ARG ...]
   ${workspaceBenchUsage}
   ${speedBenchUsage}`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
@@ -37,7 +37,7 @@ The report gives the reason for a skip.`;
 
 const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
-  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
@@ -59,6 +59,7 @@ wasm guest takes at most 2048 MiB. Without them a guest gets 2048 MiB.
 The image supplies environment, cwd, user and, when no command is passed, entrypoint and command.
 --mount .:/work shares a live directory with a local native VM. Append :ro for read-only access.
 A bare mount source still names a Fabric export in the fleet preset.
+--mount EXPORT@SNAPSHOT:/guest/path mounts a sealed read-only input with local guest caching in the fleet preset.
 --root starts the guest in the root filesystem of an uncompressed tar, such as docker export writes.
 The first local run of an archive builds a read-only image from it under FABRIC_HOME/roots, and later runs
 reuse the image, so a run unpacks nothing. What the guest writes stays in its RAM and is gone when it stops.
@@ -98,7 +99,8 @@ fabric share exports DIR from the running provider on this machine until interru
 This provider always receives grants for its own exports. --allow adds a recipient provider. Repeat it to add several.
 --allow-all-members issues grants to any member, including members that join later. Membership does not grant file access.
 fleet places a job with --mount only on a provider that receives grants for every export it mounts.
---mode is rw unless set to ro. --ttl limits each job grant. The default is 10m, and the maximum is 24h.
+--mode is rw by default for live exports. --snapshot publishes a read-only copy and prints its snapshot ID.
+--ttl limits each job grant. The default is 10m, and the maximum is 24h.
 ${benchHelp}
 ${serviceNotes}
 `;

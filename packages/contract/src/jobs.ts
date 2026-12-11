@@ -1,6 +1,6 @@
 import { guestRootAt } from "./guest-root.ts";
 import { jobTransfersAt } from "./transfer.ts";
-import { absolutePathAt, exportNameAt, guestArchitectureAt, guestPlatform, jobIdAt, parseGuestPlatform, providerIdAt, sha256At,
+import { absolutePathAt, exportNameAt, exportSnapshotAt, guestArchitectureAt, guestPlatform, jobIdAt, parseGuestPlatform, providerIdAt, sha256At,
   workspaceNameAt, workspacePathAt } from "./identifiers.ts";
 import {
   arrayAt,
@@ -155,10 +155,15 @@ export function parseBackendAt(value: unknown, path: string): ParseResult<Backen
   return ok({ kind: kind.value, cost: cost.value, user: user.value });
 }
 
-function parseMount(value: unknown, path: string): ParseResult<Mount> {
+export function parseMount(value: unknown): ParseResult<Mount> {
+  const data = checkJsonData(value);
+  return data.ok ? mountAt(data.value, "$") : data;
+}
+
+function mountAt(value: unknown, path: string): ParseResult<Mount> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["export", "at", "mode", "coherent"], path);
+  const unexpected = onlyFields(record.value, ["export", "at", "mode", "coherent", "snapshot"], path);
   if (unexpected) return unexpected;
   const exportField = fieldAt(record.value, "export", path);
   if (!exportField.ok) return exportField;
@@ -178,7 +183,30 @@ function parseMount(value: unknown, path: string): ParseResult<Mount> {
   if (!mode.ok) return mode;
   const coherent = Object.hasOwn(record.value, "coherent");
   if (coherent && record.value.coherent !== true) return fail(child(path, "coherent"), "invalid-value", "Expected true or no field.");
-  return ok({ export: exportName.value, at: normalized as `/${string}`, mode: mode.value, ...(coherent && { coherent: true as const }) });
+  const snapshot = Object.hasOwn(record.value, "snapshot") ? exportSnapshotAt(record.value.snapshot, child(path, "snapshot")) : ok(undefined);
+  if (!snapshot.ok) return snapshot;
+  if (snapshot.value && mode.value !== "ro") return fail(child(path, "mode"), "invalid-value", "Snapshot mounts are read-only.");
+  if (snapshot.value && coherent) return fail(child(path, "coherent"), "invalid-value", "Snapshot mounts use local caching.");
+  return ok({ export: exportName.value, at: normalized as `/${string}`, mode: mode.value,
+    ...(coherent && { coherent: true as const }), ...(snapshot.value && { snapshot: snapshot.value }) });
+}
+
+function mountsAt(value: unknown, path: string): ParseResult<Mount[]> {
+  const mounts = arrayAt(value, path);
+  if (!mounts.ok) return mounts;
+  const parsed: Mount[] = [];
+  const destinations = new Set<string>();
+  for (const [index, mount] of mounts.value.entries()) {
+    const at = child(path, index);
+    const result = mountAt(mount, at);
+    if (!result.ok) return result;
+    if (destinations.has(result.value.at)) {
+      return fail(child(at, "at"), "invalid-value", "Mount destinations must be unique.");
+    }
+    destinations.add(result.value.at);
+    parsed.push(result.value);
+  }
+  return ok(parsed);
 }
 
 function binaryInputAt(value: unknown, path: string): ParseResult<BinaryInput> {
@@ -309,20 +337,9 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     }
   }
   if (Object.hasOwn(record, "mounts")) {
-    const mounts = arrayAt(record.mounts, child(path, "mounts"));
+    const mounts = mountsAt(record.mounts, child(path, "mounts"));
     if (!mounts.ok) return mounts;
-    const parsed: Mount[] = [];
-    const destinations = new Set<string>();
-    for (let index = 0; index < mounts.value.length; index++) {
-      const result = parseMount(mounts.value[index], child(child(path, "mounts"), index));
-      if (!result.ok) return result;
-      if (destinations.has(result.value.at)) {
-        return fail(child(child(child(path, "mounts"), index), "at"), "invalid-value", "Mount destinations must be unique.");
-      }
-      destinations.add(result.value.at);
-      parsed.push(result.value);
-    }
-    job.mounts = parsed;
+    job.mounts = mounts.value;
   }
   if (Object.hasOwn(record, "root")) {
     const rootPath = child(path, "root");
@@ -494,7 +511,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers", "undelivered"] as const;
   const unexpected = onlyFields(
     record.value,
-    kind.value === "guest" ? [...commonFields, "placement", "fallback", "root"] : [...commonFields, "cwd"],
+    kind.value === "guest" ? [...commonFields, "placement", "fallback", "root", "mounts"] : [...commonFields, "cwd"],
     path,
   );
   if (unexpected) return unexpected;
@@ -596,6 +613,8 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
         root = { sha256: digest.value, cache: "miss", buildMs: buildMs.value, ...(image && { image }) };
       } else root = { sha256: digest.value, cache: "hit", ...(image && { image }) };
     }
+    const mounts = Object.hasOwn(record.value, "mounts") ? mountsAt(record.value.mounts, child(path, "mounts")) : ok(undefined);
+    if (!mounts.ok) return mounts;
     const receipt: GuestReceipt = {
       ...common.value,
       transfers: transfers.value,
@@ -604,6 +623,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       placement: { onlineCpus: onlineCpus.value, cpuList: cpuList.value, memoryMiB: memoryMiB.value },
       ...(fallback && { fallback }),
       ...(root && { root }),
+      ...(mounts.value && { mounts: mounts.value }),
     };
     return ok(receipt);
   }

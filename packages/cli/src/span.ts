@@ -184,6 +184,8 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
   request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend }: Omit<FleetSpanOptions, "home">,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
+  // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
+  const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
   return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
@@ -191,9 +193,8 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       const { user, ...asRoot } = request;
       const job = await fleet.schedule({ ...asRoot,
         command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name, user ?? ""] }, {
-        // Members share one file tree, so each must see the others' finished changes at once.
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
-        mounts: mounts.map(mount => ({ ...mount, coherent: true as const })),
+        mounts: memberMounts,
         onStdin: member.onStdin,
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
