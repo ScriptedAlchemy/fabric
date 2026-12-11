@@ -93,7 +93,7 @@ type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: nu
 type FleetSpanReport = SpanReport & { cleanup?: string };
 
 /** The root command of a span: the request's own command, with its environment and directory applied over the member's. */
-function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env">): SpanCommand {
+export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env">): SpanCommand {
   return { path: request.command[0], argv: [...request.command], cwd: request.cwd ?? "",
     env: Object.entries(request.env ?? {}).map(([key, value]) => `${key}=${value}`) };
 }

@@ -13,7 +13,7 @@ import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
 import { publishExport } from "./share.ts";
-import { prepareSpanMembers, runFleetSpan, selectSpanProviders, spanBackend } from "./span.ts";
+import { openFleetSpan, prepareSpanMembers, rootCommand, runFleetSpan, selectSpanProviders, spanBackend } from "./span.ts";
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
@@ -28,6 +28,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" },
       "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" }, "batch-rounds": { type: "string" },
+      "matched-controls": { type: "boolean" },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -97,6 +98,11 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       if (first.capabilities.limits.cores < originCpus || selected.slice(1).some(p => p.capabilities.limits.cores < cpus)) {
         throw new Error(`The span benchmark needs ${originCpus} cores on the first provider and ${cpus} on each other provider.`);
       }
+      const memoryMiB = request.size.memoryMiB!;
+      if (values["matched-controls"] && (members * memoryMiB > first.capabilities.limits.maxGuestMemoryMiB ||
+        selected.some(provider => memoryMiB > provider.capabilities.limits.maxGuestMemoryMiB))) {
+        throw new Error(`Matched Span controls need ${members * memoryMiB} MiB on the first provider and ${memoryMiB} MiB on each member.`);
+      }
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
       const binaries = await prepareSpanMembers(fleet, selected, backend);
@@ -109,8 +115,10 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       try {
         const mounts = [...requested.mounts, parseMountArgument(`${name}:${spanMount}`)];
         const { deadlineMs } = requested;
-        const guestFor = ({ cpus, command, env, memoryMiB }: SpanBenchRun) =>
-          ({ ...request, command, size: { ...request.size, cpus, ...(memoryMiB !== undefined && { memoryMiB: Math.min(memoryMiB, request.size.memoryMiB ?? memoryMiB) }) }, env: { ...request.env, ...env }, ...(archive && { root: archive }) });
+        const guestFor = ({ cpus, command, env, memoryMiB, matched }: SpanBenchRun & { matched?: true }) =>
+          ({ ...request, command, size: { ...request.size, cpus, ...(memoryMiB !== undefined &&
+            { memoryMiB: matched ? memoryMiB : Math.min(memoryMiB, request.size.memoryMiB ?? memoryMiB) }) },
+          env: { ...request.env, ...env }, ...(archive && { root: archive }) });
 
         function ordinary(job: ScheduledJob, timings: { submitted: number; accepted?: number; booted?: number }): SpanBenchAttempt {
           const { outcome, provider } = job;
@@ -160,27 +168,57 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             const observed = await sample();
             return [...new Map(observed.map(({ identity: { id }, loadAverage }) => [id, { hostId: id, loadAverage }])).values()];
           },
-          async run({ providers: targets, cpus, command, env, supervise }) {
-            const guest = guestFor({ cpus, command, env });
+          async run({ providers: targets, cpus, command, env, supervise, memoryMiB, matched, repeat }) {
+            const guest = guestFor({ cpus, command, env, ...(memoryMiB !== undefined && { memoryMiB }), ...(matched && { matched }) });
             const origin = targets[0]!;
             if (supervise) {
               const diagnostics = new Map<string, Buffer[]>();
               const output = captureOutput();
-              const result = await runFleetSpan(fleet, binaries, targets, origin.id, guest, { home, mounts, backend, deadlineMs }, {
-                signal, ...(mix && {
-                  processLabel: mixProcessLabel,
-                  output(fd, bytes) { if (fd === 2) output.append("stderr", bytes); },
-                }),
-                diagnostic(provider, bytes) {
+              const settings = { home, mounts, backend, deadlineMs };
+              const io = {
+                signal, ...(mix && { processLabel: mixProcessLabel }),
+                diagnostic(provider: typeof origin, bytes: Buffer) {
                   if (!diagnostics.has(provider.id)) diagnostics.set(provider.id, []);
                   diagnostics.get(provider.id)!.push(bytes);
                   process.stderr.write(`[${provider.name}] ${bytes.toString()}`);
                 },
+              };
+              const clock = () => performance.timeOrigin + performance.now();
+              const outputIo = (capture: ReturnType<typeof captureOutput>) => ({
+                output(fd: 1 | 2, bytes: Buffer) { if (fd === 2) capture.append("stderr", bytes); },
               });
-              const root = result.records.find(({ provider }) => provider.id === origin.id);
+              const attempt = matched ? await (async () => {
+                const start = clock();
+                const { timeoutMs, ...memberRequest } = guest;
+                const span = await openFleetSpan(fleet, binaries, targets, origin.id, memberRequest, settings, io);
+                const ready = await span.ready();
+                if ("error" in ready) {
+                  const report = await span.close();
+                  return { ...report, exit: { error: ready.error } };
+                }
+                const opened = clock();
+                let first, steady, firstDone = opened, measured = opened;
+                const repeatedOutput = captureOutput();
+                let report;
+                try {
+                  first = await span.run(rootCommand(guest), { ...outputIo(output),
+                    ...(timeoutMs !== undefined && { signal: AbortSignal.timeout(timeoutMs) }) });
+                  firstDone = measured = clock();
+                  if (repeat) {
+                    steady = await span.run(rootCommand({ ...guest, env: { ...guest.env, ...repeat.env } }), { ...outputIo(repeatedOutput),
+                      ...(timeoutMs !== undefined && { signal: AbortSignal.timeout(timeoutMs) }) });
+                    measured = clock();
+                  }
+                } finally { report = await span.close(); }
+                return { ...report, records: first.records, exit: first.exit, work: { start: opened, end: firstDone },
+                  lifecycle: { openMs: opened - start, firstMs: firstDone - opened, closeMs: clock() - measured,
+                    ...(steady && { steadyMs: measured - firstDone, steady: { ...steady, stderr: repeatedOutput.finish().stderr } }) } };
+              })() : await runFleetSpan(fleet, binaries, targets, origin.id, guest, settings, { ...io, ...(mix && outputIo(output)) });
+              const first = attempt.records.find(({ provider }) => provider.id === origin.id);
               const agentDiagnostics = targets.flatMap(provider => Buffer.concat(diagnostics.get(provider.id) ?? []).toString().split("\n")
-                .filter(line => line.startsWith("fabric-span: member=")).map(text => ({ provider, text })));
-              return { ...result, agentDiagnostics, stderr: output.finish().stderr, ...(root && { work: { start: root.start, end: root.end } }) };
+                .filter(line => /^fabric-span: (?:member|boot-id)=/.test(line)).map(text => ({ provider, text })));
+              return { ...attempt, agentDiagnostics, stderr: output.finish().stderr,
+                ...(!matched && first && { work: { start: first.start, end: first.end } }) };
             }
             const timings: { submitted: number; accepted?: number; booted?: number } = { submitted: performance.now() };
             const job = await fleet.schedule(guest, { signal, provider: origin.id, backend, mounts, deadlineMs,
@@ -189,15 +227,19 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
                 if (event.type === "booted") timings.booted = performance.now();
               },
             });
-            return ordinary(job, timings);
+            const outcome = ordinary(job, timings);
+            return matched && timings.booted !== undefined
+              ? { ...outcome, work: { start: performance.timeOrigin + timings.booted, end: performance.timeOrigin + performance.now() } }
+              : outcome;
           },
         };
         const plan = spanPlan({ ...common, workload: mode, work, ...(mode === "mix" && { tier }),
-          ...(batchRounds !== undefined && { batchRounds }), warmup: !values["no-warmup"] });
+          ...(batchRounds !== undefined && { batchRounds }), warmup: !values["no-warmup"], ...(values["matched-controls"] && { matchedControls: true }) });
         opened = await openSpanRecord(directory, plan);
         if (!plan.resumable) console.error("Additional live mounts start a new benchmark series because their inputs can change.");
         if (opened.complete) return undefined;
         const progress = { warmup: !values["no-warmup"], ...(batchRounds !== undefined && { batchRounds }), ...(opened.previous && { previous: opened.previous }), ...(maxRuns !== undefined && { maxRuns }),
+          ...(values["matched-controls"] && { matchedControls: true }),
           ...(values.only !== undefined && { only: values.only.split(",") }),
           async onRun(record: SpanBenchmarkRecord) {
             const path = await opened!.write(record);

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
@@ -213,7 +213,7 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
   assert.deepEqual(spanSummary.find(job => job.id === "threads").placements, { c: 2 });
   assert.deepEqual(spanSummary.find(job => job.id === "probe").probe, { p50Ms: .5, p95Ms: .95, p99Ms: .99, worstP99Ms: .99 });
   assert.match(formatSpanReport(record), /^ {2}probe {2}2\.0 s median · 2\.00x alone · late p50 0\.50 p95 0\.95 p99 0\.99 ms · a 2 · 0 failed$/m);
-  assert.ok(record.doesNotShow.some(line => line.includes("private writable root")));
+  assert.ok(record.doesNotShow.some(line => line.includes("supervised members share writable scratch and seal their root")));
   assert.ok(!record.method.some(line => line.startsWith("Temporary:")));
   assert.deepEqual(await readdir(root), []);
 });
@@ -407,6 +407,64 @@ test("mixed Span persists slowdown ratios when solo baselines arrive after the m
     assert.deepEqual(summary(record), summary(resumed));
   }
   assert.deepEqual(ratios(first), ratios(splitSessions[1]), "resume does not mutate the original progress");
+});
+
+test("matched Span controls pair budgets and prove first and steady workloads in the same session", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-matched-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["a", "b"].map(id => ({ id, name: id }));
+  const physicalHosts = ["A", "B"].map(hostIdentity);
+  const options = {
+    root, providers, physicalHosts, rounds: 2, cpus: 2, backend: "wasm", workload: "command",
+    execution: executionFor(providers), warmup: false, matchedControls: true,
+    work: { command: ["/bin/sh"], expected: new Map([["proof", digest("hello")]]), output: "steady" },
+    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+    sampleLoad: async () => [{ hostId: "A", loadAverage: [1, 2, 3] }], signal: t.signal,
+  };
+  const observations = [];
+  const work = env => join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1));
+  async function run({ providers: members, cpus, memoryMiB, supervise, matched, repeat, env }) {
+    assert.equal(matched, true);
+    observations.push({ memberCount: members.length, cpus, memoryMiB, supervise, repeat: Boolean(repeat) });
+    await writeFile(join(work(env), "proof"), "hello");
+    if (repeat) {
+      assert.equal(dirname(work(repeat.env)), `${dirname(work(env))}-steady`);
+      await writeFile(join(work(repeat.env), "proof"), members.length === 1 ? "wrong" : "hello");
+    }
+    const boot = index => `fabric-span: boot-id=0000000${index}-0000-0000-0000-000000000000`;
+    const records = members.length > 1 ? [{ provider: members[1], exit: { status: 0 } }] : [];
+    return { exit: { status: 0 }, records, work: { start: 20, end: 25 },
+      members: members.map(provider => ({ provider, onlineCpus: cpus, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })),
+      agentDiagnostics: supervise ? members.map((provider, i) => ({ provider, text: boot(i + 1) })) : [],
+      ...(supervise && { lifecycle: { openMs: 3, firstMs: 5, closeMs: 2,
+        ...(repeat && { steadyMs: 4, steady: { exit: { status: 0 }, records } }) } }),
+    };
+  }
+  const first = await runSpanBenchmark({ ...options, run, maxRuns: 2, only: ["persistent-span"] });
+  assert.equal(first.plan.matchedControls, true);
+  assert.equal(first.runs.length, 2);
+  assert.equal(first.remaining, 12);
+  assert.deepEqual(first.runs[0].reuse.bootIds.map(({ provider }) => provider.id), ["a", "b"]);
+  assert.deepEqual(first.runs[0].reuse.steady.hashes, [{ path: "proof", sha256: digest("hello") }]);
+  const complete = await runSpanBenchmark({ ...options, run, previous: {
+    plan: first.plan, startedAt: first.startedAt, kernels: first.kernels, alone: [], warmup: first.warmup, runs: first.runs,
+  } });
+  assert.equal(complete.complete, true);
+  assert.equal(observations.length, 14);
+  assert.equal(observations.filter(item => item.repeat).length, 4, "resuming does not rerun completed pairs");
+  const steady = complete.runs.find(run => run.arm === "persistent-span");
+  for (const arm of ["wide", "supervised-wide", "persistent-wide"]) {
+    const { reservation } = complete.runs.find(run => run.arm === arm);
+    assert.deepEqual([reservation.cpus, reservation.memoryMiB], [steady.reservation.cpus, steady.reservation.memoryMiB]);
+    assert.equal(reservation.members.length, 1);
+  }
+  const byArm = Object.fromEntries(complete.summary.map(row => [row.arm, row]));
+  assert.equal(byArm["persistent-span"].medianSteadyMs, 4);
+  assert.equal(byArm["persistent-span"].files, 4);
+  assert.equal(byArm["persistent-wide"].medianSteadyMs, null);
+  assert.ok(complete.runs.find(run => run.arm === "persistent-wide").errors.includes("Steady: SHA-256 mismatch for proof"));
+  assert.equal(spanExitStatusFor({ ...complete, alone: [] }), 1);
+  assert.deepEqual(await readdir(root), [], "both output trees are removed");
 });
 
 test("completed span records preserve warm-up, solo and measured failures on every reopen", async t => {

@@ -6,9 +6,9 @@ const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
-  fabric bench span --workload mix [--tier base|real] [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] [--no-warmup] [--max-runs N] [--only ARM,...] [--batch-rounds N] ${benchFlags}
-  fabric bench span [--workload hash] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] ${benchFlags}
-  fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] -- COMMAND [ARG ...]
+  fabric bench span --workload mix [--tier base|real] [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] [--no-warmup] [--max-runs N] [--only ARM,...] [--batch-rounds N] [--matched-controls] ${benchFlags}
+  fabric bench span [--workload hash] [--job-mib N] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2] [--cpus N] [--matched-controls] ${benchFlags}
+  fabric bench span --workload command --image REF --output-dir DIR --manifest FILE [--mount EXPORT:/guest/path[:ro|rw]] [--matched-controls] -- COMMAND [ARG ...]
   ${workspaceBenchUsage}
   ${speedBenchUsage}`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.

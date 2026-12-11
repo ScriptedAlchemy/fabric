@@ -95,6 +95,9 @@ func runMember(args []string) int {
 	written := make(chan error, 1)
 	go func() { written <- frameWriter(m.toHub, os.Stdout) }()
 	kernel, arch := uname()
+	if id, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		fmt.Fprintf(os.Stderr, "fabric-span: boot-id=%s\n", strings.TrimSpace(string(id)))
+	}
 	m.toHub.push(Hello{Member: m.name, CPUs: m.cpus, Kernel: kernel, Arch: arch})
 	err = frameReader(os.Stdin, m.handle)
 	m.stop()

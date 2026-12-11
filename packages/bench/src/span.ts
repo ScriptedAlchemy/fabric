@@ -20,7 +20,8 @@ export { fingerprintSpanRuntime } from "./fingerprint.ts";
 
 const classicArms = ["one", "wide", "span"] as const;
 const mixArms = [...classicArms, "batch"] as const;
-type Arm = typeof classicArms[number] | typeof mixArms[number];
+const controlArms = ["supervised", "supervised-wide", "persistent-wide", "persistent-span"] as const;
+type Arm = typeof classicArms[number] | typeof mixArms[number] | typeof controlArms[number];
 type Phase = Arm | "alone";
 type Backend = "wasm" | "native-vm";
 
@@ -165,7 +166,8 @@ export interface SpanBenchOptionsBase {
   clientHost: MachineIdentity;
   execution: SpanExecutionIdentity;
   sampleLoad(): Promise<SpanHostLoad[]>;
-  run(request: SpanBenchRun & { providers: SpanProvider[]; supervise: boolean }): Promise<SpanBenchAttempt>;
+  run(request: SpanBenchRun & { providers: SpanProvider[]; supervise: boolean; matched?: true;
+    repeat?: { env: Record<string, string> } }): Promise<SpanBenchAttempt>;
   signal: AbortSignal;
 }
 
@@ -183,6 +185,11 @@ export interface SpanBenchAttempt extends SpanResult {
   stderr?: string;
   work?: { start: number; end: number };
   agentDiagnostics: { provider: SpanProvider; text: string }[];
+  cleanup?: string;
+  lifecycle?: {
+    openMs: number; firstMs: number; steadyMs?: number; closeMs: number;
+    steady?: { exit: SpanResult["exit"]; records: SpanResult["records"]; stderr?: string };
+  };
 }
 
 interface MixJobMeasurement extends Awaited<ReturnType<typeof readMixObservation>> {
@@ -213,6 +220,15 @@ export interface SpanMeasurement {
   loadAfter: SpanHostLoad[];
   jobs?: MixJobMeasurement[];
   probeOverlap?: ReturnType<typeof mixProbeOverlap>;
+  reservation?: { cpus: number; memoryMiB: number; members: { provider: SpanProvider; cpus: number; memoryMiB: number }[] };
+  reuse?: Omit<NonNullable<SpanBenchAttempt["lifecycle"]>, "steady"> & {
+    bootIds: { provider: SpanProvider; bootId: string }[];
+    steady?: NonNullable<NonNullable<SpanBenchAttempt["lifecycle"]>["steady"]> & {
+      hashes: Awaited<ReturnType<typeof verify>>["hashes"];
+      errors: string[];
+      jobs?: Awaited<ReturnType<typeof readMixObservation>>[];
+    };
+  };
 }
 
 function median(samples: number[]) {
@@ -234,6 +250,7 @@ export interface SpanPlan {
   /** The batch arm takes part in this many of the measured rounds, the first ones. */
   batchRounds?: number;
   warmup: boolean;
+  matchedControls?: true;
   /** Hash of the resolved work, configuration, hosts and executable build identities. */
   inputsSha256: string;
   /** Live external mounts have no immutable input snapshot and cannot be resumed automatically. */
@@ -264,6 +281,7 @@ type SpanPlanOptions = Pick<SpanBenchOptionsBase,
   tier?: string;
   batchRounds?: number;
   warmup: boolean;
+  matchedControls?: boolean;
 };
 
 function canonical(value: unknown): string {
@@ -273,7 +291,7 @@ function canonical(value: unknown): string {
 
 let implementationSha256: string | undefined;
 
-export function spanPlan({ workload, work, tier, backend, cpus, providers, rounds, batchRounds, warmup,
+export function spanPlan({ workload, work, tier, backend, cpus, providers, rounds, batchRounds, warmup, matchedControls,
   physicalHosts, exporter, clientHost, execution }: SpanPlanOptions): SpanPlan {
   if (!execution || !Number.isSafeInteger(execution.memoryMiB) || execution.memoryMiB < 1 ||
       !Number.isSafeInteger(execution.deadlineMs) || execution.deadlineMs < 1 || !Array.isArray(execution.mounts) ||
@@ -298,7 +316,8 @@ export function spanPlan({ workload, work, tier, backend, cpus, providers, round
     execution, providers, physicalHosts, exporter, clientHost,
   }));
   return { schema: 2, workload, ...(tier !== undefined && { tier }), backend, cpus, providers: providers.map(provider => provider.name),
-    rounds, ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup, inputsSha256, resumable: execution.mounts.length === 0 };
+    rounds, ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup, ...(matchedControls && { matchedControls: true }),
+    inputsSha256, resumable: execution.mounts.length === 0 };
 }
 
 const sameSpanPlan = (a: unknown, b: SpanPlan) => canonical(a) === canonical(b);
@@ -333,12 +352,13 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   maxRuns?: number;
   /** Measure only the missing runs of these arms ("alone" for solo jobs), taking the arms in this order. */
   only?: readonly string[];
+  matchedControls?: boolean;
   onRun?(record: SpanBenchmarkRecord): Promise<void>;
 }) {
   const { rounds, backend, cpus, root, work, workload, physicalHosts, providers, exporter, clientHost, signal, warmup: warm = true, previous } = options;
   const origin = providers[0];
   const mix = options.workload === "mix" ? options.work : undefined;
-  const arms = mix ? mixArms : classicArms;
+  const arms: readonly [Arm, ...Arm[]] = [...(mix ? mixArms : classicArms), ...(options.matchedControls ? controlArms : [])];
   const batchRounds = mix ? Math.min(options.batchRounds ?? rounds, rounds) : undefined;
   const plan = spanPlan({ ...options, ...(mix && { tier: mix.tier }),
     ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup: warm });
@@ -368,15 +388,32 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const directory = join(root, runDirectory);
     const output = join(directory, work.output);
     const guestDirectory = `${spanMount}/${runDirectory}`;
-    const supervise = arm === "span";
+    const repeatDirectory = `${runDirectory}-steady`;
+    const steady = join(root, repeatDirectory);
+    const distributed = arm === "span" || arm === "persistent-span";
+    const persistent = arm === "persistent-wide" || arm === "persistent-span";
+    const wide = arm === "wide" || arm === "supervised-wide" || arm === "persistent-wide";
+    const supervise = distributed || arm === "supervised" || arm === "supervised-wide" || persistent;
     const measured = mix && (solo ? mix.jobs.filter(job => job.id === solo) : mix.jobs);
     await mkdir(output, { recursive: true });
     try {
       const loadBefore = await options.sampleLoad();
       const start = performance.now();
-      const env = { FABRIC_SPAN_OUTPUT: `${guestDirectory}/${work.output}`,
-        ...(workload === "mix" && { FABRIC_SPAN_RUN: guestDirectory, FABRIC_SPAN_PROBE_STOP: "" }) };
-      const run = (members: SpanProvider[], count: number, command = work.command) => options.run({ providers: members, cpus: count, command, supervise, env });
+      const environment = (path: string) => ({ FABRIC_SPAN_OUTPUT: `${path}/${work.output}`,
+        ...(workload === "mix" && { FABRIC_SPAN_RUN: path, FABRIC_SPAN_PROBE_STOP: "" }) });
+      const env = environment(guestDirectory);
+      const memoryMiB = options.execution.memoryMiB * (options.matchedControls && wide ? providers.length : 1);
+      const targets = distributed ? [...providers] : [origin];
+      const count = cpus * (wide ? providers.length : 1);
+      const reservation = options.matchedControls && arm !== "batch" && !solo ? {
+        cpus: count * targets.length, memoryMiB: memoryMiB * targets.length,
+        members: targets.map(provider => ({ provider, cpus: count, memoryMiB })),
+      } : undefined;
+      if (persistent) await mkdir(join(steady, work.output), { recursive: true });
+      const run = (members: SpanProvider[], cpus: number, command = work.command) => options.run({ providers: members, cpus, command, supervise, env,
+        ...(reservation && { memoryMiB, matched: true as const }),
+        ...(persistent && { repeat: { env: environment(`${spanMount}/${repeatDirectory}`) } }),
+      });
       let attempts: PromiseSettledResult<SpanBenchAttempt>[];
       if (arm === "batch" && options.workload === "mix") {
         const requests = options.work.jobs.map(job => ({
@@ -393,8 +430,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       } else if (solo) {
         attempts = await Promise.allSettled([run([origin], cpus, mixJobCommand(solo))]);
       } else {
-        const count = arm === "wide" ? cpus * providers.length : cpus;
-        attempts = await Promise.allSettled([run(supervise ? [...providers] : [origin], count)]);
+        attempts = await Promise.allSettled([run(targets, count)]);
       }
       signal.throwIfAborted();
       const wallMs = performance.now() - start;
@@ -404,7 +440,18 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const exitError = (exit: SpanResult["exit"]) => spanExitCode(exit) === 0 ? undefined
         : "error" in exit ? exit.error : `Guest exit ${spanExitCode(exit)}`;
       const errors = roots.flatMap(exit => exitError(exit) ?? []);
+      for (const result of results) {
+        if (result.error && !errors.includes(result.error)) errors.push(result.error);
+        if (result.cleanup) errors.push(result.cleanup);
+      }
       const members = results.flatMap(result => result.members);
+      if (reservation) {
+        for (const expected of reservation.members) {
+          if (members.find(member => member.provider.id === expected.provider.id)?.onlineCpus !== expected.cpus) {
+            errors.push(`${expected.provider.name} did not report ${expected.cpus} online vCPUs`);
+          }
+        }
+      }
       const records = results.flatMap(result => result.records);
       const agentDiagnostics = results.flatMap(result => result.agentDiagnostics);
       for (const { warning } of members) if (warning) errors.push(warning);
@@ -412,11 +459,11 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const workMs = workIntervals.length === attempts.length
         ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
       if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
-      if (supervise && !records.some(record => record.provider.id !== origin.id && !("error" in record.exit))) {
+      if (distributed && !records.some(record => record.provider.id !== origin.id && !("error" in record.exit))) {
         errors.push(`No process ran on ${providers.slice(1).map(p => p.name).join(", ")}`);
       }
       if (supervise && workload === "mix") {
-        for (const provider of providers) {
+        for (const provider of targets) {
           if (!agentDiagnostics.some(diagnostic => diagnostic.provider.id === provider.id)) {
             errors.push(`Missing agent accounting from ${provider.name}`);
           }
@@ -434,6 +481,39 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       }
       const expected = solo ? new Map([...work.expected].filter(([path]) => path.startsWith(`${solo}/`))) : work.expected;
       const proof = await verify(output, { ...work, expected });
+      const lifecycle = results[0]?.lifecycle;
+      let reuse: SpanMeasurement["reuse"];
+      if (options.matchedControls && supervise) {
+        if (!lifecycle) errors.push("Missing matched Span lifecycle timings");
+        else {
+          const bootIds = targets.flatMap(provider => {
+            const ids = agentDiagnostics.filter(item => item.provider.id === provider.id)
+              .map(item => /^fabric-span: boot-id=([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(item.text)?.[1]?.toLowerCase())
+              .filter(id => id !== undefined);
+            return ids.length === 1 ? [{ provider, bootId: ids[0]! }] : [];
+          });
+          if (bootIds.length !== targets.length || new Set(bootIds.map(item => item.bootId)).size !== targets.length) {
+            errors.push("Matched Span arm did not prove a distinct boot for each member");
+          }
+          const { steady: repeated, ...timings } = lifecycle;
+          reuse = { ...timings, bootIds };
+          if (!repeated && persistent) errors.push("Persistent Span did not run the steady command");
+          else if (repeated) {
+            const verified = await verify(join(steady, work.output), { ...work, expected });
+            const error = exitError(repeated.exit);
+            const repeatedErrors = [...(error ? [error] : []), ...verified.issues.values()];
+            if (distributed && !repeated.records.some(record => record.provider.id !== origin.id && !("error" in record.exit))) {
+              repeatedErrors.push("No steady command process ran on another member");
+            }
+            const jobs = mix && await Promise.all(mix.jobs.map(async ({ id }) => ({
+              id, ...await readMixObservation(steady, id, mix.tier, true),
+            })));
+            if (jobs) repeatedErrors.push(...jobs.flatMap(job => job.error ? [`${job.id}: ${job.error}`] : []));
+            errors.push(...repeatedErrors.map(error => `Steady: ${error}`));
+            reuse.steady = { ...repeated, hashes: verified.hashes, errors: repeatedErrors, ...(jobs && { jobs }) };
+          }
+        }
+      }
       const rootStderr = results.flatMap(result => result.stderr ? [result.stderr] : []);
       const jobs = !measured ? undefined : await Promise.all(measured.map(async ({ id }, index): Promise<MixJobMeasurement> => {
         const observation = await readMixObservation(directory, id, mix!.tier, arm !== "alone" && arm !== "batch");
@@ -457,11 +537,12 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const issues = new Set(proof.issues.values());
       const jobErrors = jobs?.flatMap(job => job.errors.flatMap(error => issues.has(error) ? [] : [`${job.id}: ${error}`])) ?? [];
       return { round, arm, ...(solo && { job: solo }), wallMs, workMs, workIntervals, roots, exitCode: roots.map(spanExitCode).find(code => code !== 0) ?? 0,
+        ...(reservation && { reservation }), ...(reuse && { reuse }),
         records, memberReceipts: members, agentDiagnostics, hashes: proof.hashes,
         errors: [...errors, ...jobErrors, ...proof.issues.values()], loadBefore, loadAfter,
         ...(jobs && { jobs, probeOverlap: mixProbeOverlap(jobs), ...(rootStderr.length > 0 && { rootStderr }) }) };
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await Promise.all([directory, ...(persistent ? [steady] : [])].map(path => rm(path, { recursive: true, force: true })));
     }
   }
 
@@ -499,7 +580,9 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const samples = passed.flatMap(run => run.workMs === null ? [] : [run.workMs]);
       const jobs = jobSummary(group);
       return { arm, medianMs: median(samples), rangeMs: range(samples),
-        files: passed.reduce((total, run) => total + run.hashes.length, 0), errors: group.reduce((total, run) => total + run.errors.length, 0),
+        files: passed.reduce((total, run) => total + run.hashes.length + (run.reuse?.steady?.hashes.length ?? 0), 0),
+        errors: group.reduce((total, run) => total + run.errors.length, 0),
+        ...(options.matchedControls && { medianSteadyMs: median(passed.flatMap(run => run.reuse?.steadyMs ?? [])) }),
         ...(jobs && { jobs }) };
     });
     const one = counts[0]!.medianMs;
@@ -514,6 +597,15 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       ...(workload === "mix" && {
         batch: "One fleet scheduler submission runs the independent jobs in separate guests. Work covers their observed boot and execution intervals. Wall time includes submission, boot and queueing.",
       }),
+      ...(options.matchedControls && {
+        one: "One ordinary guest. The client measures from its booted event through receipt collection.",
+        wide: "One ordinary guest with the distributed arm's aggregate CPU and RAM. The client uses the same observation window as one.",
+        span: "Cold distributed span. The client measures from all members ready through the first command's result.",
+        supervised: "Cold one-member span matched to one for CPU and RAM, with the same supervision and scratch policy as span.",
+        "supervised-wide": "Cold one-member span matched to span for total CPU and RAM.",
+        "persistent-wide": "One aggregate-sized supervised guest runs first and steady commands before close.",
+        "persistent-span": "Distributed supervised guests run first and steady commands before close.",
+      }),
     };
     return { schema: 1, mode: "span", startedAt, plan, complete: remaining === 0, remaining, scope, network: distinct === 1 ? "local-socket" : "hardware",
       kernels: [...kernels].sort(), backend, workload, cpus, providers, physicalHosts, exporter, clientHost, armMeasurements,
@@ -523,6 +615,11 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         ...(plan.batchRounds ? [`The batch arm runs in the first ${plan.batchRounds} of the ${rounds} measured rounds.`] : []),
         "Work medians exclude the warm-up and invalid runs. Each speedup divides the one work median by the arm's work median.",
         "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
+        ...(options.matchedControls ? [
+          "Matched controls record requested per-member and aggregate CPU/RAM. Work durations use client timestamps, not clocks on different hosts.",
+          "Ordinary guest timing starts at the client's booted event, which can include command startup; supervised timing starts at dispatch after readiness. Backend and agent timings are retained, not silently substituted.",
+          "Each persistent sample opens once, verifies the first and steady commands in separate output trees, then closes. A resumed series opens fresh sessions for its next remaining samples.",
+        ] : []),
         "Before and after each arm and each solo job, the client records 1-, 5-, and 15-minute load averages for the participating hosts.",
         "The record is rewritten after every run. A rerun with the same plan and output directory keeps the finished runs and measures the missing ones, so runs in one record may come from several client sessions.",
         ...(workload === "mix" ? [mixStartMethod,
@@ -539,7 +636,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         "The hub records the span root and routed processes. Direct origin execs have agent totals only. The mix attributes local activity at job level.",
         ...(workload === "mix" ? [
           "How the mix runs on guest-local storage. Every job's outputs, and the project checkout and node_modules of the install, build and test jobs, are on the shared export.",
-          "How the jobs run when no guest has a private writable root. Each member here has its own root and /tmp.",
+          "A filesystem-only comparison: ordinary guests have private writable scratch; supervised members share writable scratch and seal their root.",
           "Which placement would be best. The span places individual execs and the batch places whole jobs.",
         ] : [])],
       ...(mix && { mix: { tier: mix.tier, inputHashes: mix.inputHashes, jobs: mix.jobs, alone: done.alone } }),
@@ -570,7 +667,7 @@ export interface SpanBenchmarkRecord {
   clientHost: MachineIdentity; armMeasurements: Record<string, string>; method: string[]; doesNotShow: string[];
   mix?: { tier: MixTier; inputHashes: SpanMix["inputHashes"]; jobs: SpanMix["jobs"]; alone: SpanMeasurement[] };
   warmup: SpanMeasurement[]; runs: SpanMeasurement[];
-  summary: { arm: Arm; medianMs: number | null; rangeMs: number[] | null; files: number; errors: number; speedupOverOne: number | null;
+  summary: { arm: Arm; medianMs: number | null; rangeMs: number[] | null; files: number; errors: number; speedupOverOne: number | null; medianSteadyMs?: number | null;
     jobs?: { id: MixJob; aloneMs: number | null; passed: number; failed: number; medianMs: number | null; rangeMs: number[] | null;
       medianSlowdown: number | null; slowdownRange: number[] | null; placements: Record<string, number>;
       probe?: { p50Ms: number | null; p95Ms: number | null; p99Ms: number | null; worstP99Ms: number } }[] }[];
@@ -600,10 +697,11 @@ export async function openSpanRecord(directory: string, plan: SpanPlan) {
 }
 
 export function formatSpanReport(record: SpanBenchmarkRecord) {
-  const arms = record.summary.flatMap(({ arm, medianMs, rangeMs, speedupOverOne, files, errors, jobs = [] }) => {
+  const arms = record.summary.flatMap(({ arm, medianMs, rangeMs, speedupOverOne, files, errors, jobs = [], medianSteadyMs }) => {
     const work = medianMs === null ? "no passing runs" : `${medianMs.toFixed(2)} ms work median · ${rangeMs!.map(ms => ms.toFixed(2)).join(" to ")} ms range`;
     const ratio = speedupOverOne === null ? "" : ` · ${speedupOverOne.toFixed(2)}x over one`;
-    return [`${arm}  ${work}${ratio} · ${files} verified files · ${errors} errors`, ...jobs.map(job => {
+    const steady = medianSteadyMs == null ? "" : ` · ${medianSteadyMs.toFixed(2)} ms steady median`;
+    return [`${arm}  ${work}${steady}${ratio} · ${files} verified files · ${errors} errors`, ...jobs.map(job => {
       const time = job.medianMs === null ? "no passing runs" : `${(job.medianMs / 1000).toFixed(1)} s median`;
       const slowdown = job.medianSlowdown === null ? "" : ` · ${job.medianSlowdown.toFixed(2)}x alone`;
       const probe = job.probe ? ` · late p50 ${job.probe.p50Ms!.toFixed(2)} p95 ${job.probe.p95Ms!.toFixed(2)} p99 ${job.probe.p99Ms!.toFixed(2)} ms` : "";

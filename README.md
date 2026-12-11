@@ -327,6 +327,18 @@ Fresh loopback-provider fixtures also start a new series with their new provider
 runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-ups.
 `--only one,span` measures only the missing runs of those arms, in that order; `alone`
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
+
+Use `--matched-controls` to add supervised single-member arms (`supervised`,
+`supervised-wide`) and paired-command arms (`persistent-wide`, `persistent-span`).
+The wide arms reserve the same total CPU and RAM as the distributed arms. A
+persistent run opens a Span once, runs a first and a steady command against
+separate output directories, checks both sets of digests and then closes the span.
+The record keeps member boot IDs, per-member reservations, and separate open,
+first-command, steady-command and close timings. These arms retain the regular
+cold controls. Plain guests still have private writable scratch, while supervised
+arms use Span's shared scratch and sealed roots; the controls do not isolate the
+filesystem policy from supervision alone. Resume happens between measured
+samples, never between the two commands on one open Span.
 `--batch-rounds N` keeps the batch arm to the first N measured rounds.
 
 The mix is the measurement. `--workload hash` is a quick check that placement works,
