@@ -86,8 +86,12 @@ test("sealing is stable and the cache stamps the digest into executable bytes", 
   await writeFile(join(directory, "marker.bin"), "marker");
   const kept = await readFile(join(cached.directory, "remoteEntry.js"));
   await writeFile(join(directory, "remoteEntry.js"), "tampered");
+  const warm = await cacheRelease(directory, { cache, pins: [{ publisher, artifactManifest: first.digest }] });
+  assert.equal(warm.digest, first.digest);
+  const emptyCache = await mkdtemp(join(tmpdir(), "fabric-refetch-"));
+  t.after(() => rm(emptyCache, { recursive: true, force: true }));
   await assert.rejects(
-    () => cacheRelease(directory, { cache, pins: [{ publisher, artifactManifest: first.digest }] }),
+    () => cacheRelease(directory, { cache: emptyCache, pins: [{ publisher, artifactManifest: first.digest }] }),
     (error) => error instanceof ReleaseRefused && error.kind === "digest-mismatch",
   );
   assert.deepEqual(await readFile(join(cached.directory, "remoteEntry.js")), kept);

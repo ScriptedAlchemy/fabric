@@ -181,24 +181,31 @@ test("a release cannot require a package from outside its verified files", async
   assert.equal(globalThis.__fabricPlanted, undefined);
 });
 
-test("two gates in one process share the release's container and both load it", async (t) => {
-  const { directory, digest } = await resealed(t);
-  const loaded = [];
-  for (const label of ["first", "second"]) {
-    const cache = await mkdtemp(join(tmpdir(), `fabric-gate-${label}-`));
-    t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
-    const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
-    const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
-    const release = await gate.adopt(directory);
-    if (label === "first") {
-      await host.loadRemote(`${release.name}/run`);
-      // Once the second gate adopts the release, its cache answers the container's later chunk requests.
-      await rm(cache, { recursive: true });
-      continue;
+test("two gates share a container while either cache owner can finish first", async (t) => {
+  for (const [retired, simultaneous] of [[0, false], [1, false], [1, true]]) {
+    const { directory, digest } = await resealed(t);
+    const owners = [];
+    const owner = async (label) => {
+      const cache = await mkdtemp(join(tmpdir(), `fabric-gate-${label}-`));
+      t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
+      const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
+      const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
+      const release = await gate.adopt(directory);
+      return { cache, host, release };
+    };
+    if (simultaneous) {
+      owners.push(...await Promise.all([owner("first"), owner("second")]));
+      await owners[0].host.loadRemote(`${owners[0].release.name}/run`);
+    } else {
+      owners.push(await owner("first"));
+      await owners[0].host.loadRemote(`${owners[0].release.name}/run`);
+      owners.push(await owner("second"));
     }
-    loaded.push(await (await host.loadRemote(`${release.name}/lazy`)).value());
+    await rm(owners[retired].cache, { recursive: true });
+    const survivor = owners[1 - retired];
+    const lazy = await survivor.host.loadRemote(`${survivor.release.name}/lazy`);
+    assert.deepEqual(await lazy.value(), { late: "late-L", equal: true });
   }
-  assert.deepEqual(loaded, [{ late: "late-L", equal: true }]);
 });
 
 test("an ordinary HTTP manifest remote still loads on a host with the gate", async (t) => {
