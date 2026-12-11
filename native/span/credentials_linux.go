@@ -113,7 +113,7 @@ func wireLimit(n uint64) (*uint64, error) {
 	return &n, nil
 }
 
-// startAs starts file for a spawn that carries credentials through the __start role, which applies them and execs it.
+// startAs starts file for a spawn through a trampoline that applies credentials and execs it.
 // An exec that fails is returned as the error os.StartProcess would give. forked, when not nil, gets the child as soon
 // as it exists, before the exec it waits for.
 func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, forked func(*os.Process)) (*os.Process, error) {
@@ -126,24 +126,15 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, f
 	childFiles := append(append([]*os.File{}, files...), theirs)
 	var program string
 	var args []string
-	var shimFile *os.File
 	if useStaticStartShim() {
-		memfd, err := memfdCreate("fabric-span-start")
+		shimFile, err := startShimFile()
 		if err != nil {
-			return nil, err
-		}
-		if _, err := syscall.Write(memfd, shimStartBytes); err != nil {
-			syscall.Close(memfd)
-			return nil, err
-		}
-		if _, err := syscall.Seek(memfd, 0, 0); err != nil {
-			syscall.Close(memfd)
+			theirs.Close()
 			return nil, err
 		}
 		// ProcAttr maps Files to descriptors 0,1,2, then the protocol socket at 3.
 		// The memfd is passed separately as descriptor 4 and the trampoline reads
 		// its spawn line from 3. The executable path is reached through fd 4.
-		shimFile = os.NewFile(uintptr(memfd), "fabric-span-start")
 		childFiles = append(childFiles, shimFile)
 		program = "/proc/self/fd/4"
 		args = []string{"fabric-span-start"}
@@ -152,12 +143,9 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, f
 		program = self
 		args = []string{"fabric-span", "__start"}
 	}
-	process, err := os.StartProcess(program, args, &os.ProcAttr{Dir: s.Cwd, Env: s.Env,
+	process, err := os.StartProcess(program, args, &os.ProcAttr{Dir: s.Cwd, Env: []string{},
 		Files: childFiles, Sys: sys})
 	theirs.Close()
-	if shimFile != nil {
-		shimFile.Close()
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +165,7 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, f
 }
 
 func useStaticStartShim() bool {
-	return runtime.GOARCH == "arm64" && len(shimStartBytes) > 0 && len(shimStartBytes) >= 64
+	return runtime.GOARCH == "arm64" && len(shimStartBytes) >= 64
 }
 
 // runStart is the child of startAs: it applies the spawn's limits, umask and credentials, in that order so that

@@ -1,57 +1,44 @@
-import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const root = new URL("../", import.meta.url).pathname;
-const source = join(root, "native/span/shim");
+const source = fileURLToPath(new URL("../native/span/shim/", import.meta.url));
+const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
+const cc = process.env.CC ?? "cc";
+const unavailable = process.platform !== "linux" || spawnSync(cc, ["--version"]).status !== 0 ||
+  spawnSync("python3", ["--version"]).status !== 0;
+const sanitize = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-no-pie"];
 
-function compiler() {
-  if (process.platform === "linux" && process.arch === "arm64") return "cc";
-  if (spawnSync("aarch64-linux-gnu-gcc", ["--version"], { encoding: "utf8" }).status === 0) return "aarch64-linux-gnu-gcc";
-  return undefined;
+for (const sanitized of [false, true]) {
+  const variant = sanitized ? "with ASan and UBSan" : "statically linked";
+  test(`the Span shims preserve framing, credentials and descriptor behavior ${variant}`, { skip: unavailable }, t => {
+    const dir = mkdtempSync(join(tmpdir(), "span-shim-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const flags = sanitized ? sanitize : ["-static"];
+    if (sanitized) {
+      const probe = join(dir, "probe.c");
+      const bin = join(dir, "probe");
+      writeFileSync(probe, "int main(void) { return 0; }\n");
+      if (spawnSync(cc, [...flags, probe, "-o", bin]).status !== 0) {
+        t.skip("C compiler and linker lack ASan or UBSan");
+        return;
+      }
+      execFileSync(bin);
+    }
+    const compile = (name, ...extras) => {
+      const bin = join(dir, [name, extras.length ? "wrapped" : ""].filter(Boolean).join("-"));
+      execFileSync(cc, [...flags, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+        join(source, "protocol.c"), join(source, `${name}.c`), ...extras, "-o", bin], { stdio: "inherit" });
+      return bin;
+    };
+    const stub = compile("stub");
+    const start = compile("start");
+    const wrappedStub = compile("stub", join(fixtures, "span-shim-stub.c"), "-Wl,--wrap=read,--wrap=write");
+    const wrappedStart = compile("start", join(fixtures, "span-shim-start.c"),
+      "-Wl,--wrap=geteuid,--wrap=getegid,--wrap=setuid,--wrap=setgid,--wrap=setgroups,--wrap=umask,--wrap=setrlimit,--wrap=execve");
+    execFileSync("python3", [join(fixtures, "span-shim.py"), stub, start, wrappedStub, wrappedStart], { stdio: "inherit" });
+  });
 }
-
-function pythonHarness(dir, code) {
-  const file = join(dir, "harness.py");
-  writeFileSync(file, code);
-  execFileSync("python3", [file], { stdio: "inherit" });
-}
-
-test("the static Span stub preserves queued chunk ownership and reports terminal output", { skip: !compiler() }, t => {
-  const cc = compiler();
-  const dir = mkdtempSync(join(tmpdir(), "span-shim-"));
-  const stub = join(dir, "stub");
-  execFileSync(cc, ["-static", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-pthread",
-    join(source, "protocol.c"), join(source, "stub.c"), "-o", stub]);
-  pythonHarness(dir, `
-import json, os, socket, struct, subprocess
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.bind("\\0fabric-span.stub")
-s.listen(1)
-out = open(${JSON.stringify(join(dir, "stdout"))}, "wb")
-err = open(${JSON.stringify(join(dir, "stderr"))}, "wb")
-p = subprocess.Popen(${JSON.stringify(stub)}, stdout=out, stderr=err)
-c, _ = s.accept()
-c.settimeout(5)
-pid = "00112233-4455-6677-8899-aabbccddeeff"
-raw = bytes.fromhex(pid.replace("-", ""))
-spawn = {"t":"spawn","id":pid,"path":"/bin/true","argv":["true"],"env":["PATH=/usr/bin:/bin"],"cwd":"/","stdin":"null-device"}
-c.sendall((json.dumps(spawn, separators=(",", ":")) + "\\n").encode())
-payload = bytes(range(256)) * 256
-for _ in range(8):
-    c.sendall(b"\\x00" + bytes([1]) + struct.pack("<I", len(payload)) + raw + payload)
-c.sendall((json.dumps({"t":"exit","id":pid,"status":7}, separators=(",", ":")) + "\\n").encode())
-assert p.wait(timeout=5) == 7
-assert os.path.getsize(${JSON.stringify(join(dir, "stdout"))}) == len(payload) * 8
-`);
-});
-
-test("the static Span start trampoline builds with the same strict C warnings", { skip: !compiler() }, t => {
-  const cc = compiler();
-  const dir = mkdtempSync(join(tmpdir(), "span-start-shim-"));
-  execFileSync(cc, ["-static", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
-    join(source, "protocol.c"), join(source, "start.c"), "-o", join(dir, "start")]);
-});
