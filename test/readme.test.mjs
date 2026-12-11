@@ -1,8 +1,8 @@
 // Replays the shell blocks of README.md's "Ways to drive it" section on two
 // loopback providers in an empty directory, so a README command that stops
 // working fails the suite. Each line runs under /bin/sh with the checkout's
-// fabric bin first on PATH. Two changes keep it runnable here: free ports
-// replace the README's, and fabric open gets --no-browser.
+// fabric bin first on PATH. Free ports replace the README's, fabric open
+// gets --no-browser, and Span startup uses the walkthrough's own budget.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -17,7 +17,9 @@ import { needsFederationBuild } from "./built-checkout.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bin = join(root, "node_modules/.bin");
-
+// The walkthrough checks that commands work, not that ten JIT guest vCPUs boot within the default deadline.
+// Let the test's watchdog bound the walkthrough instead of setting a second, shorter Span startup deadline.
+const walkthroughMs = 240_000;
 
 /** The fenced blocks of one kind between two headings, each with the prose index where it starts. */
 function blocks(text, kind) {
@@ -32,17 +34,25 @@ async function freePort() {
   return port;
 }
 
-function run(line, { cwd, env, input }) {
+function run(line, { cwd, env, input, signal }) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn("/bin/sh", ["-c", line], { cwd, env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn("/bin/sh", ["-c", line], {
+      cwd, env, detached: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    });
     let stdout = "", stderr = "";
     child.stdout.on("data", chunk => { stdout += chunk; });
     child.stderr.on("data", chunk => { stderr += chunk; });
-    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    const stop = () => {
+      if (child.pid !== undefined) {
+        try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      }
+    };
+    signal?.addEventListener("abort", stop, { once: true });
     child.on("error", reject);
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, stdout, stderr });
+    child.on("close", (code, exitSignal) => {
+      signal?.removeEventListener("abort", stop);
+      resolve({ code, signal: exitSignal, stdout, stderr });
     });
     // A command that exits before reading its input closes the pipe; its exit status reports the failure.
     child.stdin?.on("error", () => {});
@@ -77,7 +87,7 @@ function background(line, ready, { cwd, env }) {
   };
 }
 
-test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || needsFederationBuild, timeout: 240_000 }, async t => {
+test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || needsFederationBuild, timeout: walkthroughMs }, async t => {
   const readme = await readFile(join(root, "README.md"), "utf8");
   const start = readme.indexOf("\n## Ways to drive it\n");
   assert.ok(start >= 0, "README.md has a Ways to drive it section");
@@ -96,7 +106,9 @@ test("every command in README.md's Ways to drive it section runs as written", { 
   // The section's one Node program runs from the directory as span.mjs, with the checkout's packages installed.
   const [program] = blocks(section, "js");
   assert.ok(program, "README.md shows the span program");
-  await writeFile(join(dir, "span.mjs"), program.body);
+  const spanProgramSource = program.body.replace(/(\bopenSpan\(\s*\{)/, `$1 deadlineMs: ${walkthroughMs},`);
+  assert.notEqual(spanProgramSource, program.body, "the README passes options to openSpan");
+  await writeFile(join(dir, "span.mjs"), spanProgramSource);
   await symlink(join(root, "node_modules"), join(dir, "node_modules"));
   const ports = new Map([["47401", String(await freePort())], ["47402", String(await freePort())]]);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, PWD: dir };
@@ -119,7 +131,7 @@ test("every command in README.md's Ways to drive it section runs as written", { 
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
       line = line.replace(/127\.0\.0\.1:(4740[12])/g, (_, port) => `127.0.0.1:${ports.get(port)}`);
       const command = /\bfabric (\w+)/.exec(line)?.[1] ?? /\bnode (\S+)/.exec(line)?.[1] ?? line.split(" ")[0];
-      const options = { cwd: dir, env };
+      const options = { cwd: dir, env, signal: t.signal };
 
       if (["up", "join"].includes(command)) {
         const provider = background(line, /^Fabric lab provider (\w+) (SHA256:\S+) at https:\/\/\S+$/m, options);
@@ -152,6 +164,7 @@ test("every command in README.md's Ways to drive it section runs as written", { 
       } else {
         // fabric shell reads the first text block after its own shell block.
         const input = command === "shell" ? textBlocks.find(text => text.at > block.at)?.body : undefined;
+        if (command === "span") line = line.replace(/\bfabric span\b/, `fabric span --deadline ${walkthroughMs}ms`);
         const result = await run(line, { ...options, input });
         const key = command === "run" && line.includes("--mount") ? (seen.has("unshare") ? "mount after unshare" : "mount") : command;
         if (!seen.has(key)) seen.set(key, result);
