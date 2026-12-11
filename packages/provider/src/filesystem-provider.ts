@@ -44,15 +44,23 @@ type FileOp = (file: NodeFile, ...args: unknown[]) => unknown;
 interface OpenHandle {
   file: NodeFile;
   lastUsed: number;
-  tail: Promise<unknown>;
+  queue: HandleQueue;
   access: FilesystemAccess | undefined;
   closing?: Promise<void>;
+}
+
+interface HandleQueue {
+  barrier: Promise<unknown>;
+  readers: Set<Promise<unknown>>;
+  readSlots: number;
+  activeReaders: number;
 }
 
 const readOnlyOperations = new Set(["getattr", "walk", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile"]);
 const maxBodyBytes = 192 * 1024;
 const handleTtlMs = 30 * 60 * 1000;
 const maxHandles = 1024;
+const maxConcurrentHandleReads = 8;
 const descriptorStat = (fd: number) => new Promise<BigIntStats>((resolve, reject) => {
   fstat(fd, { bigint: true }, (error, stat) => error ? reject(error) : resolve(stat));
 });
@@ -262,7 +270,7 @@ export async function createFilesystemOperations(root: string) {
       try { attr = attributes ? cacheAttributes(await file.getattr()) : undefined; }
       catch (error) { await Promise.resolve().then(() => file.close()).catch(() => {}); throw error; }
       const handle = id === undefined ? randomUUID() : String(id);
-      handles.set(handleKey(permission, handle), { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
+      handles.set(handleKey(permission, handle), { file, lastUsed: Date.now(), queue: createHandleQueue(), access: permission });
       return { handle, writable: !!file.write, ...(attr && { attr }) };
     } finally {
       opening--;
@@ -272,7 +280,12 @@ export async function createFilesystemOperations(root: string) {
   async function closeFile(key: string) {
     const entry = handles.get(key);
     if (!entry) return;
-    return entry.closing ??= entry.tail.then(() => entry.file.close()).finally(() => handles.delete(key));
+    return entry.closing ??= enqueueExclusive(entry.queue, () => entry.file.close())
+      .finally(() => handles.delete(key));
+  }
+
+  function createHandleQueue(): HandleQueue {
+    return { barrier: Promise.resolve(), readers: new Set(), readSlots: maxConcurrentHandleReads, activeReaders: 0 };
   }
 
   async function getattr(path: unknown) {
@@ -371,6 +384,35 @@ export async function createFilesystemOperations(root: string) {
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
 
+
+  function enqueueRead<T>(queue: HandleQueue, operation: () => T | Promise<T>): Promise<T> {
+    // Capture the current exclusive barrier. Reads do not replace it, so reads submitted before the same mutation
+    // overlap while reads submitted after that mutation wait for the mutation.
+    const barrier = queue.barrier;
+    const read = barrier.then(async () => {
+      while (queue.activeReaders >= queue.readSlots) await Promise.race(queue.readers);
+      queue.activeReaders++;
+      try {
+        return await operation();
+      } finally {
+        queue.activeReaders--;
+      }
+    });
+    const tracked = read.finally(() => { queue.readers.delete(tracked); });
+    queue.readers.add(tracked);
+    return read;
+  }
+
+  function enqueueExclusive<T>(queue: HandleQueue, operation: () => T | Promise<T>): Promise<T> {
+    const previousBarrier = queue.barrier;
+    // Snapshot reads submitted before this barrier. The barrier only advances after those reads and the preceding
+    // exclusive operation settle, preserving dispatch order without serializing independent reads.
+    const precedingReaders = [...queue.readers];
+    const run = previousBarrier.then(() => Promise.allSettled(precedingReaders)).then(operation);
+    queue.barrier = run.catch(() => {});
+    return run;
+  }
+
   async function dispatch(body: unknown, permission: FilesystemAccess | undefined) {
     const { op, args } = object(body);
     if (typeof op !== "string" || !Array.isArray(args)) throw new RequestError("EINVAL", "Expected a filesystem operation and arguments");
@@ -422,11 +464,15 @@ export async function createFilesystemOperations(root: string) {
     if (fileOp && args.length === fileOp.length) {
       if (!entry || entry.closing) throw new RequestError("EBADF", "Unknown or expired file handle");
       entry.lastUsed = Date.now();
-      const run = entry.tail.then(() => {
+      const run = op === "read"
+        ? enqueueRead(entry.queue, () => {
+            checkAccess(permission, op);
+            return fileOp(entry.file, ...rest);
+          })
+        : enqueueExclusive(entry.queue, () => {
         checkAccess(permission, op);
         return fileOp(entry.file, ...rest);
       });
-      entry.tail = run.catch(() => {});
       return run;
     }
     throw new RequestError("EINVAL", "Invalid filesystem operation or arguments");
