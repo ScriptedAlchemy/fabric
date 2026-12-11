@@ -8,6 +8,7 @@ import {
 } from "@fabric/contract/application";
 import type { ApplicationHostDescription, ApplicationHostRequest, ApplicationHostResponse } from "@fabric/contract/application";
 import type { ApplicationHost, ApplicationServiceInfo } from "./types.ts";
+import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 
 export const DEFAULT_MESSAGE_BYTES = 1024 * 1024;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -36,6 +37,7 @@ export function responseValue(response: ApplicationHostResponse, id: string): Js
   const error = new Error(response.error.message);
   error.name = response.error.name;
   if (response.error.code !== undefined) Object.defineProperty(error, "code", { value: response.error.code, enumerable: true });
+  if (response.error.creationRefused) throw new ApplicationCreateNotSent(error);
   throw error;
 }
 
@@ -47,23 +49,32 @@ export function errorResponse(id: string, cause: unknown): ApplicationHostRespon
   let message = "Application request failed";
   let name = "Error";
   let code: string | undefined;
+  const creationRefused = cause instanceof ApplicationCreateNotSent;
+  if (cause instanceof ApplicationCreateNotSent) cause = cause.cause;
   try {
     message = (cause instanceof Error ? cause.message : String(cause)).slice(0, 4096).toWellFormed();
     if (cause instanceof Error) name = cause.name.slice(0, 128).toWellFormed() || "Error";
     const candidate = field(cause, "code");
     if (typeof candidate === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(candidate)) code = candidate;
   } catch { /* An error thrown by trusted plugin code can itself have throwing getters. */ }
-  return { schema: 1, id, ok: false, error: { name, message, ...(code === undefined ? {} : { code }) } };
+  return { schema: 1, id, ok: false, error: { name, message, ...(code === undefined ? {} : { code }),
+    ...(creationRefused ? { creationRefused: true } : {}) } };
 }
 
 export async function dispatchApplicationRequest(host: ApplicationHost, request: ApplicationHostRequest, signal: AbortSignal): Promise<ApplicationHostResponse> {
-  signal.throwIfAborted();
+  const managedCreate = request.operation === "create" && request.request.creation !== undefined;
+  createBeforeDispatch(managedCreate, () => signal.throwIfAborted());
   let result: unknown;
   switch (request.operation) {
     case "describe":
       result = parsed(parseApplicationHostDescription({ id: host.id, kind: host.kind, resources: [...host.resources] }));
       break;
     case "create": result = parsed(parseApplicationServiceInfo(await host.create(request.request, { signal }))); break;
+    case "cancel-create":
+      if (host.cancelCreate === undefined) throw new Error("The host cannot reconcile an uncertain application create");
+      await host.cancelCreate(request.name, request.creation);
+      result = null;
+      break;
     case "inspect": result = parsed(parseApplicationServiceInfo(await host.inspect(request.name))); break;
     case "invoke": result = await host.invoke(request.name, request.verb, request.input, { signal }); break;
     case "close": await host.close(request.name); result = null; break;
@@ -91,11 +102,13 @@ export function remoteApplicationHost(
   let disposed: Promise<void> | undefined;
   let closing = false;
 
-  async function request(fields: Record<string, unknown>, signal?: AbortSignal): Promise<JsonValue> {
-    lifetime.signal.throwIfAborted();
-    if (closing) throw new Error("Application host connection is closing");
-    signal?.throwIfAborted();
-    const message = parsed(parseApplicationHostRequest({ schema: 1, id: randomUUID(), ...fields }));
+  async function request(fields: Record<string, unknown>, signal?: AbortSignal, managedCreate = false): Promise<JsonValue> {
+    const message = createBeforeDispatch(managedCreate, () => {
+      lifetime.signal.throwIfAborted();
+      if (closing) throw new Error("Application host connection is closing");
+      signal?.throwIfAborted();
+      return parsed(parseApplicationHostRequest({ schema: 1, id: randomUUID(), ...fields }));
+    });
     return exchange(message, signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, signal]));
   }
 
@@ -123,13 +136,14 @@ export function remoteApplicationHost(
     kind,
     resources: Object.freeze([...description.resources]),
     async create(spec, options = {}) {
-      const service = info(await request({ operation: "create", request: spec }, options.signal), spec.name);
+      const service = info(await request({ operation: "create", request: spec }, options.signal, spec.creation !== undefined), spec.name);
       if (service.capability !== spec.capability || (spec.release !== undefined && spec.release !== service.release) ||
         (spec.contractVersion !== undefined && spec.contractVersion !== service.contractVersion)) {
         throw new Error("Application response does not match the requested capability, release, or contract");
       }
       return service;
     },
+    cancelCreate: (name, creation) => empty({ operation: "cancel-create", name, creation }),
     inspect,
     async invoke(name, verb, input, options = {}) {
       options.signal?.throwIfAborted();

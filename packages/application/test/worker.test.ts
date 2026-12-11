@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers/promises";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import { createWorkerApplicationHost } from "../src/worker.ts";
 
 const bootstrap = new URL("./fixtures/host.ts", import.meta.url);
@@ -26,6 +27,18 @@ test("worker startup validates the host description and rejects a non-file boots
   } finally {
     await host.terminate();
   }
+});
+
+test("worker reconciliation ends only the creation with the requested identity", async t => {
+  const host = await createWorkerApplicationHost({ module: bootstrap });
+  t.after(() => host.terminate());
+  const creation = randomUUID();
+  await host.create({ name: "counter", capability: "counter", creation });
+  await host.cancelCreate!("counter", randomUUID());
+  assert.equal(await host.invoke("counter", "add", 2), 2);
+  await host.cancelCreate!("counter", creation);
+  await host.cancelCreate!("counter", creation);
+  await assert.rejects(host.inspect("counter"), /not running/);
 });
 
 test("worker startup timeout, abort, identity mismatch, and bootstrap failure do not return a host", async () => {

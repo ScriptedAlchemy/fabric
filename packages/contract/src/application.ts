@@ -14,6 +14,7 @@ export interface ApplicationServiceReference {
 export interface ApplicationServiceRequest {
   readonly name: string;
   readonly capability: string;
+  readonly creation?: string;
   readonly release?: string;
   readonly contractVersion?: number;
   readonly configuration?: JsonValue;
@@ -39,6 +40,7 @@ interface ApplicationMessageHeader { readonly schema: 1; readonly id: string; }
 export type ApplicationHostRequest = ApplicationMessageHeader & (
   | { readonly operation: "describe" }
   | { readonly operation: "create"; readonly request: ApplicationServiceRequest }
+  | { readonly operation: "cancel-create"; readonly name: string; readonly creation: string }
   | { readonly operation: "inspect" | "close"; readonly name: string }
   | { readonly operation: "invoke"; readonly name: string; readonly verb: string; readonly input: JsonValue }
   | { readonly operation: "retain" | "release"; readonly name: string; readonly owner: ApplicationServiceReference }
@@ -47,7 +49,9 @@ export type ApplicationHostRequest = ApplicationMessageHeader & (
 
 export type ApplicationHostResponse = ApplicationMessageHeader & (
   | { readonly ok: true; readonly result: JsonValue }
-  | { readonly ok: false; readonly error: { readonly name: string; readonly message: string; readonly code?: string } }
+  | { readonly ok: false; readonly error: {
+    readonly name: string; readonly message: string; readonly code?: string; readonly creationRefused?: true;
+  } }
 );
 
 function nameAt(value: unknown, path: string): ParseResult<string> {
@@ -62,6 +66,11 @@ function capabilityAt(value: unknown, path: string): ParseResult<string> {
   const parsed = nameAt(value, path);
   if (!parsed.ok) return parsed;
   return /^[A-Za-z]/.test(parsed.value) ? parsed : fail(path, "invalid-value", "A capability id must start with a letter.");
+}
+
+function creationAt(value: unknown, path: string): ParseResult<string> {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+    ? ok(value) : fail(path, "invalid-value", "Expected a version 4 application creation UUID.");
 }
 
 function checkedRecord(value: unknown, fields: readonly string[], path = "$") {
@@ -83,12 +92,14 @@ export function parseApplicationServiceReference(value: unknown): ParseResult<Ap
 }
 
 export function parseApplicationServiceRequest(value: unknown): ParseResult<ApplicationServiceRequest> {
-  const record = checkedRecord(value, ["name", "capability", "release", "contractVersion", "configuration", "resources", "dependencies"]);
+  const record = checkedRecord(value, ["name", "capability", "creation", "release", "contractVersion", "configuration", "resources", "dependencies"]);
   if (!record.ok) return record;
   const name = nameAt(record.value.name, "$.name");
   if (!name.ok) return name;
   const capability = capabilityAt(record.value.capability, "$.capability");
   if (!capability.ok) return capability;
+  const creation = Object.hasOwn(record.value, "creation") ? creationAt(record.value.creation, "$.creation") : ok(undefined);
+  if (!creation.ok) return creation;
   let release: string | undefined;
   if (Object.hasOwn(record.value, "release")) {
     const parsed = sha256At(record.value.release, "$.release");
@@ -137,6 +148,7 @@ export function parseApplicationServiceRequest(value: unknown): ParseResult<Appl
   }
   return ok({
     name: name.value, capability: capability.value,
+    ...(creation.value === undefined ? {} : { creation: creation.value }),
     ...(release === undefined ? {} : { release }),
     ...(contractVersion === undefined ? {} : { contractVersion }),
     ...(configuration === undefined ? {} : { configuration }),
@@ -188,13 +200,13 @@ export function parseApplicationHostDescription(value: unknown): ParseResult<App
 }
 
 export function parseApplicationHostRequest(value: unknown): ParseResult<ApplicationHostRequest> {
-  const record = checkedRecord(value, ["schema", "id", "operation", "request", "name", "verb", "input", "owner"]);
+  const record = checkedRecord(value, ["schema", "id", "operation", "request", "name", "verb", "input", "owner", "creation"]);
   if (!record.ok) return record;
   const schema = literalAt(record.value.schema, [1] as const, "$.schema");
   if (!schema.ok) return schema;
   const id = nameAt(record.value.id, "$.id");
   if (!id.ok) return id;
-  const operation = literalAt(record.value.operation, ["describe", "create", "inspect", "invoke", "close", "retain", "release", "cancel", "shutdown"] as const, "$.operation");
+  const operation = literalAt(record.value.operation, ["describe", "create", "cancel-create", "inspect", "invoke", "close", "retain", "release", "cancel", "shutdown"] as const, "$.operation");
   if (!operation.ok) return operation;
   const base = { schema: schema.value, id: id.value };
   const fields = ["schema", "id", "operation"];
@@ -210,6 +222,12 @@ export function parseApplicationHostRequest(value: unknown): ParseResult<Applica
   }
   const name = nameAt(record.value.name, "$.name");
   if (!name.ok) return name;
+  if (operation.value === "cancel-create") {
+    const extra = onlyFields(record.value, [...fields, "name", "creation"], "$");
+    if (extra) return extra;
+    const creation = creationAt(record.value.creation, "$.creation");
+    return creation.ok ? ok({ ...base, operation: operation.value, name: name.value, creation: creation.value }) : creation;
+  }
   if (operation.value === "inspect" || operation.value === "close") {
     const extra = onlyFields(record.value, [...fields, "name"], "$");
     return extra ?? ok({ ...base, operation: operation.value, name: name.value });
@@ -244,7 +262,7 @@ export function parseApplicationHostResponse(value: unknown): ParseResult<Applic
   if (record.value.ok !== false) return fail("$.ok", "invalid-value", "Expected a boolean result status.");
   const extra = onlyFields(record.value, ["schema", "id", "ok", "error"], "$");
   if (extra) return extra;
-  const error = checkedRecord(record.value.error, ["name", "message", "code"], "$.error");
+  const error = checkedRecord(record.value.error, ["name", "message", "code", "creationRefused"], "$.error");
   if (!error.ok) return error;
   const name = stringAt(error.value.name, "$.error.name", true);
   if (!name.ok) return name;
@@ -257,8 +275,11 @@ export function parseApplicationHostResponse(value: unknown): ParseResult<Applic
     if (!parsed.ok) return parsed;
     code = parsed.value;
   }
+  if (Object.hasOwn(error.value, "creationRefused") && error.value.creationRefused !== true) {
+    return fail("$.error.creationRefused", "invalid-value", "Expected true for a confirmed create refusal.");
+  }
   return ok({ schema: schema.value, id: id.value, ok: false, error: { name: name.value, message: message.value,
-    ...(code === undefined ? {} : { code }) } });
+    ...(code === undefined ? {} : { code }), ...(error.value.creationRefused === true ? { creationRefused: true } : {}) } });
 }
 
 export const parseApplicationServiceReferenceJson = jsonParser(parseApplicationServiceReference);

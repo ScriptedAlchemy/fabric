@@ -8,6 +8,7 @@ import {
 } from "@fabric/contract/application";
 import type { ApplicationHostRequest } from "@fabric/contract/application";
 import type { ApplicationHost } from "./types.ts";
+import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 import {
   DEFAULT_MAX_PENDING, DEFAULT_MESSAGE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS,
   dispatchApplicationRequest, errorResponse, messageText, parsed, positiveLimit,
@@ -73,17 +74,21 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
   let session: string | undefined;
 
   async function exchange(message: ApplicationHostRequest, outer?: AbortSignal) {
-    connection.signal.throwIfAborted();
-    outer?.throwIfAborted();
-    if (pending >= maxPending) throw new Error("Application host connection has too many pending requests");
-    const body = messageText(message, maxBytes);
+    const managed = message.operation === "create" && message.request.creation !== undefined;
+    const body = createBeforeDispatch(managed, () => {
+      connection.signal.throwIfAborted();
+      outer?.throwIfAborted();
+      if (pending >= maxPending) throw new Error("Application host connection has too many pending requests");
+      return messageText(message, maxBytes);
+    });
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any(outer === undefined ? [connection.signal, deadline] : [connection.signal, outer, deadline]);
     pending++;
     try {
       return await new Promise<ReturnType<typeof responseValue>>((resolve, reject) => {
         const send = url.protocol === "https:" ? httpsRequest : httpRequest;
-        const request = send(url, {
+        let mayHaveDispatched = false;
+        const request = createBeforeDispatch(managed, () => send(url, {
           method: "POST", signal,
           headers: { authorization, "content-type": "application/json", "content-length": Buffer.byteLength(body),
             ...(session === undefined ? {} : { [SESSION_HEADER]: session }) },
@@ -125,9 +130,19 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
               resolve(value);
             } catch (error) { reject(error); }
           });
+        }));
+        request.on("socket", socket => {
+          // A connected socket can already have accepted the request bytes. On
+          // a new connection, never conclude the HTTP request failed to send
+          // once the underlying connection has opened.
+          if (!socket.connecting) mayHaveDispatched = true;
+          else socket.once("connect", () => { mayHaveDispatched = true; });
         });
-        request.on("error", error => reject(signal.aborted ? signal.reason :
-          new Error("Application connection failed; the operation may have run and was not retried", { cause: error })));
+        request.on("error", error => {
+          const failure = signal.aborted ? signal.reason :
+            new Error("Application connection failed; the operation may have run and was not retried", { cause: error });
+          reject(managed && !mayHaveDispatched ? new ApplicationCreateNotSent(failure) : failure);
+        });
         request.end(body);
       });
     } finally { pending--; }

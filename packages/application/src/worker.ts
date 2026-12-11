@@ -15,6 +15,7 @@ import * as Exit from "effect/Exit";
 import * as FiberSet from "effect/FiberSet";
 import * as Scope from "effect/Scope";
 import type { ApplicationHost } from "./types.ts";
+import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 import {
   DEFAULT_MAX_PENDING, DEFAULT_MESSAGE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS,
   dispatchApplicationRequest, errorResponse, messageText, parsed, positiveLimit,
@@ -130,13 +131,17 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
   });
 
   function exchange(message: ApplicationHostRequest, signal?: AbortSignal): Promise<JsonValue> {
-    if (failure !== undefined) return Promise.reject(failure);
-    if (signal?.aborted) return Promise.reject(signal.reason);
-    if (pending.size >= maxPending) return Promise.reject(new Error("Application worker has too many pending requests"));
-    messageText(message, maxBytes);
+    const managed = message.operation === "create" && message.request.creation !== undefined;
+    createBeforeDispatch(managed, () => {
+      if (failure !== undefined) throw failure;
+      signal?.throwIfAborted();
+      if (pending.size >= maxPending) throw new Error("Application worker has too many pending requests");
+      messageText(message, maxBytes);
+    });
+    let sent = false;
     const reply = Effect.callback<JsonValue, Rejection>(resume => {
       pending.set(message.id, resume);
-      try { worker.postMessage(message); } catch (error) {
+      try { worker.postMessage(message); sent = true; } catch (error) {
         pending.delete(message.id);
         resume(Effect.fail(rejection(error)));
       }
@@ -146,7 +151,9 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
         try { if (!exited) worker.postMessage({ schema: 1, id: message.id, operation: "cancel" }); } catch { /* Exit also rejects the request. */ }
       });
     });
-    return session.run(reply.pipe(within("Application worker request timed out; it was not retried")), signal);
+    return session.run(reply.pipe(within("Application worker request timed out; it was not retried")), signal).catch(error => {
+      throw managed && !sent ? new ApplicationCreateNotSent(error) : error;
+    });
   }
 
   try {
