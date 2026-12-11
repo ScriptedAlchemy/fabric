@@ -64,6 +64,12 @@ export interface SpanRun {
   records: SpanProcessRecord[];
 }
 
+export interface SpanRoutingSnapshot {
+  activeProcesses: number;
+  tombstones: number;
+  rootOwners: number;
+}
+
 type Phase = "starting" | "running" | "draining" | "failed";
 type WriteBatch = { chunks: Uint8Array[]; bytes: number; done: Promise<void> };
 
@@ -99,10 +105,17 @@ interface Process {
   usage?: SpanUsage;
   /** Whether this is a command's root process, which runs in the origin. */
   supervised: boolean;
+  /** The command root this process belongs to. */
+  rootId: string;
   /** Whether this root refused further placements after it was cancelled. Kept without retaining run I/O. */
   killed?: true;
   /** The command that placed or started this process, until the process exits or the command settles. */
   root?: Root;
+}
+
+/** Compact cancellation ownership for a root after its full routing state is gone. */
+interface RootOwnership {
+  killed?: true;
 }
 
 /** A command passed to run() and the state of its root process. */
@@ -144,6 +157,8 @@ export interface SpanOptions {
   diagnostic?: (provider: SpanProvider, bytes: Buffer) => void | Promise<void>;
   /** Names a placed process for the record, from the environment its exec carried. */
   processLabel?: (env: readonly string[]) => string | undefined;
+  /** Observes the sizes of the hub's live routing indexes. */
+  routingObserver?: (snapshot: SpanRoutingSnapshot) => void;
 }
 
 export interface SpanMember extends Omit<SpanHello, "t"> {
@@ -198,6 +213,8 @@ export function startSpan(options: SpanOptions): Span {
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
   const processes = new Map<string, Process>();
+  const tombstones = new Set<string>();
+  const rootOwners = new Map<string, RootOwnership>();
   const records: SpanProcessRecord[] = [];
   // Placements asked for while their command was being killed. The origin's stub may still send frames for them.
   const refused = new Set<string>();
@@ -218,6 +235,24 @@ export function startSpan(options: SpanOptions): Span {
   }, options.startupMs);
   const stopTimers = () => { clearTimeout(startupTimer); clearTimeout(drainTimer); };
   signal.addEventListener("abort", stopTimers, { once: true });
+
+  function observeRouting() {
+    options.routingObserver?.({ activeProcesses: processes.size, tombstones: tombstones.size, rootOwners: rootOwners.size });
+  }
+
+  function retireProcess(id: string, process: Process) {
+    if (processes.get(id) !== process) return;
+    processes.delete(id);
+    tombstones.add(id);
+    if (process.killed) markRootKilled(process.rootId);
+    // Root ownership is the compact key a detached descendant uses for a late exec. It survives the full route.
+    observeRouting();
+  }
+
+  function markRootKilled(id: string) {
+    const owner = rootOwners.get(id);
+    if (owner) owner.killed = true;
+  }
 
   function write(member: Member, operation: (writer: PeerJobWriter) => Promise<void>) {
     const pending = member.sending.then(() => {
@@ -269,16 +304,22 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function relay(member: Member, frame: SpanFrame) {
-    void send(member, frame).catch(error => { if (phase !== "draining") fail(member, message(error)); });
+    return send(member, frame).catch(error => {
+      if (phase !== "draining") fail(member, message(error));
+    });
   }
 
   function start(frame: SpanSpawn, from: Member, target: Member, root: Root | undefined) {
     const label = options.processLabel?.(frame.env);
-    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running", supervised: frame.supervise === true,
-      available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
+    const supervised = frame.supervise === true;
+    const rootId = supervised ? frame.id : frame.root!;
+    if (supervised) rootOwners.set(frame.id, {});
+    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running", supervised,
+      rootId, available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
     root?.running.add(frame.id);
     root?.usedMembers.add(target);
+    observeRouting();
     return send(target, frame);
   }
 
@@ -327,6 +368,7 @@ export function startSpan(options: SpanOptions): Span {
     root.killed = { reason };
     const process = processes.get(root.id);
     if (process) process.killed = true;
+    markRootKilled(root.id);
     root.input.abort();
     root.stopped.resolve();
     if (!root.running.size) root.quiet.resolve();
@@ -363,10 +405,11 @@ export function startSpan(options: SpanOptions): Span {
     for (const root of pending) root.input.abort();
     const error = member ? `Span ${label(member)}: ${detail}` : detail;
     const notices: Promise<void>[] = [];
-    for (const [id, process] of processes) {
+    for (const [id, process] of [...processes]) {
       if (process.state !== "running" || process.target !== member) continue;
       const exit = { error };
       end(id, process, exit);
+      retireProcess(id, process);
       if (process.origin !== member && !process.origin.ended) {
         // A dispatch without an exit may already have run. Only a member can confirm it could not start.
         notices.push(send(process.origin, { t: "exit", id, signal: 9 }));
@@ -378,7 +421,12 @@ export function startSpan(options: SpanOptions): Span {
         await untilAbort(() => Promise.all(notices), AbortSignal.any([signal, AbortSignal.timeout(1000)])).catch(() => {});
       }
       cancelled.abort(new Error(error));
-      for (const [id, process] of processes) if (process.state === "running") end(id, process, { error });
+      for (const [id, process] of [...processes]) {
+        if (process.state === "running") {
+          end(id, process, { error });
+          retireProcess(id, process);
+        }
+      }
       return { error };
     })();
     failing.resolve(failure);
@@ -388,8 +436,11 @@ export function startSpan(options: SpanOptions): Span {
     if (phase !== "draining") return fail(member, detail);
     const error = `Span ${label(member)}: ${detail}`;
     member.warning = error;
-    for (const [id, process] of processes) {
-      if (process.state === "running" && process.target === member) end(id, process, { error });
+    for (const [id, process] of [...processes]) {
+      if (process.state === "running" && process.target === member) {
+        end(id, process, { error });
+        retireProcess(id, process);
+      }
     }
   }
 
@@ -411,12 +462,12 @@ export function startSpan(options: SpanOptions): Span {
     if (frame.t === "spawn") {
       if (member !== origin || frame.supervise || processes.has(frame.id) || refused.has(frame.id)) throw new Error("unexpected spawn");
       if (phase === "draining") return;
-      const rootProcess = frame.root === undefined ? undefined : processes.get(frame.root);
-      if (!rootProcess?.supervised) throw new Error(`spawn names unknown command ${frame.root}`);
+      const rootOwner = frame.root === undefined ? undefined : rootOwners.get(frame.root);
+      if (!rootOwner) throw new Error(`spawn names unknown command ${frame.root}`);
       // A background exec can arrive while a different command runs. Keep its real owner,
       // but never retain that command's callbacks or change its returned records after settlement.
       const owner = active?.id === frame.root ? active : undefined;
-      if (rootProcess.killed) {
+      if (rootOwner.killed) {
         refused.add(frame.id);
         relay(origin, { t: "exit", id: frame.id, signal: 9 });
         return;
@@ -435,8 +486,13 @@ export function startSpan(options: SpanOptions): Span {
     if (phase === "draining" && member === origin &&
         (frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
     if (refused.has(frame.id) && member === origin) return;
+    if (tombstones.has(frame.id) && (frame.t === "credit" || frame.t === "closed")) return;
     const process = processes.get(frame.id);
-    if (!process) throw new Error(`unknown process ${frame.id}`);
+    if (!process) {
+      // A terminal credit or close can arrive after the ordered exit settled and its compact tombstone was retained.
+      if (tombstones.has(frame.id) && (frame.t === "credit" || frame.t === "closed")) return;
+      throw new Error(`unknown process ${frame.id}`);
+    }
     // A root's frames are its command's while the command waits for it.
     const root = process.supervised ? process.root : undefined;
     if (frame.t === "closed" || frame.t === "credit") {
@@ -488,13 +544,24 @@ export function startSpan(options: SpanOptions): Span {
     if (!("error" in exit) && !process.usage) throw new Error(`missing stats for process ${frame.id}`);
     end(frame.id, process, exit);
     if (process.supervised) {
-      if (!root) return;
+      const rootOwner = rootOwners.get(frame.id);
+      if (process.killed && rootOwner) rootOwner.killed = true;
+      if (!root) {
+        retireProcess(frame.id, process);
+        return;
+      }
       root.input.abort();
       pending.delete(root);
       // A close() waiting on this command drains at once, so an exec the root left behind is never dispatched.
       if (closing && !pending.size) drain();
+      retireProcess(frame.id, process);
     } else if (phase === "running") {
-      relay(process.origin, frame);
+      const delivered = relay(process.origin, frame);
+      // Keep routing state until the ordered terminal frame has reached the origin. A failed write also settles
+      // the route through span failure, and retiring here cannot leave a live process in the map.
+      void delivered.then(() => retireProcess(frame.id, process), () => retireProcess(frame.id, process));
+    } else {
+      retireProcess(frame.id, process);
     }
   }
 
