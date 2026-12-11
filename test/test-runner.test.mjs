@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { testCommands } from "../scripts/test.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const nodeFile = "packages/contract/test/identifiers.test.ts";
+const federationFile = "test/rstest/federation/release-gate.test.mjs";
+const browserFile = "test/rstest/browser/federation-browser.test.ts";
+const inventory = [nodeFile, federationFile, browserFile];
+// Exercise a standalone CLI invocation rather than inheriting the parent's test-runner IPC context.
+const commandEnvironment = { ...process.env };
+delete commandEnvironment.NODE_TEST_CONTEXT;
+
+test("the default gate keeps both runners and focused paths select their own runner", () => {
+  const full = testCommands([], inventory);
+  assert.equal(full.length, 2);
+  assert.ok(full[0].includes(nodeFile));
+  assert.deepEqual(full[1], ["node_modules/@rstest/core/bin/rstest.js", "run"]);
+  assert.equal(testCommands([nodeFile], inventory).length, 1);
+  assert.deepEqual(testCommands([federationFile], inventory), [["node_modules/@rstest/core/bin/rstest.js", "run", federationFile]]);
+  assert.deepEqual(testCommands(["test/rstest/**", "--project=browser"], inventory), [["node_modules/@rstest/core/bin/rstest.js", "run", "--project", "browser", browserFile]]);
+  assert.equal(testCommands(["packages/contract/test", nodeFile], inventory)[0].filter(arg => arg === nodeFile).length, 1);
+});
+
+test("name filters reach both test runners in their supported syntax", () => {
+  const commands = testCommands(["--test-name-pattern", "release.*bytes"], inventory);
+  assert.ok(commands[0].includes("--test-name-pattern=release.*bytes"));
+  assert.deepEqual(commands[1], ["node_modules/@rstest/core/bin/rstest.js", "run", "--testNamePattern", "release.*bytes"]);
+  assert.equal(testCommands(["--project", "node"], inventory).length, 1);
+});
+
+test("unsupported options, invalid patterns and unmatched selections fail before dispatch", () => {
+  for (const args of [["missing.test.ts"], ["--watch"], ["--project", "missing"], ["--project"], ["--test-name-pattern"], ["--test-name-pattern=["], ["--project=node", federationFile]]) {
+    assert.throws(() => testCommands(args, inventory));
+  }
+});
+
+test("the command runs only the selected file and named test", () => {
+  const result = spawnSync(process.execPath, ["scripts/test.mjs", nodeFile, "--test-name-pattern=^ProviderId returns its branded value$"], { cwd: root, encoding: "utf8", env: commandEnvironment });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /ProviderId returns its branded value/);
+  assert.match(result.stdout, /tests 1\b/);
+  assert.doesNotMatch(result.stdout, /Sha256 returns its branded value|Test Files|rstest\//);
+});
+
+test("an invalid command selector exits unsuccessfully without starting a suite", () => {
+  const result = spawnSync(process.execPath, ["scripts/test.mjs", "does-not-exist.test.ts"], { cwd: root, encoding: "utf8", env: commandEnvironment });
+  assert.ifError(result.error);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /No test files match/);
+  assert.equal(result.stdout, "");
+});

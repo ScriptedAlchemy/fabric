@@ -628,6 +628,16 @@ npm run gate
 
 `npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
 
+Select files, directories or quoted globs for a focused run. `--project` selects `node`, `federation` or `browser`, and `--test-name-pattern` filters test names in either runner. Unmatched paths and unsupported options fail before any suite starts.
+
+```sh
+npm test -- packages/application/test/contract.test.ts
+npm test -- 'packages/contract/test/*.test.ts' --test-name-pattern 'parses|rejects'
+npm test -- --project federation test/rstest/federation/release-gate.test.mjs
+```
+
+After a current build, `node scripts/test.mjs` accepts the same selectors without rerunning npm's preparation steps. With no selectors, `npm test` keeps the complete Node and Rstest gate.
+
 `npm run gate` starts with a clean build of the packages, CLI and remotes. It then runs the tests, demo smokes, portable filesystem smoke and native VM checks. Supply the subtree kernels in `build/` and the host's native VM image before running the gate. On a host without Chromium, the gate runs the Node portion of the portable filesystem and consumer smokes and reports the skipped browser checks.
 
 
