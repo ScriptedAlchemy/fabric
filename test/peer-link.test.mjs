@@ -20,8 +20,9 @@ import { federationDirectory } from "./built-checkout.mjs";
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
+const nodeHeaders = resolve(dirname(process.execPath), "../include/node");
 const nativeBuildAvailable = process.platform === "linux" && process.arch === "arm64" &&
-  existsSync(resolve(dirname(process.execPath), "../include/node/node_api.h")) &&
+  existsSync(join(nodeHeaders, "node_api.h")) &&
   spawnSync("pkg-config", ["--exists", "libibverbs", "librdmacm"]).status === 0;
 
 test("the native build publishes a verified peer engine", {
@@ -48,6 +49,14 @@ test("the native build publishes a verified peer engine", {
     fileURLToPath(new URL("./fixtures/peer-link-scheduler.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", schedulerTest]);
+  const completionTest = join(directory, "completion.node");
+  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
+    ...["clock_gettime", "link_progress", "link_stop", "link_post", "link_take", "link_completion_fd", "link_completion_ready"]
+      .map(name => `-Wl,--wrap=${name}`),
+    ...["./fixtures/peer-link-completion.c", "../native/peer-link/engine.c", "../native/peer-link/path.c"]
+      .map(path => fileURLToPath(new URL(path, import.meta.url))),
+    ...verbs.trim().split(/\s+/), ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]),
+    "-o", completionTest]);
   const engine = require(artifact.path);
   assert.ok(engine.now() > 0n);
   // Both lanes: 2 x 16 slots of a 1 MiB bulk frame and of a 64 KiB small frame, each rounded up to whole pages.
@@ -223,59 +232,82 @@ test("the native build publishes a verified peer engine", {
     assert.equal((await server.closed).reservedBytes, 0);
   });
 
-  await t.test("a small-class reply reaches an awake JavaScript thread without waiting for the engine thread", {
-    skip: !helper && "needs RDMA",
-  }, async () => {
-    // A sleeping thread costs a wake on each crossing. On 2026-12-09 the loop watching the completion channel itself
-    // took about 38 µs off a spaced call with the Acer requesting, and keeping both loops awake took the median for
-    // calls 2 ms apart from about 130 µs to about 45 µs. Every gap below outlasts the engine's 200 µs polling tail.
-    const [{ address }] = helper.interfaces;
-    const key = Buffer.alloc(32, 0x77);
-    const server = engine.start(address, address, 0, key, engine.laneBytes);
-    void server.ready.catch(() => {});
-    const client = engine.start(address, address, server.port, key, engine.laneBytes);
+  await t.test("a small-class reply reaches an awake JavaScript thread without waiting for the engine thread", async () => {
+    const addon = require(completionTest);
+    const link = addon.start("127.0.0.1", "127.0.0.1", 1, Buffer.alloc(32), addon.laneBytes);
     try {
-      await Promise.all([server.ready, client.ready]);
-      assert.equal(server.stats().watching, 1);
-      assert.equal(client.stats().watching, 1);
-      server.onCommand((id, slot, _operation, _stream, _ticket, body) => server.replyCommand(id, slot, body, 0));
+      await link.ready;
+      assert.equal(link.stats().watching, 1);
       const response = Buffer.alloc(64 * 1024);
-      async function call(index) {
-        const body = Buffer.from(`call ${index}`);
-        const pending = client.command(peerOperation.application, 45, 0, body, response);
-        assert.equal(client.stats().hot, 1, "the requester loop stays awake while its reply is likely soon");
-        const count = await pending;
-        assert.deepEqual(response.subarray(0, count), body);
+      const request = () => link.command(peerOperation.application, 45, 0, Buffer.from("call"), response);
+      async function reply(pending) {
+        const wakes = link.stats().directWakes;
+        addon.complete(link, 1);
+        assert.equal(response.subarray(0, await pending).toString(), "reply");
+        assert.equal(link.stats().directWakes, wakes + 1);
       }
-      // Commands 1 ms apart: the responder expects the next one and stays awake after a reply.
-      for (let index = 0; index < 20; index++) {
-        await delay(1);
-        await call(index);
-      }
-      const burst = server.stats().commandGapNs;
-      assert.ok(burst > 0 && burst < 5_000_000, `a responder that saw commands 1 ms apart expects the next one, gap ${burst} ns`);
-      while (server.stats().hot || client.stats().hot) await delay(1);
-      // Commands 20 ms apart: staying awake would save nothing, so the responder sleeps after each reply.
-      const asleep = [];
-      for (let index = 0; index < 8; index++) {
-        await delay(20);
-        await call(index);
-        // Both engines share this loop, so the reply can land before the responder's next idle phase. Two turns
-        // of the loop guarantee that phase has run and had the chance to let the loop sleep.
+      async function expectSleep() {
+        // The test clock is frozen, so the idle phase sees the same deadline even after a long deschedule.
         await setImmediate();
         await setImmediate();
-        asleep.push(server.stats().hot);
+        assert.equal(link.stats().hot, 0);
       }
-      assert.deepEqual(asleep.slice(-4), [0, 0, 0, 0], "a responder whose commands come further apart than its limit sleeps");
-      assert.ok(server.stats().commandGapNs >= 5_000_000);
-      assert.ok(server.stats().directWakes + client.stats().directWakes > 0, "no completion reached JavaScript directly");
+
+      let pending = request();
+      assert.equal(link.stats().hot, 1);
+      addon.advance(100_000);
+      await reply(pending);
+      assert.equal(link.stats().replyTimeNs, 100_000);
+      await expectSleep();
+
+      pending = request();
+      addon.advance(199_999);
+      await setImmediate();
+      assert.equal(link.stats().hot, 1, "a short reply average gets a 200 µs floor");
+      addon.advance(1);
+      await expectSleep();
+      addon.advance(20_000_000);
+      await reply(pending);
+      assert.equal(link.stats().replyTimeNs, 5_075_000);
+      pending = request();
+      assert.equal(link.stats().hot, 0, "a long reply average does not keep the requester awake");
+      await reply(pending);
+      assert.equal(link.stats().replyTimeNs, 3_806_250);
+      pending = request();
+      addon.advance(4_757_811);
+      await setImmediate();
+      assert.equal(link.stats().hot, 1, "the requester window is 1.25 times its short reply average");
+      addon.advance(1);
+      await expectSleep();
+      await reply(pending);
+
+      let incoming;
+      link.onCommand((_id, _slot, _operation, _stream, _ticket, body) => incoming.resolve(body.toString()));
+      async function arrive(gap) {
+        incoming = Promise.withResolvers();
+        addon.advance(gap);
+        addon.complete(link, 2);
+        assert.equal(await incoming.promise, "command");
+      }
+      await arrive(0);
+      await arrive(1_000_000);
+      assert.equal(link.stats().commandGapNs, 1_000_000);
+      addon.advance(1_249_999);
+      await setImmediate();
+      assert.equal(link.stats().hot, 1, "a responder stays awake for 1.25 times its short gap");
+      addon.advance(1);
+      await expectSleep();
+      await arrive(20_000_000);
+      assert.equal(link.stats().commandGapNs, 5_750_000);
+      assert.equal(link.stats().hot, 0, "a sparse responder stays asleep");
+      // A closed session must also stop an active watcher and idle poll.
+      await arrive(1_000_000);
+      assert.equal(link.stats().hot, 1);
     } finally {
-      client.stop();
-      server.stop();
-      await Promise.allSettled([client.closed, server.closed]);
+      link.stop();
+      const { watching, hot } = await link.closed;
+      assert.deepEqual([watching, hot], [0, 0]);
     }
-    assert.deepEqual([(await client.closed).watching, (await client.closed).hot], [0, 0]);
-    assert.deepEqual([(await server.closed).watching, (await server.closed).hot], [0, 0]);
   });
 
   await t.test("a cached read completes over RoCEv2 while gated reads hold both disk workers", {
@@ -333,7 +365,6 @@ test("the native build publishes a verified peer engine", {
       const body = Buffer.from("held call");
       let settled = false;
       const pending = client.command(peerOperation.application, 47, 0, body, response).finally(() => { settled = true; });
-      assert.equal(client.stats().hot, 1, "a fresh requester polls for its first reply");
       while (!held.length) await setImmediate();
       // The reply is withheld, so the window the requester polls for has to run out before it does.
       while (client.stats().hot) await delay(1);
