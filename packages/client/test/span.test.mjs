@@ -308,6 +308,26 @@ test("a span snapshots command arrays before readiness and queue waits", async t
   assert.equal(alpha.endCount, 1);
 });
 
+test("a span snapshots the serialized array values rather than a caller's custom iteration", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const argv = [...command.argv];
+  const env = [...command.env];
+  argv[Symbol.iterator] = function* () { yield "/bin/false"; };
+  env[Symbol.iterator] = function* () { yield "PATH=/unexpected"; };
+  const run = span.run({ ...command, argv, env });
+  argv[0] = "/bin/false";
+  env[0] = "PATH=/later";
+  await alpha.hello();
+  await alpha.next(); // capacity
+  const spawn = await alpha.next();
+  await alpha.exit(spawn.id, { status: 7 });
+  await run;
+  await span.close();
+  assert.deepEqual(spawn.argv, command.argv);
+  assert.deepEqual(spawn.env, command.env);
+});
+
 test("a throwing Span signal registration releases its queue position and pending root", async t => {
   const { members, span } = scripted(t, { alpha: 1 }, { session: true });
   const alpha = members.get("alpha");

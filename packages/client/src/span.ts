@@ -612,12 +612,13 @@ export function startSpan(options: SpanOptions): Span {
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
     const { path, argv, env, cwd } = command;
-    const spawn: SpanSpawn = { t: "spawn", id: randomUUID(), path,
-      argv: Array.isArray(argv) ? [...argv] : argv, env: Array.isArray(env) ? [...env] : env, cwd,
-      stdin: io.input ? "stream" : "null-device", supervise: true };
-    // The agent ends the span on a frame it cannot parse, so a command it would refuse fails only this call.
+    let spawn: SpanSpawn;
+    // Dispatch the same owned snapshot we validated, without reading caller arrays again after a wait.
     try {
-      parseSpanControl(Buffer.from(JSON.stringify(spawn)));
+      const frame = parseSpanControl(Buffer.from(JSON.stringify({ t: "spawn", id: randomUUID(), path, argv, env, cwd,
+        stdin: io.input ? "stream" : "null-device", supervise: true } satisfies SpanSpawn)));
+      if (frame.t !== "spawn") throw new TypeError("Expected a span spawn");
+      spawn = frame;
     } catch (error) {
       throw new TypeError(`Invalid span command: ${message(error)}`);
     }
