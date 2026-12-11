@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -18,7 +18,7 @@ test("tests check the federation build through the shared helper", () => {
 });
 
 function checkout(t, files = {}) {
-  const root = mkdtempSync(join(tmpdir(), "fabric-build-env-"));
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "fabric-build-env-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (file, content = "") => {
     const path = join(root, file);
@@ -34,7 +34,8 @@ function checkout(t, files = {}) {
     mkdirSync(join(root, directory), { recursive: true });
   }
   symlinkSync(fileURLToPath(new URL("../node_modules/@rsbuild/core", import.meta.url)), join(root, "node_modules/@rsbuild/core"), "dir");
-  for (const file of ["scripts/federation-inputs.mjs", "scripts/build-federation.mjs", "scripts/build-native.mjs",
+  for (const file of ["scripts/federation-inputs.mjs", "scripts/build-federation.mjs", "scripts/build-native.mjs", "scripts/test.mjs",
+    "scripts/pack.mjs", "scripts/package-scope.mjs",
     "test/built-checkout.mjs", "test/native-image-check.mjs", "packages/guest/src/native-image.ts"]) {
     write(file);
     copyFileSync(new URL(`../${file}`, import.meta.url), join(root, file));
@@ -61,7 +62,8 @@ function checkout(t, files = {}) {
   `);
   for (const [file, content] of Object.entries(files)) write(file, content);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !name.startsWith("UNKERNEL_") && !name.startsWith("PUBLIC_") && !["NODE_ENV", "FABRIC_NATIVE_IMAGE_DIR", "FABRIC_PEER_SANITIZER"].includes(name)));
+    !name.startsWith("UNKERNEL_") && !name.startsWith("PUBLIC_") &&
+    !["NODE_ENV", "NODE_TEST_CONTEXT", "FABRIC_NATIVE_IMAGE_DIR", "FABRIC_PEER_SANITIZER"].includes(name)));
   const run = (args, options = {}) => spawnSync(process.execPath, args, {
     cwd: options.cwd ?? root, env: { ...env, NODE_ENV: "production", ...options.env }, encoding: "utf8",
   });
@@ -97,7 +99,9 @@ test("freshness and the checkout guard follow current, stale and missing .env ou
     assert.equal(built.needsFederationBuild, false);
     writeFileSync("packages/probe/src/index.js", "console.log('changed');");
     assert.equal(await federationStatus(), "stale");
-    await assert.rejects(import("./test/built-checkout.mjs?stale"), /Stale federation build/);
+    await assert.rejects(import("./test/built-checkout.mjs?stale"), {
+      message: "Stale federation build at " + federationDirectory + ". Run npm run build to refresh it.",
+    });
     rmSync(federationDirectory, { recursive: true });
     rmSync("build", { recursive: true });
     assert.equal(await federationStatus(), "missing");
@@ -105,6 +109,51 @@ test("freshness and the checkout guard follow current, stale and missing .env ou
     assert.match(missing.needsFederationBuild, /needs a built checkout/);
     assert.equal(process.env.UNKERNEL_BUILD_DIR, undefined);
   `));
+});
+
+test("absolute and trailing-slash .env directories point the builder and guard at the same outputs", t => {
+  const fixture = checkout(t);
+  for (const [value, name] of [[join(fixture.root, "absolute-output"), "absolute-output"], ["relative-output/", "relative-output"]]) {
+    fixture.write(".env", `UNKERNEL_BUILD_DIR=${value}\n`);
+    passed(fixture.run(["scripts/build-federation.mjs"]));
+    passed(fixture.evaluate(`
+      const expected = join(process.cwd(), ${JSON.stringify(name)});
+      assert.equal(federationDirectory, expected);
+      assert.equal((await federationInputs()).directory, expected);
+      assert.equal(await federationStatus(), "current");
+      assert.equal((await import("./test/built-checkout.mjs")).federationDirectory, expected);
+    `));
+  }
+});
+
+test("the Node test runner passes a configured checkout path to consumers that read the shell environment", t => {
+  const fixture = checkout(t, { ".env": "UNKERNEL_BUILD_DIR=custom-output/\n" });
+  fixture.write("test/checkout-consumer.test.mjs", `
+    import assert from "node:assert/strict";
+    import { join, resolve } from "node:path";
+    import test from "node:test";
+    import { federationDirectory, needsFederationBuild } from "./built-checkout.mjs";
+    test("checkout CLI receives the path checked by the build guard", () => {
+      assert.equal(needsFederationBuild, false);
+      assert.equal(resolve(process.env.UNKERNEL_BUILD_DIR), join(process.cwd(), "custom-output"));
+      assert.equal(resolve(process.env.UNKERNEL_BUILD_DIR), federationDirectory);
+    });
+  `);
+  passed(fixture.run(["scripts/build-federation.mjs"]));
+  const result = fixture.run(["scripts/test.mjs", "test/checkout-consumer.test.mjs"]);
+  passed(result);
+  assert.match(result.stdout, /checkout CLI receives the path checked by the build guard/);
+});
+
+test("the checkout packer takes CLI assets from the configured output directory", t => {
+  const fixture = checkout(t, { ".env": "UNKERNEL_BUILD_DIR=custom-output/\n" });
+  for (const name of ["contract", "guest", "peer", "client", "application", "provider", "bench", "cli"]) {
+    fixture.write(`packages/${name}/package.json`, "{}");
+  }
+  fixture.write("packages/cli/dist/cli/main.mjs");
+  const result = fixture.run(["scripts/pack.mjs"]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Missing custom-output\/node\/mf-manifest\.json/);
 });
 
 test("build locations retain Rsbuild env precedence, shell overrides and fresh input reads", t => {

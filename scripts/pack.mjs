@@ -14,6 +14,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { federationDirectory } from "./federation-inputs.mjs";
 
 import { root, published, selectedPackages } from "./package-scope.mjs";
 export { root, published, selectedPackages } from "./package-scope.mjs";
@@ -85,7 +86,7 @@ function requireFile(path, action) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = join(root, "dist"), packages: requested = published, preview } = {}) {
+export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview } = {}) {
   const packages = selectedPackages(requested);
   const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {

@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const checkoutRoot = fileURLToPath(new URL("../", import.meta.url));
-export const federationDirectory = resolve(checkoutRoot, (await buildEnvironment(checkoutRoot)).UNKERNEL_BUILD_DIR ?? "dist");
+export const configuredFederationDirectory = (await buildEnvironment(checkoutRoot)).UNKERNEL_BUILD_DIR;
+export const federationDirectory = resolve(checkoutRoot, configuredFederationDirectory ?? "dist");
 export const federationStamp = ".fabric-inputs";
 const outputs = ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"];
 
