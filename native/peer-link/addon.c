@@ -106,8 +106,9 @@ static napi_value number(napi_env env, double value)
     return result;
 }
 
-/* The backing store is a full bulk-sized slab and stays alive until its last JavaScript view dies.
- * The external buffer length is the initialized prefix, so a short read cannot expose stale bytes. */
+/* The backing store is the size the read asked for, or a full slab for a bulk-sized read, and stays alive until its
+ * last JavaScript view dies. The external buffer length is the initialized prefix, so a short read cannot expose
+ * stale bytes. */
 static napi_value read_buffer(napi_env env, void *bytes, size_t length, size_t capacity, void *hint)
 {
     napi_value result;

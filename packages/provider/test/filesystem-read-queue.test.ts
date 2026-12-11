@@ -114,3 +114,46 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
   assert.equal(closeSettled, true);
   await assert.rejects(operations.execute({ op: "read", args: [handle, 0, 4] }, undefined), { code: "EBADF" });
 });
+
+test("a failed read rejects only its caller, and a read waiting for a slot still runs", async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-read-queue-"));
+  await writeFile(join(root, "data"), "abcdefghijklmnop");
+  const operations = await createFilesystemOperations(root);
+  t.after(async () => {
+    await operations.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  });
+  const { handle } = await operations.execute({ op: "open", args: ["/data", flags] }, undefined) as { handle: string };
+
+  const probe = await open(join(root, "data"), "r");
+  const prototype = Object.getPrototypeOf(probe) as { read: ReadMethod };
+  await probe.close();
+  const original = prototype.read;
+  const release = deferred();
+  let calls = 0;
+  // Eight reads fill the handle's slots and wait. The first of them fails like a disk error once released.
+  prototype.read = async function (this: unknown, ...args: Parameters<ReadMethod>) {
+    const call = ++calls;
+    if (call <= 8) await release.promise;
+    if (call === 1) throw Object.assign(new Error("simulated disk error"), { code: "EIO" });
+    return original.apply(this, args);
+  };
+  t.after(() => { prototype.read = original; });
+  // Without a listener Node ends the process on an unhandled rejection, which is how a provider would die.
+  const unhandled: unknown[] = [];
+  const record = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", record);
+  t.after(() => { process.off("unhandledRejection", record); });
+
+  const reads = Array.from({ length: 9 }, (_, index) => operations.execute({ op: "read", args: [handle, index, 1] }, undefined));
+  await waitFor(() => calls === 8);
+  release.resolve();
+  const settled = await Promise.allSettled(reads);
+  assert.equal(settled[0]!.status, "rejected");
+  assert.equal(((settled[0] as PromiseRejectedResult).reason as { code?: string }).code, "EIO");
+  assert.deepEqual(settled.slice(1).map(result => result.status), Array.from({ length: 8 }, () => "fulfilled"));
+  assert.equal(calls, 9, "the ninth read ran after a slot came free");
+  await turn();
+  await turn();
+  assert.deepEqual(unhandled, []);
+});

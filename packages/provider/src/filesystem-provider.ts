@@ -384,7 +384,6 @@ export async function createFilesystemOperations(root: string) {
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
 
-
   function enqueueRead<T>(queue: HandleQueue, operation: () => T | Promise<T>): Promise<T> {
     // Capture the current exclusive barrier. Reads do not replace it, so reads submitted before the same mutation
     // overlap while reads submitted after that mutation wait for the mutation.
@@ -398,7 +397,9 @@ export async function createFilesystemOperations(root: string) {
         queue.activeReaders--;
       }
     });
-    const tracked = read.finally(() => { queue.readers.delete(tracked); });
+    // The tracking promise settles with the read and never rejects. A failed read rejects its own caller only: it
+    // must not reject a read that waits for a slot, and it must not be left as an unhandled rejection.
+    const tracked: Promise<void> = read.then(() => {}, () => {}).finally(() => { queue.readers.delete(tracked); });
     queue.readers.add(tracked);
     return read;
   }
