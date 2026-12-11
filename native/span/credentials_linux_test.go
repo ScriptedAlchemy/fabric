@@ -32,7 +32,7 @@ func TestPlacementCredentialsPreserveGroupsThroughWireLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.ID, c.Root, c.Path, c.Cwd, c.Stdin = "child", "root", "/bin/true", "/", StdinNull
+			c.ID, c.Root, c.Path, c.Cwd, c.Stdin = wireProcessID, wireOtherID, "/bin/true", "/", StdinNull
 			c.Argv, c.Env = []string{c.Path}, []string{}
 			got, err := Decode(Encode(c))
 			if err != nil || !reflect.DeepEqual(got, c) {
@@ -76,7 +76,7 @@ func TestStartAsAppliesUmaskAndLimits(t *testing.T) {
 	defer r.Close()
 	devnull, _ := os.Open(os.DevNull)
 	defer devnull.Close()
-	s := Spawn{ID: "t", Root: "r", Argv: []string{"sh", "-c", "umask; ulimit -n; id -u"}, Env: []string{"PATH=/usr/bin:/bin"}, Cwd: "/",
+	s := Spawn{ID: wireProcessID, Root: wireOtherID, Argv: []string{"sh", "-c", "umask; ulimit -n; id -u"}, Env: []string{"PATH=/usr/bin:/bin"}, Cwd: "/",
 		Stdin: StdinNull,
 		UID:   ptrTo(uint32(os.Geteuid())), Umask: ptrTo(0o27), Rlimits: []Rlimit{{Resource: syscall.RLIMIT_NOFILE, Soft: ptrTo[uint64](123), Hard: ptrTo[uint64](123)}}}
 	process, err := startAs("/bin/sh", s, []*os.File{devnull, w, w}, &syscall.SysProcAttr{Setpgid: true}, nil)

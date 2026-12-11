@@ -105,8 +105,16 @@ func testMember(t *testing.T, gates ...*gate) (*member, *hubLog) {
 	return m, h
 }
 
+const runningProcessID = "6e5481bc-4287-54ec-a25e-6c0edd27b95d"
+
+const heldProcessID = "50ea44c4-ab71-56a4-87f1-a50da2746ac5"
+
+const lateProcessID = "9cf6c74d-342f-5baf-8472-925029640ec1"
+
+const missingProcessID = "50a9618c-dca7-5b84-a42a-2c574c71cd70"
+
 func shell(id, script string) Spawn {
-	return Spawn{ID: id, Root: "root", Path: "/bin/sh", Argv: []string{"sh", "-c", script}, Env: []string{"PATH=/usr/bin:/bin"},
+	return Spawn{ID: id, Root: wireOtherID, Path: "/bin/sh", Argv: []string{"sh", "-c", script}, Env: []string{"PATH=/usr/bin:/bin"},
 		Cwd: "/", Stdin: StdinNull}
 }
 
@@ -119,36 +127,36 @@ func withCredentials(s Spawn) Spawn {
 func TestHeldStartDoesNotHoldFramesForARunningProcess(t *testing.T) {
 	for _, credentials := range []bool{false, true} {
 		t.Run("credentials="+strconv.FormatBool(credentials), func(t *testing.T) {
-			held := newGate(startQueued, "held")
+			held := newGate(startQueued, heldProcessID)
 			m, hub := testMember(t, held)
 			const total = initialCredit + 100_000
-			running := shell("running", `trap 'echo usr1 >&2; exit 0' USR1; head -c `+strconv.Itoa(total)+` /dev/zero; while :; do sleep 0.01; done`)
-			later := shell("held", "echo started")
+			running := shell(runningProcessID, `trap 'echo usr1 >&2; exit 0' USR1; head -c `+strconv.Itoa(total)+` /dev/zero; while :; do sleep 0.01; done`)
+			later := shell(heldProcessID, "echo started")
 			if credentials {
 				running, later = withCredentials(running), withCredentials(later)
 			}
 			m.handle(running)
-			hub.until(func(f []Frame) bool { return len(outputOf(f, "running", 1)) == initialCredit })
+			hub.until(func(f []Frame) bool { return len(outputOf(f, runningProcessID, 1)) == initialCredit })
 
 			// The reader returns from the spawn while its start is held, and delivers credit and a signal to the
 			// process already running.
 			m.handle(later)
 			<-held.entered
-			m.handle(Credit{ID: "running", FD: 1, Bytes: initialCredit})
-			hub.until(func(f []Frame) bool { return len(outputOf(f, "running", 1)) == total })
-			m.handle(Signal{ID: "running", Signal: int(syscall.SIGUSR1)})
-			frames := hub.until(exitSeen("running"))
-			if e := exitOf(frames, "running"); e.Status == nil || *e.Status != 0 || !strings.HasSuffix(outputOf(frames, "running", 2), "usr1\n") {
-				t.Fatalf("the running process did not handle its signal: %+v, stderr %q", e, outputOf(frames, "running", 2))
+			m.handle(Credit{ID: runningProcessID, FD: 1, Bytes: initialCredit})
+			hub.until(func(f []Frame) bool { return len(outputOf(f, runningProcessID, 1)) == total })
+			m.handle(Signal{ID: runningProcessID, Signal: int(syscall.SIGUSR1)})
+			frames := hub.until(exitSeen(runningProcessID))
+			if e := exitOf(frames, runningProcessID); e.Status == nil || *e.Status != 0 || !strings.HasSuffix(outputOf(frames, runningProcessID, 2), "usr1\n") {
+				t.Fatalf("the running process did not handle its signal: %+v, stderr %q", e, outputOf(frames, runningProcessID, 2))
 			}
-			if outputOf(frames, "held", 1) != "" || exitOf(frames, "held") != nil {
+			if outputOf(frames, heldProcessID, 1) != "" || exitOf(frames, heldProcessID) != nil {
 				t.Fatal("the held start ran before it was released")
 			}
 
 			close(held.release)
-			frames = hub.until(exitSeen("held"))
-			if e := exitOf(frames, "held"); e.Status == nil || *e.Status != 0 || outputOf(frames, "held", 1) != "started\n" {
-				t.Fatalf("the released start: %+v, stdout %q", e, outputOf(frames, "held", 1))
+			frames = hub.until(exitSeen(heldProcessID))
+			if e := exitOf(frames, heldProcessID); e.Status == nil || *e.Status != 0 || outputOf(frames, heldProcessID, 1) != "started\n" {
+				t.Fatalf("the released start: %+v, stdout %q", e, outputOf(frames, heldProcessID, 1))
 			}
 		})
 	}
@@ -210,19 +218,19 @@ func TestKillDuringStartStartsNothing(t *testing.T) {
 func TestKillDuringStartKillsALateSuccess(t *testing.T) {
 	for _, credentials := range []bool{false, true} {
 		t.Run("credentials="+strconv.FormatBool(credentials), func(t *testing.T) {
-			held := newGate(startForked, "late")
+			held := newGate(startForked, lateProcessID)
 			m, hub := testMember(t, held)
 			// The background sleep holds stdout, so the exit is reported only once it has ended too.
-			late := shell("late", "sleep 1000 & sleep 1000; wait")
+			late := shell(lateProcessID, "sleep 1000 & sleep 1000; wait")
 			if credentials {
 				late = withCredentials(late)
 			}
 			m.handle(late)
 			<-held.entered
-			m.handle(Signal{ID: "late", Signal: int(syscall.SIGKILL)})
+			m.handle(Signal{ID: lateProcessID, Signal: int(syscall.SIGKILL)})
 			close(held.release)
-			frames := hub.until(exitSeen("late"))
-			if e := exitOf(frames, "late"); e.Signal == nil || *e.Signal != int(syscall.SIGKILL) {
+			frames := hub.until(exitSeen(lateProcessID))
+			if e := exitOf(frames, lateProcessID); e.Signal == nil || *e.Signal != int(syscall.SIGKILL) {
 				t.Fatalf("got %+v, want the started process killed", e)
 			}
 		})
@@ -232,24 +240,24 @@ func TestKillDuringStartKillsALateSuccess(t *testing.T) {
 func TestStartErrorDropsHeldFrames(t *testing.T) {
 	for _, credentials := range []bool{false, true} {
 		t.Run("credentials="+strconv.FormatBool(credentials), func(t *testing.T) {
-			held := newGate(startQueued, "missing")
+			held := newGate(startQueued, missingProcessID)
 			m, hub := testMember(t, held)
-			missing := shell("missing", "")
+			missing := shell(missingProcessID, "")
 			missing.Path = "/nonexistent/program"
 			if credentials {
 				missing = withCredentials(missing)
 			}
 			m.handle(missing)
 			<-held.entered
-			m.handle(Signal{ID: "missing", Signal: int(syscall.SIGUSR1)})
-			m.handle(Credit{ID: "missing", FD: 1, Bytes: 10})
+			m.handle(Signal{ID: missingProcessID, Signal: int(syscall.SIGUSR1)})
+			m.handle(Credit{ID: missingProcessID, FD: 1, Bytes: 10})
 			close(held.release)
-			frames := hub.until(exitSeen("missing"))
-			if e := exitOf(frames, "missing"); e.Error == nil || !strings.Contains(*e.Error, "no such file") {
+			frames := hub.until(exitSeen(missingProcessID))
+			if e := exitOf(frames, missingProcessID); e.Error == nil || !strings.Contains(*e.Error, "no such file") {
 				t.Fatalf("got %+v, want the exec's error", e)
 			}
 			m.mu.Lock()
-			_, routed := m.routes["missing"]
+			_, routed := m.routes[missingProcessID]
 			m.mu.Unlock()
 			if routed {
 				t.Error("a process that did not start keeps its route")
@@ -267,7 +275,7 @@ func TestStartsAreBoundedAndStopEndsThem(t *testing.T) {
 	}
 	held := newGate(startQueued, ids...)
 	m, hub := testMember(t, held)
-	m.handle(shell("running", "sleep 1000"))
+	m.handle(shell(runningProcessID, "sleep 1000"))
 	for _, id := range ids {
 		m.handle(shell(id, "touch "+filepath.Join(dir, id)))
 	}
@@ -293,14 +301,14 @@ func TestStartsAreBoundedAndStopEndsThem(t *testing.T) {
 	close(held.release)
 	<-stopped
 	frames := hub.until(func(f []Frame) bool {
-		for _, id := range append(ids, "running") {
+		for _, id := range append(ids, runningProcessID) {
 			if exitOf(f, id) == nil {
 				return false
 			}
 		}
 		return true
 	})
-	for _, id := range append(ids, "running") {
+	for _, id := range append(ids, runningProcessID) {
 		if e := exitOf(frames, id); e.Signal == nil || *e.Signal != int(syscall.SIGKILL) {
 			t.Errorf("%s: got %+v, want a kill", id, e)
 		}

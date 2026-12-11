@@ -89,8 +89,9 @@ func TestStubOutputKeepsStderrAndFrameReaderMovingWhileStdoutBlocks(t *testing.T
 		t.Fatal("stdout must count its in-flight write against the credit window")
 	}
 	status := 0
-	following := append(Encode(Out{ID: "worker", FD: 2, Data: []byte("ready")}), '\n')
-	following = append(append(following, Encode(Exit{ID: "worker", Status: &status})...), '\n')
+	following := wireFrames(t, Out{ID: wireProcessID, FD: 2, Data: []byte("ready")},
+		Exit{ID: wireProcessID, Status: &status})
+
 	exitSeen := false
 	if err := frameReaderChecked(bytes.NewReader(following), func(f Frame) error {
 		switch v := f.(type) {

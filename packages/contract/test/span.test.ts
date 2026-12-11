@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseSpanFrame, spanDataBytes, spanFrameBytes } from "../src/span.ts";
+import { parseSpanControl, SpanFrameReader, spanControlBytes, spanDataBytes, spanDataHeaderBytes, spanFrameParts } from "../src/span.ts";
 
-const parse = (frame: object) => parseSpanFrame(Buffer.from(JSON.stringify(frame)));
-const spawn = { t: "spawn", id: "p", root: "r", path: "cat", argv: ["cat"], cwd: "/", env: [], stdin: "null-device" };
+const parse = (frame: object) => parseSpanControl(Buffer.from(JSON.stringify(frame)));
+const process = "00112233-4455-6677-8899-aabbccddeeff";
+const root = "fedcba98-7654-3210-0123-456789abcdef";
+const spawn = { t: "spawn", id: process, root, path: "cat", argv: ["cat"], cwd: "/", env: [], stdin: "null-device" };
 const { root: _, ...rootSpawn } = spawn;
 
 test("span parses strict stream controls and preserves spawn credentials", () => {
   for (const frame of [
-    { t: "credit", id: "p", fd: 0, bytes: 1 },
-    { t: "credit", id: "p", fd: 2, bytes: 0x7fffffff },
-    { t: "closed", id: "p", fd: 1 },
+    { t: "credit", id: process, fd: 0, bytes: 1 },
+    { t: "credit", id: process, fd: 2, bytes: 0x7fffffff },
+    { t: "closed", id: process, fd: 1 },
     { ...rootSpawn, supervise: true, cwd: "", env: ["PATH=/bin"] },
     { ...rootSpawn, supervise: true, stdin: "stream" }, { ...spawn, stdin: "eof-pipe" },
     { ...spawn, uid: 0, gid: 0xffffffff, groups: [10, 0xffffffff], umask: 0o777,
@@ -19,12 +21,12 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
   ]) assert.deepEqual(parse(frame), frame);
   for (const frame of [
     { t: "credit", id: "", fd: 0, bytes: 1 },
-    { t: "credit", id: "p", fd: 3, bytes: 1 },
-    { t: "credit", id: "p", fd: 0, bytes: 0 },
-    { t: "credit", id: "p", fd: 1, bytes: 1.25 },
-    { t: "credit", id: "p", fd: 0, bytes: 0x80000000 },
-    { t: "closed", id: "p", fd: 0 },
-    { t: "closed", id: "p", fd: 2, bytes: 1 },
+    { t: "credit", id: process, fd: 3, bytes: 1 },
+    { t: "credit", id: process, fd: 0, bytes: 0 },
+    { t: "credit", id: process, fd: 1, bytes: 1.25 },
+    { t: "credit", id: process, fd: 0, bytes: 0x80000000 },
+    { t: "closed", id: process, fd: 0 },
+    { t: "closed", id: process, fd: 2, bytes: 1 },
     { ...spawn, cwd: "" }, { ...rootSpawn, supervise: true, cwd: "relative" },
     rootSpawn, { ...spawn, root: "" }, { ...spawn, root: null }, { ...spawn, supervise: true },
     { ...spawn, stdin: "stream" }, { ...spawn, stdin: null }, { ...spawn, stdin: undefined },
@@ -40,15 +42,56 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
   ]) assert.throws(() => parse(frame), /Invalid span frame/);
 });
 
-test("span bounds decoded data and counts the newline in the frame limit", () => {
-  const data = Buffer.alloc(spanDataBytes).toString("base64");
-  const oversized = Buffer.alloc(spanDataBytes + 1).toString("base64");
-  for (const template of [{ t: "out", id: "p", fd: 2 }, { t: "in", id: "p" }]) {
-    const frame = { ...template, data };
-    assert.deepEqual(parse(frame), frame);
-    assert.throws(() => parse({ ...template, data: oversized }), /Invalid span frame/);
+test("span data frames carry the same bytes across fragmented and coalesced reads", () => {
+  const data = Buffer.from(Array.from({ length: 256 }, (_, byte) => byte));
+  const input = { t: "in", id: process, data } as const;
+  const stdout = { t: "out", id: root, fd: 1, data } as const;
+  const stderr = { t: "out", id: process, fd: 2, data } as const;
+  const end = { t: "in-end", id: process } as const;
+  const parts = spanFrameParts(input);
+  assert.equal(parts[0]!.length, spanDataHeaderBytes);
+  assert.equal(Buffer.from(parts[0]!).toString("hex"), "00000001000000112233445566778899aabbccddeeff");
+  assert.equal(parts[1], data);
+  const wire = Buffer.concat([input, stdout, stderr, end].flatMap(spanFrameParts));
+  for (const split of [1, 5, 6, spanDataHeaderBytes, 300, wire.length]) {
+    const frames: unknown[] = [];
+    const reader = new SpanFrameReader();
+    for (let at = 0; at < wire.length; at += split) reader.push(wire.subarray(at, at + split), frame => {
+      frames.push("data" in frame ? { ...frame, data: Buffer.from(frame.data) } : frame);
+    });
+    reader.finish();
+    assert.deepEqual(frames, [input, stdout, stderr, end]);
   }
-  const line = JSON.stringify({ t: "in-end", id: "p" });
-  assert.deepEqual(parseSpanFrame(Buffer.from(line.padEnd(spanFrameBytes - 1))), { t: "in-end", id: "p" });
-  assert.throws(() => parseSpanFrame(Buffer.from(line.padEnd(spanFrameBytes))), /including newline/);
+  const reader = new SpanFrameReader();
+  reader.push(wire, frame => {
+    if ("data" in frame) assert.equal(frame.data.buffer, wire.buffer);
+  });
+  reader.finish();
+});
+
+test("span enforces distinct control and data limits and rejects incomplete frames", () => {
+  const data = new Uint8Array(spanDataBytes);
+  const frame = { t: "out", id: root, fd: 2, data } as const;
+  const reader = new SpanFrameReader();
+  const encoded = Buffer.concat(spanFrameParts(frame));
+  reader.push(encoded, decoded => {
+    assert.ok("data" in decoded && decoded.data.length === spanDataBytes);
+  });
+  reader.finish();
+  assert.throws(() => spanFrameParts({ ...frame, data: new Uint8Array(spanDataBytes + 1) }), /Invalid span data frame/);
+  assert.throws(() => spanFrameParts({ ...frame, id: "p" }), /Invalid span data frame/);
+  assert.throws(() => spanFrameParts({ ...frame, data: new Uint8Array(0) }), /Invalid span data frame/);
+  for (const prefix of [Buffer.of(0, 3, 1, 0, 0, 0), Buffer.of(0, 1, 0, 0, 0, 0), Buffer.of(0, 1, 1, 0, 1, 0)]) {
+    assert.throws(() => new SpanFrameReader().push(prefix, () => assert.fail()), /Invalid span data frame header/);
+  }
+  for (const size of [1, spanDataHeaderBytes - 1, encoded.length - 1]) {
+    const cut = new SpanFrameReader();
+    cut.push(encoded.subarray(0, size), () => assert.fail());
+    assert.throws(() => cut.finish(), /ended mid-frame/);
+  }
+  const end = { t: "in-end", id: process };
+  const line = JSON.stringify(end);
+  assert.deepEqual(parseSpanControl(Buffer.from(line.padEnd(spanControlBytes - 1))), end);
+  assert.throws(() => parseSpanControl(Buffer.from(line.padEnd(spanControlBytes))), /including newline/);
+  assert.throws(() => parse({ t: "out", id: process, fd: 1, data: "aGk=" }), /Invalid span frame/);
 });

@@ -57,9 +57,8 @@ type supervisor struct {
 	rewritten map[int]*redirect // by the exec's tid
 	started   map[int]*redirect // by tgid, which the stub's pid becomes
 	pending   int               // redirected processes that have not exited
-	seq       int
-	rootStdio map[string]bool // fd 1 and 2 of each root command, as /proc names them
-	local     map[int]int32   // the exit watch of each process kept here by load, by tgid
+	rootStdio map[string]bool   // fd 1 and 2 of each root command, as /proc names them
+	local     map[int]int32     // the exit watch of each process kept here by load, by tgid
 	watches   map[int32]exitWatch
 	nextWatch int32
 	exits     int // epoll instance that reports when a watched task exits; open for the member's life
@@ -515,10 +514,9 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	r.spawn.Path, r.spawn.Argv, r.spawn.Env, r.spawn.Cwd = program, argv, env, cwd
 	r.spawn.Stdin = stdin
 	r.spawn.Root = root
-	// The id is assigned when the stub connects. Reserve the longest signed 64-bit sequence now so concurrent
-	// redirects cannot make an accepted frame too long before it is sent. The placeholder is never transmitted.
+	// A stub gets its process ID when it connects. Reserve the same number of bytes before rewriting the exec.
 	wire := r.spawn
-	wire.ID = m.name + ".-9223372036854775808"
+	wire.ID = zeroProcessID
 	if !spawnFitsWire(wire, maxLine, maxFrameNodes) {
 		return local(ReasonWireLimit)
 	}
@@ -700,13 +698,12 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 	if r == nil || r.phase != phaseStarted {
 		m.mu.Unlock()
 		msg := "no redirected exec for this stub"
-		conn.Write(append(Encode(Exit{ID: "unknown", Error: &msg}), '\n'))
+		conn.Write(append(Encode(Exit{ID: zeroProcessID, Error: &msg}), '\n'))
 		return
 	}
 	delete(s.started, pid)
 	s.forget(r.watch)
-	s.seq++
-	r.spawn.ID = m.name + "." + strconv.Itoa(s.seq)
+	r.spawn.ID = newProcessID()
 	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame]()}
 	s.stubs[pid] = true
 	m.routes[link.id] = link

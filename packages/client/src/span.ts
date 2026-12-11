@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { parseSpanFrame, spanDataBytes, spanDataSize, spanFrameBytes, spanWindowBytes } from "@fabric/contract/span";
+import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes } from "@fabric/contract/span";
 import type { SpanFrame, SpanHello, SpanSpawn, SpanStatus, SpanUsage } from "@fabric/contract/span";
 import type { GuestReceipt, ProviderId } from "@fabric/contract";
 import type { PeerJobWriter } from "@fabric/contract/peer";
@@ -63,7 +63,7 @@ export interface SpanRun {
 }
 
 type Phase = "starting" | "running" | "draining" | "failed";
-type WriteBatch = { chunks: Buffer[]; bytes: number; done: Promise<void> };
+type WriteBatch = { chunks: Uint8Array[]; bytes: number; done: Promise<void> };
 
 interface Member {
   provider: SpanProvider;
@@ -72,8 +72,7 @@ interface Member {
   writer?: PeerJobWriter;
   sending: Promise<void>;
   batch?: WriteBatch;
-  pendingLine: Buffer;
-  pendingBytes: number;
+  frames: SpanFrameReader;
   receipt?: GuestReceipt;
   backend?: GuestReceipt["backend"];
   ended: boolean;
@@ -190,7 +189,7 @@ export function startSpan(options: SpanOptions): Span {
   const signal = AbortSignal.any([options.signal, cancelled.signal]);
   signal.throwIfAborted();
   const members = new Map(providers.map((provider): [ProviderId, Member] =>
-    [provider.id, { provider, outstanding: 0, pendingLine: Buffer.alloc(0), pendingBytes: 0, sending: Promise.resolve(), ended: false }]));
+    [provider.id, { provider, outstanding: 0, frames: new SpanFrameReader(), sending: Promise.resolve(), ended: false }]));
   const selectedOrigin = members.get(options.origin);
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
@@ -227,19 +226,21 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function send(member: Member, frame: SpanFrame) {
-    const encoded = Buffer.from(JSON.stringify(frame) + "\n");
-    if (encoded.length > spanFrameBytes) return Promise.reject(new Error("Span frame exceeds 4194304 bytes including newline"));
+    let parts: Uint8Array[];
+    try { parts = spanFrameParts(frame); }
+    catch (error) { return Promise.reject(error); }
+    const bytes = parts.reduce((sum, part) => sum + part.length, 0);
     // The job input acknowledges each write. Combine frames queued for that write rather than
     // paying a round trip for each small output frame and the credit it returns.
     const queued = member.batch;
-    if (queued && queued.bytes + encoded.length <= 128 * 1024) {
-      queued.chunks.push(encoded);
-      queued.bytes += encoded.length;
+    if (queued && queued.bytes + bytes <= 128 * 1024) {
+      queued.chunks.push(...parts);
+      queued.bytes += bytes;
       return queued.done;
     }
-    const batch: WriteBatch = { chunks: [encoded], bytes: encoded.length, done: write(member, (writer): Promise<void> => {
+    const batch: WriteBatch = { chunks: parts, bytes, done: write(member, (writer): Promise<void> => {
       if (member.batch === batch) delete member.batch;
-      return writer.write(batch.chunks.length === 1 ? encoded : Buffer.concat(batch.chunks, batch.bytes));
+      return writer.write(batch.chunks.length === 1 ? batch.chunks[0]! : Buffer.concat(batch.chunks, batch.bytes));
     }) };
     member.batch = batch;
     return batch.done;
@@ -269,10 +270,10 @@ export function startSpan(options: SpanOptions): Span {
     process.available[fd] += bytes;
   }
 
-  function writeRootOutput(root: Root, process: Process, fd: 1 | 2, data: string, size: number) {
+  function writeRootOutput(root: Root, process: Process, fd: 1 | 2, data: Uint8Array, size: number) {
     root.output[fd] = root.output[fd].then(async () => {
       if (signal.aborted || process.closed[fd] || root.killed) return;
-      const open = await root.io.output?.(fd, Buffer.from(data, "base64"));
+      const open = await root.io.output?.(fd, Buffer.from(data.buffer, data.byteOffset, data.byteLength));
       // A killed command's credit went back when it was killed.
       if (root.killed || process.state === "exited" || phase !== "running") return;
       if (open === false) {
@@ -452,8 +453,8 @@ export function startSpan(options: SpanOptions): Span {
       return;
     }
     if (frame.t === "out") {
-      const size = spanDataSize(frame.data);
-      if (size === 0 || phase === "draining") return;
+      const size = frame.data.length;
+      if (phase === "draining") return;
       consume(process, frame.fd, size);
       if (process.closed[frame.fd]) return;
       if (!process.supervised) relay(process.origin, frame);
@@ -492,31 +493,10 @@ export function startSpan(options: SpanOptions): Span {
         },
         async stdout(bytes) {
           try {
-            let at = 0;
-            while (at < bytes.length) {
-              const lf = bytes.indexOf(10, at);
-              const part = bytes.subarray(at, lf === -1 ? bytes.length : lf);
-              if (lf !== -1 && member.pendingBytes === 0) {
-                deliver(member, parseSpanFrame(part));
-              } else {
-                const size = member.pendingBytes + part.length;
-                if (size >= spanFrameBytes) throw new Error("Span frame exceeds 4194304 bytes including newline");
-                if (size > member.pendingLine.length) {
-                  const buffer = Buffer.allocUnsafe(Math.min(spanFrameBytes - 1, Math.max(size, member.pendingLine.length * 2)));
-                  member.pendingLine.copy(buffer, 0, 0, member.pendingBytes);
-                  member.pendingLine = buffer;
-                }
-                part.copy(member.pendingLine, member.pendingBytes);
-                member.pendingBytes = size;
-                if (lf !== -1) {
-                  deliver(member, parseSpanFrame(member.pendingLine.subarray(0, size)));
-                  member.pendingBytes = 0;
-                  member.pendingLine = Buffer.alloc(0);
-                }
-              }
-              if (lf === -1 || signal.aborted) break;
-              at = lf + 1;
-            }
+            member.frames.push(bytes, frame => {
+              deliver(member, frame);
+              if (signal.aborted) return false;
+            });
           } catch (error) { fail(member, message(error)); }
         },
         async stderr(bytes) {
@@ -527,9 +507,12 @@ export function startSpan(options: SpanOptions): Span {
       member.ended = true;
       if ("receipt" in result) member.receipt = result.receipt;
       if ("error" in result) memberEndedWithError(member, result.error);
-      else if (phase === "starting" || phase === "running") fail(member, "guest job ended before the span closed");
-      else if (member.pendingBytes) fail(member, "guest job ended mid-frame");
-      else if (member.outstanding) fail(member, "guest job ended with outstanding processes");
+      else {
+        try { member.frames.finish(); }
+        catch (error) { return fail(member, message(error)); }
+        if (phase === "starting" || phase === "running") fail(member, "guest job ended before the span closed");
+        else if (member.outstanding) fail(member, "guest job ended with outstanding processes");
+      }
     } catch (error) {
       member.ended = true;
       memberEndedWithError(member, message(error));
@@ -545,7 +528,7 @@ export function startSpan(options: SpanOptions): Span {
       stdin: io.input ? "stream" : "null-device", supervise: true };
     // The agent ends the span on a frame it cannot parse, so a command it would refuse fails only this call.
     try {
-      parseSpanFrame(Buffer.from(JSON.stringify(spawn)));
+      parseSpanControl(Buffer.from(JSON.stringify(spawn)));
     } catch (error) {
       throw new TypeError(`Invalid span command: ${message(error)}`);
     }
@@ -594,7 +577,7 @@ export function startSpan(options: SpanOptions): Span {
             while (at < bytes.byteLength && process.state === "running" && phase === "running") {
               const take = Math.min(bytes.byteLength - at, spanDataBytes, process.available[0]);
               consume(process, 0, take);
-              await send(origin, { t: "in", id: root.id, data: Buffer.from(bytes.subarray(at, at + take)).toString("base64") });
+              await send(origin, { t: "in", id: root.id, data: bytes.subarray(at, at + take) });
               at += take;
               if (process.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
             }

@@ -212,12 +212,14 @@ hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & /bin/sleep 1; 
 expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 1 ]' "$(tr '\n' ' ' < etxtbsy.out)"
 
 # A member stops when its hub goes, and ends a descendant in its own session that holds the root's output.
-( printf '%s\n' '{"t":"capacity","remote":0}' '{"t":"spawn","id":"root","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started"],"env":[],"cwd":"","stdin":"null-device","supervise":true}'
+stophang_root=00112233-4455-6677-8899-aabbccddeeff
+( printf '%s\n' '{"t":"capacity","remote":0}'
+  printf '{"t":"spawn","id":"%s","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started > stophang.ready"],"env":[],"cwd":"","stdin":"null-device","supervise":true}\n' "$stophang_root"
   /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
 sleep30() { for f in /proc/[0-9]*/cmdline; do [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 30 " ] && { f=${f%/cmdline}; echo "${f#/proc/}"; }; done; }
 left=$(sleep30 | wc -l)
 kill $(sleep30) 2> /dev/null
-expect stophang '[ "$left" = 0 ] && grep -q "\"t\":\"exit\",\"id\":\"root\"" stophang.out' "descendant-alive-at-member-exit=$left"
+expect stophang '[ "$left" = 0 ] && [ -s stophang.ready ] && grep -Fq "\"t\":\"exit\",\"id\":\"$stophang_root\"" stophang.out' "descendant-alive-at-member-exit=$left"
 
 # A script run by a relative path sees that path as $0 on the other member too.
 printf '#!/bin/sh\necho "0=$0 args=$*"\n' > s.sh

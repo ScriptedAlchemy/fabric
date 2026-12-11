@@ -18,7 +18,7 @@ import (
 )
 
 // forwardProofStdin forwards input only to the root command of hub-local.
-func forwardProofStdin(to *outbox[Frame], allow *allowance) {
+func forwardProofStdin(to *outbox[Frame], allow *allowance, rootID string) {
 	for {
 		n := allow.wait(32 << 10)
 		if n == 0 {
@@ -28,10 +28,10 @@ func forwardProofStdin(to *outbox[Frame], allow *allowance) {
 		n, err := os.Stdin.Read(buf)
 		if n > 0 {
 			allow.spend(n)
-			to.push(In{ID: "root", Data: buf[:n]})
+			to.push(In{ID: rootID, Data: buf[:n]})
 		}
 		if err != nil {
-			to.push(InEnd{ID: "root"})
+			to.push(InEnd{ID: rootID})
 			return
 		}
 	}
@@ -73,6 +73,7 @@ func runHubLocal(args []string) int {
 	var mu sync.Mutex
 	owner := map[string]*hubMember{} // id of a redirected process -> the member that runs it
 	rootExit := make(chan Exit, 1)
+	rootID := newProcessID()
 	rootStdin := newAllowance()
 	var rootClosed [3]bool // read only by the origin's reader
 	members := make([]*hubMember, *count)
@@ -111,7 +112,7 @@ func runHubLocal(args []string) int {
 				case Hello:
 					hm.hello <- v
 				case Spawn:
-					if v.Root != "root" {
+					if v.Root != rootID {
 						fmt.Fprintf(os.Stderr, "fabric-span: hub-local: spawn %s names root %q\n", v.ID, v.Root)
 						os.Exit(2)
 					}
@@ -125,7 +126,7 @@ func runHubLocal(args []string) int {
 					mu.Unlock()
 					members[1].to.push(v)
 				case Credit:
-					if v.ID == "root" {
+					if v.ID == rootID {
 						rootStdin.grant(v.Bytes)
 					} else {
 						toOwner(f)
@@ -133,7 +134,7 @@ func runHubLocal(args []string) int {
 				case Signal, Closed:
 					toOwner(f)
 				case Out:
-					if v.ID == "root" {
+					if v.ID == rootID {
 						out := os.Stdout
 						if v.FD == 2 {
 							out = os.Stderr
@@ -143,19 +144,19 @@ func runHubLocal(args []string) int {
 						}
 						if _, err := out.Write(v.Data); errors.Is(err, syscall.EPIPE) {
 							rootClosed[v.FD] = true
-							hm.to.push(Closed{ID: "root", FD: v.FD})
+							hm.to.push(Closed{ID: rootID, FD: v.FD})
 						} else if len(v.Data) > 0 {
-							hm.to.push(Credit{ID: "root", FD: v.FD, Bytes: int64(len(v.Data))})
+							hm.to.push(Credit{ID: rootID, FD: v.FD, Bytes: int64(len(v.Data))})
 						}
 						return
 					}
 					members[0].to.push(f)
 				case Stats:
-					if v.ID != "root" {
+					if v.ID != rootID {
 						members[0].to.push(f)
 					}
 				case Exit:
-					if v.ID == "root" {
+					if v.ID == rootID {
 						rootExit <- v
 						return
 					}
@@ -186,7 +187,7 @@ func runHubLocal(args []string) int {
 		stdin = StdinNull
 	}
 	// The members inherit this process's environment and directory, so the root command leaves both to them.
-	origin.to.push(Spawn{ID: "root", Path: file, Argv: command, Env: []string{}, Cwd: "", Stdin: stdin, Supervise: true})
+	origin.to.push(Spawn{ID: rootID, Path: file, Argv: command, Env: []string{}, Cwd: "", Stdin: stdin, Supervise: true})
 
 	// A closed stdout or stderr is reported to the root command as EPIPE.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
@@ -194,11 +195,11 @@ func runHubLocal(args []string) int {
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		for sig := range signals {
-			origin.to.push(Signal{ID: "root", Signal: int(sig.(syscall.Signal))})
+			origin.to.push(Signal{ID: rootID, Signal: int(sig.(syscall.Signal))})
 		}
 	}()
 	if stdin == StdinStream {
-		go forwardProofStdin(origin.to, rootStdin)
+		go forwardProofStdin(origin.to, rootStdin, rootID)
 	}
 	// SIGUSR1 aborts the command as the client's hub does: SIGKILL to the root and to every process it placed, and
 	// to the root's id on the other member for what its placed processes left behind.
@@ -206,14 +207,14 @@ func runHubLocal(args []string) int {
 	signal.Notify(abort, syscall.SIGUSR1)
 	go func() {
 		for range abort {
-			origin.to.push(Signal{ID: "root", Signal: int(syscall.SIGKILL)})
+			origin.to.push(Signal{ID: rootID, Signal: int(syscall.SIGKILL)})
 			mu.Lock()
 			for id, hm := range owner {
 				hm.to.push(Signal{ID: id, Signal: int(syscall.SIGKILL)})
 			}
 			mu.Unlock()
 			for _, hm := range members[1:] {
-				hm.to.push(Signal{ID: "root", Signal: int(syscall.SIGKILL)})
+				hm.to.push(Signal{ID: rootID, Signal: int(syscall.SIGKILL)})
 			}
 		}
 	}()

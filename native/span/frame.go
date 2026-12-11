@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
 )
 
-// Frame is one line of the member protocol. The "t" field names the concrete type.
+// Frame is a binary data frame or a line of JSON control.
 type Frame interface{ kind() string }
 
 type Hello struct {
@@ -71,8 +74,8 @@ func (r *Rlimit) UnmarshalJSON(b []byte) error {
 }
 
 type In struct {
-	ID   string `json:"id"`
-	Data []byte `json:"data"`
+	ID   string
+	Data []byte
 }
 
 type InEnd struct {
@@ -80,9 +83,9 @@ type InEnd struct {
 }
 
 type Out struct {
-	ID   string `json:"id"`
-	FD   int    `json:"fd"`
-	Data []byte `json:"data"`
+	ID   string
+	FD   int
+	Data []byte
 }
 
 type Signal struct {
@@ -131,8 +134,10 @@ func (Credit) kind() string   { return "credit" }
 func (Closed) kind() string   { return "closed" }
 
 const (
-	// maxLine is the longest frame, newline included.
-	maxLine = 4 << 20
+	// maxLine is the longest control frame, newline included.
+	maxLine         = 4 << 20
+	dataPrefixBytes = 6
+	dataHeaderBytes = dataPrefixBytes + 16
 	// maxFrameNodes matches spanFrameNodes in packages/contract/src/span.ts.
 	maxFrameNodes = 10_000
 	// maxData is the most raw bytes one in or out frame carries.
@@ -158,9 +163,7 @@ var shapes = map[string]shape{
 	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, decodeInto[Hello]},
 	"capacity": {[]string{"remote"}, nil, decodeInto[Capacity]},
 	"spawn":    {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
-	"in":       {[]string{"id", "data"}, nil, decodeInto[In]},
 	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
-	"out":      {[]string{"id", "fd", "data"}, nil, decodeInto[Out]},
 	"signal":   {[]string{"id", "signal"}, nil, decodeInto[Signal]},
 	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, decodeInto[Exit]},
 	"stats":    {[]string{"id", "userMs", "systemMs", "maxRssKiB"}, nil, decodeInto[Stats]},
@@ -168,14 +171,78 @@ var shapes = map[string]shape{
 	"closed":   {[]string{"id", "fd"}, nil, decodeInto[Closed]},
 }
 
-// Encode returns one frame as a JSON line without its newline.
+// Encode returns a control frame as a JSON line without its newline.
 func Encode(f Frame) []byte {
+	switch f.(type) {
+	case In, Out:
+		panic("data frames have no JSON representation")
+	}
 	body, err := json.Marshal(f)
 	if err != nil {
 		panic(err)
 	}
 	line := append([]byte(`{"t":"`+f.kind()+`"`), ',')
 	return append(line, body[1:]...)
+}
+
+// Process IDs are canonical lowercase UUID strings in controls and 16 raw bytes in data frames.
+func formatProcessID(raw []byte) string {
+	var id [36]byte
+	hex.Encode(id[:8], raw[:4])
+	id[8] = '-'
+	hex.Encode(id[9:13], raw[4:6])
+	id[13] = '-'
+	hex.Encode(id[14:18], raw[6:8])
+	id[18] = '-'
+	hex.Encode(id[19:23], raw[8:10])
+	id[23] = '-'
+	hex.Encode(id[24:], raw[10:])
+	return string(id[:])
+}
+
+func newProcessID() string {
+	var raw [16]byte
+	rand.Read(raw[:])
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	return formatProcessID(raw[:])
+}
+
+const zeroProcessID = "00000000-0000-0000-0000-000000000000"
+
+func parseProcessID(id string, raw []byte) bool {
+	if len(id) != len(zeroProcessID) {
+		return false
+	}
+	var digits [32]byte
+	next := 0
+	for i := range len(id) {
+		c := id[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return false
+			}
+			digits[next] = c
+			next++
+		}
+	}
+	hex.Decode(raw, digits[:])
+	return true
+}
+
+func encodeDataHeader(id string, fd int, data []byte) ([dataHeaderBytes]byte, error) {
+	var header [dataHeaderBytes]byte
+	if fd < 0 || fd > 2 || len(data) == 0 || len(data) > maxData || !parseProcessID(id, header[dataPrefixBytes:]) {
+		return header, fmt.Errorf("invalid Span data frame")
+	}
+	header[1] = byte(fd)
+	binary.LittleEndian.PutUint32(header[2:], uint32(len(data)))
+	return header, nil
 }
 
 // spawnFitsWire checks the complete spawn before the supervisor replaces an exec with a stub. JSON counts each
@@ -264,8 +331,9 @@ func checkGroupCount(count int) error {
 
 func validate(f Frame) error {
 	id := func(id string) error {
-		if id == "" {
-			return fmt.Errorf("empty id")
+		var raw [16]byte
+		if !parseProcessID(id, raw[:]) {
+			return fmt.Errorf("invalid process id")
 		}
 		return nil
 	}
@@ -310,21 +378,13 @@ func validate(f Frame) error {
 				}
 			}
 		}
-		return id(v.ID)
-	case In:
-		if len(v.Data) > maxData {
-			return fmt.Errorf("%d bytes of data, more than %d", len(v.Data), maxData)
+		if v.Root != "" {
+			if err := id(v.Root); err != nil {
+				return err
+			}
 		}
 		return id(v.ID)
 	case InEnd:
-		return id(v.ID)
-	case Out:
-		if v.FD != 1 && v.FD != 2 {
-			return fmt.Errorf("fd %d is not 1 or 2", v.FD)
-		}
-		if len(v.Data) > maxData {
-			return fmt.Errorf("%d bytes of data, more than %d", len(v.Data), maxData)
-		}
 		return id(v.ID)
 	case Credit:
 		if v.FD < 0 || v.FD > 2 || v.Bytes < 1 || v.Bytes > maxCredit {

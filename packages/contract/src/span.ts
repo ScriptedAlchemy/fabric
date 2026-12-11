@@ -36,10 +36,17 @@ interface SpanRlimit {
 }
 
 export const spanWindowBytes = 1024 * 1024;
-export const spanFrameBytes = 4 * 1024 * 1024;
+export const spanControlBytes = 4 * 1024 * 1024;
 /** Includes containers and values, but not object keys. Shared with native/span/frame.go. */
 export const spanFrameNodes = 10_000;
 export const spanDataBytes = 64 * 1024;
+// Binary frames start with NUL, then the descriptor, a little-endian payload length, and a 16-byte process ID.
+export const spanDataHeaderBytes = 22;
+const dataPrefixBytes = 6;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder("utf-8", { fatal: true });
+const processId = (value: unknown): value is string =>
+  typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
 export type SpanStatus = { status: number } | { signal: number } | { error: string };
 
@@ -51,9 +58,9 @@ export interface SpanUsage {
 
 export type SpanFrame = SpanHello | SpanSpawn
   | { t: "capacity"; remote: number }
-  | { t: "in"; id: string; data: string }
+  | { t: "in"; id: string; data: Uint8Array }
   | { t: "in-end"; id: string }
-  | { t: "out"; id: string; fd: 1 | 2; data: string }
+  | { t: "out"; id: string; fd: 1 | 2; data: Uint8Array }
   | { t: "credit"; id: string; fd: 0 | 1 | 2; bytes: number }
   | { t: "closed"; id: string; fd: 1 | 2 }
   | { t: "signal"; id: string; signal: number }
@@ -66,12 +73,6 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 const integer = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 const measurement = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
-export function spanDataSize(data: string): number {
-  return data.length * 3 / 4 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
-}
-
-const base64 = (value: unknown): value is string => typeof value === "string" && value.length <= Math.ceil(spanDataBytes / 3) * 4 &&
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value) && spanDataSize(value) <= spanDataBytes;
 const linuxId = (value: unknown): value is number => integer(value, 0, 0xffffffff);
 const groupsArray = (value: unknown): value is number[] => Array.isArray(value) && value.length <= 64 && value.every(linuxId);
 const limit = (value: unknown): value is number | null => value === null || integer(value, 0);
@@ -86,7 +87,7 @@ function rlimit(value: unknown): value is SpanRlimit {
 const limitsArray = (value: unknown): value is SpanRlimit[] => Array.isArray(value) && value.length <= 16 && value.every(rlimit) &&
   new Set(value.map(({ resource }) => resource)).size === value.length;
 
-function frame(value: unknown): SpanFrame | undefined {
+function control(value: unknown): SpanFrame | undefined {
   const parsed = recordAt(value, "$");
   if (!parsed.ok) return;
   const { value: record } = parsed;
@@ -106,35 +107,25 @@ function frame(value: unknown): SpanFrame | undefined {
     return;
   }
   const id = record.id;
-  if (!nonempty(id)) return;
+  if (!processId(id)) return;
   switch (t) {
     case "spawn": {
       const { root, path, argv, env, cwd, stdin, supervise, uid, gid, groups, umask, rlimits } = record;
       if (stdin !== "null-device" && stdin !== "stream" && stdin !== "eof-pipe") return;
       if (only("id", "root", "path", "argv", "env", "cwd", "stdin", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
-          (supervise === true ? root === undefined : nonempty(root)) &&
+          (supervise === true ? root === undefined : processId(root)) &&
           (stdin === "null-device" || (stdin === "stream" ? supervise === true : supervise === undefined)) &&
           strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && (cwd.startsWith("/") || (supervise === true && cwd === "")) &&
           (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
           (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
           (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {
-        return { t, id, ...(nonempty(root) && { root }), path, argv, env, cwd, stdin, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
+        return { t, id, ...(processId(root) && { root }), path, argv, env, cwd, stdin, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
           ...(gid !== undefined && { gid }), ...(groups !== undefined && { groups }), ...(umask !== undefined && { umask }),
           ...(rlimits !== undefined && { rlimits }) };
       }
       return;
     }
-    case "in": {
-      const data = record.data;
-      if (only("id", "data") && base64(data)) return { t, id, data };
-      return;
-    }
     case "in-end": return only("id") ? { t, id } : undefined;
-    case "out": {
-      const fd = record.fd, data = record.data;
-      if (only("id", "fd", "data") && (fd === 1 || fd === 2) && base64(data)) return { t, id, fd, data };
-      return;
-    }
     case "credit": {
       const { fd, bytes } = record;
       if (only("id", "fd", "bytes") && (fd === 0 || fd === 1 || fd === 2) && integer(bytes, 1, 0x7fffffff)) return { t, id, fd, bytes };
@@ -166,15 +157,116 @@ function frame(value: unknown): SpanFrame | undefined {
   }
 }
 
-export function parseSpanFrame(line: Uint8Array): SpanFrame {
-  if (line.byteLength >= spanFrameBytes) throw new TypeError("Span frame exceeds 4194304 bytes including newline");
-  const decoded = decodeJsonText(new TextDecoder("utf-8", { fatal: true }).decode(line), {
-    maxBytes: spanFrameBytes, maxNodes: spanFrameNodes,
+export function parseSpanControl(line: Uint8Array): SpanFrame {
+  if (line.byteLength >= spanControlBytes) throw new TypeError("Span control frame exceeds 4194304 bytes including newline");
+  const decoded = decodeJsonText(textDecoder.decode(line), {
+    maxBytes: spanControlBytes, maxNodes: spanFrameNodes,
   });
   if (!decoded.ok) throw new TypeError(decoded.error.message);
-  const parsed = frame(decoded.value);
+  const parsed = control(decoded.value);
   if (!parsed) throw new TypeError("Invalid span frame");
   return parsed;
+}
+
+/** The returned parts borrow a data frame's payload until the write completes. */
+export function spanFrameParts(frame: SpanFrame): Uint8Array[] {
+  if (frame.t !== "in" && frame.t !== "out") {
+    const line = textEncoder.encode(JSON.stringify(frame) + "\n");
+    if (line.length > spanControlBytes) throw new TypeError("Span control frame exceeds 4194304 bytes including newline");
+    return [line];
+  }
+  if (!processId(frame.id) || frame.data.length > spanDataBytes || !frame.data.length ||
+      (frame.t === "out" && frame.fd !== 1 && frame.fd !== 2)) {
+    throw new TypeError("Invalid span data frame");
+  }
+  const header = new Uint8Array(spanDataHeaderBytes);
+  header[1] = frame.t === "in" ? 0 : frame.fd;
+  new DataView(header.buffer).setUint32(2, frame.data.length, true);
+  const id = frame.id.replaceAll("-", "");
+  for (let i = 0; i < 16; i++) header[dataPrefixBytes + i] = Number.parseInt(id.slice(2 * i, 2 * i + 2), 16);
+  return [header, frame.data];
+}
+
+function dataFrameBytes(prefix: Uint8Array, at: number): number {
+  const size = new DataView(prefix.buffer, prefix.byteOffset + at, dataPrefixBytes).getUint32(2, true);
+  if (prefix[at + 1]! > 2 || size === 0 || size > spanDataBytes) throw new TypeError("Invalid span data frame header");
+  return spanDataHeaderBytes + size;
+}
+
+function parseData(frame: Uint8Array): SpanFrame {
+  const fd = frame[1];
+  let id = "";
+  for (let i = 0; i < 16; i++) {
+    if (i === 4 || i === 6 || i === 8 || i === 10) id += "-";
+    id += frame[dataPrefixBytes + i]!.toString(16).padStart(2, "0");
+  }
+  const data = frame.subarray(spanDataHeaderBytes);
+  if (fd === 0) return { t: "in", id, data };
+  if (fd === 1 || fd === 2) return { t: "out", id, fd, data };
+  throw new TypeError("Invalid span data stream");
+}
+
+/** Incrementally reads complete frames from stable input chunks. Data views may outlive the callback. */
+export class SpanFrameReader {
+  #buffer = new Uint8Array(0);
+  #used = 0;
+
+  finish() {
+    if (this.#used) throw new TypeError("Span transport ended mid-frame");
+  }
+
+  #append(part: Uint8Array, limit: number) {
+    const size = this.#used + part.length;
+    if (size > this.#buffer.length) {
+      const buffer = new Uint8Array(Math.min(limit, Math.max(size, this.#buffer.length * 2)));
+      buffer.set(this.#buffer.subarray(0, this.#used));
+      this.#buffer = buffer;
+    }
+    this.#buffer.set(part, this.#used);
+    this.#used = size;
+  }
+
+  push(bytes: Uint8Array, deliver: (frame: SpanFrame) => boolean | void) {
+    let at = 0;
+    while (at < bytes.length) {
+      const binary = (this.#used ? this.#buffer[0] : bytes[at]) === 0;
+      let take: number, complete: boolean, limit: number;
+      if (binary) {
+        // Read just enough to validate the length before allocating a fragmented frame.
+        if (this.#used + bytes.length - at < dataPrefixBytes) {
+          this.#append(bytes.subarray(at), dataPrefixBytes);
+          return;
+        }
+        if (this.#used && this.#used < dataPrefixBytes) {
+          const next = at + dataPrefixBytes - this.#used;
+          this.#append(bytes.subarray(at, next), dataPrefixBytes);
+          at = next;
+        }
+        limit = this.#used ? dataFrameBytes(this.#buffer, 0) : dataFrameBytes(bytes, at);
+        take = Math.min(limit - this.#used, bytes.length - at);
+        complete = take + this.#used === limit;
+      } else {
+        const lf = bytes.indexOf(10, at);
+        complete = lf !== -1;
+        take = complete ? lf + 1 - at : bytes.length - at;
+        limit = spanControlBytes;
+        const size = take + this.#used;
+        if (size > limit || (size === limit && !complete)) {
+          throw new TypeError("Span control frame exceeds 4194304 bytes including newline");
+        }
+      }
+      let part = bytes.subarray(at, at + take);
+      at += take;
+      if (this.#used || !complete) {
+        this.#append(part, limit);
+        if (!complete) return;
+        part = this.#buffer.subarray(0, this.#used);
+        this.#buffer = new Uint8Array(0);
+        this.#used = 0;
+      }
+      if (deliver(binary ? parseData(part) : parseSpanControl(part.subarray(0, -1))) === false) return;
+    }
+  }
 }
 
 export function spanExitCode(exit: SpanStatus): number {
