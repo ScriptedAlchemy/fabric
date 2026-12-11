@@ -90,9 +90,6 @@ interface SnapshotWaiter {
 	hold?: SnapshotOptions["hold"];
 }
 
-/** The global physical page address. For multi-bank guests, ram supplies reads and writes at that address. */
-export type UserPageGrant = (linearPageBase: number, access: 0 | 1 | 2, memory: WebAssembly.Memory, ram: GuestMemory) => boolean | Promise<boolean>;
-
 /**
  * How a kernel run ended: "halt" (orderly power-off/reboot: code 0 power
  * off, 1 halt, 2 restart), "panic" (code 253), "trap" (a wasm trap or JS
@@ -245,7 +242,6 @@ export interface KernelConfig {
 	 * kernel built without the tier ignores it.
 	 */
 	jit?: boolean;
-	userPageGrant?: UserPageGrant;
 	/**
 	 * Resume this snapshot (snapshot()) instead of booting: same kernel
 	 * build, memory size and type, and as many CPUs (`cpus`, which an SMP
@@ -1328,16 +1324,6 @@ export class Kernel {
 		Object.assign(unkernel, this.bluetooth.imports());
 		Object.assign(unkernel, this.usb.imports());
 		Object.assign(unkernel, this.jit.imports());
-		const grant = this.opts.userPageGrant;
-		if (grant) {
-			unkernel.kw_host_user_page_grant = new WebAssembly.Suspending((base: bigint, access: 0 | 1 | 2) => {
-				const check = (allowed: boolean) => {
-					if (allowed !== true) throw new Error(`User page grant denied at ${base} (access ${access})`);
-				};
-				const allowed = grant(Number(base), access, k.memory, k.ram);
-				return typeof allowed === "boolean" ? check(allowed) : Promise.resolve(allowed).then(check);
-			});
-		}
 
 		const imports: Record<string, Record<string, unknown>> = {
 			env: { memory: this.memory },

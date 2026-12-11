@@ -76,3 +76,12 @@ test("removed public names stay removed", () => {
   }
   assert.ok(!hits.length, `${hits.length} removed-name hits:\n${hits.join("\n")}`);
 });
+
+test("the rebuilt vendor SDK and kernel do not expose the retired page grant hook", () => {
+  for (const path of [
+    "js/core/instance.ts", "js/core/kernel.ts", "src/emu/kwemu.zig", "build.zig", "kernel/build.sh",
+  ]) {
+    const text = readFileSync(resolve(root, "third_party/unkernel", path), "utf8");
+    assert.doesNotMatch(text, /user[_-]?page[_-]?grant/i, path);
+  }
+});
