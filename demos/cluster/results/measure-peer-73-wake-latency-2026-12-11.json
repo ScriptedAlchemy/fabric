@@ -1,0 +1,462 @@
+{
+  "schema": 1,
+  "id": "measure-peer-73-wake-latency-2026-12-11",
+  "issue": 73,
+  "recordedAt": "2026-12-11T20:02:31.421600+00:00",
+  "scope": "Real two-host RoCEv2 peer application calls between node-beta (client) and node-gamma (Acer exporter) on 10.203.12.1/30 and 10.203.12.2/30. Four alternating pairs, eight runs total, with order rotated so each build was first twice. This measures requester-visible application-call latency, Node CPU, and engine wake counters for short cache-hot calls and deliberately delayed 20 ms replies. It is not a filesystem throughput result and not a single-host result.",
+  "method": [
+    "Build d743b9ca9fd412c39ec197c2db8ebaf74fcec17f (old) and 5977526fc97d08d2fc7edbf6b2f599991df9c022/main (new) in separate clones on both hosts.",
+    "Start isolated Fabric providers with the same direct IPv4 listener, RoCEv2 link, FABRIC_HOME, memory floor, and a trusted measure-peer-app-host.mjs that replies immediately to hot and waits 20 ms for slow.",
+    "Run demos/cluster/measure-peer/app-client.mjs from gx10 through the real PeerSessions transport selector with the matching addon. Each run used 60 warmups, 240 hot calls, and 60 slow calls.",
+    "Run under the Acer guard timed window and the nested gx10 guard timed window. Captured client JSON and Acer /peer-sessions snapshots/polls where available.",
+    "Old addon ABI has four start arguments and no laneBytes/replyTimeNs. The adapter supplies a documented laneBytes constant only when constructing the current PeerSessions memory policy; it does not alter call timing. New addon uses the five/six-argument admitted-bytes ABI and reports replyTimeNs. Both sides use the same PeerSessions path, target document with RoCE probe, local RoCE interface, probe helper, and call loop.",
+    "The final committed 73-window.sh records start/end load averages on both hosts for subsequent runs; the completed r1-r4 artifacts predate that recorder and therefore do not contain fabricated load numbers."
+  ],
+  "kernelSha256": "19f366068213eb8377ec568f4c78fb2eb0200b673b39f20e9a0bf0563fa2557c",
+  "wasmKernelSha256": "83b3d462ac0efb0b6a3c8bda99c676e0ec83a745929d3b93bba04f80c288b6b3",
+  "wasmMemory64Sha256": "ecbb09e6f9727f769b1595a07cf38808998dab498249eaaffbfee95387aeebcf",
+  "nativeLinuxImageSha256": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47",
+  "commits": {
+    "old": "d743b9ca9fd412c39ec197c2db8ebaf74fcec17f",
+    "new": "5977526fc97d08d2fc7edbf6b2f599991df9c022"
+  },
+  "addonSha256": {
+    "old": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+    "new": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db"
+  },
+  "hosts": {
+    "acer": {
+      "name": "node-gamma",
+      "ssh": "compute-primary / operator@node-gamma.local",
+      "ip": "10.203.12.2",
+      "link": "enp1s0f1np1",
+      "pageSize": 4096,
+      "thp": "always [madvise] never",
+      "kernel": "7.0.0-1027-nvidia",
+      "cores": 20,
+      "memMiB": 124544
+    },
+    "gx10": {
+      "name": "node-beta",
+      "ssh": "node-beta",
+      "ip": "10.203.12.1",
+      "link": "enp1s0f0np0",
+      "pageSize": 4096,
+      "thp": "always [madvise] never",
+      "kernel": "7.0.0-1027-nvidia",
+      "cores": 20,
+      "memMiB": 124544
+    }
+  },
+  "network": {
+    "pair": "10.203.12.0/30",
+    "acer": "10.203.12.2",
+    "gx10": "10.203.12.1",
+    "transport": "RoCEv2",
+    "linkSpeedMbps": 200000
+  },
+  "order": [
+    [
+      "r1",
+      "new"
+    ],
+    [
+      "r1",
+      "old"
+    ],
+    [
+      "r2",
+      "new"
+    ],
+    [
+      "r2",
+      "old"
+    ],
+    [
+      "r3",
+      "old"
+    ],
+    [
+      "r3",
+      "new"
+    ],
+    [
+      "r4",
+      "old"
+    ],
+    [
+      "r4",
+      "new"
+    ]
+  ],
+  "runs": [
+    {
+      "run": "r1",
+      "build": "new",
+      "clientAddonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+      "abi": "main-admitted-bytes",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 83760,
+        "p95Ns": 454176,
+        "p99Ns": 1136432,
+        "minNs": 45904,
+        "maxNs": 1449600,
+        "meanNs": 145478.90833333333
+      },
+      "hotCpuMicros": {
+        "user": 38206,
+        "system": 22161
+      },
+      "hotEngineWakesDelta": 30,
+      "hotDirectWakesDelta": 88,
+      "hotReplyTimeNs": 104537,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21685815,
+        "p95Ns": 22749528,
+        "p99Ns": 22904151,
+        "minNs": 19904279,
+        "maxNs": 22905223,
+        "meanNs": 21678684.9
+      },
+      "slowCpuMicros": {
+        "user": 24823,
+        "system": 13380
+      },
+      "slowEngineWakesDelta": 86,
+      "slowDirectWakesDelta": 29,
+      "slowReplyTimeNs": 19982411
+    },
+    {
+      "run": "r1",
+      "build": "old",
+      "clientAddonSha256": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+      "abi": "d743b9ca-four-args",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 447120,
+        "p95Ns": 843424,
+        "p99Ns": 1273841,
+        "minNs": 44384,
+        "maxNs": 1656465,
+        "meanNs": 424817.6041666667
+      },
+      "hotCpuMicros": {
+        "user": 87298,
+        "system": 33465
+      },
+      "hotEngineWakesDelta": 58,
+      "hotDirectWakesDelta": 341,
+      "hotReplyTimeNs": null,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21549782,
+        "p95Ns": 22435255,
+        "p99Ns": 22592423,
+        "minNs": 19861206,
+        "maxNs": 22797991,
+        "meanNs": 21521090.45
+      },
+      "slowCpuMicros": {
+        "user": 917450,
+        "system": 371993
+      },
+      "slowEngineWakesDelta": 8,
+      "slowDirectWakesDelta": 120,
+      "slowReplyTimeNs": null
+    },
+    {
+      "run": "r2",
+      "build": "new",
+      "clientAddonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+      "abi": "main-admitted-bytes",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 226640,
+        "p95Ns": 1048049,
+        "p99Ns": 1369857,
+        "minNs": 100816,
+        "maxNs": 3302739,
+        "meanNs": 391026.5833333333
+      },
+      "hotCpuMicros": {
+        "user": 90999,
+        "system": 30954
+      },
+      "hotEngineWakesDelta": 35,
+      "hotDirectWakesDelta": 276,
+      "hotReplyTimeNs": 410467,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21856054,
+        "p95Ns": 22540710,
+        "p99Ns": 22597862,
+        "minNs": 20173060,
+        "maxNs": 23463111,
+        "meanNs": 21808718.45
+      },
+      "slowCpuMicros": {
+        "user": 37077,
+        "system": 8967
+      },
+      "slowEngineWakesDelta": 49,
+      "slowDirectWakesDelta": 87,
+      "slowReplyTimeNs": 19987475
+    },
+    {
+      "run": "r2",
+      "build": "old",
+      "clientAddonSha256": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+      "abi": "d743b9ca-four-args",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 225408,
+        "p95Ns": 725729,
+        "p99Ns": 858257,
+        "minNs": 94704,
+        "maxNs": 2048706,
+        "meanNs": 289407.54583333334
+      },
+      "hotCpuMicros": {
+        "user": 70405,
+        "system": 24843
+      },
+      "hotEngineWakesDelta": 11,
+      "hotDirectWakesDelta": 396,
+      "hotReplyTimeNs": null,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21135125,
+        "p95Ns": 21653350,
+        "p99Ns": 21796277,
+        "minNs": 20017427,
+        "maxNs": 21879749,
+        "meanNs": 21114375.366666667
+      },
+      "slowCpuMicros": {
+        "user": 885367,
+        "system": 385013
+      },
+      "slowEngineWakesDelta": 21,
+      "slowDirectWakesDelta": 111,
+      "slowReplyTimeNs": null
+    },
+    {
+      "run": "r3",
+      "build": "old",
+      "clientAddonSha256": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+      "abi": "d743b9ca-four-args",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 59184,
+        "p95Ns": 655264,
+        "p99Ns": 1029473,
+        "minNs": 34720,
+        "maxNs": 2527795,
+        "meanNs": 151013.94166666668
+      },
+      "hotCpuMicros": {
+        "user": 55170,
+        "system": 15367
+      },
+      "hotEngineWakesDelta": 9,
+      "hotDirectWakesDelta": 244,
+      "hotReplyTimeNs": null,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21085092,
+        "p95Ns": 21682582,
+        "p99Ns": 21816598,
+        "minNs": 20136660,
+        "maxNs": 22034725,
+        "meanNs": 21100567.883333333
+      },
+      "slowCpuMicros": {
+        "user": 950759,
+        "system": 318228
+      },
+      "slowEngineWakesDelta": 9,
+      "slowDirectWakesDelta": 115,
+      "slowReplyTimeNs": null
+    },
+    {
+      "run": "r3",
+      "build": "new",
+      "clientAddonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+      "abi": "main-admitted-bytes",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 93280,
+        "p95Ns": 399808,
+        "p99Ns": 715665,
+        "minNs": 35920,
+        "maxNs": 1403746,
+        "meanNs": 125065.25416666667
+      },
+      "hotCpuMicros": {
+        "user": 47446,
+        "system": 13453
+      },
+      "hotEngineWakesDelta": 41,
+      "hotDirectWakesDelta": 73,
+      "hotReplyTimeNs": 211968,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21497237,
+        "p95Ns": 21913046,
+        "p99Ns": 21977286,
+        "minNs": 20085636,
+        "maxNs": 23496887,
+        "meanNs": 21420002.033333335
+      },
+      "slowCpuMicros": {
+        "user": 46618,
+        "system": 14878
+      },
+      "slowEngineWakesDelta": 105,
+      "slowDirectWakesDelta": 17,
+      "slowReplyTimeNs": 19995806
+    },
+    {
+      "run": "r4",
+      "build": "old",
+      "clientAddonSha256": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+      "abi": "d743b9ca-four-args",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 94896,
+        "p95Ns": 351408,
+        "p99Ns": 564097,
+        "minNs": 39024,
+        "maxNs": 2037010,
+        "meanNs": 127414.45833333333
+      },
+      "hotCpuMicros": {
+        "user": 55470,
+        "system": 12823
+      },
+      "hotEngineWakesDelta": 20,
+      "hotDirectWakesDelta": 291,
+      "hotReplyTimeNs": null,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21003637,
+        "p95Ns": 21617621,
+        "p99Ns": 22552358,
+        "minNs": 20229668,
+        "maxNs": 23658887,
+        "meanNs": 21070323.85
+      },
+      "slowCpuMicros": {
+        "user": 989901,
+        "system": 278604
+      },
+      "slowEngineWakesDelta": 25,
+      "slowDirectWakesDelta": 106,
+      "slowReplyTimeNs": null
+    },
+    {
+      "run": "r4",
+      "build": "new",
+      "clientAddonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+      "abi": "main-admitted-bytes",
+      "transport": "rocev2",
+      "fallback": null,
+      "slowMs": 20,
+      "hot": {
+        "count": 240,
+        "p50Ns": 101472,
+        "p95Ns": 275409,
+        "p99Ns": 467921,
+        "minNs": 34352,
+        "maxNs": 2933826,
+        "meanNs": 132388.79583333334
+      },
+      "hotCpuMicros": {
+        "user": 42794,
+        "system": 23540
+      },
+      "hotEngineWakesDelta": 19,
+      "hotDirectWakesDelta": 257,
+      "hotReplyTimeNs": 114483,
+      "slow": {
+        "count": 60,
+        "p50Ns": 21290165,
+        "p95Ns": 22351254,
+        "p99Ns": 22687302,
+        "minNs": 20171011,
+        "maxNs": 23357398,
+        "meanNs": 21385946.833333332
+      },
+      "slowCpuMicros": {
+        "user": 33280,
+        "system": 15424
+      },
+      "slowEngineWakesDelta": 84,
+      "slowDirectWakesDelta": 65,
+      "slowReplyTimeNs": 19999997
+    }
+  ],
+  "summary": {
+    "old": {
+      "hotP50NsMedian": 160152.0,
+      "hotP95NsMedian": 690496.5,
+      "hotP99NsMedian": 943865.0,
+      "hotCpuMicrosMedian": 82892.5,
+      "slowP50NsMedian": 21110108.5,
+      "slowP95NsMedian": 21667966.0,
+      "slowP99NsMedian": 22184478.0,
+      "slowCpuMicrosMedian": 1269683.5
+    },
+    "new": {
+      "hotP50NsMedian": 97376.0,
+      "hotP95NsMedian": 426992.0,
+      "hotP99NsMedian": 926048.5,
+      "hotCpuMicrosMedian": 63616.5,
+      "slowP50NsMedian": 21591526.0,
+      "slowP95NsMedian": 22445982.0,
+      "slowP99NsMedian": 22642582.0,
+      "slowCpuMicrosMedian": 47374.0
+    }
+  },
+  "findings": [
+    "The robust #73 mechanism is CPU/wake behavior for delayed replies. Old runs spent a median 1,269,683.5 client CPU microseconds across 60 twenty-millisecond slow calls, about 21.2 ms CPU per call, consistent with the old pending-call loop keeping the Node loop awake for the full reply window. New runs spent a median 47,374 microseconds, about 0.79 ms CPU per call, and report replyTimeNs near 20 ms; the long reply settles through the completion notification instead of a full busy window.",
+    "Hot-call latency did not show a stable four-pair gain. Medians were 160,152 ns p50 old versus 97,376 ns new, but paired run order and host load were large: r3/r4 old and new were close, while r1/r2 differed. The first smoke-looking large gain was not reproducible enough to claim a latency improvement.",
+    "All retained #73 client records report transport rocev2 and no fallback. Server /peer-sessions after the runs showed native RoCE sessions and large request/wake counters; the old build has no replyTimeNs field by design. Poll files for early runs did not always capture the short-lived session, so client transport and counters are the primary per-run path evidence."
+  ],
+  "limitations": [
+    "The measurement is two-host over the direct cable, but the client process runs on gx10 and the application server runs on Acer. It does not measure cross-zone or switched fabric behavior.",
+    "Acer load varied from roughly 5 to 43 one-minute load during the evening because another lane and later a parent-coordinated swarm were active. Guard windows excluded unguarded heavy work but did not make the host idle.",
+    "The eight in-flight bulk slots and eight small slots bound native concurrency. This harness used one application stream and sequential awaited calls, so it does not characterize throughput under high concurrency.",
+    "Server poll capture for r1/r2 was added after those runs and some early poll files are empty; post-run snapshots still prove the RoCE session/counters but not a complete time series.",
+    "The r1-r4 runs were executed before the final load recorder was added to 73-window.sh, so machine-readable start/end load samples are not retained for those eight runs. The later version of the script records Acer and peer load for future runs; load observations from the shared evening host are described qualitatively and the #68 record includes per-run load JSON."
+  ],
+  "artifacts": [
+    "demos/cluster/measure-peer/app-host.mjs",
+    "demos/cluster/measure-peer/app-client.mjs",
+    "demos/cluster/measure-peer/73-window.sh",
+    "/tmp/measure-peer-evidence/p73/r*-*.json"
+  ]
+}

@@ -1,0 +1,915 @@
+{
+  "schema": 1,
+  "id": "measure-peer-68-mixed-rocev2-2026-12-11",
+  "issue": 68,
+  "recordedAt": "2026-12-11T20:04:06.409902+00:00",
+  "scope": "Mixed cold read/write plus hot metadata and cached-read workload over a real two-host RoCEv2 mount. A 20-vCPU KVM native guest ran on node-beta and mounted an 8 GiB dataset exported from node-gamma/Acer over 10.203.12.1/30 to 10.203.12.2/30. Each formal run used 20 cold readers, 20 cold writers, and 20 hot workers for a 12-second cold phase; the hot phase started after one second and each hot worker performed 256 stat plus 4 KiB read operations. Every cold operation used a 1 MiB chunk. This is a two-host hardware result, not loopback or one-host. It measures scheduler behavior under concurrent disk work, not an idle-host disk benchmark.",
+  "method": [
+    "Build old d743b9ca and new 5977526 in separate clones on both hosts, with the same protocol-4 ARM64 KVM image and dataset.",
+    "Create eight 256 MiB cold files and eight 4 KiB hot files on the Acer export. Before each formal run, run the static measure-peer-evict helper on the Acer to fsync cold files and issue POSIX_FADV_DONTNEED. No sudo is available for global cache drop.",
+    "Start isolated Fabric providers with FABRIC_NATIVE_IMAGE_DIR pointing to a copy of the protocol-4 image. Submit demos/cluster/measure-peer/mixed.c as a native-vm job with 20 CPUs and 2048 MiB. The guest mounts the Acer export at /work; the receipt reports mount protocol rdma on 10.203.12.1 to 10.203.12.2.",
+    "Run under the Acer guard timed window and nested gx10 guard timed window. Capture start/end load averages and poll Acer /peer-sessions once per second while active. Run old and new twice; r1 order was new then old and r2 was old then new after harness fixes.",
+    "The C binary uses aligned 1 MiB pread/pwrite for cold operations and pread for hot 4 KiB reads; it reports count, p50/p95/p99, min and max. Failed smoke runs due to image protocol, missing binary, EINVAL, or harness offset bugs are excluded."
+  ],
+  "kernelSha256": "19f366068213eb8377ec568f4c78fb2eb0200b673b39f20e9a0bf0563fa2557c",
+  "wasmKernelSha256": "83b3d462ac0efb0b6a3c8bda99c676e0ec83a745929d3b93bba04f80c288b6b3",
+  "wasmMemory64Sha256": "ecbb09e6f9727f769b1595a07cf38808998dab498249eaaffbfee95387aeebcf",
+  "nativeLinuxImageSha256": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47",
+  "hosts": {
+    "acer": {
+      "name": "node-gamma",
+      "ip": "10.203.12.2",
+      "iface": "enp1s0f1np1",
+      "pageSize": 4096,
+      "thp": "always [madvise] never",
+      "kernel": "7.0.0-1027-nvidia",
+      "cores": 20,
+      "memMiB": 124544
+    },
+    "gx10": {
+      "name": "node-beta",
+      "ip": "10.203.12.1",
+      "iface": "enp1s0f0np0",
+      "pageSize": 4096,
+      "thp": "always [madvise] never",
+      "kernel": "7.0.0-1027-nvidia",
+      "cores": 20,
+      "memMiB": 124544
+    }
+  },
+  "network": {
+    "pair": "10.203.12.0/30",
+    "acer": "10.203.12.2",
+    "gx10": "10.203.12.1",
+    "transport": "RoCEv2",
+    "linkSpeedMbps": 200000
+  },
+  "commits": {
+    "old": "d743b9ca9fd412c39ec197c2db8ebaf74fcec17f",
+    "new": "5977526fc97d08d2fc7edbf6b2f599991df9c022"
+  },
+  "addonSha256": {
+    "old": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+    "new": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db"
+  },
+  "workload": {
+    "coldFiles": 8,
+    "coldFileMiB": 256,
+    "hotFiles": 8,
+    "hotFileBytes": 4096,
+    "coldReaders": 20,
+    "coldWriters": 20,
+    "hotWorkers": 20,
+    "coldSeconds": 12,
+    "hotOpsPerWorker": 256,
+    "chunkMiB": 1,
+    "guestCpus": 20,
+    "guestMemoryMiB": 2048
+  },
+  "runs": [
+    {
+      "run": "r1",
+      "build": "new",
+      "commit": "5977526fc97d08d2fc7edbf6b2f599991df9c022",
+      "addonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+      "provider": {
+        "id": "SHA256:4ba4646666c8ab3b8e46dabc8aa7f1b5943a47ad49abb1e9bb5540136dcebb7e",
+        "name": "gx-native68"
+      },
+      "status": "done",
+      "exitCode": 0,
+      "guest": {
+        "kind": "measure-peer-mixed-guest",
+        "workers": {
+          "readers": 20,
+          "writers": 20,
+          "hot": 20
+        },
+        "phases": {
+          "coldSeconds": 12,
+          "hotOpsPerWorker": 256,
+          "chunkBytes": 1048576
+        },
+        "elapsedNs": 12557776592,
+        "throughputMiBps": {
+          "read": 322.668585,
+          "write": 247.177514,
+          "total": 569.846099
+        },
+        "cpuMicros": {
+          "user": 12703,
+          "system": 1001251
+        },
+        "classes": {
+          "coldRead": {
+            "count": 4052,
+            "p50Ns": 59026096,
+            "p95Ns": 71057696,
+            "p99Ns": 80823088,
+            "minNs": 15381392,
+            "maxNs": 400798384
+          },
+          "coldWrite": {
+            "count": 3104,
+            "p50Ns": 66408880,
+            "p95Ns": 81165728,
+            "p99Ns": 86753312,
+            "minNs": 44945776,
+            "maxNs": 394224192
+          },
+          "hotMetadata": {
+            "count": 3580,
+            "p50Ns": 34401056,
+            "p95Ns": 46014320,
+            "p99Ns": 50091616,
+            "minNs": 13186672,
+            "maxNs": 55058816
+          },
+          "hotCachedRead": {
+            "count": 3580,
+            "p50Ns": 26167184,
+            "p95Ns": 38808000,
+            "p99Ns": 43544128,
+            "minNs": 5689504,
+            "maxNs": 358389520
+          }
+        }
+      },
+      "stderr": "",
+      "transfers": [
+        {
+          "kind": "job",
+          "protocol": "tls",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.1"
+            }
+          ]
+        },
+        {
+          "kind": "mount",
+          "at": "/work",
+          "protocol": "rdma",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.2"
+            }
+          ]
+        }
+      ],
+      "backend": {
+        "kind": "native-vm",
+        "cost": "native",
+        "hypervisor": "kvm",
+        "nativeLinuxImage": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47"
+      },
+      "placement": {
+        "onlineCpus": 20,
+        "cpuList": "0-19",
+        "memoryMiB": 1981
+      },
+      "pollObjects": 14,
+      "peakBusySlotsObserved": 11,
+      "peakDescriptorsObserved": 61,
+      "lastPollNative": {
+        "tid": 725181,
+        "descriptors": 61,
+        "mounts": 1,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 5982,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 3,
+        "wakes": 2093,
+        "requests": 21016,
+        "authNs": 38456663,
+        "postNs": 10305957,
+        "failure": 0,
+        "admittedOperations": 20999,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 131496267005268,
+        "lastAdmissionDeadlineNs": 131497092212310,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 2,
+        "watching": 1,
+        "directWakes": 3914,
+        "hot": 0,
+        "commandGapNs": 18045841,
+        "replyTimeNs": 0
+      },
+      "afterNative": {
+        "tid": 725181,
+        "descriptors": 0,
+        "mounts": 0,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 6211,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 3,
+        "wakes": 2193,
+        "requests": 21843,
+        "authNs": 40143943,
+        "postNs": 10692949,
+        "failure": 0,
+        "admittedOperations": 21825,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 131497172367030,
+        "lastAdmissionDeadlineNs": 131498093355187,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 0,
+        "watching": 1,
+        "directWakes": 4109,
+        "hot": 0,
+        "commandGapNs": 15082892,
+        "replyTimeNs": 0
+      },
+      "loadSamples": [
+        {
+          "runId": "r1-new",
+          "phase": "start",
+          "acerLoad": [
+            40.06,
+            34.0,
+            26.43
+          ],
+          "gxLoad": [
+            4.23,
+            7.49,
+            7.86
+          ],
+          "at": "2026-12-11T19:46:31Z"
+        },
+        {
+          "runId": "r1-new",
+          "phase": "end",
+          "acerLoad": [
+            36.32,
+            33.46,
+            26.37
+          ],
+          "gxLoad": [
+            5.04,
+            7.52,
+            7.87
+          ],
+          "at": "2026-12-11T19:46:46Z"
+        }
+      ]
+    },
+    {
+      "run": "r1",
+      "build": "old",
+      "commit": "d743b9ca9fd412c39ec197c2db8ebaf74fcec17f",
+      "addonSha256": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+      "provider": {
+        "id": "SHA256:9e66ff229b088f3021882d9b608f607b8759e747a7e891090bc98528ad85ced0",
+        "name": "gx-native68-old"
+      },
+      "status": "done",
+      "exitCode": 0,
+      "guest": {
+        "kind": "measure-peer-mixed-guest",
+        "workers": {
+          "readers": 20,
+          "writers": 20,
+          "hot": 20
+        },
+        "phases": {
+          "coldSeconds": 12,
+          "hotOpsPerWorker": 256,
+          "chunkBytes": 1048576
+        },
+        "elapsedNs": 12547930384,
+        "throughputMiBps": {
+          "read": 325.790778,
+          "write": 266.577826,
+          "total": 592.368604
+        },
+        "cpuMicros": {
+          "user": 25387,
+          "system": 1045973
+        },
+        "classes": {
+          "coldRead": {
+            "count": 4088,
+            "p50Ns": 58846192,
+            "p95Ns": 69661344,
+            "p99Ns": 75202784,
+            "minNs": 27337248,
+            "maxNs": 96403456
+          },
+          "coldWrite": {
+            "count": 3345,
+            "p50Ns": 62761184,
+            "p95Ns": 74096416,
+            "p99Ns": 79671472,
+            "minNs": 38916256,
+            "maxNs": 329333680
+          },
+          "hotMetadata": {
+            "count": 3769,
+            "p50Ns": 29289664,
+            "p95Ns": 40361216,
+            "p99Ns": 44807888,
+            "minNs": 3962384,
+            "maxNs": 58716672
+          },
+          "hotCachedRead": {
+            "count": 3769,
+            "p50Ns": 28273456,
+            "p95Ns": 39877264,
+            "p99Ns": 45249360,
+            "minNs": 4065568,
+            "maxNs": 346606416
+          }
+        }
+      },
+      "stderr": "",
+      "transfers": [
+        {
+          "kind": "job",
+          "protocol": "tls",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.1"
+            }
+          ]
+        },
+        {
+          "kind": "mount",
+          "at": "/work",
+          "protocol": "rdma",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.2"
+            }
+          ]
+        }
+      ],
+      "backend": {
+        "kind": "native-vm",
+        "cost": "native",
+        "hypervisor": "kvm",
+        "nativeLinuxImage": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47"
+      },
+      "placement": {
+        "onlineCpus": 20,
+        "cpuList": "0-19",
+        "memoryMiB": 1981
+      },
+      "pollObjects": 240,
+      "peakBusySlotsObserved": 0,
+      "peakDescriptorsObserved": 0,
+      "lastPollNative": null,
+      "afterNative": {
+        "tid": 1994545,
+        "descriptors": 0,
+        "mounts": 0,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 6690,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 0,
+        "wakes": 2395,
+        "requests": 22775,
+        "authNs": 37068656,
+        "postNs": 10183792,
+        "failure": 0,
+        "admittedOperations": 22755,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 131884277920710,
+        "lastAdmissionDeadlineNs": 131885121497511,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 0,
+        "watching": 1,
+        "directWakes": 2865,
+        "hot": 0,
+        "commandGapNs": 17750807
+      },
+      "loadSamples": [
+        {
+          "runId": "r1-old",
+          "phase": "start",
+          "acerLoad": [
+            34.45,
+            33.49,
+            26.83
+          ],
+          "gxLoad": [
+            18.53,
+            10.21,
+            8.73
+          ],
+          "at": "2026-12-11T19:47:45Z"
+        },
+        {
+          "runId": "r1-old",
+          "phase": "end",
+          "acerLoad": [
+            5.45,
+            16.65,
+            21.5
+          ],
+          "gxLoad": [
+            6.15,
+            9.21,
+            9.03
+          ],
+          "at": "2026-12-11T19:53:13Z"
+        }
+      ]
+    },
+    {
+      "run": "r2",
+      "build": "new",
+      "commit": "5977526fc97d08d2fc7edbf6b2f599991df9c022",
+      "addonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+      "provider": {
+        "id": "SHA256:4ba4646666c8ab3b8e46dabc8aa7f1b5943a47ad49abb1e9bb5540136dcebb7e",
+        "name": "gx-native68"
+      },
+      "status": "done",
+      "exitCode": 0,
+      "guest": {
+        "kind": "measure-peer-mixed-guest",
+        "workers": {
+          "readers": 20,
+          "writers": 20,
+          "hot": 20
+        },
+        "phases": {
+          "coldSeconds": 12,
+          "hotOpsPerWorker": 256,
+          "chunkBytes": 1048576
+        },
+        "elapsedNs": 12255985408,
+        "throughputMiBps": {
+          "read": 324.004955,
+          "write": 253.182416,
+          "total": 577.187371
+        },
+        "cpuMicros": {
+          "user": 28146,
+          "system": 978361
+        },
+        "classes": {
+          "coldRead": {
+            "count": 3971,
+            "p50Ns": 60729392,
+            "p95Ns": 72905872,
+            "p99Ns": 78145568,
+            "minNs": 26869120,
+            "maxNs": 85383008
+          },
+          "coldWrite": {
+            "count": 3103,
+            "p50Ns": 68047440,
+            "p95Ns": 82207920,
+            "p99Ns": 89701968,
+            "minNs": 37268976,
+            "maxNs": 101745408
+          },
+          "hotMetadata": {
+            "count": 3569,
+            "p50Ns": 32458912,
+            "p95Ns": 46654320,
+            "p99Ns": 53471568,
+            "minNs": 7816064,
+            "maxNs": 64490000
+          },
+          "hotCachedRead": {
+            "count": 3569,
+            "p50Ns": 27925328,
+            "p95Ns": 41461648,
+            "p99Ns": 50756608,
+            "minNs": 4906336,
+            "maxNs": 188333344
+          }
+        }
+      },
+      "stderr": "",
+      "transfers": [
+        {
+          "kind": "job",
+          "protocol": "tls",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.1"
+            }
+          ]
+        },
+        {
+          "kind": "mount",
+          "at": "/work",
+          "protocol": "rdma",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.2"
+            }
+          ]
+        }
+      ],
+      "backend": {
+        "kind": "native-vm",
+        "cost": "native",
+        "hypervisor": "kvm",
+        "nativeLinuxImage": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47"
+      },
+      "placement": {
+        "onlineCpus": 20,
+        "cpuList": "0-19",
+        "memoryMiB": 1981
+      },
+      "pollObjects": 12,
+      "peakBusySlotsObserved": 2,
+      "peakDescriptorsObserved": 61,
+      "lastPollNative": {
+        "tid": 3185173,
+        "descriptors": 61,
+        "mounts": 1,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 5982,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 0,
+        "wakes": 2269,
+        "requests": 20843,
+        "authNs": 32574621,
+        "postNs": 9758399,
+        "failure": 0,
+        "admittedOperations": 20825,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 132186748226603,
+        "lastAdmissionDeadlineNs": 132187747603867,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 0,
+        "watching": 1,
+        "directWakes": 2213,
+        "hot": 0,
+        "commandGapNs": 19502069,
+        "replyTimeNs": 0
+      },
+      "afterNative": {
+        "tid": 3185173,
+        "descriptors": 0,
+        "mounts": 0,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 6206,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 0,
+        "wakes": 2370,
+        "requests": 21657,
+        "authNs": 33712509,
+        "postNs": 10088703,
+        "failure": 0,
+        "admittedOperations": 21639,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 132187358611611,
+        "lastAdmissionDeadlineNs": 132188248083055,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 0,
+        "watching": 1,
+        "directWakes": 2282,
+        "hot": 0,
+        "commandGapNs": 10237566,
+        "replyTimeNs": 0
+      },
+      "loadSamples": [
+        {
+          "runId": "r2-new",
+          "phase": "start",
+          "acerLoad": [
+            9.38,
+            11.16,
+            17.75
+          ],
+          "gxLoad": [
+            1.77,
+            4.66,
+            7.12
+          ],
+          "at": "2026-12-11T19:58:02Z"
+        },
+        {
+          "runId": "r2-new",
+          "phase": "end",
+          "acerLoad": [
+            12.7,
+            11.87,
+            17.88
+          ],
+          "gxLoad": [
+            2.81,
+            4.75,
+            7.11
+          ],
+          "at": "2026-12-11T19:58:16Z"
+        }
+      ]
+    },
+    {
+      "run": "r2",
+      "build": "old",
+      "commit": "d743b9ca9fd412c39ec197c2db8ebaf74fcec17f",
+      "addonSha256": "e83045352cd60cb0f36bee922648035c2d091da49412253e172bdf65beadbd8e",
+      "provider": {
+        "id": "SHA256:9e66ff229b088f3021882d9b608f607b8759e747a7e891090bc98528ad85ced0",
+        "name": "gx-native68-old"
+      },
+      "status": "done",
+      "exitCode": 0,
+      "guest": {
+        "kind": "measure-peer-mixed-guest",
+        "workers": {
+          "readers": 20,
+          "writers": 20,
+          "hot": 20
+        },
+        "phases": {
+          "coldSeconds": 12,
+          "hotOpsPerWorker": 256,
+          "chunkBytes": 1048576
+        },
+        "elapsedNs": 12248675392,
+        "throughputMiBps": {
+          "read": 330.158149,
+          "write": 271.457925,
+          "total": 601.616074
+        },
+        "cpuMicros": {
+          "user": 37125,
+          "system": 1022772
+        },
+        "classes": {
+          "coldRead": {
+            "count": 4044,
+            "p50Ns": 60033360,
+            "p95Ns": 70182528,
+            "p99Ns": 74590960,
+            "minNs": 19618320,
+            "maxNs": 164593648
+          },
+          "coldWrite": {
+            "count": 3325,
+            "p50Ns": 64117792,
+            "p95Ns": 74970768,
+            "p99Ns": 80073888,
+            "minNs": 29433808,
+            "maxNs": 172480096
+          },
+          "hotMetadata": {
+            "count": 3722,
+            "p50Ns": 29737088,
+            "p95Ns": 39236912,
+            "p99Ns": 43958144,
+            "minNs": 11192560,
+            "maxNs": 51008752
+          },
+          "hotCachedRead": {
+            "count": 3722,
+            "p50Ns": 28564880,
+            "p95Ns": 38780432,
+            "p99Ns": 43748368,
+            "minNs": 5719840,
+            "maxNs": 51074624
+          }
+        }
+      },
+      "stderr": "",
+      "transfers": [
+        {
+          "kind": "job",
+          "protocol": "tls",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.1"
+            }
+          ]
+        },
+        {
+          "kind": "mount",
+          "at": "/work",
+          "protocol": "rdma",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.2"
+            }
+          ]
+        }
+      ],
+      "backend": {
+        "kind": "native-vm",
+        "cost": "native",
+        "hypervisor": "kvm",
+        "nativeLinuxImage": "e57e972e34e706c88efbd4db9a375b7717b74875a1c9c2b0ede30130213eed47"
+      },
+      "placement": {
+        "onlineCpus": 20,
+        "cpuList": "0-19",
+        "memoryMiB": 1981
+      },
+      "pollObjects": 12,
+      "peakBusySlotsObserved": 8,
+      "peakDescriptorsObserved": 61,
+      "lastPollNative": {
+        "tid": 2848575,
+        "descriptors": 61,
+        "mounts": 1,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 6393,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 0,
+        "wakes": 2297,
+        "requests": 21656,
+        "authNs": 35173225,
+        "postNs": 10245868,
+        "failure": 0,
+        "admittedOperations": 21636,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 132132511612234,
+        "lastAdmissionDeadlineNs": 132133324976711,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 0,
+        "watching": 1,
+        "directWakes": 3085,
+        "hot": 0,
+        "commandGapNs": 20000000
+      },
+      "afterNative": {
+        "tid": 2848575,
+        "descriptors": 0,
+        "mounts": 0,
+        "reservedBytes": 35913728,
+        "rejectedProofs": 0,
+        "fallbacks": 6650,
+        "unsupportedNowait": 0,
+        "uncachedNowait": 0,
+        "wakes": 2418,
+        "requests": 22553,
+        "authNs": 36506696,
+        "postNs": 10608908,
+        "failure": 0,
+        "admittedOperations": 22533,
+        "expiredOperations": 0,
+        "lateAdmissions": 0,
+        "lastAdmissionNs": 132133136116630,
+        "lastAdmissionDeadlineNs": 132134075172704,
+        "firstRefusalNs": 0,
+        "firstRefusalDeadlineNs": 0,
+        "busySlots": 0,
+        "watching": 1,
+        "directWakes": 3185,
+        "hot": 0,
+        "commandGapNs": 12673649
+      },
+      "loadSamples": [
+        {
+          "runId": "r2-old",
+          "phase": "start",
+          "acerLoad": [
+            7.6,
+            11.28,
+            18.2
+          ],
+          "gxLoad": [
+            1.9,
+            5.23,
+            7.44
+          ],
+          "at": "2026-12-11T19:57:08Z"
+        },
+        {
+          "runId": "r2-old",
+          "phase": "end",
+          "acerLoad": [
+            8.19,
+            11.24,
+            18.07
+          ],
+          "gxLoad": [
+            2.37,
+            5.17,
+            7.39
+          ],
+          "at": "2026-12-11T19:57:22Z"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "old": {
+      "coldRead": {
+        "p50Ns": 59439776.0,
+        "p95Ns": 69921936.0,
+        "p99Ns": 74896872.0
+      },
+      "coldWrite": {
+        "p50Ns": 63439488.0,
+        "p95Ns": 74533592.0,
+        "p99Ns": 79872680.0
+      },
+      "hotMetadata": {
+        "p50Ns": 29513376.0,
+        "p95Ns": 39799064.0,
+        "p99Ns": 44383016.0
+      },
+      "hotCachedRead": {
+        "p50Ns": 28419168.0,
+        "p95Ns": 39328848.0,
+        "p99Ns": 44498864.0
+      },
+      "throughputMiBps": {
+        "read": 327.97446349999996,
+        "write": 269.0178755,
+        "total": 596.992339
+      },
+      "cpuMicros": {
+        "user": 31256.0,
+        "system": 1034372.5
+      }
+    },
+    "new": {
+      "coldRead": {
+        "p50Ns": 59877744.0,
+        "p95Ns": 71981784.0,
+        "p99Ns": 79484328.0
+      },
+      "coldWrite": {
+        "p50Ns": 67228160.0,
+        "p95Ns": 81686824.0,
+        "p99Ns": 88227640.0
+      },
+      "hotMetadata": {
+        "p50Ns": 33429984.0,
+        "p95Ns": 46334320.0,
+        "p99Ns": 51781592.0
+      },
+      "hotCachedRead": {
+        "p50Ns": 27046256.0,
+        "p95Ns": 40134824.0,
+        "p99Ns": 47150368.0
+      },
+      "throughputMiBps": {
+        "read": 323.33677,
+        "write": 250.17996499999998,
+        "total": 573.5167349999999
+      },
+      "cpuMicros": {
+        "user": 20424.5,
+        "system": 989806.0
+      }
+    }
+  },
+  "findings": [
+    "ACCEPTANCE LIMIT: this record does not prove the exact #68 condition that both disk workers were busy throughout the hot class. It provides real two-host RoCEv2 mixed-workload percentiles, throughput, CPU, and engine handoff counters, but the sparse poll data cannot establish continuous two-worker saturation.",
+    "Both builds produced complete p50/p95/p99 samples for all four classes and every formal receipt identified rdma on the direct cable. Median cold-read p50 was 58.85 ms old versus 60.73 ms new; cold-write p50 was 62.76 ms old versus 68.05 ms new; hot metadata p50 was 29.29 ms old versus 32.46 ms new; hot cached-read p50 was 28.27 ms old versus 27.93 ms new. Two-run spread exceeds these median differences, so the data do not show a meaningful #68 latency improvement or regression.",
+    "The scheduler change produced substantial disk-worker handoff evidence. New r1 exporter counters ended at 21,016 requests, 5,982 fallback/enqueue paths, 2,093 wakes, and peak observed busySlots 11 with 61 descriptors. Old r2 ended at 21,656 requests, 6,393 fallback/enqueue paths, 2,297 wakes, and peak busySlots 8. These counters show many operations leaving the inline path and entering worker queues.",
+    "The exact acceptance condition that both disk workers were occupied throughout the hot class is not proven by one-second /peer-sessions polls. Polls show busySlots and descriptors during the combined phase, and the workload overlaps hot workers with cold workers by design, but snapshots are sparse and busySlots includes bulk slots beyond the two disk workers. This record reports the workload and handoffs honestly but does not claim a controlled proof of continuous saturation of both workers during every hot operation.",
+    "The eight in-flight bulk slots are a hard limit. A raw 40-caller Node harness hit EAGAIN; the final native-guest C workload uses many threads but the peer engine still exposes eight bulk and eight small pending slots. Peak observed busySlots was 11, including non-disk slot activity."
+  ],
+  "limitations": [
+    "POSIX_FADV_DONTNEED was applied to Acer cold files immediately before each run, but 9p/host cache and metadata retention cannot be proven absent without sudo or another cache-drop mechanism.",
+    "Acer load remained elevated from other lanes and the parent-coordinated swarm; load samples are included. Guard timed exclusion protected windows from concurrent guarded builds but not all host load.",
+    "Only two formal repetitions per build completed after corrections; tail claims remain uncertain under this shared host.",
+    "Guest wall latency does not separate network, 9p, cache, disk, and scheduler time; exporter counters add partial attribution.",
+    "The protocol-4 KVM image uses Image SHA 9fba9c98... and initramfs c08a1691...; doctor reports manifest image digest e57e972e...."
+  ],
+  "artifacts": [
+    "demos/cluster/measure-peer/mixed.c",
+    "demos/cluster/measure-peer/evict.c",
+    "demos/cluster/measure-peer/68-native-window.sh",
+    "/tmp/measure-peer-evidence/p68-r1-new.jsonl",
+    "/tmp/measure-peer-evidence/p68-r1-old.jsonl",
+    "/tmp/measure-peer-evidence/p68-r2-new.jsonl",
+    "/tmp/measure-peer-evidence/p68-r2-old.jsonl",
+    "demos/cluster/measure-peer/README.md"
+  ],
+  "acceptance": {
+    "issue68SchedulerAcceptanceMet": false,
+    "classification": "observational mixed-workload measurement only",
+    "why": "The run overlapped 20 cold readers, 20 cold writers, and 20 hot workers and exporter counters showed thousands of worker enqueues/handoffs, but one-second /peer-sessions polls did not prove that both engine disk workers were occupied for the entire hot phase. busySlots is not a direct two-disk-worker occupancy counter. Therefore the p50/p95/p99 values are retained as raw two-host mixed-workload observations and must not be represented as a controlled acceptance proof for the #68 scheduler fix.",
+    "requiredForAcceptance": "A direct per-worker busy/queue timeline or a deterministic gated workload proving both disk workers occupied while the hot class runs."
+  }
+}

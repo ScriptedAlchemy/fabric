@@ -1,0 +1,133 @@
+{
+  "schema": 1,
+  "id": "measure-peer-71-transport-fallback-2026-12-11",
+  "issue": 71,
+  "recordedAt": "2026-12-11T20:04:39.862215+00:00",
+  "scope": "Real two-host direct-cable peer session selection and memory-floor refusal/fallback for issue #71. Providers ran on node-gamma/Acer at 10.203.12.2 and node-beta at 10.203.12.1 over the point-to-point 10.203.12.0/30 RoCEv2 link. The first observation was an idle/new peer session opened by a short Wasm guest that read a one-line exported file; the second was a sustained mixed read load from several mounted guests; the refusal observation used an Acer provider with --memory-floor-mib 120000 and a gx10 client. This proves transport selection and fallback behavior on real hardware, not a throughput benchmark.",
+  "method": [
+    "Find the matching /30 pair with ip -br addr: Acer enp1s0f1np1 is 10.203.12.2/30 and gx10 enp1s0f0np0 is 10.203.12.1/30; both report active RoCEv2 devices and 200000 Mb/s links.",
+    "Clone main 5977526fc97d08d2fc7edbf6b2f599991df9c022 on both hosts, npm ci, copy the verified kernel images, and npm run build. Start isolated Fabric up/join providers with private FABRIC_HOME values and explicit --listen addresses.",
+    "Publish a small read-only export from Acer, submit a pinned Wasm batch job on gx10 that cats /work/file.txt, and query GET /peer-sessions over each host control socket before and during the job. The successful job receipt included a mount transfer with protocol rdma and links sender 10.203.12.1 receiver 10.203.12.2.",
+    "For ordinary guest load, publish a 64 MiB file and launch repeated Wasm guests reading it while polling /peer-sessions. The retained loaded snapshot showed one RoCEv2 session with thousands of wakes/direct wakes and no failure.",
+    "For refusal, start a second Acer seed with --memory-floor-mib 120000, join a fresh gx10 provider, publish refuse71, and run one successful mounted Wasm guest. The gx10 /peer-sessions record showed transport tls and the fallback reason naming 35 MiB, a 120000 MiB floor, 0 MiB pending, and 29639 MiB available. The job succeeded and its receipt reported the mount over TLS."
+  ],
+  "kernelSha256": "19f366068213eb8377ec568f4c78fb2eb0200b673b39f20e9a0bf0563fa2557c",
+  "wasmKernelSha256": "83b3d462ac0efb0b6a3c8bda99c676e0ec83a745929d3b93bba04f80c288b6b3",
+  "wasmMemory64Sha256": "ecbb09e6f9727f769b1595a07cf38808998dab498249eaaffbfee95387aeebcf",
+  "peerAddonSha256": "b292bb5e156fb04c1511ec611c368bb88ee47fd9cc0790347098de1dc79021db",
+  "commits": {
+    "new": "5977526fc97d08d2fc7edbf6b2f599991df9c022",
+    "issueFix": "72923086? issue comment names 72923086; measured tree is main at 5977526f"
+  },
+  "hosts": {
+    "acer": {
+      "name": "node-gamma",
+      "ip": "10.203.12.2",
+      "iface": "enp1s0f1np1",
+      "pageSize": 4096,
+      "transparentHugePages": "always [madvise] never",
+      "kernel": "7.0.0-1027-nvidia",
+      "cores": 20,
+      "memoryMiB": 124544
+    },
+    "gx10": {
+      "name": "node-beta",
+      "ip": "10.203.12.1",
+      "iface": "enp1s0f0np0",
+      "pageSize": 4096,
+      "transparentHugePages": "always [madvise] never",
+      "kernel": "7.0.0-1027-nvidia",
+      "cores": 20,
+      "memoryMiB": 124544
+    }
+  },
+  "network": {
+    "subnet": "10.203.12.0/30",
+    "transport": "RoCEv2",
+    "linkSpeedMbps": 200000,
+    "acerRoceDevice": "rocep1s0f1",
+    "gxRoceDevice": "rocep1s0f0"
+  },
+  "observations": [
+    {
+      "name": "idle-or-short-job",
+      "clientControl": "gx10 /peer-sessions returned one rocev2 session to Acer with native reservedBytes 35913728, watching 1, requests 0 at that instant and replyTimeNs 503723; a second TLS session was the local provider self-entry.",
+      "exporterControl": "Acer /peer-sessions returned the same peer as transport rocev2 with mounts 1, requests 2, admittedOperations 2, failure 0.",
+      "job": {
+        "status": "done",
+        "exitCode": 0,
+        "stdout": "measure-peer-71-new 2026-12-11T17:37:41Z",
+        "backend": "wasm",
+        "kernelSha256": "19f366068213eb8377ec568f4c78fb2eb0200b673b39f20e9a0bf0563fa2557c",
+        "mountTransfer": {
+          "kind": "mount",
+          "protocol": "rdma",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.2"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ordinary-guest-load",
+      "clientControl": "During repeated mounted reads the RoCEv2 session accumulated wakes 96741 and directWakes 131576 with failure 0; multiple transient TLS control/self sessions were also present.",
+      "exporterControl": "The active RoCEv2 session had requests/admitted operations in the thousands, descriptors and busy slots fluctuating, and no failure.",
+      "note": "This is load evidence for transport persistence, not a benchmark median."
+    },
+    {
+      "name": "memory-floor-refusal",
+      "acerMemoryFloorMiB": 120000,
+      "availableHostMemoryMiBAtRefusal": 29639,
+      "laneBytesMiB": 35,
+      "clientSession": {
+        "transport": "tls",
+        "fallback": "10.203.12.1 to 10.203.12.2: The peer refused the RoCEv2 lane: the lane needs 35 MiB beyond a 120000 MiB floor and 0 MiB held for lanes being set up; 29639 MiB of host memory is available",
+        "native": null
+      },
+      "job": {
+        "status": "done",
+        "exitCode": 0,
+        "stdout": "refusal floor probe 2026-12-11T17:43:05Z",
+        "backend": "wasm",
+        "mountTransfer": {
+          "kind": "mount",
+          "protocol": "tls",
+          "links": [
+            {
+              "sender": "10.203.12.1",
+              "receiver": "10.203.12.2"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "acceptance": {
+    "idleAndLoadedTransportRecorded": true,
+    "fallbackAfterHighMemoryFloor": true,
+    "reasonNamesNumbers": true,
+    "twoHostOnly": true
+  },
+  "findings": [
+    "On the direct cable, the real provider session selected RoCEv2 by default for the mounted guest and /peer-sessions exposed transport=rocev2 plus native engine stats on both ends.",
+    "With an intentionally impossible 120000 MiB floor on the Acer, the Acer LaneMemory refused the 35 MiB lane, the client retained a pinned TLS session, and the guest job completed. The fallback string names the lane requirement, floor, pending reservation, and current available memory.",
+    "The high-floor refusal was set on the Acer acceptor side; the gx10 client used a normal 20480 MiB floor. This matches the issue wording that one side sets the floor high enough."
+  ],
+  "limitations": [
+    "The /peer-sessions output is a control-plane snapshot and includes transient self/TLS entries from provider membership; the relevant peer-to-peer session was identified by the opposite provider ID and native stats.",
+    "Load on the Acer was not idle during much of the evening because other lanes and the parent swarm were active. The transport conclusion is unaffected; throughput was not claimed from #71.",
+    "The refusal available-memory number is the host sample at that moment and can change with load."
+  ],
+  "artifacts": [
+    "scripts/measure-peer-transport.mjs",
+    "demos/cluster/measure-peer/68-native-window.sh",
+    "/tmp/measure-peer-evidence/p71-idle-acer.json",
+    "/tmp/measure-peer-evidence/p71-idle-gx.json",
+    "/tmp/measure-peer-evidence/p71-loaded-gx.json",
+    "/tmp/measure-peer-evidence/p71-refuse-gx.json",
+    "/tmp/measure-peer-evidence/p71-refuse-job.jsonl"
+  ]
+}
