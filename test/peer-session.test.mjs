@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { connect } from "node:tls";
 import { membershipProviderId } from "@fabric/contract/membership";
 import { peerOperation } from "@fabric/contract/peer";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -132,4 +134,122 @@ test("simultaneous provider opens share one session and close it after the final
       manager.close();
     }
   }
+});
+
+// What the peer engine registers for its two lanes.
+const laneBytes = 32 * (1024 * 1024 + 4096) + 32 * (64 * 1024 + 4096);
+const roce = { prefix: 1, mbps: null, roce: "rxe0" };
+
+/**
+ * Stands in for the native engine. A started lane stays in setup until the test closes it, so it keeps its
+ * memory reservation; the reservation must be released when the lane closes.
+ */
+function fakeEngine() {
+  const lanes = [];
+  return {
+    lanes,
+    laneBytes,
+    start(_local, _remote, port, _key, admitted) {
+      assert.equal(port, 0);
+      assert.equal(admitted, laneBytes);
+      const closed = Promise.withResolvers();
+      const lane = { port: 4791, ready: new Promise(() => {}), closed: closed.promise, stop: () => closed.resolve({}),
+        stats: () => ({ descriptors: 0, busySlots: 0 }), onCommand() {} };
+      lanes.push(lane);
+      return lane;
+    },
+  };
+}
+
+async function roceFixture(t, { inboundMiB, outboundMiB, floorMiB }) {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-peer-lane-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const [exporter, requester] = await Promise.all([
+    providerIdentity(join(directory, "exporter")), providerIdentity(join(directory, "requester")),
+  ]);
+  const sample = availableMiB => () => ({ at: performance.now(), availableMiB });
+  const engine = fakeEngine();
+  const inbound = new PeerSessions({ key: exporter, localLinks: [{ address: "10.80.0.1", ...roce, prefix: 30 }],
+    admit: async peer => peer === requester.id, async handle() { return {}; },
+    native: { engine, memory: { floorMiB, sample: sample(inboundMiB) } } });
+  const outbound = new PeerSessions({ key: requester, localLinks: [{ address: "0.0.0.0", ...roce }],
+    admit: async () => false, async handle() { return {}; }, probe: async () => undefined,
+    native: { engine: { laneBytes, start() { throw new Error("The requester admitted a lane it cannot hold"); } },
+      memory: { floorMiB, sample: sample(outboundMiB) } } });
+  const lanes = [];
+  const server = createServer({ ...exporter, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+  server.on("upgrade", (request, socket, head) => {
+    // Loopback cannot carry a RoCEv2 route, so this server presents a lane request as one over a cable.
+    if (request.headers["fabric-lane"] !== undefined) {
+      lanes.push(request.headers["fabric-lane"]);
+      request.headers["fabric-lane"] = JSON.stringify({ sender: "10.80.0.2", receiver: "10.80.0.1" });
+      Object.defineProperties(socket, { localAddress: { value: "10.80.0.1" }, remoteAddress: { value: "10.80.0.2" } });
+    }
+    void inbound.accept(request, socket, head);
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(async () => {
+    outbound.close();
+    inbound.close();
+    await server[Symbol.asyncDispose]();
+  });
+  await once(server, "listening", { signal: t.signal });
+  const url = `https://127.0.0.1:${server.address().port}`;
+  return { engine, inbound, outbound, lanes, requester, peer: { id: exporter.id, url, links: [{ url, ...roce }] } };
+}
+
+test("a requester without memory for a RoCEv2 lane opens on TLS and says why", async t => {
+  const { outbound, lanes, peer } = await roceFixture(t, { inboundMiB: 64_000, outboundMiB: 6200, floorMiB: 6196 });
+  const session = await outbound.connect(peer, t.signal);
+  assert.equal(lanes.length, 0, "the requester asked for no lane it could not hold");
+  assert.equal(session.native, undefined);
+  assert.equal(session.fallback, "0.0.0.0 to 127.0.0.1: this host refused the RoCEv2 lane: the lane needs 35 MiB beyond a " +
+    "6196 MiB floor and 0 MiB held for lanes being set up; 6200 MiB of host memory is available");
+  assert.deepEqual(outbound.stats().map(({ transport, fallback }) => ({ transport, fallback })),
+    [{ transport: "tls", fallback: session.fallback }]);
+});
+
+test("an exporter that refuses a RoCEv2 lane for memory sends its reason and the requester falls back to TLS", async t => {
+  const { engine, outbound, lanes, peer } = await roceFixture(t, { inboundMiB: 1030, outboundMiB: 64_000, floorMiB: 1024 });
+  const session = await outbound.connect(peer, t.signal);
+  assert.equal(lanes.length, 1);
+  assert.equal(engine.lanes.length, 0);
+  assert.equal(session.native, undefined);
+  assert.equal(session.fallback, "0.0.0.0 to 127.0.0.1: The peer refused the RoCEv2 lane: the lane needs 35 MiB beyond a " +
+    "1024 MiB floor and 0 MiB held for lanes being set up; 1030 MiB of host memory is available");
+});
+
+test("an exporter holds memory for each lane in setup until that lane closes", async t => {
+  const { engine, peer, requester } = await roceFixture(t, { inboundMiB: 1024 + 50, outboundMiB: 64_000, floorMiB: 1024 });
+  const url = new URL(peer.url);
+  async function propose() {
+    const socket = connect({ ...requester, host: url.hostname, port: Number(url.port), rejectUnauthorized: false, minVersion: "TLSv1.3" });
+    await once(socket, "secureConnect", { signal: t.signal });
+    socket.write(`GET /v1/peer HTTP/1.1\r\nHost: ${url.host}\r\nConnection: Upgrade\r\nUpgrade: fabric-peer\r\n` +
+      `Fabric-Incarnation: ${randomBytes(16).toString("hex")}\r\nFabric-Attempt: ${randomBytes(16).toString("hex")}\r\n` +
+      `Fabric-Lane: ${JSON.stringify({ sender: "10.80.0.2", receiver: "10.80.0.1" })}\r\n\r\n`);
+    // Leaving a for-await loop would destroy the socket and close the lane.
+    const reply = Promise.withResolvers();
+    let head = "";
+    socket.on("data", chunk => {
+      head += chunk;
+      if (head.includes("\r\n\r\n")) reply.resolve(head);
+    });
+    return { socket, head: await reply.promise };
+  }
+  const first = await propose();
+  assert.match(first.head, /^HTTP\/1\.1 101 /);
+  assert.equal(engine.lanes.length, 1);
+  // 50 MiB above the floor holds one 34.25 MiB lane, so a second lane in setup at the same time is refused.
+  const second = await propose();
+  assert.match(second.head, /^HTTP\/1\.1 503 /);
+  assert.match(second.head, /\r\nFabric-Lane-Refusal: the lane needs 35 MiB beyond a 1024 MiB floor and 35 MiB held for lanes being set up; 1074 MiB of host memory is available\r\n/);
+  second.socket.destroy();
+  first.socket.destroy();
+  await engine.lanes[0].closed;
+  const third = await propose();
+  assert.match(third.head, /^HTTP\/1\.1 101 /);
+  assert.equal(engine.lanes.length, 2);
+  third.socket.destroy();
+  await engine.lanes[1].closed;
 });

@@ -9,8 +9,7 @@ enum {
     max_handles = 1024,
     key_bytes = 32,
     default_tail_us = 200,
-    max_tail_us = 20000,
-    floor_mib = 20 * 1024
+    max_tail_us = 20000
 };
 
 /* A reply returns one credit after its receive slot has been reposted. */

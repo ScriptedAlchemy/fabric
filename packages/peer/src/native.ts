@@ -50,7 +50,10 @@ export interface PeerEngine {
 }
 
 export interface NativePeer {
-  start(local: string, remote: string, port: number, key: Buffer): PeerEngine;
+  /** Bytes one engine registers for its lanes. */
+  readonly laneBytes: number;
+  /** `admittedBytes` is what lane admission reserved; the engine refuses to register more with ENOMEM. */
+  start(local: string, remote: string, port: number, key: Buffer, admittedBytes: number): PeerEngine;
 }
 
 /** The caller supplies the path after verifying the artifact's manifest digest. */

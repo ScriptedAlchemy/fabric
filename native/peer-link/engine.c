@@ -38,17 +38,16 @@ static void fail(struct engine *e, int error)
     link_stop(e);
 }
 
-static bool reserve_memory(size_t bytes)
+static size_t lane_stride(unsigned index)
 {
-    FILE *info = fopen("/proc/meminfo", "r");
-    if (!info) return false;
-    char line[256];
-    unsigned long kib = 0;
-    while (fgets(line, sizeof(line), info)) {
-        if (sscanf(line, "MemAvailable: %lu kB", &kib) == 1) break;
-    }
-    fclose(info);
-    return kib >= floor_mib * 1024ul + (bytes + 1023) / 1024;
+    return (sizeof(struct frame) + (index == lane_bulk ? bulk_bytes : small_bytes) + 4095) & ~(size_t)4095;
+}
+
+size_t link_lane_bytes(void)
+{
+    size_t bytes = 0;
+    for (unsigned i = 0; i < lane_count; i++) bytes += 2 * wire_slots * lane_stride(i);
+    return bytes;
 }
 
 static bool rocev2(struct engine *e, struct lane *lane)
@@ -73,9 +72,9 @@ static bool setup_lane(struct engine *e, unsigned index)
     struct lane *lane = &e->lanes[index];
     struct rdma_cm_id *id = lane->id;
     lane->capacity = index == lane_bulk ? bulk_bytes : small_bytes;
-    lane->stride = (sizeof(struct frame) + lane->capacity + 4095) & ~(size_t)4095;
+    lane->stride = lane_stride(index);
     lane->bytes = 2 * wire_slots * lane->stride;
-    if (!reserve_memory(lane->bytes)) { errno = ENOMEM; return false; }
+    if (lane->bytes > e->admitted - e->registered) { errno = ENOMEM; return false; }
     lane->memory = mmap(NULL, lane->bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (lane->memory == MAP_FAILED) { lane->memory = NULL; return false; }
     lane->channel = ibv_create_comp_channel(id->verbs);

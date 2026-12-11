@@ -118,7 +118,8 @@ struct engine {
     pthread_mutex_t lock;
     pthread_cond_t disk_ready;
     int signal;
-    unsigned registered, descriptors, opening, borrowed, rejected;
+    /* Lanes register at most the bytes their caller's memory admission reserved. */
+    unsigned admitted, registered, descriptors, opening, borrowed, rejected;
     uint32_t last_handle;
     uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
     unsigned disk_started;
@@ -127,6 +128,7 @@ struct engine {
     void (*notify)(struct engine *);
 };
 
+size_t link_lane_bytes(void);
 bool link_listen(struct engine *e, uint16_t *port);
 void *link_progress(void *opaque);
 void link_wake(struct engine *e);

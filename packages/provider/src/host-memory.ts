@@ -27,13 +27,16 @@ export function parseVmStat(text: string) {
   return Math.floor(pages * Number(pageSize) / bytesPerMiB);
 }
 
+/** MemAvailable, capped by what the process's cgroup still allows when it has a limit. */
+export function linuxAvailableMemoryMiB(meminfo: string, constrainedBytes = constrainedMemory(), availableBytes = availableMemory()) {
+  const host = parseMeminfo(meminfo);
+  if (host === undefined) return;
+  return constrainedBytes ? Math.min(host, Math.floor(availableBytes / bytesPerMiB)) : host;
+}
+
 export function readHostAvailableMemoryMiB() {
   try {
-    if (process.platform === "linux") {
-      const host = parseMeminfo(readFileSync("/proc/meminfo", "utf8"));
-      if (host === undefined) return;
-      return constrainedMemory() ? Math.min(host, Math.floor(availableMemory() / bytesPerMiB)) : host;
-    }
+    if (process.platform === "linux") return linuxAvailableMemoryMiB(readFileSync("/proc/meminfo", "utf8"));
     if (process.platform === "darwin") {
       return parseVmStat(execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 100 }));
     }

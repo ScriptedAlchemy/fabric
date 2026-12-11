@@ -45,9 +45,13 @@ test("the native build publishes a verified peer engine", {
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
   const engine = require(artifact.path);
   assert.ok(engine.now() > 0n);
-  assert.throws(() => engine.start("0.0.0.0", "invalid", 0, Buffer.alloc(32)), { errno: 22 });
-  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32), true), { errno: 22 });
-  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 1, Buffer.alloc(32), "open"), { errno: 22 });
+  // Both lanes: 2 x 16 slots of a 1 MiB bulk frame and of a 64 KiB small frame, each rounded up to whole pages.
+  assert.equal(engine.laneBytes, 32 * (1024 * 1024 + 4096) + 32 * (64 * 1024 + 4096));
+  assert.throws(() => engine.start("0.0.0.0", "invalid", 0, Buffer.alloc(32), engine.laneBytes), { errno: 22 });
+  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32)), { errno: 22 }, "a lane needs its admitted bytes");
+  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32), -1), { errno: 22 });
+  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 0, Buffer.alloc(32), engine.laneBytes, true), { errno: 22 });
+  assert.throws(() => engine.start("127.0.0.1", "127.0.0.1", 1, Buffer.alloc(32), engine.laneBytes, "open"), { errno: 22 });
 
   await t.test("the native engine reads the shared vectors and authenticates each lane class", async () => {
     await run(frameTest, [fileURLToPath(new URL("./fixtures/peer-frame-headers.txt", import.meta.url))]);
@@ -63,15 +67,17 @@ test("the native build publishes a verified peer engine", {
     for (const [i, byte] of [5, 7, 11, 13].entries()) contents.fill(byte, i * 4096, (i + 1) * 4096);
     await writeFile(fixture, contents);
     const key = Buffer.alloc(32, 0x65);
-    const server = engine.start(address, address, 0, key, "open");
+    const server = engine.start(address, address, 0, key, engine.laneBytes, "open");
     void server.ready.catch(() => {});
     let client;
     try {
       const file = await open(fixture, "r");
       try { server.register(1, 11, file.fd, false, engine.now() + 60_000_000_000n, false); }
       finally { await file.close(); }
-      client = engine.start(address, address, server.port, key);
+      client = engine.start(address, address, server.port, key, engine.laneBytes);
       await Promise.all([server.ready, client.ready]);
+      assert.equal(server.stats().reservedBytes, engine.laneBytes, "admission reserves exactly the bytes the lanes register");
+      assert.equal(client.stats().reservedBytes, engine.laneBytes);
       const commands = [];
       const response = Buffer.alloc(64 * 1024);
       const command = client.command(peerOperation.filesystem, 11, 0, Buffer.from("getattr"), response);
@@ -181,6 +187,26 @@ test("the native build publishes a verified peer engine", {
     }
   });
 
+  await t.test("an engine registers no more lane memory than its admission reserved", {
+    skip: !helper && "needs RDMA",
+  }, async () => {
+    const [{ address }] = helper.interfaces;
+    const key = Buffer.alloc(32, 0x4d);
+    const server = engine.start(address, address, 0, key, engine.laneBytes - 1);
+    const refused = assert.rejects(server.ready, { errno: 12 });
+    const client = engine.start(address, address, server.port, key, engine.laneBytes);
+    try {
+      await refused;
+      client.stop();
+      await assert.rejects(client.ready);
+    } finally {
+      client.stop();
+      server.stop();
+      await Promise.all([client.closed, server.closed]);
+    }
+    assert.equal((await server.closed).reservedBytes, 0);
+  });
+
   await t.test("a small-class reply reaches an awake JavaScript thread without waiting for the engine thread", {
     skip: !helper && "needs RDMA",
   }, async () => {
@@ -189,9 +215,9 @@ test("the native build publishes a verified peer engine", {
     // calls 2 ms apart from about 130 µs to about 45 µs. Every gap below outlasts the engine's 200 µs polling tail.
     const [{ address }] = helper.interfaces;
     const key = Buffer.alloc(32, 0x77);
-    const server = engine.start(address, address, 0, key);
+    const server = engine.start(address, address, 0, key, engine.laneBytes);
     void server.ready.catch(() => {});
-    const client = engine.start(address, address, server.port, key);
+    const client = engine.start(address, address, server.port, key, engine.laneBytes);
     try {
       await Promise.all([server.ready, client.ready]);
       assert.equal(server.stats().watching, 1);
@@ -253,11 +279,11 @@ test("the native build publishes a verified peer engine", {
     await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(root, "many", `${i}-${"n".repeat(96)}`), "")));
     const portable = await createFilesystemOperations(root);
     const key = Buffer.alloc(32, 32);
-    const server = engine.start(address, address, 0, key);
+    const server = engine.start(address, address, 0, key, engine.laneBytes);
     void server.ready.catch(() => {});
     let client;
     try {
-      client = engine.start(address, address, server.port, key);
+      client = engine.start(address, address, server.port, key, engine.laneBytes);
       await Promise.all([server.ready, client.ready]);
       const lease = engine.now() + 60_000_000_000n;
       const descriptor = await open(root, "r");

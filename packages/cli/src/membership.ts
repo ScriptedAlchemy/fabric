@@ -37,7 +37,7 @@ import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provide
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
-import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
+import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { listenRdmaProbes, probeTransports, rootRdmaHelper } from "@fabric/guest/rdma";
@@ -312,7 +312,9 @@ async function launch({ command, args, home }: Launch) {
         return files.handlePeer(session, frame, body, signal);
       },
       admit: async (peer, signal) => (await liveMembers(signal)).has(peer),
-      ...(rdma && engine && { native: engine, probe: probeTransports(rdma.helper, rdma.floorMiB) }) });
+      // Lanes are admitted against the floor and effective host or cgroup memory that guest admission uses.
+      ...(rdma && engine && { native: { engine, memory: { floorMiB: rdma.floorMiB, sample: hostMemorySampler() } },
+        probe: probeTransports(rdma.helper, rdma.floorMiB) }) });
     peers = sessions;
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.

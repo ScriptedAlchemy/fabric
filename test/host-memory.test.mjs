@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { defaultMemoryFloorMiB, hostMemorySampler, parseMeminfo, parseVmStat } from "@fabric/provider/host-memory";
+import { defaultMemoryFloorMiB, hostMemorySampler, linuxAvailableMemoryMiB, parseMeminfo, parseVmStat } from "@fabric/provider/host-memory";
 
 const fixture = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 
@@ -9,6 +9,14 @@ test("Linux reads MemAvailable from /proc/meminfo", () => {
   assert.equal(parseMeminfo(fixture("meminfo.txt")), 14_520);
   assert.equal(parseMeminfo("MemFree:  4096 kB\n"), undefined);
   assert.equal(parseMeminfo("MemAvailable:\t0 kB\n"), 0);
+});
+
+test("a cgroup limit caps Linux available memory for guests and peer lanes alike", () => {
+  const meminfo = fixture("meminfo.txt");
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 0, 0), 14_520);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 8 * 2 ** 30, 3 * 2 ** 30), 3072);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 64 * 2 ** 30, 60 * 2 ** 30), 14_520);
+  assert.equal(linuxAvailableMemoryMiB("MemFree:  4096 kB\n", 8 * 2 ** 30, 2 ** 30), undefined);
 });
 
 test("macOS available memory uses free, inactive and purgeable pages", () => {

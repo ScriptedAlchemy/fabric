@@ -9,6 +9,7 @@ import type { ProviderAddress } from "@fabric/contract/membership";
 import { hostLinks } from "@fabric/contract/transports";
 import { probeTransports, rootRdmaHelper } from "@fabric/guest/rdma";
 import { PeerSessions } from "@fabric/peer";
+import { hostMemorySampler } from "@fabric/provider/host-memory";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { nodeAssetBase } from "./build-dir.ts";
 import { nativePeer } from "./peer.ts";
@@ -55,7 +56,8 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
   if (rdma && (!bound?.length || !engine)) return { reason: "needs RDMA: Fabric peer engine or active RoCEv2 interface unavailable" };
   const sessions = new PeerSessions({ key, localLinks: bound ?? hostLinks().filter(link => link.address === local),
     handle: async () => { throw new Error("Unexpected inbound speed request"); }, admit: async () => false,
-    ...(engine && { native: engine, probe: probeTransports(helper, minimumMemoryMiB) }) });
+    ...(engine && { native: { engine, memory: { floorMiB: minimumMemoryMiB, sample: hostMemorySampler() } },
+      probe: probeTransports(helper, minimumMemoryMiB) }) });
 
   async function openLane() {
     const job = parseJobId(randomUUID());
