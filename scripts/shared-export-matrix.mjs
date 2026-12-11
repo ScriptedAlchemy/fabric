@@ -76,6 +76,32 @@ async function hostView(root, row, names, run) {
  * `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. `mapwrite` is the host
  * path of the static linux/arm64 mapwrite program.
  */
+
+async function copyTool(root, toolPath, name) {
+  await mkdir(join(root, ".tools"), { recursive: true });
+  await copyFile(toolPath, join(root, ".tools", name));
+  await chmod(join(root, ".tools", name), 0o755);
+}
+
+/** One member's exclusive record lock is visible to the other; killing the holder releases it. */
+export async function runLockSemantics({ root, writer, reader, lockproof, at = "/work", holder = writer, contender = reader }) {
+  const dir = "lock-semantics";
+  await rm(join(root, dir), { recursive: true, force: true });
+  await mkdir(join(root, dir), { recursive: true });
+  await writeFile(join(root, dir, "lock"), "locked\n");
+  await copyTool(root, lockproof, "lockproof");
+  const tool = "../.tools/lockproof";
+  const command = `cd ${at}/${dir} && ${tool}`;
+  const held = await holder(`cd ${at}/${dir} && (${tool} hold lock > holder.out 2>&1 </dev/null & pid=$!; until grep -q LOCKED holder.out; do kill -0 "$pid" || exit 1; sleep 0.025; done; cat holder.out)`);
+  const pid = Number(/^LOCKED (\d+)$/m.exec(held)?.[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { ok: false, held };
+  // The holder acquires its lock before publishing its PID. The second guest checks both F_GETLK and F_SETLK.
+  const conflict = await contender(`${command} contend lock`);
+  await holder(`kill -9 ${pid}`);
+  const acquired = await contender(`${command} acquire lock`);
+  return { ok: /CONTENDED/.test(conflict) && /ACQUIRED/.test(acquired), held, conflict, acquired };
+}
+
 export async function runMatrix({ root, writer, reader, mapwrite, at = "/work" }) {
   await mkdir(join(root, ".tools"), { recursive: true });
   await copyFile(mapwrite, join(root, ".tools/mapwrite"));

@@ -689,7 +689,7 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
     if (copy < 0) return throw_error(env, errno);
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
-    int error = link_register(e, scope, &id, copy, writable, expires, gate);
+    int error = link_register(e, scope, &id, copy, writable, (fcntl(copy, F_GETFL) & O_APPEND) != 0, expires, gate);
     pthread_mutex_unlock(&e->lock);
     if (error) { close(copy); return throw_error(env, error); }
     return number(env, id);
@@ -724,7 +724,7 @@ static napi_value bind_mount(napi_env env, napi_callback_info info)
             struct native_mount *mount = &e->mounts[i];
             if (mount->scope && mount->root >= 0) continue;
             *mount = (struct native_mount){ .scope = scope, .root = root, .path = copy, .device = stat.st_dev,
-                .inode = stat.st_ino, .deadline = deadline, .writable = writable };
+                .inode = stat.st_ino, .deadline = deadline, .writable = writable, .lock_owner = peer_locks_new_owner() };
             if (e->ready) link_wake(e);
             error = 0;
             break;
@@ -1002,12 +1002,70 @@ static napi_value clock_now(napi_env env, napi_callback_info info)
     return result;
 }
 
+/* TLS-only and native mounts use the same lock table when served by this provider. */
+static napi_value new_lock_owner(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    napi_value result;
+    napi_create_bigint_uint64(env, peer_locks_new_owner(), &result);
+    return result;
+}
+
+static napi_value file_lock(napi_env env, napi_callback_info info)
+{
+    napi_value args[4], result;
+    size_t argc = 4, length;
+    void *body;
+    uint64_t owner, device, inode;
+    struct path_command command = { 0 };
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc != 4 || !uint64(env, args[0], &owner) || !owner ||
+        !uint64(env, args[1], &device) || !uint64(env, args[2], &inode) ||
+        napi_get_buffer_info(env, args[3], &body, &length) != napi_ok ||
+        path_command(body, length, &command) ||
+        (command.operation != path_lock && command.operation != path_get_lock)) return throw_error(env, EINVAL);
+    napi_create_object(env, &result);
+    if (command.operation == path_lock) {
+        const int status = peer_locks_apply(owner, command.handle, device, inode, &command.lock);
+        if (status == 2) return throw_error(env, ENOMEM);
+        field(env, result, "status", status);
+    } else {
+        struct lock_answer answer;
+        peer_locks_query(owner, device, inode, &command.lock, &answer);
+        field(env, result, "type", answer.type);
+        field(env, result, "start", answer.start);
+        field(env, result, "length", answer.length);
+        field(env, result, "procId", answer.proc_id);
+        napi_value client_id;
+        napi_create_string_utf8(env, "", 0, &client_id);
+        napi_set_named_property(env, result, "clientId", client_id);
+    }
+    return result;
+}
+
+static napi_value release_file_locks(napi_env env, napi_callback_info info)
+{
+    napi_value args[2], result;
+    size_t argc = 2;
+    uint64_t owner;
+    uint32_t handle;
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc != 2 || !uint64(env, args[0], &owner) || !owner ||
+        !integer(env, args[1], 1, UINT32_MAX, &handle)) return throw_error(env, EINVAL);
+    peer_locks_release_handle(owner, handle);
+    napi_get_undefined(env, &result);
+    return result;
+}
+
 NAPI_MODULE_INIT()
 {
     if (ibv_fork_init()) return throw_error(env, errno);
     const napi_property_descriptor methods[] = {
         { .utf8name = "start", .method = start },
         { .utf8name = "now", .method = clock_now },
+        { .utf8name = "newLockOwner", .method = new_lock_owner },
+        { .utf8name = "fileLock", .method = file_lock },
+        { .utf8name = "releaseFileLocks", .method = release_file_locks },
     };
     napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
     field(env, exports, "laneBytes", link_lane_bytes());

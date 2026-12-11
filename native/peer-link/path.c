@@ -30,14 +30,29 @@ static bool utf8(const unsigned char *text, size_t size)
 int path_command(const void *body, size_t size, struct path_command *command)
 {
     const unsigned char *bytes = body;
-    if (size < 2 || size > peer_path_max + 2 || bytes[0] < path_getattr || bytes[0] > path_walk) return EINVAL;
+    if (size < 2 || size > peer_path_max + 2 || bytes[0] < path_getattr || bytes[0] > path_get_lock) return EINVAL;
     command->operation = bytes[0];
     command->flags = bytes[1];
-    if (command->operation != path_open && command->operation != path_walk && command->flags) return EINVAL;
+    if (command->operation != path_open && command->operation != path_walk && command->operation != path_lock && command->operation != path_get_lock && command->flags) return EINVAL;
     if (command->operation == path_walk && (!command->flags || command->flags > peer_walk_names)) return EINVAL;
     if (command->operation == path_file_getattr || command->operation == path_close) {
         if (size != 6) return EINVAL;
         memcpy(&command->handle, bytes + 2, sizeof(command->handle));
+        return command->handle ? 0 : EINVAL;
+    }
+    if (command->operation == path_lock || command->operation == path_get_lock) {
+        if (size != 28) return EINVAL;
+        command->lock.type = bytes[1];
+        command->lock.block = bytes[2] != 0;
+        if (bytes[2] > 1 || bytes[3] || command->lock.type > 2 ||
+            (command->operation == path_get_lock && (command->lock.type == 2 || command->lock.block))) return EINVAL;
+        memcpy(&command->handle, bytes + 4, sizeof(command->handle));
+        memcpy(&command->lock.start, bytes + 8, sizeof(command->lock.start));
+        memcpy(&command->lock.length, bytes + 16, sizeof(command->lock.length));
+        memcpy(&command->lock.proc_id, bytes + 24, sizeof(command->lock.proc_id));
+        const uint64_t max_safe_integer = (UINT64_C(1) << 53) - 1;
+        if (command->lock.start > max_safe_integer || command->lock.length > max_safe_integer ||
+            (command->lock.length && command->lock.length - 1 > max_safe_integer - command->lock.start)) return EINVAL;
         return command->handle ? 0 : EINVAL;
     }
     if (command->operation == path_open &&
@@ -233,18 +248,36 @@ static int directory(int root, const char *path, struct path_result *result)
     return 0;
 }
 
-int path_execute(const struct path_command *command, int root, int handle, bool writable,
-    const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result)
+int path_execute(const struct path_command *command, int root, int handle, uint32_t handle_id, uint64_t owner,
+    bool writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result)
 {
     struct stat info;
     if (command->operation == path_close) {
-        if (handle >= 0) close(handle);
+        if (handle >= 0) {
+            close(handle);
+        }
         result->length = sprintf(body, "{\"result\":null}");
         return 0;
     }
     if (command->operation == path_file_getattr) {
         if (fstat(handle, &info)) return errno;
         result->length = attributes(body, &info, true);
+        return 0;
+    }
+    if (command->operation == path_lock || command->operation == path_get_lock) {
+        if (command->operation == path_lock && !writable) return EROFS;
+        if (handle < 0) return EBADF;
+        if (fstat(handle, &info)) return errno;
+        if (command->operation == path_lock) {
+            int status = peer_locks_apply(owner, handle_id, info.st_dev, info.st_ino, &command->lock);
+            if (status == 2) return ENOMEM;
+            result->length = sprintf(body, "{\"result\":{\"status\":%d}}", status == 0 ? 0 : 1);
+        } else {
+            struct lock_answer answer;
+            peer_locks_query(owner, info.st_dev, info.st_ino, &command->lock, &answer);
+            result->length = sprintf(body, "{\"result\":{\"type\":%u,\"start\":%llu,\"length\":%llu,\"procId\":%u,\"clientId\":\"\"}}",
+                answer.type, (unsigned long long)answer.start, (unsigned long long)answer.length, answer.proc_id);
+        }
         return 0;
     }
     if (lstat(root_path, &info)) return errno;
@@ -264,7 +297,7 @@ int path_execute(const struct path_command *command, int root, int handle, bool 
     const unsigned flags = command->flags;
     if (!writable && (flags & 14)) return EROFS;
     const unsigned access = flags & 2 ? flags & 1 ? O_RDWR : O_WRONLY : O_RDONLY;
-    const int fd = path_openat(root, command->path, access | O_NOFOLLOW | O_NONBLOCK | (flags & 4 ? O_TRUNC : 0));
+    const int fd = path_openat(root, command->path, access | O_NOFOLLOW | O_NONBLOCK | (flags & 4 ? O_TRUNC : 0) | (flags & 8 ? O_APPEND : 0));
     if (fd < 0) return errno;
     int error = 0;
     if (fstat(fd, &info)) error = errno;
@@ -273,5 +306,6 @@ int path_execute(const struct path_command *command, int root, int handle, bool 
     result->attributes = info;
     result->opened = fd;
     result->writable = flags & 2;
+    result->append = (flags & 8) != 0;
     return 0;
 }

@@ -31,7 +31,7 @@ export function acrossMountBenchmark(here: string, elsewhere: string, where: str
     arms: ["guest-here", "guest-elsewhere"],
     doesNotShow: [
       "Concurrent writers.",
-      "File lock behaviour. Locks stay local to each guest.",
+      "File lock behaviour.",
       "Many small files.",
       "A 256 MiB transfer. This run copies 1 MiB of zeros.",
     ],

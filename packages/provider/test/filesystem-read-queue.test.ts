@@ -91,15 +91,15 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
     Buffer.from("ijklmnop"));
 
   // Close waits for a read admitted before it. A read submitted after close is rejected once retirement completes.
-  const closeReadGate = deferred<ReadResult>();
+  const closeReadGate = deferred();
   entered = 0;
   FileHandle.prototype.read = function patchedCloseRead(this: unknown, ...args: Parameters<ReadMethod>) {
-    void originalRead.apply(this, args).catch(() => {});
+    const read = originalRead.apply(this, args);
     entered++;
     if (entered === 1) {
-      return closeReadGate.promise.then(() => releaseRead(args, args[2] ?? args[0].byteLength));
+      return Promise.all([read, closeReadGate.promise]).then(([result]) => result);
     }
-    return originalRead.apply(this, args);
+    return read;
   };
   const closingRead = operations.execute({ op: "read", args: [handle, 0, 4] }, undefined);
   await waitFor(() => entered === 1);
@@ -108,7 +108,7 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
   void close.then(() => { closeSettled = true; });
   await turn();
   assert.equal(closeSettled, false, "close waits for the active reader");
-  closeReadGate.resolve({ bytesRead: 4, buffer: Buffer.from("ABCD") });
+  closeReadGate.resolve();
   assert.deepEqual(Buffer.from(await closingRead as Uint8Array), Buffer.from("ABCD"));
   await close;
   assert.equal(closeSettled, true);

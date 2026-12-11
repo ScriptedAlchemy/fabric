@@ -10,6 +10,7 @@ import { decodeJsonText } from "@fabric/contract";
 import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
+import type { NativeFileLocks } from "@fabric/peer/native";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
@@ -174,6 +175,7 @@ export function createFileExports(options: {
   origin(): string;
   liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>>;
   signal?: AbortSignal;
+  readonly nativeLocks?: NativeFileLocks | undefined;
 }) {
   type LiveExport = PublishedExport & {
     readonly url: string;
@@ -535,7 +537,7 @@ export function createFileExports(options: {
         const unreserve = copy ? undefined : reserve(liveDirectories, source);
         const description = { ...requested, exporter: options.exporter, url, ...(id && { snapshot: id.value }) };
         try {
-          const server = await createFilesystemOperations(copy?.directory ?? source);
+          const server = await createFilesystemOperations(copy?.directory ?? source, options.nativeLocks);
           if (closing || hold?.destroyed) {
             await server.close();
             throw new MembershipError(503, "The export publication ended");

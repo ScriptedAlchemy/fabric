@@ -111,6 +111,29 @@ export interface FsOpenFlags {
  * after the path is renamed or removed. Without `write` the file cannot be
  * opened for writing (EACCES).
  */
+export interface FsLockRequest {
+	/** 0 read/shared, 1 write/exclusive, 2 unlock. */
+	type: 0 | 1 | 2;
+	block: boolean;
+	start: number;
+	length: number;
+	procId: number;
+	clientId?: string;
+}
+
+export interface FsLockResult {
+	/** 0 success, 1 conflict for a non-blocking request. */
+	status: 0 | 1;
+}
+
+export interface FsGetLockResult {
+	type: 0 | 1 | 2;
+	start: number;
+	length: number;
+	procId: number;
+	clientId: string;
+}
+
 export interface FsFile {
 	read(offset: number, length: number): MaybePromise<Uint8Array>;
 	/** Returns the bytes written. */
@@ -118,6 +141,8 @@ export interface FsFile {
 	getattr?(): MaybePromise<FsAttr>;
 	setattr?(attr: FsSetAttr): MaybePromise<void>;
 	fsync?(): MaybePromise<void>;
+	lock?(request: FsLockRequest): MaybePromise<FsLockResult>;
+	getLock?(request: Omit<FsLockRequest, "type" | "block"> & { type: 0 | 1 }): MaybePromise<FsGetLockResult>;
 	close?(): MaybePromise<void>;
 }
 
@@ -147,7 +172,7 @@ export interface Fs {
 	 */
 	openAttr?(path: string, flags: FsOpenFlags): MaybePromise<{ file: FsFile; attr: FsAttr }>;
 	/** Create a regular file (EEXIST if the name exists) and return it open for reading and writing. */
-	create?(path: string, mode: number): MaybePromise<FsFile>;
+	create?(path: string, mode: number, options?: { append?: boolean }): MaybePromise<FsFile>;
 	mkdir?(path: string, mode: number): MaybePromise<void>;
 	symlink?(path: string, target: string): MaybePromise<void>;
 	readlink?(path: string): MaybePromise<string>;

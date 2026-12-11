@@ -58,6 +58,12 @@ export function buildMapwrite(out) {
   return join(out, "mapwrite");
 }
 
+/** Build the static guest program that exercises fcntl record locks. */
+export function buildLockProof(out) {
+  goBuild("./test/lockproof", out, "lockproof");
+  return join(out, "lockproof");
+}
+
 /** Build the agent with the proof's test-only roles, hub-local, wait-status and spawn-loop, into `out/span-proof`. */
 export function buildSpanProof(out) {
   goBuild(".", out, "span-proof", ["spanproof"]);

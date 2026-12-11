@@ -78,6 +78,23 @@ test("a peer walk carries the joined path and how many names to resolve, and its
   assert.throws(() => decodePeerOpened({ handle: "3", writable: false, attr: one, extra: 1 }), TypeError);
 });
 
+test("peer lock requests use one parsed 28-byte path frame", () => {
+  const request = { type: 1 as const, block: true, start: 7, length: 12, procId: 4321 };
+  const body = encodePeerPath("lockFile", ["42", request]);
+  assert.ok(body);
+  assert.equal(body.length, 28);
+  assert.deepEqual([...body.slice(0, 8)], [7, 1, 1, 0, 42, 0, 0, 0]);
+  assert.deepEqual(decodePeerPath(body), { op: "lockFile", args: ["42", request] });
+  assert.throws(() => decodePeerPath(body.slice(0, 27)), TypeError);
+  assert.throws(() => encodePeerPath("lockFile", ["0", request]), TypeError);
+  const query = { type: 0, start: 7, length: 12, procId: 4321 };
+  const get = encodePeerPath("getLock", ["42", query]);
+  assert.ok(get);
+  assert.deepEqual(decodePeerPath(get), { op: "getLock", args: ["42", query] });
+  get[2] = 1;
+  assert.throws(() => decodePeerPath(get), TypeError);
+});
+
 test("a peer job submission, its reply and its records have one wire shape", () => {
   const job = parseJob(guestJob);
   const grant = parseMountGrant({ export: "fixtures", mode: "ro", job: "job-123", exporter: providerId,

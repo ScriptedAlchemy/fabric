@@ -41,12 +41,14 @@ test("the native build publishes a verified peer engine", {
   const crypto = spawnSync("pkg-config", ["--cflags", "--libs", "libcrypto"], { encoding: "utf8" });
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
     fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)),
-    fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)),
+    fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
   const schedulerTest = join(directory, "scheduler");
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-Wl,--wrap=preadv2",
     fileURLToPath(new URL("./fixtures/peer-link-scheduler.c", import.meta.url)),
-    fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)),
+    fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", schedulerTest]);
   const engine = require(artifact.path);
   assert.ok(engine.now() > 0n);
@@ -365,7 +367,7 @@ test("the native build publishes a verified peer engine", {
     await symlink(directory, join(root, "outside"));
     await symlink("regular", join(root, "inside"));
     await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(root, "many", `${i}-${"n".repeat(96)}`), "")));
-    const portable = await createFilesystemOperations(root);
+    const portable = await createFilesystemOperations(root, engine);
     const key = Buffer.alloc(32, 32);
     const server = engine.start(address, address, 0, key, engine.laneBytes);
     void server.ready.catch(() => {});
@@ -378,6 +380,7 @@ test("the native build publishes a verified peer engine", {
       try {
         server.bindMount(11, descriptor.fd, root, false, lease);
         server.bindMount(12, descriptor.fd, root, true, lease);
+        server.bindMount(13, descriptor.fd, root, true, lease);
       }
       finally { await descriptor.close(); }
       const args = ["/regular", { read: true, write: false, truncate: false, append: false }];
@@ -451,6 +454,31 @@ test("the native build publishes a verified peer engine", {
       assert.equal(actual.uid, undefined, "descriptor attributes use the same guest owner as path attributes");
       assert.equal(actual.gid, undefined);
       assert.equal(actual.version, fileAttributesVersion(actual));
+      const lock = { type: 1, start: 0, length: 0, procId: 42, block: false };
+      assert.equal((await command("lockFile", [handle.handle, lock], 11)).error.code, "EROFS");
+      await writeFile(join(root, "append-shared"), "first");
+      const { result: first } = await command("open", ["/append-shared", { ...args[1], write: true, append: true }], 12);
+      const { result: second } = await command("open", ["/append-shared", { ...args[1], write: true, append: true }], 13);
+      const tls = { ...access, scope: "tls", mode: "rw" };
+      const throughTls = await portable.execute({ op: "open", args: ["/append-shared", { ...args[1], write: true }] }, tls);
+      const lockThroughTls = () => portable.execute({ op: "lockFile", args: [throughTls.handle, lock] }, tls);
+      assert.deepEqual(await lockThroughTls(), { status: 0 });
+      assert.deepEqual((await command("lockFile", [first.handle, lock], 12)).result, { status: 1 });
+      await portable.execute({ op: "closeFile", args: [throughTls.handle] }, tls);
+      assert.deepEqual((await command("lockFile", [first.handle, lock], 12)).result, { status: 0 });
+      assert.deepEqual((await command("lockFile", [second.handle, lock], 13)).result, { status: 1 });
+      assert.equal((await command("getLock", [second.handle, lock], 13)).result.type, 1);
+      const write = (scope, handle, body) =>
+        client.invoke(peerOperation.write, scope, Number(handle), 0n, body.length, 0, body, Buffer.alloc(peerTimingBytes));
+      const records = Array.from({ length: 12 }, (_, i) => `\nrecord ${i}`);
+      for (let i = 0; i < records.length; i += 2) {
+        await Promise.all([write(12, first.handle, Buffer.from(records[i])), write(13, second.handle, Buffer.from(records[i + 1]))]);
+      }
+      assert.deepEqual((await readFile(join(root, "append-shared"), "utf8")).split("\n").slice(1).sort(), records.map(record => record.trimStart()).sort());
+      await command("closeFile", [first.handle], 12);
+      assert.deepEqual((await command("lockFile", [second.handle, lock], 13)).result, { status: 0 });
+      await command("closeFile", [second.handle], 13);
+      await server.retireMount(13);
       assert.equal((await command("fileGetattr", [handle.handle], 12)).error.code, "EBADF");
       assert.equal((await command("closeFile", [handle.handle], 12)).error.code, "EBADF");
       await writeFile(join(root, "truncated"), "bytes to drop");

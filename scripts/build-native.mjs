@@ -44,7 +44,7 @@ const targets = {
     name: "fabric-peer-link", file: "fabric-peer-link.node",
     command: [peerSanitizer ? "gcc" : "cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
       ...(peerSanitizer ? ["-g", "-fno-omit-frame-pointer", `-fsanitize=${peerSanitizer}`] : []),
-      ...["engine.c", "addon.c", "path.c"].map(file => join(root, "native/peer-link", file)), ...rdma.stdout.trim().split(/\s+/)],
+      ...["engine.c", "addon.c", "path.c", "locks.c"].map(file => join(root, "native/peer-link", file)), ...rdma.stdout.trim().split(/\s+/)],
   }] : [])] : [],
   darwin: [
     ...(process.arch === "arm64" ? [{

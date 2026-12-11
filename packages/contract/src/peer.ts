@@ -3,6 +3,7 @@ import { parseJobId, sha256At } from "./identifiers.ts";
 import { parseJob, parseJobEvent, parseJobOutcome } from "./jobs.ts";
 import type { Job, JobId, JobOutcome, JobStatusEvent, MountGrant, ParseResult } from "./types.ts";
 import { arrayAt, decodeJsonText, fail, literalAt, ok, onlyFields, recordAt, stringAt } from "./validation.ts";
+import { isRecord } from "./wire.ts";
 
 /** Peer frame header. All integers on the wire are unsigned and little-endian. */
 export const peerHeaderBytes = 88;
@@ -17,11 +18,44 @@ export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5
   mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
-const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6 } as const;
+const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6, lockFile: 7, getLock: 8 } as const;
 const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const pathBytes = new TextEncoder();
 /** The most names one walk resolves, as in one 9P Twalk. */
 export const peerWalkNames = 16;
+export const peerLockTypes = { read: 0, write: 1, unlock: 2 } as const;
+export const peerLockStatus = { success: 0, blocked: 1 } as const;
+export const peerLockWireBytes = 28;
+
+export interface PeerLockRequest {
+  readonly type: 0 | 1 | 2;
+  readonly block: boolean;
+  readonly start: number;
+  readonly length: number;
+  readonly procId: number;
+}
+
+function lockHandle(value: unknown) {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,9}$/.test(value) || Number(value) > 0xffffffff) {
+    throw new TypeError("Invalid peer path handle");
+  }
+  return Number(value);
+}
+
+function lockRequest(value: unknown): PeerLockRequest {
+  if (!isRecord(value)) throw new TypeError("Invalid peer lock request");
+  const type = value.type;
+  const block = value.block;
+  const start = value.start;
+  const length = value.length;
+  const procId = value.procId;
+  if (type !== 0 && type !== 1 && type !== 2) throw new TypeError("Invalid peer lock type");
+  if (typeof block !== "boolean") throw new TypeError("Invalid peer lock flags");
+  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0) throw new TypeError("Invalid peer lock start");
+  if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0 || (length > 0 && length - 1 > Number.MAX_SAFE_INTEGER - start)) throw new TypeError("Invalid peer lock length");
+  if (typeof procId !== "number" || !Number.isInteger(procId) || procId < 0 || procId > 0xffffffff) throw new TypeError("Invalid peer lock process");
+  return { type, block, start, length, procId };
+}
 
 export function isPeerPathOperation(op: unknown): op is keyof typeof pathCodes {
   return typeof op === "string" && Object.hasOwn(pathCodes, op);
@@ -41,13 +75,29 @@ export function encodePeerPath(op: string, args: readonly unknown[]) {
   if (!isPeerPathOperation(op)) return undefined;
   const code = pathCodes[op];
   if (code === 2 || code === 4) {
-    const handle = args[0];
-    if (args.length !== 1 || typeof handle !== "string" || !/^[1-9][0-9]{0,9}$/.test(handle) || Number(handle) > 0xffffffff) {
-      throw new TypeError("Invalid peer path handle");
-    }
+    const handle = lockHandle(args[0]);
+    if (args.length !== 1) throw new TypeError("Invalid peer path arguments");
     const body = new Uint8Array(6);
     body[0] = code;
-    new DataView(body.buffer).setUint32(2, Number(handle), true);
+    new DataView(body.buffer).setUint32(2, handle, true);
+    return body;
+  }
+  if (code === 7 || code === 8) {
+    if (args.length !== 2) throw new TypeError("Invalid peer lock arguments");
+    const handle = lockHandle(args[0]);
+    const value = args[1];
+    if (!isRecord(value)) throw new TypeError("Invalid peer lock request");
+    const lock = lockRequest(code === 7 ? value : { ...value, block: false });
+    if (code === 8 && lock.type === 2) throw new TypeError("Invalid peer lock query");
+    const body = new Uint8Array(peerLockWireBytes);
+    const view = new DataView(body.buffer);
+    body[0] = code;
+    body[1] = lock.type;
+    body[2] = lock.block ? 1 : 0;
+    view.setUint32(4, handle, true);
+    view.setBigUint64(8, BigInt(lock.start), true);
+    view.setBigUint64(16, BigInt(lock.length), true);
+    view.setUint32(24, lock.procId, true);
     return body;
   }
   if (args.length !== (code === 3 || code === 6 ? 2 : 1) || typeof args[0] !== "string") throw new TypeError("Invalid peer path arguments");
@@ -81,12 +131,29 @@ export function encodePeerPath(op: string, args: readonly unknown[]) {
 
 export function decodePeerPath(body: Uint8Array) {
   const [code, flags = 0] = body;
-  if (body.length < 2 || body.length > 4098 || (code !== 3 && code !== 6 && flags)) throw new TypeError("Invalid peer path command");
+  if (body.length < 2 || body.length > 4098 || (code !== 3 && code !== 6 && code !== 7 && code !== 8 && flags)) throw new TypeError("Invalid peer path command");
   if (code === 2 || code === 4) {
     if (body.length !== 6) throw new TypeError("Invalid peer path handle");
     const id = new DataView(body.buffer, body.byteOffset).getUint32(2, true);
     if (!id) throw new TypeError("Invalid peer path handle");
     return { op: code === 2 ? "fileGetattr" : "closeFile", args: [String(id)] };
+  }
+  if (code === 7 || code === 8) {
+    if (body.length !== peerLockWireBytes) throw new TypeError("Invalid peer lock frame");
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const type = body[1];
+    if ((type !== 0 && type !== 1 && type !== 2) || (code === 8 && (type === 2 || body[2] !== 0)) || body[2]! > 1 || body[3] !== 0) throw new TypeError("Invalid peer lock request");
+    const id = view.getUint32(4, true);
+    if (!id) throw new TypeError("Invalid peer path handle");
+    const start = view.getBigUint64(8, true);
+    const length = view.getBigUint64(16, true);
+    if (start > BigInt(Number.MAX_SAFE_INTEGER) || length > BigInt(Number.MAX_SAFE_INTEGER) ||
+        (length > 0n && start + length - 1n > BigInt(Number.MAX_SAFE_INTEGER))) throw new TypeError("Peer lock range is too large");
+    const procId = view.getUint32(24, true);
+    const range = { start: Number(start), length: Number(length), procId };
+    return code === 7
+      ? { op: "lockFile", args: [String(id), { ...range, type, block: body[2] === 1 }] }
+      : { op: "getLock", args: [String(id), { ...range, type }] };
   }
   const path = paths.decode(body.subarray(2));
   if (code === 1 || code === 5) return { op: code === 1 ? "getattr" : "readdir", args: [path] };

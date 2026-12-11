@@ -10,7 +10,7 @@
 enum { small_bytes = 64 * 1024, bulk_bytes = 1024 * 1024 };
 enum operation { op_read = 1, op_echo, op_close, op_truncate, op_write,
     op_mount = 16, op_filesystem, op_unmount, op_reset, op_path, op_application, op_artifact_open, op_artifact_close, op_job, op_job_event };
-enum path_operation { path_getattr = 1, path_file_getattr, path_open, path_close, path_readdir, path_walk };
+enum path_operation { path_getattr = 1, path_file_getattr, path_open, path_close, path_readdir, path_walk, path_lock, path_get_lock };
 enum direction { call = 0, reply = 1 };
 
 struct frame {

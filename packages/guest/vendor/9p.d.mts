@@ -15,3 +15,5 @@ export function serve9p(transport: {
   add(fs: Fs, options: { readOnly: boolean }): { readonly stats: MountStats };
   close(): void;
 };
+
+export function nodeFs(root: string): Fs;

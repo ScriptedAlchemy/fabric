@@ -53,7 +53,14 @@ export interface PeerEngine {
   stop(): void;
 }
 
-export interface NativePeer {
+export interface NativeFileLocks {
+  newLockOwner(): bigint;
+  fileLock(owner: bigint, device: bigint, inode: bigint, command: Uint8Array):
+    { status: 0 | 1 } | { type: 0 | 1 | 2; start: number; length: number; procId: number; clientId: string };
+  releaseFileLocks(owner: bigint, handle: number): void;
+}
+
+export interface NativePeer extends NativeFileLocks {
   /** Bytes one engine registers for its lanes. */
   readonly laneBytes: number;
   /** `admittedBytes` is what lane admission reserved; the engine refuses to register more with ENOMEM. */
