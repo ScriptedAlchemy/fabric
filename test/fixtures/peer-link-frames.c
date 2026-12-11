@@ -45,8 +45,14 @@ static void check_headers(const char *path)
         }
         bool valid = length == sizeof(frame) && valid_frame_header(&frame);
         const bool path = !strcmp(name, "valid_path");
-        assert(valid == (path || !strcmp(name, "valid")));
-        if (valid) {
+        const bool page_release = !strcmp(name, "valid_page_release");
+        assert(valid == (path || page_release || !strcmp(name, "valid")));
+        if (page_release) {
+            assert(frame.seq == 0x0102030405060708 && frame.id == frame.seq);
+            assert(frame.scope == 0x82345678 && frame.handle == 0x11223344);
+            assert(frame.op == op_filesystem_page_release && frame.direction == call);
+            assert(!frame.offset && !frame.requested && !frame.length);
+        } else if (valid) {
             assert(frame.seq == 0x0102030405060708 && frame.id == 0x1122334455667788);
             assert(frame.offset == 0x0102131425263738 && frame.service_ns == 11 && frame.read_ns == 22 && frame.verify_ns == 33);
             assert(frame.scope == 0x82345678 && frame.handle == 0x11223344 && frame.length == 4096 && frame.requested == 8192);
@@ -55,7 +61,7 @@ static void check_headers(const char *path)
         }
         count++;
     }
-    assert(count == 8);
+    assert(count == 10);
     fclose(input);
 }
 

@@ -17,6 +17,7 @@ import { createFilesystemOperations, filesystemFailure } from "@fabric/provider/
 import { resolveNative } from "../packages/guest/src/native.ts";
 import { rootRdmaHelper } from "@fabric/guest/rdma";
 import { federationDirectory } from "./built-checkout.mjs";
+import { checkDirectoryCancellation } from "./fixtures/peer-directory-cancellation.mjs";
 
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
@@ -364,7 +365,7 @@ test("the native build publishes a verified peer engine", {
     await utimes(join(root, "regular"), mtime, mtime);
     await symlink(directory, join(root, "outside"));
     await symlink("regular", join(root, "inside"));
-    await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(root, "many", `${i}-${"n".repeat(96)}`), "")));
+    await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(root, "many", `${i}-${"n".repeat(220)}`), "")));
     const portable = await createFilesystemOperations(root);
     const key = Buffer.alloc(32, 32);
     const server = engine.start(address, address, 0, key, engine.laneBytes);
@@ -439,6 +440,19 @@ test("the native build publishes a verified peer engine", {
       const byName = (a, b) => a.name.localeCompare(b.name);
       assert.deepEqual((await command("readdir", ["/many"])).result.sort(byName), wire(await execute("readdir", ["/many"])).sort(byName));
       assert.ok(pages - before > 1);
+      await checkDirectoryCancellation(client.command.bind(client), 11, 12, () => server.stats().directoryPages);
+      const heldListing = Buffer.from(encodePeerPath("readdir", ["/many"]));
+      const heldOutput = Buffer.alloc(64 * 1024);
+      const holdPage = async scope => {
+        const length = await client.command(peerOperation.path, scope, 0, heldListing, heldOutput);
+        const { ticket } = decodePeerFilesystemPage(heldOutput.subarray(0, length));
+        assert.ok(ticket);
+        return ticket;
+      };
+      const ticket = await holdPage(12);
+      await client.command(peerOperation.filesystemPageRelease, 11, ticket, Buffer.alloc(0), Buffer.alloc(0));
+      assert.equal(server.stats().directoryPages, 1, "a different mount cannot release the ticket");
+      await holdPage(11);
       await unlink(invalidName);
       const { result: handle } = await command("open", args);
       const ordinary = await execute("open", args);
@@ -485,6 +499,7 @@ test("the native build publishes a verified peer engine", {
       assert.equal(server.stats().lateAdmissions, 0);
       assert.equal(server.stats().descriptors, 0);
       assert.equal(server.stats().mounts, 0);
+      assert.equal(server.stats().directoryPages, 0);
     } finally {
       client?.stop();
       server.stop();

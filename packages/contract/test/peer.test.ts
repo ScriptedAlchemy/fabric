@@ -20,6 +20,20 @@ test("the peer codec agrees with the native header vectors", () => {
     const [name, hex] = row.split(" ");
     assert.ok(hex);
     const bytes = Buffer.from(hex, "hex");
+    if (name === "valid_page_release") {
+      const header = decodePeerHeader(bytes);
+      assert.deepEqual(header, {
+        sequence: 0x0102030405060708n, request: 0x0102030405060708n, offset: 0n,
+        serviceNs: 0n, readNs: 0n, verifyNs: 0n, stream: 0x82345678, handle: 0x11223344,
+        length: 0, requested: 0, error: 0, operation: peerOperation.filesystemPageRelease, direction: 0,
+        tag: Uint8Array.from({ length: 16 }, (_, index) => index),
+      });
+      assert.deepEqual(Buffer.from(encodePeerHeader(header)), bytes);
+      for (const invalid of [{ stream: 0 }, { handle: 0 }, { offset: 1n }, { requested: 1 }, { length: 1 }]) {
+        assert.throws(() => encodePeerHeader({ ...header, ...invalid }), RangeError);
+      }
+      continue;
+    }
     if (name !== "valid" && name !== "valid_path") {
       assert.throws(() => decodePeerHeader(bytes), RangeError, name);
       continue;
