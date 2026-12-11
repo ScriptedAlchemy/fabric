@@ -1089,6 +1089,11 @@ test("a long persistent session keeps routing indexes bounded by live work and s
   // A terminal credit arriving after retirement is ignored instead of rebuilding or throwing.
   await alpha.emit({ t: "credit", id: processId(`worker-${commands - 1}`), fd: 1, bytes: 1 });
   await settledTurn();
+  // So are a close and a signal. An aborted command's origin forwards a kill for a placed process that has just
+  // exited, and that late signal must not fail the span as an unknown process.
+  await alpha.emit({ t: "closed", id: processId(`worker-${commands - 1}`), fd: 2 });
+  await alpha.emit({ t: "signal", id: processId(`worker-${commands - 1}`), signal: 9 });
+  await settledTurn();
 
   const report = await span.close();
   assert.equal(report.error, undefined);

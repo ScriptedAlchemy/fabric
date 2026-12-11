@@ -486,13 +486,12 @@ export function startSpan(options: SpanOptions): Span {
     if (phase === "draining" && member === origin &&
         (frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
     if (refused.has(frame.id) && member === origin) return;
-    if (tombstones.has(frame.id) && (frame.t === "credit" || frame.t === "closed")) return;
+    // A credit, a close or a signal can arrive after the ordered exit settled and the route was retired. An origin
+    // forwards a kill for a placed process that has just exited when its command is aborted. A finished process
+    // ignored these while it kept its route, and its tombstone ignores them the same way.
+    if (tombstones.has(frame.id) && (frame.t === "credit" || frame.t === "closed" || frame.t === "signal")) return;
     const process = processes.get(frame.id);
-    if (!process) {
-      // A terminal credit or close can arrive after the ordered exit settled and its compact tombstone was retained.
-      if (tombstones.has(frame.id) && (frame.t === "credit" || frame.t === "closed")) return;
-      throw new Error(`unknown process ${frame.id}`);
-    }
+    if (!process) throw new Error(`unknown process ${frame.id}`);
     // A root's frames are its command's while the command waits for it.
     const root = process.supervised ? process.root : undefined;
     if (frame.t === "closed" || frame.t === "credit") {
