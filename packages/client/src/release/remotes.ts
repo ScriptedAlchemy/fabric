@@ -177,7 +177,15 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
         message: `${release.name} is registered with an entry outside the verified cache`,
       });
     }
-    const entry = await loadContainer(release, args.remoteInfo.entry.split("/").pop() ?? "");
+    const entryUrl = new URL(args.remoteInfo.entry.replace(/^https:(?=file:)/, ""), release.manifestUrl);
+    const hit = entryUrl.protocol === "file:" ? located(fileURLToPath(entryUrl)) : undefined;
+    if (hit === undefined || hit.release !== release) {
+      throw new ReleaseRefused("unverified-load", {
+        path: args.remoteInfo.entry,
+        message: `${release.name} has an entry outside its verified cache`,
+      });
+    }
+    const entry = await loadContainer(release, hit.relative);
     if (!isEntry(entry)) throw new TypeError("The federation entry has no get() or init() method");
     return entry;
   }

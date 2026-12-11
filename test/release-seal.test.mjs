@@ -126,6 +126,28 @@ test("an untrusted publisher, a digest mismatch, and an unsupported contract are
   assert.deepEqual(await readdir(cache), []);
 });
 
+test("opaque assets retain their sealed bytes when first read and when read from cache", async (t) => {
+  const { directory } = await tree(t);
+  const assets = new Map([
+    ["opaque.bin", Buffer.concat([Buffer.from([0, 255, 127]), Buffer.from(RELEASE_NAME_PLACEHOLDER), Buffer.from([128, 0])])],
+    ["data.json", Buffer.from(JSON.stringify({ name: RELEASE_NAME_PLACEHOLDER }))],
+    ["notes.txt", Buffer.from(`before ${RELEASE_NAME_PLACEHOLDER} after\n`)],
+  ]);
+  for (const [path, bytes] of assets) await writeFile(join(directory, path), bytes);
+  const sealed = await seal(directory);
+  const cache = await mkdtemp(join(tmpdir(), "fabric-opaque-cache-"));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const release = await cacheRelease(directory, { cache, pins: [{ publisher, artifactManifest: sealed.digest }] });
+  for (const [path, expected] of assets) {
+    assert.equal((await readdir(release.directory)).includes(path), false);
+    assert.deepEqual(Buffer.from(await readReleaseFile(release, path)), expected);
+    // A subsequent read must verify the unchanged cached bytes without going back to the source.
+    await writeFile(join(directory, path), "source changed after caching");
+    assert.deepEqual(Buffer.from(await readReleaseFile(release, path)), expected);
+    assert.deepEqual(await readFile(join(release.directory, path)), expected);
+  }
+});
+
 test("sealing refuses a symlink instead of leaving it out of the manifest", async (t) => {
   for (const [name, target] of [["linked.js", "remoteEntry.js"], ["linked-dir", "."]]) {
     const { directory } = await tree(t);

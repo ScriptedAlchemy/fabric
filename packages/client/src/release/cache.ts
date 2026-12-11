@@ -242,8 +242,10 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
     if (field(error, "code") !== "ENOENT") throw error;
     return undefined;
   });
+  const relocatable = isExecutable(manifestPath) || manifestPath === "mf-manifest.json";
   if (cached !== undefined) {
-    if (sha256(normalizeBytes(cached, release.digest)) !== entry.sha256) {
+    const original = relocatable ? normalizeBytes(cached, release.digest) : cached;
+    if (sha256(original) !== entry.sha256) {
       throw new ReleaseRefused("digest-mismatch", { path: manifestPath, message: "Cached release bytes no longer match the sealed file" });
     }
     return cached;
@@ -253,7 +255,7 @@ export async function readReleaseFile(release: CachedRelease, manifestPath: stri
     throw new ReleaseRefused("unverified-load", { path: manifestPath, message: `${manifestPath} is missing from the verified cache` });
   }
   const sourceBytes = await verifiedSourceFile(release.source, entry, signal);
-  const stamped = stampBytes(sourceBytes, release.digest);
+  const stamped = relocatable ? stampBytes(sourceBytes, release.digest) : sourceBytes;
   await mkdir(dirname(cachedPath), { recursive: true, mode: 0o700 });
   await writeImmutable(cachedPath, stamped);
   return stamped;

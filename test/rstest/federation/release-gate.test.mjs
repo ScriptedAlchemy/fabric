@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -81,6 +81,43 @@ test("a release's lazy chunk and shared module load through the gate", async (t)
   const lazy = await host.loadRemote(`${release.name}/lazy`);
   assert.deepEqual(await lazy.value(), { late: "late-L", equal: true });
   assert.deepEqual(requests, []);
+});
+
+test("a release entry in a nested directory loads its capability and lazy chunks", async (t) => {
+  const { directory } = await resealed(t);
+  const manifestPath = join(directory, "mf-manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const entry = manifest.metaData.remoteEntry;
+  const nested = "entry assets";
+  const emitted = await readdir(directory);
+  await mkdir(join(directory, nested));
+  // Keep the emitted entry and its chunks together; only the manifest stays at the release root.
+  for (const file of emitted) {
+    if (file !== "mf-manifest.json" && file !== "artifact-manifest.json") {
+      await rename(join(directory, file), join(directory, nested, file));
+    }
+  }
+  entry.path = `${nested}/${entry.path}`;
+  for (const item of [...manifest.exposes, ...manifest.shared]) {
+    for (const assets of Object.values(item.assets)) {
+      for (const kind of ["sync", "async"]) assets[kind] = assets[kind].map((path) => `${nested}/${path}`);
+    }
+  }
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const { digest } = await reseal(directory, `nested-${hosts}`);
+  const cache = await mkdtemp(join(tmpdir(), "fabric nested cache "));
+  t.onTestFinished(() => rm(cache, { recursive: true, force: true }));
+  const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }], contracts: { "fabric.run": 1 } });
+  const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
+  const release = await gate.adopt(directory);
+  const opened = await gate.open({ capability: "fabric.run", release: release.digest });
+  try {
+    assert.deepEqual({ ...await opened.invoke("run", { id: "nested" }) }, { id: "nested", release: "L" });
+    const lazy = await host.loadRemote(`${release.name}/lazy`);
+    assert.deepEqual(await lazy.value(), { late: "late-L", equal: true });
+  } finally {
+    await opened.close();
+  }
 });
 
 test("a verified capability stays open for repeated calls and direct same-process binding", async (t) => {
