@@ -2,7 +2,23 @@
 // and disk workers are occupied or freed by setting their state, so each case is decided by events alone.
 #include "../../native/peer-link/engine.c"
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
+#include <sys/uio.h>
+
+extern ssize_t __real_preadv2(int fd, const struct iovec *iov, int iovcnt, off_t offset, int flags);
+
+static int nowait_failure;
+
+ssize_t __wrap_preadv2(int fd, const struct iovec *iov, int iovcnt, off_t offset, int flags)
+{
+    if (nowait_failure) {
+        errno = nowait_failure;
+        return -1;
+    }
+    return __real_preadv2(fd, iov, iovcnt, offset, flags);
+}
 
 static struct ibv_context context;
 static struct ibv_qp queues[lane_count];
@@ -84,6 +100,7 @@ static uint64_t queue(struct engine *e, unsigned index, uint8_t op, uint32_t sco
     const uint64_t seq = ++sequence[index];
     *frame = (struct frame){ .seq = seq, .id = seq, .scope = scope, .handle = handle, .op = op, .direction = call,
         .requested = requested, .length = op == op_write ? requested : 0 };
+    lane->receive[slot].used = true;
     lane->incoming[slot].arrived = ++clock_tick;
     lane->incoming[slot].needs_worker = false;
     return seq;
@@ -235,6 +252,78 @@ static void gated_reads(const char *cached)
     expect(1, (unsigned[]){ lane_bulk }, (uint64_t[]){ three });
 }
 
+// A plain read whose RWF_NOWAIT attempt reports unsupported or unavailable falls back to a disk worker. The second
+// case drops the cached page and then models the EAGAIN result a cold or uncached NOWAIT read can produce.
+static void nowait_fallback(const char *cached)
+{
+    struct engine *e = make_engine();
+    const uint32_t reader = add_handle(e, cached, 12, false, false);
+    queue(e, lane_bulk, op_read, 12, reader, 4096);
+    nowait_failure = EOPNOTSUPP;
+    assert(service_ready(e));
+    assert(e->unsupported_nowait == 1);
+    assert(e->disk[0].work.waiting && e->disk[0].work.read);
+    assert(link_handle(e, 12, reader)->active_reads == 1);
+    nowait_failure = 0;
+
+    e->disk[0].work.waiting = false;
+    e->disk[0].work.done = true;
+    link_handle(e, 12, reader)->active_reads--;
+    assert(service_ready(e));
+    assert(reply_count == 1);
+    reply_count = 0;
+
+    int fd = open(cached, O_RDONLY);
+    assert(fd >= 0);
+    assert(posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0);
+    close(fd);
+    queue(e, lane_bulk, op_read, 12, reader, 4096);
+    nowait_failure = EAGAIN;
+    assert(service_ready(e));
+    assert(e->uncached_nowait == 1);
+    assert(e->disk[0].work.waiting && e->disk[0].work.read);
+    nowait_failure = 0;
+}
+
+// Two fallback reads on one descriptor occupy both workers. A third read waits for a free worker, while a write and
+// close after them form barriers. Completing reads admits the replacement read, then the write, then the close.
+static void concurrent_same_handle_reads(const char *cached)
+{
+    struct engine *e = make_engine();
+    const uint32_t reader = add_handle(e, cached, 11, false, true);
+    queue(e, lane_bulk, op_read, 11, reader, 4096);
+    queue(e, lane_bulk, op_read, 11, reader, 4096);
+    assert(service_ready(e));
+    assert(reply_count == 0);
+    assert(e->disk[0].work.waiting && e->disk[1].work.waiting);
+    assert(link_handle(e, 11, reader)->active_reads == 2);
+
+    queue(e, lane_bulk, op_read, 11, reader, 4096);
+    queue(e, lane_small, op_write, 11, reader, 4096);
+    queue(e, lane_small, op_close, 11, reader, 0);
+    assert(service_ready(e));
+    assert(reply_count == 0);
+    assert(e->lanes[lane_bulk].incoming[2].arrived);
+    assert(e->lanes[lane_small].incoming[0].arrived);
+    assert(e->lanes[lane_small].incoming[1].arrived);
+
+    /* Both active reads settle. The scheduler posts both replies and starts one replacement read. */
+    for (unsigned w = 0; w < disk_workers; w++) {
+        e->disk[w].work.waiting = false;
+        e->disk[w].work.done = true;
+        link_handle(e, 11, reader)->active_reads--;
+    }
+    assert(service_ready(e));
+    assert(reply_count == 2);
+    unsigned active_reads = 0;
+    for (unsigned w = 0; w < disk_workers; w++)
+        if (e->disk[w].work.waiting && e->disk[w].work.read) active_reads++;
+    assert(active_reads == 1);
+    assert(link_handle(e, 11, reader)->active_reads == 1);
+    assert(e->lanes[lane_small].incoming[0].arrived);
+    assert(e->lanes[lane_small].incoming[1].arrived);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 3);
@@ -243,5 +332,7 @@ int main(int argc, char **argv)
     full_bulk_lane(argv[1], argv[2]);
     lanes_take_turns(argv[1]);
     gated_reads(argv[1]);
+    nowait_fallback(argv[1]);
+    concurrent_same_handle_reads(argv[1]);
     return 0;
 }

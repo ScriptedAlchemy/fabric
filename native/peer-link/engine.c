@@ -419,6 +419,16 @@ static bool disk_owns(struct engine *e, struct handle *handle)
     return false;
 }
 
+static bool disk_exclusive_owns(struct engine *e, struct handle *handle)
+{
+    if (!handle) return false;
+    for (unsigned i = 0; i < disk_workers; i++) {
+        const struct read_work *work = &e->disk[i].work;
+        if ((work->waiting || work->done) && work->handle == handle && work->exclusive) return true;
+    }
+    return false;
+}
+
 static struct read_work *idle_worker(struct engine *e)
 {
     for (unsigned i = 0; i < disk_workers; i++) {
@@ -612,6 +622,8 @@ static void *disk_work(void *opaque)
         pthread_mutex_lock(&e->lock);
         if (work.mount) complete_path(e, &work, result, &path, error);
         else if (admitted && result->op == op_close) remove_handle(e, work.handle);
+        if (work.read && work.handle && work.handle->active_reads)
+            work.handle->active_reads--;
         worker->work.done = true;
         worker->work.waiting = false;
         link_wake(e);
@@ -624,8 +636,11 @@ static void enqueue_disk(struct engine *e, struct read_work *job, struct handle 
     unsigned lane, unsigned tx, unsigned rx, uint64_t arrived)
 {
     e->lanes[lane].send[tx].used = true;
+    const struct frame *request = e->lanes[lane].receive[rx].message;
     *job = (struct read_work){ .lane = lane, .send_slot = tx, .receive_slot = rx, .fd = handle->fd,
-        .handle = handle, .waiting = true, .received = arrived };
+        .handle = handle, .waiting = true, .received = arrived,
+        .read = request->op == op_read,
+        .exclusive = request->op == op_write || request->op == op_truncate || request->op == op_close };
     e->disk_fallbacks++;
     pthread_cond_broadcast(&e->disk_ready);
 }
@@ -683,7 +698,8 @@ static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned
                 if (command.operation == path_open) e->opening++;
                 lane->send[tx].used = true;
                 *job = (struct read_work){ .path = command, .handle = handle, .mount = mount, .fd = handle ? handle->fd : -1,
-                    .waiting = true, .lane = index, .send_slot = tx, .receive_slot = rx, .received = arrived };
+                    .waiting = true, .lane = index, .send_slot = tx, .receive_slot = rx, .received = arrived,
+                    .exclusive = command.operation == path_close };
                 pthread_cond_broadcast(&e->disk_ready);
                 return request_handed;
             }
@@ -778,6 +794,7 @@ static enum outcome service(struct engine *e, struct read_work *job, unsigned in
         }
         if (worker) {
             if (!job) return request_deferred;
+            if (request->op == op_read) handle->active_reads++;
             enqueue_disk(e, job, handle, index, tx, rx, arrived);
             return request_handed;
         }
@@ -799,7 +816,14 @@ static bool blocked(struct engine *e, unsigned index, unsigned rx)
     const uint32_t id = request_handle(queued);
     struct handle *handle = link_handle(e, queued->scope, id);
     if (!handle) return false;
-    if (handle->borrowed || disk_owns(e, handle)) return true;
+    if (handle->borrowed) return true;
+    // Any later operation waits for an outstanding worker operation on the same descriptor. Independent reads are
+    // the exception and may share the two worker slots; an outstanding mutation still orders a later read.
+    if (queued->op != op_read) {
+        if (disk_owns(e, handle)) return true;
+    } else if (disk_exclusive_owns(e, handle)) {
+        return true;
+    }
     const uint64_t arrived = e->lanes[index].incoming[rx].arrived;
     for (unsigned i = 0; i < lane_count; i++) {
         for (unsigned j = 0; j < wire_slots; j++) {
@@ -807,9 +831,19 @@ static bool blocked(struct engine *e, unsigned index, unsigned rx)
             if (!other || (i == index && j == rx)) continue;
             const struct frame *earlier = e->lanes[i].receive[j].message;
             const bool before = other < arrived || (other == arrived && i == index && earlier->seq < queued->seq);
-            if (before && earlier->scope == queued->scope && request_handle(earlier) == id && !(reads(earlier) && reads(queued)))
-                return true;
+            if (!before || earlier->scope != queued->scope || request_handle(earlier) != id) continue;
+            if (!(reads(earlier) && reads(queued))) return true;
         }
+    }
+    // A fallback read is queued until a worker is free. Cap same-handle overlap at the two workers even when many
+    // independent positional reads arrive together; immediate NOWAIT reads remain free to answer in place.
+    if (queued->op == op_read && e->lanes[index].incoming[rx].needs_worker) {
+        bool worker_free = false;
+        for (unsigned w = 0; w < disk_workers; w++) {
+            const struct read_work *work = &e->disk[w].work;
+            if (!work->waiting && !work->done) worker_free = true;
+        }
+        if (!worker_free && handle->active_reads >= disk_workers) return true;
     }
     return false;
 }
@@ -1021,7 +1055,8 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
             handle->expired = time >= atomic_load(&handle->expires);
             struct read_work *worker = idle_worker(e);
             if (worker) {
-                *worker = (struct read_work){ .handle = handle, .fd = handle->fd, .waiting = true, .cleanup = true };
+                *worker = (struct read_work){ .handle = handle, .fd = handle->fd, .waiting = true,
+                    .cleanup = true, .exclusive = true };
                 pthread_cond_broadcast(&e->disk_ready);
             }
         } else if (expires < next) {

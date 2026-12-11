@@ -44,7 +44,7 @@ test("the native build publishes a verified peer engine", {
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
   const schedulerTest = join(directory, "scheduler");
-  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-Wl,--wrap=preadv2",
     fileURLToPath(new URL("./fixtures/peer-link-scheduler.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", schedulerTest]);
@@ -133,12 +133,15 @@ test("the native build publishes a verified peer engine", {
       const bulk = Buffer.alloc(1024 * 1024, 0xaa);
       await write(33, 3, 0, bulk);
       assert.deepEqual(await readFile(outputPath), bulk);
-      const ownedRead = (handle, scope) => client.invoke(peerOperation.read, scope, handle, 0n, bulk.length, 0, undefined, Buffer.alloc(peerTimingBytes));
+      const ownedRead = (handle, scope, length = bulk.length) => client.invoke(peerOperation.read, scope, handle, 0n, length, 0, undefined, Buffer.alloc(peerTimingBytes));
+      const ownedBefore = client.stats().ownedReads ?? 0;
       const original = await ownedRead(3, 33);
       const view = original.subarray(0, 4096);
-      const short = await ownedRead(1, 11);
-      assert.deepEqual(short, contents);
-      assert.equal(short.buffer.byteLength, contents.length);
+      const short = await ownedRead(1, 11, 4096);
+      assert.deepEqual(short, contents.subarray(0, 4096));
+      assert.equal(short.byteLength, 4096);
+      assert.equal(short.buffer.byteLength, 4096, "a real 4 KiB owned read has a size-bounded backing store");
+      assert.ok((client.stats().ownedReads ?? ownedBefore) >= ownedBefore + 2, "real payload sizes use the owned addon path");
       await write(33, 3, 4096, outputs[0]);
       const latest = await ownedRead(3, 33);
       assert.deepEqual(latest.subarray(4096, 8192), outputs[0]);

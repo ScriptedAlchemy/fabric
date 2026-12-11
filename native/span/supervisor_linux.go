@@ -63,14 +63,14 @@ type supervisor struct {
 	familySeed   maphash.Seed
 
 	// Guarded by m.mu.
-	launchers map[int]bool      // tgids whose next exec is the root command's own
-	stubs     map[int]bool      // tgids of stubs that have checked in; their exec is local
-	rewritten map[int]*redirect // by the exec's tid
-	started   map[int]*redirect // by tgid, which the stub's pid becomes
-	pending   int               // redirected processes that have not exited
-	rootStdio map[string]bool    // fd 1 and 2 of each root command, as /proc names them
-	local     map[int]*localExec // processes kept here by load, by tgid
-	waiting   int                // tracked local processes recently observed waiting
+	launchers map[int]bool                   // tgids whose next exec is the root command's own
+	stubs     map[int]bool                   // tgids of stubs that have checked in; their exec is local
+	rewritten map[int]*redirect              // by the exec's tid
+	started   map[int]*redirect              // by tgid, which the stub's pid becomes
+	pending   int                            // redirected processes that have not exited
+	rootStdio map[string]map[string]struct{} // pipe identities by root command
+	local     map[int]*localExec             // processes kept here by load, by tgid
+	waiting   int                            // tracked local processes recently observed waiting
 	costs     placementCosts
 	watches   map[int32]exitWatch
 	nextWatch int32
@@ -86,7 +86,7 @@ type exitWatch struct {
 
 func newSupervisor(m *member) (*supervisor, error) {
 	s := &supervisor{m: m, launchers: map[int]bool{}, stubs: map[int]bool{},
-		rewritten: map[int]*redirect{}, started: map[int]*redirect{}, rootStdio: map[string]bool{},
+		rewritten: map[int]*redirect{}, started: map[int]*redirect{}, rootStdio: map[string]map[string]struct{}{},
 		local: map[int]*localExec{}, watches: map[int32]exitWatch{}, inspections: make(chan struct{}, maxExecInspections),
 		stopSampling: make(chan struct{}), familySeed: maphash.MakeSeed()}
 	// The socket comes first: when another supervisor in this network namespace holds it, /.s is that one's
@@ -131,7 +131,25 @@ func (s *supervisor) close() {
 	for tgid := range s.local {
 		s.untrack(tgid)
 	}
+	s.rootStdio = map[string]map[string]struct{}{}
 	s.m.mu.Unlock()
+}
+
+// retainRootStdio records one pipe or socket identity inherited by a root command. The map is keyed by root because a
+// detached descendant may keep using the identity after the root process exits.
+func (s *supervisor) retainRootStdio(root, target string) {
+	identities := s.rootStdio[root]
+	if identities == nil {
+		identities = map[string]struct{}{}
+		s.rootStdio[root] = identities
+	}
+	identities[target] = struct{}{}
+}
+
+// releaseRootStdio drops one root's identities when its seccomp filter has no remaining user. The listener HUP is
+// later than the root's own exit and follows descendants that inherited the filter.
+func (s *supervisor) releaseRootStdio(root string) {
+	delete(s.rootStdio, root)
 }
 
 // onExit runs gone with m.mu held when the task behind pidfd exits, and returns 0 when it cannot watch it. With owned
@@ -293,7 +311,7 @@ func (m *member) startSupervised(st *starting) {
 	m.mu.Lock()
 	for _, f := range fds.child[1:] {
 		if target, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil {
-			sup.rootStdio[target] = true
+			sup.retainRootStdio(sp.ID, target)
 		}
 	}
 	process, err := os.StartProcess(self, []string{"fabric-span", "__launch"}, &os.ProcAttr{Dir: sp.Cwd,
@@ -309,6 +327,9 @@ func (m *member) startSupervised(st *starting) {
 	if err != nil {
 		m.discardCgroup(sp, cgroup)
 		fds.closeAll()
+		m.mu.Lock()
+		sup.releaseRootStdio(sp.ID)
+		m.mu.Unlock()
 		m.startFailed(st, err)
 		return
 	}
@@ -317,8 +338,13 @@ func (m *member) startSupervised(st *starting) {
 	listener, err := receiveFD(int(ours.Fd()))
 	if err == nil {
 		go sup.watch(listener, sp.ID)
-	} else if !st.isKilled() {
-		fmt.Fprintf(os.Stderr, "fabric-span: launcher for %s sent no listener: %v\n", sp.ID, err)
+	} else {
+		m.mu.Lock()
+		sup.releaseRootStdio(sp.ID)
+		m.mu.Unlock()
+		if !st.isKilled() {
+			fmt.Fprintf(os.Stderr, "fabric-span: launcher for %s sent no listener: %v\n", sp.ID, err)
+		}
 	}
 	m.run(st, process, fds, cgroup)
 }
@@ -387,6 +413,11 @@ func receiveFD(sock int) (int, error) {
 // watch answers the exec notifications of one root command's process tree until no task uses its filter.
 func (s *supervisor) watch(listener int, root string) {
 	defer syscall.Close(listener)
+	defer func() {
+		s.m.mu.Lock()
+		s.releaseRootStdio(root)
+		s.m.mu.Unlock()
+	}()
 	var active sync.WaitGroup
 	defer active.Wait()
 	for {
@@ -510,7 +541,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	}
 	facts.StdinTTY = stdinIsTerminal(tid)
 	facts.InheritsDescriptor = inheritsDescriptor(tid)
-	facts.StdioPipe = s.stdioPipe(tid)
+	facts.StdioPipe = s.stdioPipe(tid, root)
 	if reason := facts.blocked(); reason != "" {
 		return local(reason)
 	}
@@ -669,7 +700,7 @@ func execFamily(seed maphash.Seed, file string, mem *execMemory, argvAddr uint64
 }
 
 // stdioPipe reports whether fd 1 or 2 of a task is a pipe or socket the root command was not started with.
-func (s *supervisor) stdioPipe(tid int) bool {
+func (s *supervisor) stdioPipe(tid int, root string) bool {
 	dir := "/proc/" + strconv.Itoa(tid) + "/fd/"
 	for fd := 1; fd <= 2; fd++ {
 		target, err := os.Readlink(dir + strconv.Itoa(fd))
@@ -677,9 +708,9 @@ func (s *supervisor) stdioPipe(tid int) bool {
 			continue
 		}
 		s.m.mu.Lock()
-		root := s.rootStdio[target]
+		_, rootOwned := s.rootStdio[root][target]
 		s.m.mu.Unlock()
-		if !root {
+		if !rootOwned {
 			return true
 		}
 	}

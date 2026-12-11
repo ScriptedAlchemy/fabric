@@ -1036,3 +1036,67 @@ test("a span says when every member's guest has ended, whether it closed, failed
   await closed.span.close();
   await closed.span.ended();
 });
+
+test("a long persistent session keeps routing indexes bounded by live work and surviving roots", async t => {
+  const snapshots = [];
+  const { members, span } = scripted(t, { alpha: 1, beta: 2 }, { session: true, routingObserver: snapshot => snapshots.push(snapshot) });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+
+  const commands = 200;
+  let liveRoot;
+  let survivingChild;
+  for (let index = 0; index < commands; index++) {
+    const run = span.run(command);
+    const root = await alpha.next();
+    const child = spawn(processId(`worker-${index}`), root.id);
+    await alpha.emit(child);
+    assert.deepEqual(await beta.next(), child);
+    await beta.exit(child.id, { status: 0 });
+    await alpha.next();
+    await alpha.next();
+    if (index === commands - 1) {
+      survivingChild = spawn(processId("surviving-descendant"), root.id);
+      await alpha.emit(survivingChild);
+      assert.deepEqual(await beta.next(), survivingChild);
+      liveRoot = root;
+    }
+    await alpha.exit(root.id, { status: 0 });
+    const result = await run;
+    assert.equal(result.exit.status, 0);
+    assert.equal(result.records.length, 2);
+  }
+
+  await settledTurn();
+  const quiet = snapshots.at(-1);
+  assert.equal(quiet.activeProcesses, 1, "the detached descendant is still live");
+  assert.equal(quiet.rootOwners, commands, "every root remains available to late descendant placements");
+  assert.ok(quiet.tombstones >= commands * 2 - 1, "finished routes are compact tombstones, not full Process objects");
+
+  // The surviving descendant's root can still authorize a late placement after its root command and all ordinary
+  // remote children have settled.
+  const late = spawn(processId("late-from-survivor"), liveRoot.id);
+  await alpha.emit(late);
+  assert.deepEqual(await beta.next(), late);
+  await beta.exit(late.id, { status: 0 });
+  await alpha.next();
+  await alpha.next();
+  await beta.exit(survivingChild.id, { status: 0 });
+  await alpha.next();
+  await alpha.next();
+
+  // A terminal credit arriving after retirement is ignored instead of rebuilding or throwing.
+  await alpha.emit({ t: "credit", id: processId(`worker-${commands - 1}`), fd: 1, bytes: 1 });
+  await settledTurn();
+  // So are a close and a signal. An aborted command's origin forwards a kill for a placed process that has just
+  // exited, and that late signal must not fail the span as an unknown process.
+  await alpha.emit({ t: "closed", id: processId(`worker-${commands - 1}`), fd: 2 });
+  await alpha.emit({ t: "signal", id: processId(`worker-${commands - 1}`), signal: 9 });
+  await settledTurn();
+
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.equal(report.records.length, commands * 2 + 2);
+  assert.equal(report.records.filter(record => record.id === liveRoot.id).length, 1);
+});

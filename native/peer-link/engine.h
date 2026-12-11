@@ -13,6 +13,7 @@ struct handle {
     int fd;
     uint32_t id, scope;
     uint64_t last_used;
+    unsigned active_reads;
     bool writable, expired, gate_read, borrowed, notify_retirement;
     atomic_uint_fast64_t expires;
 };
@@ -74,7 +75,7 @@ struct read_work {
     struct handle *handle;
     struct native_mount *mount;
     struct path_command path;
-    bool waiting, done, cleanup;
+    bool waiting, done, cleanup, read, exclusive;
 };
 
 struct disk_worker {
@@ -123,6 +124,7 @@ struct engine {
     unsigned admitted, registered, descriptors, opening, borrowed, rejected;
     uint32_t last_handle;
     uint64_t tid, disk_fallbacks, unsupported_nowait, uncached_nowait, wakes, requests, response_auth_ns, response_post_ns;
+    uint64_t owned_reads;
     unsigned disk_started;
     bool ready, closed;
     int failure;
