@@ -359,6 +359,9 @@ const MSG_NAMES: Record<number, string> = {
 	[Tclunk]: "clunk", [Tremove]: "remove",
 };
 
+/** The most names a Twalk carries in the protocol (Linux's P9_MAXWELEM). */
+const MAXWELEM = 16;
+
 /** Requests a read-only export answers with EROFS (Tlopen only with write or truncate flags; Tremove apart). */
 const MUTATING = new Set([Tlcreate, Tsymlink, Tmknod, Trename, Tsetattr, Txattrcreate, Tlink, Tmkdir, Trenameat, Tunlinkat, Twrite]);
 
@@ -1077,22 +1080,59 @@ class Session {
 			let path = f.path, ftype = f.type;
 			const ids = [...f.ids];
 			const qids: Qid[] = [];
+			// Each name as read, or the error that ends the walk there (a name that is not UTF-8).
+			const names: Array<string | { error: unknown }> = [];
 			for (let i = 0; i < n; i++) {
-				let a: FsAttr;
 				try {
-					const name = r.name();
-					if (ftype !== "dir") throw new FsError("ENOTDIR");
-					const next = name === ".." ? parent(path) : (checkName(name), join(path, name));
-					a = await fs.getattr(next);
-					if (name !== "..") a.type === "dir" && ids.push(dirId(a));
-					else if (path !== "/") ids.pop();
-					path = next;
-				} catch (e) {
-					if (i === 0) throw e;
+					names.push(r.name());
+				} catch (error) {
+					names.push({ error });
 					break;
 				}
-				qids.push(qidOf(path, a));
-				ftype = a.type;
+			}
+			const walk = fs.walk;
+			// 9P names at most MAXWELEM (16) per walk; a longer one, or one with "..", asks per name.
+			if (typeof walk === "function" && names.length && names.length <= MAXWELEM && names.every((name) => name !== "..")) {
+				// One backend call resolves every name up to the first that cannot be walked here.
+				const below: string[] = [];
+				for (const name of names) {
+					try {
+						if (typeof name !== "string") throw name.error;
+						if (!below.length && ftype !== "dir") throw new FsError("ENOTDIR");
+						checkName(name);
+						below.push(name);
+					} catch (e) {
+						if (!below.length) throw e;
+						break;
+					}
+				}
+				const found = await walk.call(fs, path, below);
+				if (!Array.isArray(found) || found.length < 1 || found.length > below.length) throw new FsError("EIO", `${path}: the backend's walk answered ${Array.isArray(found) ? found.length : "no"} names of ${below.length}`);
+				for (const [i, a] of found.entries()) {
+					if (ftype !== "dir") break;
+					path = join(path, below[i]!);
+					if (a.type === "dir") ids.push(dirId(a));
+					qids.push(qidOf(path, a));
+					ftype = a.type;
+				}
+			} else {
+				for (const [i, name] of names.entries()) {
+					let a: FsAttr;
+					try {
+						if (typeof name !== "string") throw name.error;
+						if (ftype !== "dir") throw new FsError("ENOTDIR");
+						const next = name === ".." ? parent(path) : (checkName(name), join(path, name));
+						a = await fs.getattr(next);
+						if (name !== "..") a.type === "dir" && ids.push(dirId(a));
+						else if (path !== "/") ids.pop();
+						path = next;
+					} catch (e) {
+						if (i === 0) throw e;
+						break;
+					}
+					qids.push(qidOf(path, a));
+					ftype = a.type;
+				}
 			}
 			if (qids.length === n && !state.dead) {
 				// A fid replaced here (newfid in use, or walked in place) closes its open file.
@@ -1131,14 +1171,34 @@ class Session {
 			this.#fresh(f);
 			const flags = r.u32();
 			const write = (flags & O_ACCMODE) !== 0;
+			const truncate = (flags & O_TRUNC) !== 0;
+			const read = (flags & O_ACCMODE) !== 1, append = (flags & O_APPEND) !== 0;
+			const openAttr = fs.openAttr;
+			let failure: { error: unknown } | undefined;
+			if (f.type === "file" && typeof openAttr === "function") {
+				// The fid walked to a regular file: open it, and take its attributes from the open. A name that is
+				// something else now fails to open, and getattr below answers as it would have before the open.
+				let opened: { file: FsFile; attr: FsAttr } | undefined;
+				try {
+					opened = await openAttr.call(fs, f.path, { read, write, truncate, append });
+				} catch (error) {
+					failure = { error };
+				}
+				if (opened) {
+					const file = await this.#open(f, state, opened.file, write);
+					const a = opened.attr;
+					if (!state.dead && f.file === file) f.open = { read, write, append, ino: inode(f.path, a.ino, a.dev) };
+					f.dir = undefined;
+					return new Writer(HDR + 17).qid(qidOf(f.path, a)).u32(0);
+				}
+			}
 			let a = await fs.getattr(f.path);
 			// A fid is a directory from its walk on (Fid.ids has it), or never: a name that changed between the two
 			// was changed on the host, or by the guest under another spelling of it.
 			if ((a.type === "dir") !== (f.type === "dir")) throw new FsError("ESTALE", `${f.path}: ${a.type === "dir" ? "a directory now" : "no longer a directory"}`);
 			f.type = a.type;
 			if (a.type === "file") {
-				const truncate = (flags & O_TRUNC) !== 0;
-				const read = (flags & O_ACCMODE) !== 1, append = (flags & O_APPEND) !== 0;
+				if (failure) throw failure.error;
 				const file = await this.#open(f, state, fs.open(f.path, { read, write, truncate, append }), write);
 				if (truncate) a = (await file.getattr?.()) ?? (await fs.getattr(f.path));
 				if (!state.dead && f.file === file) f.open = { read, write, append, ino: inode(f.path, a.ino, a.dev) };

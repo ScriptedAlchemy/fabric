@@ -3,7 +3,7 @@ import { getSystemErrorName } from "node:util";
 import { filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { JobTransfer, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { decodePeerPathAttributes, encodePeerPath, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
+import { decodePeerOpened, decodePeerPathAttributes, decodePeerWalk, encodePeerPath, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSessions } from "@fabric/peer";
 import { fileAttributesVersion } from "@fabric/peer";
@@ -117,12 +117,15 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
       const bytes = await session.filesystem(stream, command, deadline, path ? peerOperation.path : peerOperation.filesystem);
       dispatched = true;
       const value = result(bytes);
-      if ((op === "getattr" || op === "fileGetattr") && isRecord(value)) {
-        let attributes;
-        try { attributes = decodePeerPathAttributes(value); }
-        catch (error) { throw fault("EPROTO", "Invalid peer path attributes", error); }
-        return { ...attributes, version: fileAttributesVersion(attributes) };
-      }
+      const versioned = (attributes: Record<string, unknown>) => ({ ...attributes, version: fileAttributesVersion(attributes) });
+      try {
+        if ((op === "getattr" || op === "fileGetattr") && isRecord(value)) return versioned(decodePeerPathAttributes(value));
+        if (op === "open") {
+          const opened = decodePeerOpened(value);
+          return { ...opened, attr: versioned(opened.attr) };
+        }
+        if (op === "walk") return decodePeerWalk(value, Array.isArray(args[1]) ? args[1].length : 0).map(versioned);
+      } catch (error) { throw fault("EPROTO", "Invalid peer path result", error); }
       return value;
     } catch (error) {
       if (signal.aborted && op !== "closeFile") throw fault("ECANCELED", "Mount operation cancelled", signal.reason);

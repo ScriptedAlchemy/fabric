@@ -17,14 +17,26 @@ export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5
   mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
-const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5 } as const;
+const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6 } as const;
 const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const pathBytes = new TextEncoder();
+/** The most names one walk resolves, as in one 9P Twalk. */
+export const peerWalkNames = 16;
 
 export function isPeerPathOperation(op: unknown): op is keyof typeof pathCodes {
   return typeof op === "string" && Object.hasOwn(pathCodes, op);
 }
 
+/** A name a walk may resolve: one component, not `.` or `..`. */
+export function isPeerWalkName(name: unknown): name is string {
+  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\0") &&
+    pathBytes.encode(name).length <= 255;
+}
+
+/**
+ * A walk names a directory and the names to resolve below it, one after another. The wire carries the joined path and
+ * how many of its last components to resolve.
+ */
 export function encodePeerPath(op: string, args: readonly unknown[]) {
   if (!isPeerPathOperation(op)) return undefined;
   const code = pathCodes[op];
@@ -38,11 +50,22 @@ export function encodePeerPath(op: string, args: readonly unknown[]) {
     new DataView(body.buffer).setUint32(2, Number(handle), true);
     return body;
   }
-  if (args.length !== (code === 3 ? 2 : 1) || typeof args[0] !== "string") throw new TypeError("Invalid peer path arguments");
-  const path = pathBytes.encode(args[0]);
+  if (args.length !== (code === 3 || code === 6 ? 2 : 1) || typeof args[0] !== "string") throw new TypeError("Invalid peer path arguments");
+  let text = args[0];
+  let count = 0;
+  if (code === 6) {
+    const names = args[1];
+    if (!Array.isArray(names) || names.length < 1 || names.length > peerWalkNames || !names.every(isPeerWalkName)) {
+      throw new TypeError("Invalid peer walk names");
+    }
+    text = `${text === "/" ? "" : text}/${names.join("/")}`;
+    count = names.length;
+  }
+  const path = pathBytes.encode(text);
   if (path.length > 4096) throw new TypeError("Invalid workspace path");
   const body = new Uint8Array(path.length + 2);
   body[0] = code;
+  body[1] = count;
   if (code === 3) {
     const flags = args[1];
     if (flags === null || typeof flags !== "object") throw new TypeError("Invalid open flags");
@@ -58,7 +81,7 @@ export function encodePeerPath(op: string, args: readonly unknown[]) {
 
 export function decodePeerPath(body: Uint8Array) {
   const [code, flags = 0] = body;
-  if (body.length < 2 || body.length > 4098 || (code !== 3 && flags)) throw new TypeError("Invalid peer path command");
+  if (body.length < 2 || body.length > 4098 || (code !== 3 && code !== 6 && flags)) throw new TypeError("Invalid peer path command");
   if (code === 2 || code === 4) {
     if (body.length !== 6) throw new TypeError("Invalid peer path handle");
     const id = new DataView(body.buffer, body.byteOffset).getUint32(2, true);
@@ -67,6 +90,13 @@ export function decodePeerPath(body: Uint8Array) {
   }
   const path = paths.decode(body.subarray(2));
   if (code === 1 || code === 5) return { op: code === 1 ? "getattr" : "readdir", args: [path] };
+  if (code === 6) {
+    const parts = path.split("/");
+    if (parts[0] !== "" || flags < 1 || flags > peerWalkNames || parts.length - 1 < flags) throw new TypeError("Invalid peer walk command");
+    const names = parts.slice(parts.length - flags);
+    if (!names.every(isPeerWalkName)) throw new TypeError("Invalid peer walk command");
+    return { op: "walk", args: [`/${parts.slice(1, parts.length - flags).join("/")}`, names] };
+  }
   if (code !== 3 || flags > 15) throw new TypeError("Invalid peer path command");
   return { op: "open", args: [path, { read: !!(flags & 1), write: !!(flags & 2), truncate: !!(flags & 4), append: !!(flags & 8) }] };
 }
@@ -93,6 +123,36 @@ export function decodePeerPathAttributes(attributes: Record<string, unknown>) {
     record[name] = value;
   }
   return record;
+}
+
+function attributesOf(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Invalid peer path attributes");
+  return { ...value };
+}
+
+/**
+ * The attributes in a path command's result: getattr and fileGetattr answer them, open answers them for the descriptor it
+ * opened beside its handle, and walk answers one set for each name it resolved, at least one and at most as many as it was given.
+ */
+export function encodePeerPathResult(op: string, value: unknown) {
+  if (op === "getattr" || op === "fileGetattr") return encodePeerPathAttributes(attributesOf(value));
+  if (op === "open") {
+    const opened = attributesOf(value);
+    return { ...opened, attr: encodePeerPathAttributes(attributesOf(opened.attr)) };
+  }
+  if (op === "walk" && Array.isArray(value)) return value.map(item => encodePeerPathAttributes(attributesOf(item)));
+  return value;
+}
+
+export function decodePeerOpened(value: unknown) {
+  const { handle, writable, attr, ...rest } = attributesOf(value);
+  if (Object.keys(rest).length || typeof handle !== "string" || typeof writable !== "boolean") throw new TypeError("Invalid peer open result");
+  return { handle, writable, attr: decodePeerPathAttributes(attributesOf(attr)) };
+}
+
+export function decodePeerWalk(value: unknown, names: number) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > names) throw new TypeError("Invalid peer walk result");
+  return value.map(item => decodePeerPathAttributes(attributesOf(item)));
 }
 
 /** Directory entry counts are bounded by the filesystem byte budget, independently of control documents. */

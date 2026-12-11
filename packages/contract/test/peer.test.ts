@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parseJob, parseJobId, parseJobOutcome, parseMountGrant } from "../src/index.ts";
 import {
-  decodePeerHeader, decodePeerJobRecords, decodePeerPath, decodePeerPathAttributes, encodePeerHeader, encodePeerJobRecords,
+  decodePeerHeader, decodePeerJobRecords, decodePeerOpened, decodePeerPath, decodePeerPathAttributes, decodePeerWalk, encodePeerHeader, encodePeerJobRecords,
+  encodePeerPathAttributes, encodePeerPathResult,
   encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
   encodePeerJobInput, encodePeerJobInputReply, parsePeerJobInput, parsePeerJobInputReply, peerBulkBytes, peerJobControl,
   peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation, parsePeerFilesystemReply,
@@ -44,6 +45,37 @@ test("peer path flags and native decimal attribute values have one wire shape", 
   assert.ok(raw.ok);
   assert.ok(isRecord(raw.value));
   assert.deepEqual(decodePeerPathAttributes(raw.value), { size: 128, nlink: 1, atimeMs: 0.1, mtimeMs: 1, ctimeMs: 2 });
+});
+
+test("a peer walk carries the joined path and how many names to resolve, and its result one set of attributes per name", () => {
+  const walk = encodePeerPath("walk", ["/src", ["lib", "main.ts"]]);
+  assert.ok(walk);
+  assert.deepEqual([...walk], [6, 2, ...Buffer.from("/src/lib/main.ts")]);
+  assert.deepEqual(decodePeerPath(walk), { op: "walk", args: ["/src", ["lib", "main.ts"]] });
+  const fromRoot = encodePeerPath("walk", ["/", ["src"]]);
+  assert.ok(fromRoot);
+  assert.deepEqual(decodePeerPath(fromRoot), { op: "walk", args: ["/", ["src"]] });
+  for (const names of [[], ["."], [".."], ["a/b"], [""], ["a\0"], ["n".repeat(256)], Array(17).fill("a"), "src"]) {
+    assert.throws(() => encodePeerPath("walk", ["/", names]), TypeError, JSON.stringify(names));
+  }
+  for (const body of [[6, 0, 47, 97], [6, 2, 47, 97], [6, 17, 47, 97], [6, 1, 47], [6, 1, 47, 97, 47, 46, 46], [1, 1, 47, 97]]) {
+    assert.throws(() => decodePeerPath(Uint8Array.from(body)), TypeError, JSON.stringify(body));
+  }
+  const attr = { type: "dir", mode: 493, size: 4096, nlink: 2, atimeMs: 1.5, mtimeMs: 2, ctimeMs: 3, ino: "7", dev: "9", version: 5 };
+  const sent = (value: unknown) => {
+    const decoded = decodeJsonText(JSON.stringify(value));
+    assert.ok(decoded.ok);
+    return decoded.value;
+  };
+  const { version: _version, ...plain } = attr;
+  assert.deepEqual(decodePeerWalk(sent(encodePeerPathResult("walk", [attr, { ...attr, type: "file" }])), 2), [plain, { ...plain, type: "file" }]);
+  const one = encodePeerPathAttributes(attr);
+  assert.throws(() => decodePeerWalk([], 2), TypeError);
+  assert.throws(() => decodePeerWalk([one, one, one], 2), TypeError, "more attributes than names");
+  assert.throws(() => decodePeerWalk([{ ...one, size: 4096 }], 2), TypeError, "decimals travel as text");
+  assert.deepEqual(decodePeerOpened(sent(encodePeerPathResult("open", { handle: "3", writable: false, attr }))), { handle: "3", writable: false, attr: plain });
+  assert.throws(() => decodePeerOpened({ handle: "3", writable: false }), TypeError, "an open answers its attributes");
+  assert.throws(() => decodePeerOpened({ handle: "3", writable: false, attr: one, extra: 1 }), TypeError);
 });
 
 test("a peer job submission, its reply and its records have one wire shape", () => {

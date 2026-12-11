@@ -5,8 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
 import { parseExportName, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathAttributes, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
-import { field, isRecord } from "@fabric/contract/wire";
+import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
@@ -398,7 +398,7 @@ export function createFileExports(options: {
           try { command = decodePeerPath(body); }
           catch (error) { throw Object.assign(new Error(String(error)), { code: "EINVAL" }); }
           current.admit?.();
-          return entry.execute(command, access);
+          return encodePeerPathResult(command.op, await entry.execute(command, access));
         }
         if (!pages) throw filesystemAccessError(400, "Invalid peer filesystem operation");
         const command = decodeJsonText(body.toString());
@@ -414,12 +414,7 @@ export function createFileExports(options: {
       try {
         const value = await run;
         signal.throwIfAborted();
-        if (pages) {
-          if (operation === peerOperation.path && isRecord(value) && Object.hasOwn(value, "version")) {
-            return filesystemPage(current, reply(encodePeerPathAttributes(value)));
-          }
-          return filesystemPage(current, reply(value));
-        }
+        if (pages) return filesystemPage(current, reply(value));
         return { body: Buffer.isBuffer(value) ? value : reply(value) };
       } finally { current.pending.delete(run); }
     } catch (error) {

@@ -4,6 +4,7 @@
 
 enum {
     peer_path_max = 4096,
+    peer_walk_names = 16,
     peer_path_page = small_bytes - sizeof(uint32_t),
     directory_reply_too_large = 65536,
     directory_reply_slots_full
@@ -21,11 +22,13 @@ struct path_result {
     unsigned length;
     int opened;
     bool writable;
+    /* What fstat said of the descriptor opened, after any truncation. */
+    struct stat attributes;
 };
 
 int path_command(const void *body, size_t size, struct path_command *command);
 int path_openat(int root, const char *path, uint64_t flags);
 unsigned path_failure(char *body, int error);
-unsigned path_opened(char *body, uint32_t handle, bool writable);
+unsigned path_opened(char *body, uint32_t handle, const struct path_result *result);
 int path_execute(const struct path_command *command, int root, int handle, bool writable,
     const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result);

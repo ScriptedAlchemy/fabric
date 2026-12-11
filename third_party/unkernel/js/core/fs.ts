@@ -134,6 +134,18 @@ export interface Fs {
 	readdir(path: string): MaybePromise<FsDirEntry[]>;
 	/** Open a regular file. */
 	open(path: string, flags: FsOpenFlags): MaybePromise<FsFile>;
+	/**
+	 * Optional, for a backend where each call costs a round trip: resolve `names` one after another below the
+	 * directory `path`, as that many getattr calls would, in one call. Answers the attributes of each name resolved.
+	 * It stops after a name that is not a directory and at the first name that does not resolve, whose error it throws
+	 * only when that is the first name. Without it a walk asks getattr once per name.
+	 */
+	walk?(path: string, names: string[]): MaybePromise<FsAttr[]>;
+	/**
+	 * Optional, for a backend where each call costs a round trip: open as `open` does and answer the attributes of the
+	 * file it opened, after any truncation, in one call. Without it an open asks getattr first.
+	 */
+	openAttr?(path: string, flags: FsOpenFlags): MaybePromise<{ file: FsFile; attr: FsAttr }>;
 	/** Create a regular file (EEXIST if the name exists) and return it open for reading and writing. */
 	create?(path: string, mode: number): MaybePromise<FsFile>;
 	mkdir?(path: string, mode: number): MaybePromise<void>;

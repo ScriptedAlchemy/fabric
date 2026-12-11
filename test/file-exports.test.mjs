@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair } from "node:stream";
@@ -62,7 +62,12 @@ async function openFabric(t, beforeMemberView = () => {}) {
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     startGuest: () => { throw new Error("This test does not run guests"); },
   });
-  const accepting = new PeerSessions({ key: seedKey, localLinks: [], handle: files.handlePeer, admit: async () => true });
+  // Each command the exporter answers, by operation: a remote member pays one round trip for each.
+  const served = [];
+  const accepting = new PeerSessions({ key: seedKey, localLinks: [], admit: async () => true, handle: (session, frame, body, signal) => {
+    served.push(frame.operation === peerOperation.path && !frame.handle ? `path:${body[0]}` : `op:${frame.operation}`);
+    return files.handlePeer(session, frame, body, signal);
+  } });
   const senders = new Map();
   server.on("upgrade", (request, socket, head) => { void accepting.accept(request, socket, head); });
   t.after(async () => {
@@ -95,7 +100,7 @@ async function openFabric(t, beforeMemberView = () => {}) {
     }
     return openPeerMount(sender, address, grant, grant, t.signal);
   }
-  return { root, files, seedKey, authority, enroll, post, mount };
+  return { root, files, seedKey, authority, enroll, post, mount, served };
 }
 
 test("a sharing provider issues a job grant and serves the file to that recipient", async t => {
@@ -334,4 +339,62 @@ test("two sessions each keep their own open file on one export", async t => {
   await mine.close();
   assert.equal(await readFile(join(fabric.root, "theirs"), "utf8"), "MEMBER");
   assert.equal(await readFile(join(fabric.root, "mine"), "utf8"), "exporter");
+});
+
+test("over a peer session a walk of any depth and an open with its attributes are one exchange each", async t => {
+  const fabric = await openFabric(t);
+  const member = await fabric.enroll("reader");
+  const deep = ["d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+  await mkdir(join(fabric.root, ...deep), { recursive: true });
+  await writeFile(join(fabric.root, ...deep, "leaf"), "leaf");
+  await symlink("d1", join(fabric.root, "link"));
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: [member.id], ttlMs: 60_000 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
+  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  const fs = await fabric.mount(member, grant.body);
+  t.after(() => fs.close().catch(() => {}));
+  const exchanges = async run => {
+    fabric.served.length = 0;
+    const value = await run();
+    return { value, served: [...fabric.served] };
+  };
+  const getattrs = async (base, names) => {
+    const found = [];
+    for (let at = base, i = 0; i < names.length; i++) {
+      at = at === "/" ? `/${names[i]}` : `${at}/${names[i]}`;
+      try { found.push(await fs.getattr(at)); }
+      catch (error) { if (!found.length) throw error; break; }
+      if (found.at(-1).type !== "dir") break;
+    }
+    return found;
+  };
+  for (const [base, names] of [["/", ["hello"]], ["/", ["d1", "d2", "d3"]], ["/", [...deep, "leaf"]], ["/d1/d2/d3", ["d4", "d5"]],
+    ["/", ["d1", "d2", "missing", "x"]], ["/", ["hello", "x"]], ["/", ["link", "d2"]]]) {
+    const walked = await exchanges(() => fs.walk(base, names));
+    assert.deepEqual(walked.served, ["path:6"], `${base} ${names.join("/")}`);
+    assert.deepEqual(walked.value, await getattrs(base, names));
+  }
+  const missing = await exchanges(() => fs.walk("/", ["missing"]).catch(error => error.code));
+  assert.deepEqual(missing, { value: "ENOENT", served: ["path:6"] });
+  assert.equal(await fs.walk("/link", ["d2"]).catch(error => error.code), "ELOOP");
+
+  const flags = { read: true, write: false, truncate: false, append: false };
+  const opened = await exchanges(() => fs.openAttr(`/${deep.join("/")}/leaf`, flags));
+  assert.deepEqual(opened.served, ["path:3"]);
+  assert.deepEqual({ ...opened.value.attr, atimeMs: 0 }, { ...(await fs.getattr(`/${deep.join("/")}/leaf`)), atimeMs: 0 });
+  assert.equal(Buffer.from(await opened.value.file.read(0, 16)).toString(), "leaf");
+  await opened.value.file.close();
+  const truncated = await exchanges(() => fs.openAttr("/hello", { read: false, write: true, truncate: true, append: false }));
+  assert.deepEqual(truncated.served, ["path:3"]);
+  assert.equal(truncated.value.attr.size, 0, "the attributes after truncation");
+  assert.deepEqual(truncated.value.attr, await truncated.value.file.getattr());
+  await truncated.value.file.close();
+  await writeFile(join(fabric.root, "next"), "replacement");
+  await rename(join(fabric.root, "next"), join(fabric.root, "hello"));
+  const replaced = await fs.openAttr("/hello", flags);
+  assert.equal(replaced.attr.size, "replacement".length, "the file at the name when it opens");
+  await replaced.file.close();
+  for (const path of ["/d1", "/link", "/missing"]) {
+    assert.equal(await fs.openAttr(path, flags).catch(error => error.code), await fs.open(path, flags).catch(error => error.code), path);
+  }
 });

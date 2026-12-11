@@ -10,7 +10,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { decodeJsonText } from "@fabric/contract";
-import { decodePeerFilesystemPage, decodePeerPathAttributes, encodePeerPath, peerOperation } from "@fabric/contract/peer";
+import { decodePeerFilesystemPage, decodePeerOpened, decodePeerPathAttributes, decodePeerWalk, encodePeerPath, peerOperation } from "@fabric/contract/peer";
 import { fileAttributesVersion } from "@fabric/peer";
 import { peerTimingBytes } from "@fabric/peer/native";
 import { createFilesystemOperations, filesystemFailure } from "@fabric/provider/filesystem-provider";
@@ -395,9 +395,12 @@ test("the native build publishes a verified peer engine", {
         const document = decodeJsonText(Buffer.concat(chunks).toString());
         assert.ok(document.ok, document.error?.message);
         const result = document.value;
-        if (!result.error && (op === "getattr" || op === "fileGetattr")) {
-          const attrs = decodePeerPathAttributes(result.result);
-          result.result = { ...attrs, version: fileAttributesVersion(attrs) };
+        const versioned = attrs => ({ ...attrs, version: fileAttributesVersion(attrs) });
+        if (!result.error && (op === "getattr" || op === "fileGetattr")) result.result = versioned(decodePeerPathAttributes(result.result));
+        if (!result.error && op === "walk") result.result = decodePeerWalk(result.result, args[1].length).map(versioned);
+        if (!result.error && op === "open") {
+          const opened = decodePeerOpened(result.result);
+          result.result = { ...opened, attr: versioned(opened.attr) };
         }
         return result;
       }
@@ -415,6 +418,16 @@ test("the native build publishes a verified peer engine", {
       for (const path of ["/missing", "/outside/regular", "/regular/child", "/regular//child", "/../regular"]) {
         await errno("getattr", [path]);
       }
+      // A walk resolves each name as a getattr would, and stops after a name that is not a directory or does not resolve.
+      await mkdir(join(root, "a", "b", "c"), { recursive: true });
+      await writeFile(join(root, "a", "b", "c", "leaf"), "leaf");
+      for (const [base, names] of [["/", ["regular"]], ["/", ["a", "b", "c", "leaf"]], ["/a/b", ["c", "leaf"]], ["/", ["a", "missing", "c"]],
+        ["/", ["regular", "child"]], ["/", ["outside", "regular"]], ["/", ["inside"]], ["/", ["a", "b", "c", "leaf", "x"]]]) {
+        assert.deepEqual((await command("walk", [base, names])).result, wire(await execute("walk", [base, names])), `${base} ${names}`);
+      }
+      for (const [base, names] of [["/", ["missing"]], ["/outside", ["regular"]], ["/regular", ["child"]], ["/missing", ["a"]]]) {
+        await errno("walk", [base, names]);
+      }
       for (const path of ["/", "/missing", "/inside", "/outside", "/many"]) await errno("open", [path, args[1]]);
       await errno("open", ["/regular", { ...args[1], write: true }]);
       await errno("open", ["/regular", { ...args[1], append: true }]);
@@ -427,6 +440,8 @@ test("the native build publishes a verified peer engine", {
       const { result: handle } = await command("open", args);
       const ordinary = await execute("open", args);
       assert.equal(handle.writable, ordinary.writable);
+      assert.deepEqual(handle.attr, wire(ordinary.attr), "an open answers the attributes of the descriptor it opened");
+      assert.deepEqual(handle.attr, (await command("getattr", ["/regular"])).result, "as a getattr of its path would");
       const actual = (await command("fileGetattr", [handle.handle])).result;
       const expected = wire(await execute("fileGetattr", [ordinary.handle]));
       for (const key of ["mode", "size", "type", "dev", "ino", "nlink", "uid", "gid"]) assert.equal(actual[key], expected[key]);
@@ -435,6 +450,11 @@ test("the native build publishes a verified peer engine", {
       assert.equal(actual.version, fileAttributesVersion(actual));
       assert.equal((await command("fileGetattr", [handle.handle], 12)).error.code, "EBADF");
       assert.equal((await command("closeFile", [handle.handle], 12)).error.code, "EBADF");
+      await writeFile(join(root, "truncated"), "bytes to drop");
+      const { result: truncated } = await command("open", ["/truncated", { ...args[1], write: true, truncate: true }], 12);
+      assert.equal(truncated.attr.size, 0, "the attributes after truncation");
+      assert.deepEqual(truncated.attr.ino, (await command("fileGetattr", [truncated.handle], 12)).result.ino);
+      assert.deepEqual(await command("closeFile", [truncated.handle], 12), { result: null });
       const { result: writable } = await command("open", ["/regular", { ...args[1], write: true }], 12);
       const revised = Buffer.from("file revision");
       assert.equal(writable.writable, true);

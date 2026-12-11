@@ -58,7 +58,12 @@ export function serveNativeMount(socket: Duplex, fs: Fs, readOnly: boolean, log?
       return async (...args: unknown[]) => {
         await room();
         const result: unknown = await value.apply(object, args);
-        return (key === "open" || key === "create") && typeof result === "object" && result ? gated(result, true) : result;
+        if ((key === "open" || key === "create") && typeof result === "object" && result) return gated(result, true);
+        // An open with attributes answers its file beside them.
+        if (key === "openAttr" && typeof result === "object" && result && "file" in result && typeof result.file === "object" && result.file) {
+          return { ...result, file: gated(result.file, true) };
+        }
+        return result;
       };
     },
   });

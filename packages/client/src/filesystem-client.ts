@@ -1,5 +1,5 @@
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
-import type { Fs, FsAttr, FsDirEntry, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
+import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 import { field, isRecord } from "@fabric/contract/wire";
 
 export interface FilesystemClientOptions {
@@ -59,8 +59,17 @@ function isStatFs(value: unknown): value is FsStatFs {
   return isRecord(value) && hasNumberFields(value, ["bsize", "blocks", "bfree", "bavail", "files", "ffree", "namelen"]);
 }
 
-function isHandle(value: unknown): value is { handle: string; writable: boolean } {
+function isHandle(value: unknown): value is { handle: string; writable: boolean; attr?: unknown } {
   return isRecord(value) && typeof value.handle === "string" && typeof value.writable === "boolean";
+}
+
+/**
+ * The 9P server takes these optional calls, when a backend has them, to resolve a walk and to open a file with its
+ * attributes in one exchange each with the export owner instead of one per name and two per open.
+ */
+export interface CompoundFs extends Fs {
+  walk(path: string, names: string[]): Promise<FsAttr[]>;
+  openAttr(path: string, flags: FsOpenFlags): Promise<{ file: FsFile; attr: FsAttr }>;
 }
 
 function isNumber(value: unknown): value is number { return typeof value === "number"; }
@@ -153,7 +162,9 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
 
   async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number]) {
     const pending = call(op, ...args).then(value => {
-      const { handle, writable } = result(value, isHandle);
+      const { handle, writable, attr: opened } = result(value, isHandle);
+      // An open answers the attributes of the descriptor it opened; a create answers none.
+      const attributes = op === "open" ? attr(opened) : undefined;
       let closing: Promise<void> | undefined;
       let released = false;
       const fileRequest = (method: string, fileArgs: unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => {
@@ -172,7 +183,7 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
         });
       };
       handles.add(close);
-      return {
+      const file = {
         read: async (offset: number, length: number) => {
           const args = [offset, Math.min(length, filesystemChunkBytes)];
           return result(await fileRequest("read", args, "read"), (data): data is Uint8Array<ArrayBuffer> => data instanceof Uint8Array);
@@ -186,16 +197,17 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
         fsync: async () => acknowledge(await fileCall("fsync")),
         close,
       };
+      return { file, attr: attributes };
     });
     opening.add(pending);
     try {
-      const file = await pending;
+      const opened = await pending;
       if (closed) throw filesystemError("EBADF", "Filesystem is closed");
       if (lifetime?.aborted) {
-        await file.close();
+        await opened.file.close();
         throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
       }
-      return file;
+      return opened;
     } finally {
       opening.delete(pending);
     }
@@ -203,9 +215,21 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
 
   return {
     getattr: async (path: string) => attr(await call("getattr", path)),
+    walk: async (path: string, names: string[]) => {
+      const walked = await call("walk", path, names);
+      if (!Array.isArray(walked) || walked.length < 1 || walked.length > names.length) {
+        throw filesystemError("EPROTO", "Invalid filesystem walk result");
+      }
+      return walked.map(attr);
+    },
     readdir: async (path: string) => dirEntries(await call("readdir", path)),
-    open: (path: string, flags: FsOpenFlags) => openFile("open", path, flags),
-    create: (path: string, mode: number) => openFile("create", path, mode),
+    open: async (path: string, flags: FsOpenFlags) => (await openFile("open", path, flags)).file,
+    openAttr: async (path: string, flags: FsOpenFlags) => {
+      const { file, attr } = await openFile("open", path, flags);
+      if (!attr) throw filesystemError("EPROTO", "Invalid filesystem provider result");
+      return { file, attr };
+    },
+    create: async (path: string, mode: number) => (await openFile("create", path, mode)).file,
     mkdir: async (path: string, mode: number) => acknowledge(await call("mkdir", path, mode)),
     symlink: async (path: string, target: string) => acknowledge(await call("symlink", path, target)),
     readlink: async (path: string) => result(await call("readlink", path), isString),
@@ -221,5 +245,5 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
       const failed = results.find(result => result.status === "rejected");
       if (failed) throw failed.reason;
     },
-  } satisfies Fs;
+  } satisfies CompoundFs;
 }

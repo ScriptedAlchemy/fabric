@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, open, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,9 @@ import test from "node:test";
 import { openFilesystem } from "@fabric/client/filesystem-client";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
+
+// An open answers the attributes of the file it opened beside its handle.
+const openedAttr = { type: "file", size: 0, version: 1 };
 
 test("job cancellation stops pending filesystem I/O and still releases opened handles", { timeout: 2000 }, async () => {
   const controller = new AbortController();
@@ -24,7 +27,7 @@ test("job cancellation stops pending filesystem I/O and still releases opened ha
         closed.push(args[0]);
         return Response.json({});
       }
-      if (args[0] === "/ready") return Response.json({ result: { handle: "ready", writable: false } });
+      if (args[0] === "/ready") return Response.json({ result: { handle: "ready", writable: false, attr: openedAttr } });
       opening.resolve();
       return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
     },
@@ -57,7 +60,7 @@ test("a filesystem handle returned after cancellation is released before rejecti
   });
   const pending = assert.rejects(fs.open("/late", { read: true, write: false, truncate: false, append: false }), { code: "ECANCELED" });
   controller.abort();
-  response.resolve(Response.json({ result: { handle: "late", writable: false } }));
+  response.resolve(Response.json({ result: { handle: "late", writable: false, attr: openedAttr } }));
   await pending;
   await fs.close();
   assert.deepEqual(closed, ["late"]);
@@ -82,7 +85,7 @@ test("filesystem client preserves errno, inode identity, and binary file data", 
       const { op, args } = JSON.parse(init.body);
       requests.push([op, ...args]);
       switch (op) {
-        case "open": return Response.json({ result: { handle: "readonly", writable: false } });
+        case "open": return Response.json({ result: { handle: "readonly", writable: false, attr: openedAttr } });
         case "create": return Response.json({ result: { handle: "writer", writable: true } });
         case "readdir": return Response.json({ result: [{ name: "a", type: "file", ino: inode, dev: "7" }] });
         case "fileGetattr": return Response.json({ result: { type: "file", ino: inode, dev: "7", version: 31 } });
@@ -182,7 +185,10 @@ test("a filesystem transfers at most 1 MiB of raw data per operation and refuses
     const opened = await post("open", "/bytes", { read: true, write: true, append: false, truncate: false });
     assert.equal(opened.status, 200);
     const { result: { handle, ...attributes } } = await opened.json();
-    assert.deepEqual(attributes, { writable: true });
+    const stat = await lstat(join(root, "bytes"), { bigint: true });
+    assert.deepEqual({ ...attributes, attr: { ...attributes.attr, atimeMs: 0, version: 0 } }, { writable: true, attr: {
+      type: "file", mode: Number(stat.mode & 0o7777n), size: Number(stat.size), nlink: 1, atimeMs: 0, mtimeMs: Number(stat.mtimeNs) / 1e6,
+      ctimeMs: Number(stat.ctimeNs) / 1e6, ino: String(stat.ino), dev: String(stat.dev), version: 0 } }, "the open file's attributes");
     const raw = await post("read", handle, 1, 3);
     assert.equal(raw.headers.get("content-type"), filesystemBytesType);
     assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), Uint8Array.of(0, 7, 128));
@@ -241,12 +247,80 @@ test("read-ahead versions change on same-size rewrites with preserved mtime", as
   }
 });
 
+test("a provider walk and open answer what a getattr per name and an open then getattr answer, in one request each", async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-walk-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const deep = ["d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+  await mkdir(join(root, ...deep), { recursive: true });
+  await writeFile(join(root, ...deep, "leaf"), "leaf bytes");
+  await writeFile(join(root, "top"), "top");
+  await symlink("d1", join(root, "link"));
+  const token = "test-filesystem-token";
+  await using server = await createFilesystemServer({ root, token });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const ops = [];
+  const fs = openFilesystem(`http://127.0.0.1:${server.address().port}`, { token, fetch(url, init) {
+    ops.push(typeof init.body === "string" ? JSON.parse(init.body).op : "bytes");
+    return fetch(url, init);
+  } });
+  t.after(() => fs.close());
+  const one = async (run) => {
+    ops.length = 0;
+    const value = await run();
+    assert.equal(ops.length, 1, ops.join());
+    return value;
+  };
+  const failure = run => run().then(() => assert.fail("expected an error"), error => error.code);
+  const getattrs = async (base, names) => {
+    const found = [];
+    for (let at = base, i = 0; i < names.length; i++) {
+      at = at === "/" ? `/${names[i]}` : `${at}/${names[i]}`;
+      try { found.push(await fs.getattr(at)); }
+      catch (error) { if (!found.length) throw error; break; }
+      if (found.at(-1).type !== "dir") break;
+    }
+    return found;
+  };
+  for (const [base, names] of [["/", ["top"]], ["/", [...deep, "leaf"]], ["/d1/d2", ["d3", "d4"]], ["/", ["d1", "missing", "x"]],
+    ["/", ["top", "x"]], ["/", ["link", "d2"]], ["/d1", deep.slice(1)]]) {
+    assert.deepEqual(await one(() => fs.walk(base, names)), await getattrs(base, names), `${base} ${names.join("/")}`);
+  }
+  assert.equal(await failure(() => one(() => fs.walk("/", ["missing", "d1"]))), "ENOENT");
+  assert.equal(await failure(() => fs.walk("/top", ["x"])), await failure(() => fs.getattr("/top/x")));
+  assert.equal(await failure(() => fs.walk("/link", ["d2"])), "ELOOP", "a walk does not resolve through a symlink");
+  for (const names of [[], ["."], [".."], ["a/b"], Array(17).fill("d1")]) {
+    assert.equal(await failure(() => fs.walk("/", names)), "EINVAL", JSON.stringify(names));
+  }
+
+  const flags = { read: true, write: false, truncate: false, append: false };
+  const { file, attr } = await one(() => fs.openAttr(`/${deep.join("/")}/leaf`, flags));
+  assert.deepEqual(attr, await file.getattr());
+  assert.deepEqual({ ...attr, atimeMs: 0 }, { ...(await fs.getattr(`/${deep.join("/")}/leaf`)), atimeMs: 0 });
+  await file.close();
+  for (const path of ["/d1", "/link", "/missing"]) {
+    assert.equal(await failure(() => fs.openAttr(path, flags)), await failure(() => fs.open(path, flags)), path);
+  }
+  // Truncation: the attributes of the file after it.
+  const truncated = await one(() => fs.openAttr("/top", { read: false, write: true, truncate: true, append: false }));
+  assert.equal(truncated.attr.size, 0);
+  assert.deepEqual(truncated.attr, await truncated.file.getattr());
+  await truncated.file.close();
+  // The file at the name when it opens: after a replacement, the new one.
+  await writeFile(join(root, "next"), "replacement");
+  await rename(join(root, "next"), join(root, "top"));
+  const replaced = await fs.openAttr("/top", flags);
+  assert.equal(replaced.attr.ino, (await lstat(join(root, "top"), { bigint: true })).ino);
+  assert.equal(replaced.attr.size, "replacement".length);
+  await replaced.file.close();
+});
+
 test("a truncated byte response is an error instead of a successful short read", async () => {
   const fs = openFilesystem("https://example.test", {
     token: "test-token",
     async fetch(_url, init) {
       const { op } = JSON.parse(init.body);
-      if (op === "open") return Response.json({ result: { handle: "file", writable: false } });
+      if (op === "open") return Response.json({ result: { handle: "file", writable: false, attr: openedAttr } });
       if (op === "closeFile") return Response.json({ result: null });
       assert.equal(op, "read");
       return new Response(Uint8Array.of(1, 2), { headers: { "content-type": filesystemBytesType, "content-length": "4" } });
@@ -272,7 +346,7 @@ test("filesystem mutations map empty wire results to the Unkernel void API", asy
     token: "test-token",
     async fetch(_url, init) {
       const { op } = JSON.parse(init.body);
-      return Response.json({ result: op === "open" ? { handle: "file", writable: false } : null });
+      return Response.json({ result: op === "open" ? { handle: "file", writable: false, attr: openedAttr } : null });
     },
   });
   assert.equal(await fs.mkdir("/work", 0o700), undefined);

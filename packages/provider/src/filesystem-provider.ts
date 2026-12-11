@@ -11,6 +11,7 @@ import { isAbsolute, parse, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
+import { isPeerWalkName, peerWalkNames } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import { fileAttributesVersion } from "@fabric/peer";
 
@@ -48,7 +49,7 @@ interface OpenHandle {
   closing?: Promise<void>;
 }
 
-const readOnlyOperations = new Set(["getattr", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile"]);
+const readOnlyOperations = new Set(["getattr", "walk", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile"]);
 const maxBodyBytes = 192 * 1024;
 const handleTtlMs = 30 * 60 * 1000;
 const maxHandles = 1024;
@@ -249,16 +250,20 @@ export async function createFilesystemOperations(root: string) {
     return run;
   }
 
-  async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined) {
+  /** An open answers the attributes of the descriptor it opened, after any truncation; a create answers none. */
+  async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined, attributes: boolean) {
     if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
     opening++;
     try {
       // Handles from nodeFs always implement metadata, sync and close.
       const id = permission?.nextHandle?.();
       const file = await open() as NodeFile;
+      let attr;
+      try { attr = attributes ? cacheAttributes(await file.getattr()) : undefined; }
+      catch (error) { await Promise.resolve().then(() => file.close()).catch(() => {}); throw error; }
       const handle = id === undefined ? randomUUID() : String(id);
       handles.set(handleKey(permission, handle), { file, lastUsed: Date.now(), tail: Promise.resolve(), access: permission });
-      return { handle, writable: !!file.write };
+      return { handle, writable: !!file.write, ...(attr && { attr }) };
     } finally {
       opening--;
     }
@@ -270,10 +275,37 @@ export async function createFilesystemOperations(root: string) {
     return entry.closing ??= entry.tail.then(() => entry.file.close()).finally(() => handles.delete(key));
   }
 
+  async function getattr(path: unknown) {
+    const checkedPath = await checkPath(path);
+    return cacheAttributes(await fs.getattr(checkedPath));
+  }
+
   const pathOps: Record<string, PathOp> = {
-    async getattr(path) {
-      const checkedPath = await checkPath(path);
-      return cacheAttributes(await fs.getattr(checkedPath));
+    getattr,
+    /**
+     * Resolve `names` one after another below `path`, as that many getattrs would, and answer the attributes of each name
+     * resolved. It stops after a name that is not a directory, and at the first that does not resolve, which is an error
+     * only when it is the first.
+     */
+    async walk(path, names) {
+      if (!Array.isArray(names) || names.length < 1 || names.length > peerWalkNames || !names.every(isPeerWalkName)) {
+        throw new RequestError("EINVAL", "Invalid walk names");
+      }
+      if (typeof path !== "string") throw new RequestError("EINVAL", "Invalid workspace path");
+      const walked: FsAttr[] = [];
+      let at = path;
+      for (const name of names) {
+        at = at === "/" ? `/${name}` : `${at}/${name}`;
+        let attr;
+        try { attr = await getattr(at); }
+        catch (error) {
+          if (!walked.length) throw error;
+          break;
+        }
+        walked.push(attr);
+        if (attr.type !== "dir") break;
+      }
+      return walked;
     },
     async readdir(path) {
       const checkedPath = await checkPath(path, { directory: true });
@@ -357,12 +389,12 @@ export async function createFilesystemOperations(root: string) {
             return { handle: String(permission.native.register(descriptor.fd, true)), writable: true };
           } finally { await descriptor.close(); }
         }
-        if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission);
+        if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission, false);
         const flags = openFlags(args[1]);
         if (permission?.mode === "ro" && (flags.write || flags.truncate || flags.append)) {
           throw new RequestError("EROFS", "Mount grant is read-only", 403);
         }
-        return openHandle(() => fs.open(path, flags), permission);
+        return openHandle(() => fs.open(path, flags), permission, true);
       }, false);
     }
     const pathOp = Object.hasOwn(pathOps, op) ? pathOps[op] : undefined;

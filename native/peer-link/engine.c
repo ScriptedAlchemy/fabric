@@ -523,7 +523,7 @@ static void complete_path(struct engine *e, const struct read_work *work, struct
         uint32_t id = 1;
         error = link_register(e, work->mount->scope, &id, result->opened, result->writable, work->mount->deadline, false);
         if (error) close(result->opened);
-        else result->length = path_opened((void *)(ticket + 1), id, result->writable);
+        else result->length = path_opened((void *)(ticket + 1), id, result);
     }
     if (work->path.operation == path_close && work->handle && !error) remove_handle(e, work->handle);
     if (result->directory) {

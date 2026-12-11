@@ -14,7 +14,7 @@ import { P9FrameAssembler, serve9p } from "../js/core/9p.ts";
 import { FsError, type Fs, type FsAttr, type FsFile } from "../js/core/fs.ts";
 import { MemoryFs, type MemoryFsChange } from "../js/core/memfs.ts";
 import { hostMode, nodeFs } from "../js/node/nodefs.ts";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
@@ -804,6 +804,159 @@ test("the path gate with a hung backend: waiting requests answer ETIMEDOUT and n
 	assert.equal(fs.readText("/g"), "x", "the remove that timed out did not run late");
 	await c.unlinkat(0, "g");
 	await assert.rejects(c.walk(0, ["g"]), errno(2));
+});
+
+/** Counts each backend call by name: a remote backend pays one round trip for each. */
+function counted(fs: Fs, compound: boolean) {
+	const calls: string[] = [];
+	const count = <A extends unknown[], R>(name: string, fn: (...a: A) => R) => (...a: A) => (calls.push(name), fn(...a));
+	const file = (opened: FsFile): FsFile => ({ ...opened, getattr: count("fileGetattr", () => opened.getattr!()) });
+	const counting: Fs = {
+		getattr: count("getattr", (p: string) => fs.getattr(p)),
+		readdir: count("readdir", (p: string) => fs.readdir(p)),
+		open: count("open", async (p: string, how) => file(await fs.open(p, how))),
+		readlink: (p) => fs.readlink!(p),
+	};
+	if (compound) {
+		// What an export owner does in one exchange: getattr each name in turn, and open with fstat.
+		counting.walk = count("walk", async (path: string, names: string[]) => {
+			const found: FsAttr[] = [];
+			for (const name of names) {
+				path = path === "/" ? `/${name}` : `${path}/${name}`;
+				let a: FsAttr;
+				try {
+					a = await fs.getattr(path);
+				} catch (e) {
+					if (!found.length) throw e;
+					break;
+				}
+				found.push(a);
+				if (a.type !== "dir") break;
+			}
+			return found;
+		});
+		counting.openAttr = count("openAttr", async (path: string, how) => {
+			const opened = await fs.open(path, how);
+			return { file: file(opened), attr: await opened.getattr!() };
+		});
+	}
+	return { fs: counting, calls };
+}
+
+test("a backend's compound walk and open answer as getattr per name and getattr before open do, in one call each", async (t) => {
+	const dir = mkdtempSync(joinPath(tmpdir(), "9p-compound-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const deep = ["d1", "d2", "d3", "d4", "d5", "d6", "d7"];
+	mkdirSync(joinPath(dir, ...deep), { recursive: true });
+	mkdirSync(joinPath(dir, "r"));
+	writeFileSync(joinPath(dir, "top"), "top");
+	writeFileSync(joinPath(dir, "d1", "d2", "mid"), "mid");
+	writeFileSync(joinPath(dir, ...deep, "leaf"), "leaf");
+	symlinkSync("d1", joinPath(dir, "link"));
+	const { mount } = setup();
+	const host = nodeFs(dir);
+	const plain = counted(host, false), compound = counted(host, true);
+	const p = (await mount(plain.fs)).c, c = (await mount(compound.fs)).c;
+	/** Run the same requests on both exports of one directory: the guest sees the same, and the backends' calls are counted. */
+	const both = async (run: (client: Client) => Promise<unknown>) => {
+		const outcome = (client: Client) => run(client).then((value) => ({ value }), (e) => ({ errno: e instanceof P9ClientError ? e.errno : String(e) }));
+		plain.calls.length = compound.calls.length = 0;
+		const a = await outcome(p), b = await outcome(c);
+		assert.deepEqual(b, a);
+		return { reply: a, plain: [...plain.calls], compound: [...compound.calls] };
+	};
+	const open = (path: string[], flags = O_RDONLY) => async (client: Client) => {
+		const { fid, qids } = await client.walk(0, path);
+		return { qids, opened: await client.lopen(fid, flags) };
+	};
+
+	// Cold opens from the root: N names cost N + 2 calls without, and two with.
+	for (const path of [["top"], ["d1", "d2", "mid"], [...deep, "leaf"]]) {
+		const { plain: before, compound: after } = await both(open(path));
+		assert.deepEqual(before, [...path.map(() => "getattr"), "getattr", "open"], path.join("/"));
+		assert.deepEqual(after, ["walk", "openAttr"], path.join("/"));
+	}
+	// A warm open walks one name from a directory fid the guest holds.
+	const held = async (client: Client) => (await client.walk(0, deep, 50)).fid;
+	await held(p), await held(c);
+	const warm = await both(async (client) => {
+		const { fid, qids } = await client.walk(50, ["leaf"]);
+		return { qids, opened: await client.lopen(fid, O_RDONLY), attr: await client.getattr(fid) };
+	});
+	// Tgetattr on the open fid asks the open file in both.
+	assert.deepEqual(warm.plain, ["getattr", "getattr", "open", "fileGetattr"]);
+	assert.deepEqual(warm.compound, ["walk", "openAttr", "fileGetattr"]);
+	// A directory: no open, so getattr answers lopen.
+	assert.deepEqual((await both(open(["d1", "d2"]))).compound, ["walk", "getattr"]);
+
+	// Partial walks: the qids up to the name that fails, an error only for the first.
+	const walk = (fid: number, names: Array<string | Uint8Array>) => (client: Client) => client.walk(fid, names).then(({ qids }) => qids);
+	const partial = await both(walk(0, ["d1", "d2", "missing", "x"]));
+	assert.equal((partial.reply as { value: unknown[] }).value.length, 2);
+	assert.deepEqual(partial.compound, ["walk"]);
+	assert.deepEqual((await both(walk(0, ["missing", "x"]))).reply, { errno: 2 });
+	assert.equal((await both(walk(0, ["d1", "d2", "mid", "x"]))).reply.value!.length, 3, "a file ends the walk");
+	const invalid = await both(walk(0, ["d1", Uint8Array.of(0xff), "d3"]));
+	assert.equal(invalid.reply.value!.length, 1, "a name that is not UTF-8 ends the walk");
+	assert.deepEqual(invalid.compound, ["walk"]);
+	assert.deepEqual((await both(walk(0, [Uint8Array.of(0xff)]))).reply, { errno: 84 });
+	await p.walk(0, ["top"], 51), await c.walk(0, ["top"], 51);
+	const fromFile = await both(walk(51, ["x"]));
+	assert.deepEqual(fromFile.reply, { errno: 20 });
+	assert.deepEqual(fromFile.compound, [], "a walk from a file needs no backend call");
+	const dots = await both(walk(0, ["d1", "..", "d1", "d2"]));
+	assert.deepEqual(dots.compound, ["getattr", "getattr", "getattr", "getattr"], "a walk with .. asks per name");
+	assert.equal((await both(walk(0, []))).compound.length, 0);
+	const long = Array.from({ length: 17 }, () => "e");
+	mkdirSync(joinPath(dir, ...long), { recursive: true });
+	const beyond = await both(walk(0, long));
+	assert.equal(beyond.reply.value!.length, 17);
+	assert.deepEqual(beyond.compound, long.map(() => "getattr"), "more names than a Twalk may carry ask per name");
+
+	// A symlink is walked to but not through, and lopen answers its qid without opening it.
+	const link = await both(walk(0, ["link", "d2"]));
+	assert.equal(link.reply.value!.length, 1);
+	assert.equal((link.reply.value as Array<{ type: number }>)[0]!.type, 0x02, "QTSYMLINK");
+
+	// Names changed on the host between the walk and the open answer as they did.
+	const replaced = async (name: string, change: () => void) => {
+		writeFileSync(joinPath(dir, "r", name), "first");
+		await p.walk(0, ["r", name], 60), await c.walk(0, ["r", name], 60);
+		change();
+		return both((client) => client.lopen(60, O_RDONLY));
+	};
+	assert.deepEqual((await replaced("renamed", () => renameSync(joinPath(dir, "r", "renamed"), joinPath(dir, "r", "elsewhere")))).reply, { errno: 2 });
+	const swapped = await replaced("swapped", () => {
+		writeFileSync(joinPath(dir, "r", "next"), "second file");
+		renameSync(joinPath(dir, "r", "next"), joinPath(dir, "r", "swapped"));
+	});
+	assert.equal((swapped.reply.value as { path: bigint }).path, (await p.walk(0, ["r", "swapped"])).qids[1]!.path, "the file now there");
+	assert.deepEqual(swapped.compound, ["openAttr"]);
+	const nowDir = await replaced("dir", () => {
+		rmSync(joinPath(dir, "r", "dir"));
+		mkdirSync(joinPath(dir, "r", "dir"));
+	});
+	assert.deepEqual(nowDir.reply, { errno: 116 }, "ESTALE");
+	assert.deepEqual(nowDir.compound, ["openAttr", "getattr"]);
+	const nowLink = await replaced("symlink", () => {
+		rmSync(joinPath(dir, "r", "symlink"));
+		symlinkSync("../top", joinPath(dir, "r", "symlink"));
+	});
+	assert.equal((nowLink.reply.value as { type: number }).type, 0x02, "lopen of a name that is a symlink now answers its qid");
+
+	// O_TRUNC: the qid is the truncated file's, as getattr on the fid then says.
+	for (const [client, calls, expected] of [[p, plain.calls, ["getattr", "open", "fileGetattr"]], [c, compound.calls, ["openAttr"]]] as const) {
+		writeFileSync(joinPath(dir, "r", "trunc"), "some bytes");
+		const { fid } = await client.walk(0, ["r", "trunc"]);
+		calls.length = 0;
+		// Without the compound open, lopen asks getattr, opens, and asks the truncated file's getattr.
+		const qid = await client.lopen(fid, O_WRONLY | O_TRUNC);
+		assert.deepEqual(calls, expected);
+		const after = await client.getattr(fid);
+		assert.equal(after.size, 0);
+		assert.deepEqual(qid, after.qid, "the qid after truncation");
+		await client.clunk(fid);
+	}
 });
 
 test("create, mkdir, symlink, readlink, readdir in pieces, unlinkat, rmdir, rename over, truncate on open; changes reported; Tlcreate without O_EXCL opens what exists", async () => {

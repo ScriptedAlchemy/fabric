@@ -30,10 +30,11 @@ static bool utf8(const unsigned char *text, size_t size)
 int path_command(const void *body, size_t size, struct path_command *command)
 {
     const unsigned char *bytes = body;
-    if (size < 2 || size > peer_path_max + 2 || bytes[0] < path_getattr || bytes[0] > path_readdir) return EINVAL;
+    if (size < 2 || size > peer_path_max + 2 || bytes[0] < path_getattr || bytes[0] > path_walk) return EINVAL;
     command->operation = bytes[0];
     command->flags = bytes[1];
-    if (command->operation != path_open && command->flags) return EINVAL;
+    if (command->operation != path_open && command->operation != path_walk && command->flags) return EINVAL;
+    if (command->operation == path_walk && (!command->flags || command->flags > peer_walk_names)) return EINVAL;
     if (command->operation == path_file_getattr || command->operation == path_close) {
         if (size != 6) return EINVAL;
         memcpy(&command->handle, bytes + 2, sizeof(command->handle));
@@ -43,19 +44,23 @@ int path_command(const void *body, size_t size, struct path_command *command)
         (command->flags > 15 || !(command->flags & 3) || ((command->flags & 4) && !(command->flags & 2)))) return EINVAL;
     if (size < 3 || bytes[2] != '/' || memchr(bytes + 2, 0, size - 2) || !utf8(bytes + 2, size - 2)) return EINVAL;
     if (size == 3) {
+        if (command->operation == path_walk) return EINVAL;
         if (command->operation == path_open) return EBUSY;
         strcpy(command->path, ".");
         return 0;
     }
     const unsigned char *part = bytes + 3;
     const unsigned char *end = bytes + size;
+    unsigned components = 0;
     for (;;) {
         const unsigned char *slash = memchr(part, '/', end - part);
         const size_t count = (slash ? slash : end) - part;
         if (!count || count > 255 || (count == 1 && *part == '.') || (count == 2 && !memcmp(part, "..", 2))) return EINVAL;
+        components++;
         if (!slash) break;
         part = slash + 1;
     }
+    if (command->operation == path_walk && command->flags > components) return EINVAL;
     memcpy(command->path, bytes + 3, size - 3);
     command->path[size - 3] = 0;
     return 0;
@@ -78,16 +83,22 @@ static double milliseconds(struct timespec time, bool descriptor)
     return descriptor ? (double)(ns / 1000000) + (double)(ns % 1000000) / 1000000 : (double)ns / 1000000;
 }
 
-static unsigned attributes(char *body, const struct stat *info, bool descriptor)
+/* Like nodeFs, omit host ownership for both path and descriptor attributes. The guest filesystem
+ * adapter supplies its default owner; exposing host IDs only after open changes stat into fstat. */
+static unsigned record(char *body, size_t room, const struct stat *info, bool descriptor)
 {
-    unsigned length = snprintf(body, peer_path_page, "{\"result\":{\"type\":\"%s\",\"mode\":%u,\"size\":\"%lld\","
-        "\"dev\":\"%llu\",\"ino\":\"%llu\",\"nlink\":\"%llu\",\"atimeMs\":\"%.17g\",\"mtimeMs\":\"%.17g\",\"ctimeMs\":\"%.17g\"",
+    return snprintf(body, room, "{\"type\":\"%s\",\"mode\":%u,\"size\":\"%lld\","
+        "\"dev\":\"%llu\",\"ino\":\"%llu\",\"nlink\":\"%llu\",\"atimeMs\":\"%.17g\",\"mtimeMs\":\"%.17g\",\"ctimeMs\":\"%.17g\"}",
         kind(info), info->st_mode & 07777, (long long)info->st_size, (unsigned long long)info->st_dev,
         (unsigned long long)info->st_ino, (unsigned long long)info->st_nlink,
         milliseconds(info->st_atim, descriptor), milliseconds(info->st_mtim, descriptor), milliseconds(info->st_ctim, descriptor));
-    // Like nodeFs, omit host ownership for both path and descriptor attributes. The guest filesystem
-    // adapter supplies its default owner; exposing host IDs only after open changes stat into fstat.
-    return length + snprintf(body + length, peer_path_page - length, "}}");
+}
+
+static unsigned attributes(char *body, const struct stat *info, bool descriptor)
+{
+    unsigned length = snprintf(body, peer_path_page, "{\"result\":");
+    length += record(body + length, peer_path_page - length, info, descriptor);
+    return length + snprintf(body + length, peer_path_page - length, "}");
 }
 
 unsigned path_failure(char *body, int error)
@@ -103,9 +114,54 @@ unsigned path_failure(char *body, int error)
     return snprintf(body, peer_path_page, "{\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}", code, message);
 }
 
-unsigned path_opened(char *body, uint32_t handle, bool writable)
+/* The attributes are those of the descriptor opened, spelled as a path getattr spells them, so that an open that changed
+ * nothing answers what a getattr of its path would have. */
+unsigned path_opened(char *body, uint32_t handle, const struct path_result *result)
 {
-    return snprintf(body, peer_path_page, "{\"result\":{\"handle\":\"%u\",\"writable\":%s}}", handle, writable ? "true" : "false");
+    unsigned length = snprintf(body, peer_path_page, "{\"result\":{\"handle\":\"%u\",\"writable\":%s,\"attr\":",
+        handle, result->writable ? "true" : "false");
+    length += record(body + length, peer_path_page - length, &result->attributes, false);
+    return length + snprintf(body + length, peer_path_page - length, "}}");
+}
+
+static int path_stat(int root, const char *path, struct stat *info)
+{
+    const int fd = path_openat(root, path, O_PATH | O_NOFOLLOW);
+    if (fd < 0) return errno;
+    const int status = fstat(fd, info);
+    const int error = errno;
+    close(fd);
+    return status ? error : 0;
+}
+
+/* Each of the last `count` components in turn, as that many getattrs would resolve them from the root. The walk stops at
+ * the first name that does not resolve or that follows one that is not a directory; only the first such failure is an
+ * error. */
+static unsigned walk(int root, const struct path_command *command, char *body, int *error)
+{
+    char path[peer_path_max + 1];
+    strcpy(path, command->path);
+    const size_t size = strlen(path);
+    size_t ends[peer_walk_names];
+    unsigned count = 0;
+    for (size_t at = size + 1; at-- > 0 && count < command->flags;) if (at == size || path[at] == '/') ends[count++] = at;
+    unsigned length = snprintf(body, peer_path_page, "{\"result\":[");
+    for (unsigned walked = 0; walked < count; walked++) {
+        const size_t end = ends[count - 1 - walked];
+        const char saved = path[end];
+        path[end] = 0;
+        struct stat info;
+        const int failure = path_stat(root, path, &info);
+        path[end] = saved;
+        if (failure) {
+            if (!walked) *error = failure;
+            break;
+        }
+        if (walked) body[length++] = ',';
+        length += record(body + length, peer_path_page - length, &info, false);
+        if (!S_ISDIR(info.st_mode)) break;
+    }
+    return length + snprintf(body + length, peer_path_page - length, "]}");
 }
 
 static char *quote_name(char *dest, const unsigned char *name)
@@ -195,14 +251,15 @@ int path_execute(const struct path_command *command, int root, int handle, bool 
     if (info.st_dev != device || info.st_ino != inode) return ESTALE;
     if (command->operation == path_readdir) return directory(root, command->path, result);
     if (command->operation == path_getattr) {
-        const int fd = path_openat(root, command->path, O_PATH | O_NOFOLLOW);
-        if (fd < 0) return errno;
-        const int status = fstat(fd, &info);
-        const int error = errno;
-        close(fd);
-        if (status) return error;
+        const int error = path_stat(root, command->path, &info);
+        if (error) return error;
         result->length = attributes(body, &info, false);
         return 0;
+    }
+    if (command->operation == path_walk) {
+        int error = 0;
+        result->length = walk(root, command, body, &error);
+        return error;
     }
     const unsigned flags = command->flags;
     if (!writable && (flags & 14)) return EROFS;
@@ -213,6 +270,7 @@ int path_execute(const struct path_command *command, int root, int handle, bool 
     if (fstat(fd, &info)) error = errno;
     else if (!S_ISREG(info.st_mode)) error = S_ISDIR(info.st_mode) ? EISDIR : EPERM;
     if (error) { close(fd); return error; }
+    result->attributes = info;
     result->opened = fd;
     result->writable = flags & 2;
     return 0;
