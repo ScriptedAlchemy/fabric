@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    # Cover stacked PRs and base changes. Title/body edits also rerun the complete gate.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
