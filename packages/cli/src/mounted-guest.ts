@@ -59,10 +59,8 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
       signal, ...(env !== undefined && { env }),
       ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
     };
-    const result = await untilAbort(() => onStdin
-      ? execPiped(vm, job.command, job.args, { ...options, onStdin,
-        onOutput: (stream, data) => onEvent({ type: "output", stream, data }) })
-      : vm.exec(job.command, job.args, { ...options, ...(input !== undefined && { input }) }), signal);
+    const result = await execPiped(vm, job.command, job.args, { ...options, input, onStdin,
+      onOutput: (stream, data) => onEvent({ type: "output", stream, data }) });
     const execMs = Math.round(performance.now() - execStarted);
     const stopMs = await stop();
     const transfers: JobTransfer[] = opened.flatMap(({ at, fs }) => {
@@ -72,7 +70,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
     return {
       transfers,
       exitCode: result.exitCode, signal: result.signal ?? null, stdout: result.stdout, stderr: result.stderr,
-      ...(result.truncated && { truncated: result.truncated }),
+      truncated: result.truncated,
       placement: { mode: "local" as const, guest: { onlineCpus: observed.onlineCpus, online: observed.online,
         ...(observed.linuxMemTotalMiB !== undefined && { linuxMemTotalMiB: observed.linuxMemTotalMiB }) } },
       timing: { bootMs: Math.round(execStarted - started), execMs, stopMs },

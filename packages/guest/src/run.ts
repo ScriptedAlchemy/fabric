@@ -5,7 +5,7 @@ import { captureOutput } from "@fabric/contract";
 import { jobInputError } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 
-import type { ExecOptions, ExecResult, KernelHandle, KernelSource, PipeOptions } from "unkernel";
+import type { ExecOptions, ExecResult, KernelSource, PipeOptions, Subprocess } from "unkernel";
 import type { BootOptions } from "./boot-options.ts";
 
 export interface GuestRunOptions {
@@ -69,7 +69,11 @@ export interface GuestRunOutcome {
 
 type TextExecOptions = Omit<ExecOptions, "encoding">;
 
-interface RunGuest extends Pick<KernelHandle, "spawn"> {
+interface PipedGuest {
+  spawn(file: string, args: readonly string[], options: PipeOptions): Promise<Pick<Subprocess, "stdin" | "stdout" | "stderr" | "ended" | "close">>;
+}
+
+interface RunGuest extends PipedGuest {
   memoryMiB?: number;
   stats?(): { cpus?: number };
   exec(file: string, args: readonly string[], options: TextExecOptions): Promise<ExecResult>;
@@ -78,38 +82,49 @@ interface RunGuest extends Pick<KernelHandle, "spawn"> {
 
 type OutputStream = "stdout" | "stderr";
 
-export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, args: readonly string[], {
-  signal, onStdin, onOutput, ...options
+export async function execPiped(vm: PipedGuest, file: string, args: readonly string[], {
+  signal, input, onStdin, onOutput, ...options
 }: Omit<PipeOptions, "pty" | "signal"> & {
   signal?: AbortSignal | undefined;
-  onStdin: (writer: PeerJobWriter) => void;
+  input?: string | Uint8Array | undefined;
+  onStdin?: ((writer: PeerJobWriter) => void) | undefined;
   onOutput(stream: OutputStream, data: Uint8Array): unknown;
 }) {
+  if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   const pipes = { ...options, ...(signal && { signal }), pty: false as const, outputBackpressure: true };
-  const child = await vm.spawn(file, args, pipes);
+  const child = await vm.spawn(file, args, pipes).catch(error => { signal?.throwIfAborted(); throw error; });
   let closing: Promise<void> | undefined;
   const close = () => closing ??= child.close();
   const stop = () => { void close().catch(() => {}); };
   const outputLifetime = new AbortController();
   const outputSignal = signal ? AbortSignal.any([signal, outputLifetime.signal]) : outputLifetime.signal;
   let drains: Promise<void>[] = [];
+  let feeding: Promise<void> | undefined, inputWriter: WritableStreamDefaultWriter<Uint8Array | string> | undefined;
+  let closed = false, failed = false;
   signal?.addEventListener("abort", stop, { once: true });
   try {
     signal?.throwIfAborted();
-    const input = child.stdin.getWriter();
-    let closed = false;
+    const sink = inputWriter = child.stdin.getWriter();
     async function send(action: () => Promise<void>) {
       if (closed) throw jobInputError("JobStdinClosed");
       try { await action(); }
       catch { closed = true; throw jobInputError("JobStdinClosed"); }
     }
-    onStdin({
+    const writer: PeerJobWriter = {
       write: bytes => send(async () => {
         // kwtty frames larger writes eagerly. Give it one frame per iteration.
-        for (let at = 0; at < bytes.byteLength; at += 4096) await input.write(bytes.subarray(at, at + 4096));
+        for (let at = 0; at < bytes.byteLength; at += 4096) {
+          await abortable(() => sink.write(bytes.subarray(at, at + 4096)), outputSignal);
+        }
       }),
-      end: () => send(async () => { await input.close(); closed = true; }),
-    });
+      end: () => send(async () => { await abortable(() => sink.close(), outputSignal); closed = true; }),
+    };
+    if (onStdin) onStdin(writer);
+    else feeding = (async () => {
+      // Feed concurrently with output, and give commands EOF even when stdin was not requested.
+      if (input !== undefined) await writer.write(typeof input === "string" ? new TextEncoder().encode(input) : input);
+      await writer.end();
+    })().catch(() => {}); // A command may exit after reading only part of its one-shot input.
     const capture = captureOutput();
     const drain = async (stream: OutputStream) => {
       const reader = child[stream].getReader();
@@ -128,12 +143,18 @@ export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, a
     signal?.throwIfAborted();
     if (result.type !== "exit" && result.type !== "signal") throw new Error("The Wasm guest did not report an exit status");
     return { exitCode: result.type === "exit" ? result.code : null, signal: result.type === "signal" ? result.signal : null, ...capture.finish() };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     signal?.removeEventListener("abort", stop);
     // A failed pump must retire its sibling even when the caller has not aborted.
+    closed = true;
     outputLifetime.abort(new Error("The Wasm command output is closing"));
-    await Promise.allSettled(drains);
-    await close();
+    await Promise.allSettled([...drains, feeding]);
+    inputWriter?.releaseLock();
+    if (failed) await close().catch(() => {});
+    else await close();
   }
 }
 
@@ -211,14 +232,12 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
       ...(env !== undefined && { env }),
       ...(cwd !== undefined && { cwd }), ...(user !== undefined && { user }),
     };
-    const result: ExecResult & Partial<Pick<GuestRunOutcome, "truncated">> = onStdin
-      ? await execPiped(vm, command, args, { ...childOptions, signal, onStdin,
-        onOutput: (stream, data) => onEvent({ type: "output", stream, data }) })
-      : await exec(command, args, { ...childOptions, ...(input !== undefined && { input }) });
+    const result = await execPiped(vm, command, args, { ...childOptions, signal, input, onStdin,
+      onOutput: (stream, data) => onEvent({ type: "output", stream, data }) });
     const execMs = ms(execStarted);
     const stopMs = await stop();
     return { command, args, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout, stderr: result.stderr,
-      truncated: result.truncated ?? { stdout: false, stderr: false },
+      truncated: result.truncated,
       placement: where, timing: { bootMs, execMs, stopMs, totalMs: ms(started) } };
   } finally {
     signal?.removeEventListener("abort", onAbort);

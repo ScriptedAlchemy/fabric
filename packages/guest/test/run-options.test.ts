@@ -10,7 +10,15 @@ test("local commands preserve names, empty values and equals signs in environmen
       environments.push(env);
       return { stdout: "0\nMemTotal: 1024 kB\n", stderr: "", exitCode: 0, signal: null };
     },
-    async spawn() { throw new Error("The command did not request streaming stdin"); },
+    async spawn(_command, _args, { env }) {
+      environments.push(env);
+      return {
+        stdin: new WritableStream(),
+        stdout: new ReadableStream({ start(controller) { controller.close(); } }),
+        stderr: new ReadableStream({ start(controller) { controller.close(); } }),
+        ended: Promise.resolve({ type: "exit", code: 0 } as const), async close() {},
+      };
+    },
     async stop() { stopped++; },
   });
   const env = { TOKEN: "a=b=c", EMPTY: "" };

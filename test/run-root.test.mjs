@@ -17,7 +17,7 @@ const probe = await probeNativeJob();
 /** Run the real CLI and return its status with both streams, whatever the status is. */
 function fabric(home, ...args) {
   return new Promise(resolve => {
-    execFile(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } },
+    execFile(process.execPath, [bin, "run", ...args], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: { ...process.env, FABRIC_HOME: home } },
       (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr,
         receipt: JSON.parse(/^fabric: receipt (.*)$/m.exec(stderr)?.[1] ?? "null") }));
   });
@@ -99,6 +99,20 @@ test("--cwd, --env, --user and --timeout reach a wasm guest", {
   const slow = await fabric(home, "--preset", "portable", "--timeout", "1s", "--", "sleep", "30");
   assert.equal(slow.status, 1);
   assert.match(slow.stderr, /^fabric: The command exceeded its 1s timeout\. Pass --timeout to allow longer\.$/m);
+});
+
+test("a portable run sends stdin EOF and prints output beyond the capture limit without --stdin", {
+  skip: needsFederationBuild, timeout: 120_000,
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), "run-portable-output-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const script = "if read unexpected; then exit 3; fi; echo eof; head -c 1200000 /dev/zero | tr '\\0' x; echo; echo last";
+  const ran = await fabric(home, "--preset", "portable", "--cpus", "1", "--memory-mib", "256", "--", "sh", "-c", script);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stdout.length, "eof\n".length + 1_200_000 + "\nlast\n".length);
+  assert.ok(ran.stdout.startsWith("eof\n"));
+  assert.ok(ran.stdout.endsWith("x\nlast\n"));
+  assert.equal(ran.receipt.backend.kind, "wasm");
 });
 
 test("the portable CLI reports a timeout that expires during Wasm boot", {
