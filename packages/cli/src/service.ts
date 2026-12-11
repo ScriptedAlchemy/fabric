@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
 import { installed, mainModule, nodeBuildDir } from "./build-dir.ts";
-import { providerFlagOptions } from "./provider-options.ts";
+import { parseProviderOptions } from "./provider-options.ts";
 import { serviceUsage, UsageError } from "./usage.ts";
 
 const execute = promisify(execFile);
@@ -182,20 +182,13 @@ export async function readServiceRecord(path: string): Promise<ServiceRecord> {
   }
 }
 
-function hasFlag(args: readonly string[], flag: string): boolean {
-  return args.some(arg => arg === flag || arg.startsWith(`${flag}=`));
-}
-
 export function parseServiceInstall(args: readonly string[]): { command: "up" | "join"; args: string[] } {
   const [command, ...rest] = args;
   if (command !== "up" && command !== "join") throw new UsageError(`fabric service install needs up or join.\nUsage\n${serviceUsage}`);
   try {
-    parseArgs({ args: rest, options: providerFlagOptions });
+    parseProviderOptions(command, rest);
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
-  }
-  if ((command === "up" && hasFlag(rest, "--invite-file")) || (command === "join" && hasFlag(rest, "--fabric-name"))) {
-    throw new UsageError("Use an invite to choose the fabric when joining");
   }
   return { command, args: rest };
 }
@@ -467,14 +460,37 @@ export function lastLines(text: string, count: number): string {
 export async function serviceLogText(deps: ServiceDeps = {}, lines = 50): Promise<string> {
   const record = await readServiceRecord(layoutOf(deps).recordPath);
   let text: string;
+  let clipped = false;
   try {
-    text = await readFile(record.logPath, "utf8");
+    const file = await open(record.logPath, "r");
+    try {
+      const { size } = await file.stat();
+      // Services append for their whole lifetime. Even one unfinished line must have a bounded tail.
+      const start = Math.max(0, size - 1024 * 1024);
+      const bytes = Buffer.allocUnsafe(size - start);
+      let read = 0;
+      while (read < bytes.length) {
+        const { bytesRead } = await file.read(bytes, read, bytes.length - read, start + read);
+        if (!bytesRead) break; // The log may have been truncated while it was being read.
+        read += bytesRead;
+      }
+      let first = 0;
+      if (start > 0) {
+        // A byte window can begin in a UTF-8 character; omit that incomplete prefix.
+        while (first < read && (bytes[first]! & 0xc0) === 0x80) first++;
+      }
+      text = bytes.subarray(first, read).toString("utf8");
+      const availableLines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+      clipped = start > 0 && availableLines <= lines;
+    } finally {
+      await file.close();
+    }
   } catch (error) {
     if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") throw new Error("The Fabric service has not written a log yet.");
     throw error;
   }
   if (text.length === 0) throw new Error("The Fabric service has not written a log yet.");
-  return lastLines(text, lines);
+  return (clipped ? "[Earlier log bytes omitted; showing at most the last 1 MiB]\n" : "") + lastLines(text, lines);
 }
 
 /**

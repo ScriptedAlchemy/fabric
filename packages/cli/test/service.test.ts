@@ -201,6 +201,27 @@ test("install fails when systemd refuses the unit", async () => {
   }), /systemd did not load fabric.service[\s\S]*bad-setting/);
 });
 
+test("invalid provider options cannot replace a working service configuration", async () => {
+  const paths = linux("invalid-provider-options");
+  const { calls, run } = callsOf("Linger=yes\n");
+  const deps = { run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node",
+    missingGroups: async () => [], startProblem: ready };
+  await installService(["up", "--name", "working"], deps);
+  const saved = readFileSync(paths.recordPath, "utf8");
+  const unit = readFileSync(paths.unitPath, "utf8");
+  calls.length = 0;
+  for (const args of [
+    ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"],
+    ["--listen", "127.0.0.1:70000"], ["--name", ""], ["--fabric-name", ""],
+    ["--workspace", "missing-separator"], ["--workspace", "work=one", "--workspace", "work=two"],
+  ]) {
+    await assert.rejects(installService(["up", ...args], deps), Error, args.join(" "));
+    assert.equal(readFileSync(paths.recordPath, "utf8"), saved);
+    assert.equal(readFileSync(paths.unitPath, "utf8"), unit);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("a missing kvm group is not reported when the service can open /dev/kvm anyway", async () => {
   const calls: string[] = [];
   const reachable = async (file: string, args: readonly string[]) => {
@@ -270,6 +291,25 @@ test("status and logs read the installed service without a host manager", async 
   assert.equal(status.stdout, "inactive\n");
   assert.deepEqual(calls, [{ file: "systemctl", args: ["--user", "--no-pager", "status", "fabric.service"] }]);
   await assert.rejects(serviceLogText({ paths: linux("empty") }), /has not written a log yet|No Fabric service/);
+});
+
+test("service log tails bound long records and preserve UTF-8 at the byte boundary", async () => {
+  const paths = linux("bounded-log-tail");
+  const { run } = callsOf("Linger=yes\n");
+  await installService(["up"], {
+    run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node",
+    missingGroups: async () => [], startProblem: ready,
+  });
+  const { logPath } = await readServiceRecord(paths.recordPath);
+  // The last MiB begins inside an emoji. This is a small normal text fixture, not a large log allocation.
+  writeFileSync(logPath, "🙂".repeat(270_000) + "x\n");
+  const clipped = await serviceLogText({ paths });
+  assert.match(clipped, /^\[Earlier log bytes omitted; showing at most the last 1 MiB\]\n/);
+  assert.ok(Buffer.byteLength(clipped) <= 1024 * 1024 + 100);
+  assert.equal(clipped.includes("\uFFFD"), false);
+  assert.ok(clipped.endsWith("🙂x\n"));
+  writeFileSync(logPath, "old record\n".repeat(100_000) + "first recent\nlast recent");
+  assert.equal(await serviceLogText({ paths }, 2), "first recent\nlast recent\n");
 });
 
 test("service install rejects an unknown flag before any service manager", () => {
