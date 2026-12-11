@@ -33,6 +33,10 @@ WORKDIR /work
 RUN curl -fsSL --retry 5 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz" -o linux.tar.xz && \
     echo "${KERNEL_SHA256}  linux.tar.xz" | sha256sum -c - && \
     mkdir linux && tar -xJf linux.tar.xz -C linux --strip-components=1 && rm linux.tar.xz
+COPY patches/ patches/
+RUN export LC_ALL=C && for file in patches/*.patch; do \
+      patch --directory=linux --strip=1 --fuzz=0 --forward --batch < "$file"; \
+    done
 COPY kernel.config kernel.arm64.config kernel.arm64-64k.config kernel.amd64.config ./
 ARG NATIVE_VM_VARIANT
 RUN case "$TARGETARCH" in \
@@ -110,6 +114,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       if [ "$NATIVE_VM_VARIANT" = arm64-64k ]; then \
         echo "    \"kernel.arm64-64k.config\": \"$(digest kernel.arm64-64k.config)\","; \
       fi; \
+      for file in patches/*.patch; do echo "    \"$file\": \"$(digest "$file")\","; done; \
       echo "    \"kernel.final.config\": \"$(digest kernel.final.config)\""; \
       echo '  }'; \
       echo '}'; \

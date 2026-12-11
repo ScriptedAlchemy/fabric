@@ -28,10 +28,12 @@ export function readCurrentNativeImage(directory = nativeImageDirectory(checkout
   if (arch !== "arm64" && arch !== "amd64") throw rebuild("manifest.json has no supported architecture");
   const variant = arch === "amd64" ? "x86_64" : manifest.pageSize === 65536 ? "arm64-64k" : "arm64";
   const agentSources = Object.keys(manifest.sources ?? {}).filter(file => file.startsWith("agent/") && normalize(file) === file);
+  const patchSources = Object.keys(manifest.sources ?? {}).filter(file => /^patches\/[^/]+\.patch$/.test(file));
   const files = new Set([
     "agent/main.go", "agent/go.mod", ...agentSources,
     ...globSync("agent/**/*", { cwd: source }).filter(file => statSync(join(source, file)).isFile()).sort(),
-    "archive.go", "kernel.config", `kernel.${arch}.config`,
+    "archive.go", "kernel.config", `kernel.${arch}.config`, ...patchSources,
+    ...globSync("patches/*.patch", { cwd: source }).sort(),
     ...(variant === "arm64-64k" ? ["kernel.arm64-64k.config"] : []),
   ]);
   for (const file of files) {

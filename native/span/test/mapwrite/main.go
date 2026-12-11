@@ -3,24 +3,29 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
 )
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: mapwrite FILE TEXT")
+	if len(os.Args) != 3 && len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: mapwrite FILE TEXT [APPEND]")
 		os.Exit(2)
 	}
-	if err := mapWrite(os.Args[1], os.Args[2]); err != nil {
+	if err := mapWrite(os.Args[1], os.Args[2], os.Args[3:]); err != nil {
 		fmt.Fprintln(os.Stderr, "mapwrite:", err)
 		os.Exit(1)
 	}
 }
 
-func mapWrite(path, text string) error {
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+func mapWrite(path, text string, appendText []string) error {
+	flags := os.O_RDWR
+	if len(appendText) != 0 {
+		flags |= os.O_APPEND
+	}
+	file, err := os.OpenFile(path, flags, 0)
 	if err != nil {
 		return err
 	}
@@ -37,5 +42,12 @@ func mapWrite(path, text string) error {
 		return fmt.Errorf("mmap %s: %w", path, err)
 	}
 	copy(mapped, text)
-	return syscall.Munmap(mapped)
+	if err := syscall.Munmap(mapped); err != nil {
+		return err
+	}
+	if len(appendText) != 0 {
+		_, err := file.WriteString(appendText[0])
+		return errors.Join(err, file.Sync())
+	}
+	return nil
 }

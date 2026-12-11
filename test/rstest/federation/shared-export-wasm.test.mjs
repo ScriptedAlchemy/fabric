@@ -8,7 +8,7 @@ import { test } from "@rstest/core";
 import { bootNodeMachine, loadNodeRemote } from "@fabric/client/node";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 import { buildLockProof, buildMapwrite, spanBuildUnavailable } from "../../../scripts/build-span.mjs";
-import { matrixTable, runLockSemantics, runMatrix } from "../../../scripts/shared-export-matrix.mjs";
+import { matrixTable, runAppendSemantics, runLockSemantics, runMatrix } from "../../../scripts/shared-export-matrix.mjs";
 import { skipReason } from "../capability-test.ts";
 import { kernelMissing, remoteBuild } from "./build.ts";
 
@@ -45,6 +45,13 @@ test.skipIf(Boolean(matrixUnavailable))("Wasm guests with uncached mounts see ea
   for (const [first, second] of [[writer, reader], [reader, writer]]) {
     const cells = await runMatrix({ root, writer: first, reader: second, mapwrite });
     assert.deepEqual(cells.filter(cell => !cell.ok), [], matrixTable(cells));
+  }
+});
+
+test.skipIf(Boolean(kernelMissing))("Wasm guests append complete records at the owner", skipReason(kernelMissing), async ({ onTestFinished }) => {
+  const { root, writer, reader } = await twoGuests(onTestFinished, "none");
+  for (const [first, second] of [[writer, reader], [reader, writer]]) {
+    await runAppendSemantics({ root, writer: first, reader: second });
   }
 });
 

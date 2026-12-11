@@ -1174,9 +1174,7 @@ class Session {
 			const flags = r.u32();
 			const write = (flags & O_ACCMODE) !== 0;
 			const truncate = (flags & O_TRUNC) !== 0;
-			const read = (flags & O_ACCMODE) !== 1;
-			// A read/write fid on these kernels can also carry positional mmap writeback.
-			const append = !read && (flags & O_APPEND) !== 0;
+			const read = (flags & O_ACCMODE) !== 1, append = (flags & O_APPEND) !== 0;
 			const openAttr = fs.openAttr;
 			let failure: { error: unknown } | undefined;
 			if (f.type === "file" && typeof openAttr === "function") {
@@ -1217,8 +1215,7 @@ class Session {
 			checkName(name);
 			const path = join(f.path, name);
 			let file: FsFile;
-			const read = (flags & O_ACCMODE) !== 1;
-			const how = { read, write: true, append: !read && (flags & O_APPEND) !== 0 };
+			const how = { read: (flags & O_ACCMODE) !== 1, write: true, append: (flags & O_APPEND) !== 0 };
 			try {
 				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777, { append: how.append }), false);
 			} catch (e) {

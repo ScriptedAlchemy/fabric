@@ -154,4 +154,4 @@ and the origin independently decompresses and verifies all twelve outputs agains
 - The stub is this Go binary. It holds about 7.5 MB and six threads, and it cannot start where the caller's `RLIMIT_NPROC` leaves no room for its threads. The program then does not run.
 - A remote process's stdout and stderr are separate pipes, so with `2>&1` their order across the two is lost.
 - A spawn has no deadline. A hub that never answers holds the caller until the member stops.
-- Two members appending to one file at once can lose lines.
+- The export owner places each append write at EOF. A large guest write can span multiple 9P writes, and other members can append between those writes.

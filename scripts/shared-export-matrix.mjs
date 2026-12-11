@@ -32,6 +32,7 @@ export const rows = [
     host: { x: "#!/bin/sh\necho ran\n" } },
   { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", host: { f: "new", ".f.new": null } },
   { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb", host: { f: "bbbbaaaa" } },
+  { row: "mapped-append", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb tail", host: { f: "bbbbaaaatail" } },
 ];
 export const columns = ["op", "host", "stat", "read", "list", "run"];
 
@@ -81,6 +82,31 @@ async function copyTool(root, toolPath, name) {
   await mkdir(join(root, ".tools"), { recursive: true });
   await copyFile(toolPath, join(root, ".tools", name));
   await chmod(join(root, ".tools", name), 0o755);
+}
+
+export async function runAppendSemantics({ root, writer, reader, at = "/work" }) {
+  for (const create of [false, true]) {
+    const dir = create ? "append-create" : "append-open";
+    const path = join(root, dir);
+    await rm(path, { recursive: true, force: true });
+    await mkdir(path);
+    if (!create) await writeFile(join(path, "records"), "original\n");
+    const command = member => {
+      const peer = member === "A" ? "B" : "A";
+      return `(set -e; cd ${at}/${dir}; ` +
+        (create && member === "B" ? "until [ -e A.ready ]; do sleep 0.025; done; " : "") +
+        `exec 3>> records; touch ${member}.ready; until [ -e ${peer}.ready ]; do sleep 0.025; done; ` +
+        `for i in $(seq 1 32); do printf '${member}:%04d\\n' "$i" >&3; done; echo appends-finished)`;
+    };
+    const outputs = await Promise.all([writer(command("A")), reader(command("B"))]);
+    const bytes = await readFile(join(path, "records"), "utf8");
+    const lines = bytes.split("\n");
+    const records = ["A", "B"].flatMap(member => Array.from({ length: 32 }, (_, i) => `${member}:${String(i + 1).padStart(4, "0")}`));
+    if (lines.pop() !== "" || (!create && lines.shift() !== "original") ||
+        outputs.some(output => !output.includes("appends-finished")) || lines.sort().join("\n") !== records.join("\n")) {
+      throw new Error(`Concurrent append failed for ${dir}: ${JSON.stringify({ outputs, bytes })}`);
+    }
+  }
 }
 
 /** One member's exclusive record lock is visible to the other; killing the holder releases it. */
