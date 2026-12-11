@@ -62,7 +62,7 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
     image, signal);
   const opened = Promise.withResolvers<OpenSpan>();
   const start = async (archive: string | undefined) => {
-    const fleet = await prepareFleetGuest(archive, { ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }) });
+    await using fleet = await prepareFleetGuest(archive, { ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }) });
     const selected = await selectSpanProviders(fleet, names);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const matches = originName === undefined ? providers.slice(0, 1) : providers.filter(({ id, name }) => originName === id || originName === name);

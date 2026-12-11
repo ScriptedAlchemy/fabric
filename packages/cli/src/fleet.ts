@@ -118,12 +118,13 @@ interface FleetGuestOptions {
 
 /** assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given. */
 export async function prepareFleetGuest(archive: string | undefined, { home, signal, assetBase }: { home?: string; signal: AbortSignal; assetBase?: URL }) {
+  await using roots = new AsyncDisposableStack();
   const helper = archive === undefined ? undefined :
     await rootRdmaHelper(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal);
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
-  const cached = archive === undefined || !helper ? undefined :
-    await cachedRootSource(archive, join(home ?? fabricHome(), "roots")).catch(() => undefined);
+  const cached = roots.use(archive === undefined || !helper ? undefined :
+    await cachedRootSource(archive, join(home ?? fabricHome(), "roots")).catch(() => undefined));
   const root = archive === undefined ? undefined : cached?.root ?? await inspectRootArchive(archive, signal);
   const local = declaredLinks(pool.self);
   const rootRdma: NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["rootRdma"] =
@@ -155,23 +156,34 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
         }];
       });
     };
+  const pending = new Set<Promise<unknown>>();
+  let closing = false;
   async function scheduleMany(requests: readonly Omit<GuestRequest, "root">[],
     { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin">) {
+    if (closing) throw new Error("The prepared fleet is closed");
     const guests = requests.map(({ command, size, cwd, env, user, timeoutMs }): GuestJob => ({
       ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(cwd !== undefined && { cwd }),
       ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
       ...(provider && { where: { kind: "provider", id: provider } }), ...(backend && { backend }), ...(mounts?.length && { mounts }),
     }));
-    return pool.schedule(guests, { signal, deadlineMs,
+    const scheduled = pool.schedule(guests, { signal, deadlineMs,
       ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
       ...(archive !== undefined && { rootArchive: () => createReadStream(archive, { highWaterMark: 1024 * 1024, signal }) }),
       ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
       ...(onRootTransfer && { onRootTransfer }),
       ...(onEvent && { onEvent }), ...(onStdin && { onStdin }),
     });
+    pending.add(scheduled);
+    try { return await scheduled; }
+    finally { pending.delete(scheduled); }
   }
-  return { pool, root, scheduleMany, async schedule(request: Omit<GuestRequest, "root">,
+  const pinned = roots.move();
+  let closed: Promise<void> | undefined;
+  return { pool, root, scheduleMany, [Symbol.asyncDispose]() {
+    closing = true;
+    return closed ??= Promise.allSettled([...pending]).then(() => pinned.disposeAsync());
+  }, async schedule(request: Omit<GuestRequest, "root">,
     { onEvent, onStdin, ...options }: FleetGuestOptions) {
     const [job] = await scheduleMany([request], { ...options,
       ...(onEvent && { onEvent: (_index, event) => onEvent(event) }),
@@ -184,8 +196,8 @@ export async function prepareFleetGuest(archive: string | undefined, { home, sig
 
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
 export async function scheduleFleetGuest(request: GuestRequest, options: FleetGuestOptions & { home?: string }) {
-  const fleet = await prepareFleetGuest(request.root, options);
-  return fleet.schedule(request, options);
+  await using fleet = await prepareFleetGuest(request.root, options);
+  return await fleet.schedule(request, options);
 }
 
 export async function runFleet(request: GuestRequest, { signal, stdout, stderr, report, onStdin }: GuestIo,

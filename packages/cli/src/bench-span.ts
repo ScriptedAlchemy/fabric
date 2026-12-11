@@ -87,7 +87,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
     const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;
     const work = mix ?? (output && manifest ? { command: request.command, output, expected: manifest } : prepareSpanHashes(jobMiB));
     const run = async (archive: string | undefined) => {
-      const fleet = await prepareFleetGuest(archive, { home, signal });
+      await using fleet = await prepareFleetGuest(archive, { home, signal });
       let selected = await selectSpanProviders(fleet, values.provider);
       if (!values.provider) selected = selected.filter(({ capabilities }) => capabilities.backends.some(offer => offer.kind === backend))
         .sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name)).slice(0, members);

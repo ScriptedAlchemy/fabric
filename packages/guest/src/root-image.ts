@@ -30,8 +30,11 @@ export interface RootManifest {
   builtAt: string;
 }
 
-/** A root image ready to attach, and whether this call built it. `sha256` is the archive's. */
-export type PreparedRoot = { image: string; sha256: string } & ({ cache: "hit" } | { cache: "miss"; buildMs: number });
+/** A private link that keeps an image available until its consumer releases it. */
+interface RootImageLease extends AsyncDisposable { readonly image: string }
+
+/** A root image ready to attach. Keep its lease until every boot/transfer using it has ended. `sha256` is the archive's. */
+export type PreparedRoot = RootImageLease & { sha256: string } & ({ cache: "hit" } | { cache: "miss"; buildMs: number });
 
 export interface PrepareRootOptions extends Pick<NativeJobOptions, "imageDir" | "assetBase" | "checkoutHints" | "signal"> {
   /** Where images are kept. The CLI passes FABRIC_HOME/roots. */
@@ -279,17 +282,41 @@ function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }) {
   return createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
 }
 
-/** Use a complete local build when its source is still the same path, size and mtime. */
+async function pinImage(image: string, cacheDir: string, key: string): Promise<RootImageLease> {
+  // Keep the link on the cache filesystem, outside the directory a newer build sweeps.
+  const directory = join(cacheDir, `${key}.${process.pid}.${randomUUID()}.pin`);
+  await mkdir(directory, { mode: 0o700 });
+  const pinned = join(directory, "root.img");
+  try { await link(image, pinned); }
+  catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+  let closing: Promise<void> | undefined;
+  return { image: pinned, [Symbol.asyncDispose]() {
+    return closing ??= rm(directory, { recursive: true, force: true });
+  } };
+}
+
+/** Lease a complete local build when its source is still the same path, size and mtime. */
 export async function cachedRootSource(archive: string, cacheDir: string) {
   const source = await realpath(archive);
   const info = await stat(source, { bigint: true });
   if (!info.isFile()) return;
-  const directory = join(cacheDir, localRootKey(source, info));
+  const key = localRootKey(source, info);
+  const directory = join(cacheDir, key);
   const manifest = await cached(directory);
   if (!manifest || manifest.source.path !== source || manifest.source.bytes !== Number(info.size) ||
       manifest.source.mtimeNs !== String(info.mtimeNs) || !parseSha256(manifest.builtWith).ok) return;
   const root = parseGuestRoot({ sha256: manifest.source.sha256, archiveBytes: manifest.source.bytes, imageBytes: manifest.image.bytes });
-  if (root.ok) return { root: root.value, image: join(directory, "root.img"), builder: rootBuilderIdentity(manifest.builtWith) };
+  if (!root.ok) return;
+  const builder = rootBuilderIdentity(manifest.builtWith);
+  try { return { ...await pinImage(join(directory, "root.img"), cacheDir, key), root: root.value, builder }; }
+  catch (error) {
+    // A concurrent replacement can sweep the entry before the atomic link. Treat that as a cache miss.
+    if (field(error, "code") === "ENOENT") return;
+    throw error;
+  }
 }
 
 /** Inspect the archive before placement so a provider can reserve the exact staging footprint. */
@@ -383,8 +410,10 @@ async function lockEntry(path: string, signal?: AbortSignal) {
 /** Remove what earlier runs left in the cache: this archive's previous images, and the work of builders that died. */
 async function sweep(cacheDir: string, key: string, source: string) {
   for (const name of await readdir(cacheDir)) {
-    const builder = /\.(\d+)\.partial$/.exec(name)?.[1];
-    const stale = builder !== undefined ? !alive(Number(builder))
+    const owner = /\.(\d+)\.partial$/.exec(name)?.[1]
+      ?? /^[a-f0-9]{64}\.(\d+)\.[a-f0-9-]{36}\.pin$/.exec(name)?.[1];
+    // PID reuse retains an abandoned pin conservatively until that process also exits.
+    const stale = owner !== undefined ? !alive(Number(owner))
       : name !== key && !name.includes(".") && (await cached(join(cacheDir, name)))?.source.path === source;
     if (stale) await rm(join(cacheDir, name), { recursive: true, force: true });
   }
@@ -393,7 +422,7 @@ async function sweep(cacheDir: string, key: string, source: string) {
 /**
  * The read-only root image for an uncompressed root filesystem tar, built on first use and kept
  * under `cacheDir`. A later call for the same path, size and mtime returns the image without
- * reading the archive.
+ * reading the archive. Dispose the returned lease after every consumer has finished using its image.
  */
 export async function prepareRoot(archive: string, options: PrepareRootOptions): Promise<PreparedRoot> {
   const unreadable = (error: unknown) => new RootArchiveError(`Cannot read the root archive ${archive}: ${String(field(error, "code") ?? error)}`);
@@ -431,52 +460,73 @@ async function prepare(key: string, source: string, label: string,
   { cacheDir, onBuild, signal, ...native }: PrepareRootOptions): Promise<PreparedRoot> {
   const directory = join(cacheDir, key);
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  await using pins = new AsyncDisposableStack();
+  const deliver = (root: PreparedRoot): PreparedRoot => {
+    const lifetime = pins.move();
+    return { ...root, [Symbol.asyncDispose]: () => lifetime.disposeAsync() };
+  };
   const hit = async (): Promise<PreparedRoot | undefined> => {
     const manifest = await cached(directory);
-    return manifest && { image: join(directory, "root.img"), sha256: manifest.source.sha256, cache: "hit" };
+    if (!manifest) return;
+    try { return { ...await pinImage(join(directory, "root.img"), cacheDir, key), sha256: manifest.source.sha256, cache: "hit" }; }
+    catch (error) {
+      if (field(error, "code") === "ENOENT") return;
+      throw error;
+    }
   };
   let unlock: (() => Promise<void>) | undefined;
   while (!unlock) {
     signal?.throwIfAborted();
     const found = await hit();
-    if (found) return found;
+    if (found) {
+      pins.use(found);
+      signal?.throwIfAborted();
+      return deliver(found);
+    }
     unlock = await lockEntry(`${directory}.lock`, signal);
   }
   const partial = `${directory}.${process.pid}.partial`;
+  let prepared: PreparedRoot;
   try {
     // The previous holder may have published the entry between the check above and the lock.
     const found = await hit();
-    if (found) return found;
-    onBuild?.();
-    const started = performance.now();
-    await rm(partial, { recursive: true, force: true });
-    await mkdir(partial, { mode: 0o700 });
-    const manifest = await withArchive(partial, async (archive, info, verify) => {
-      const scan = await scanArchive(archive, signal);
-      const size = imageSize(Number(info.size), scan.entries);
-      const image = join(partial, "root.img");
-      const file = await open(image, "wx", 0o600);
-      try {
-        await file.truncate(size.bytes);
-        const build = await buildImage(archive, label, image, size.bytesPerInode, scan, { ...native, ...(signal && { signal }) });
-        await verify?.();
-        await file.sync();
-        const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
-          source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
-          image: { bytes: size.bytes }, builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
-        await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
-        return manifest;
-      } finally {
-        await file.close();
-      }
-    });
-    signal?.throwIfAborted();
-    await rm(directory, { recursive: true, force: true });
-    await rename(partial, directory);
-    await sweep(cacheDir, basename(directory), source);
-    return { image: join(directory, "root.img"), sha256: manifest.source.sha256, cache: "miss", buildMs: manifest.buildMs };
+    if (found) prepared = pins.use(found);
+    else {
+      onBuild?.();
+      const started = performance.now();
+      await rm(partial, { recursive: true, force: true });
+      await mkdir(partial, { mode: 0o700 });
+      const manifest = await withArchive(partial, async (archive, info, verify) => {
+        const scan = await scanArchive(archive, signal);
+        const size = imageSize(Number(info.size), scan.entries);
+        const image = join(partial, "root.img");
+        const file = await open(image, "wx", 0o600);
+        try {
+          await file.truncate(size.bytes);
+          const build = await buildImage(archive, label, image, size.bytesPerInode, scan, { ...native, ...(signal && { signal }) });
+          await verify?.();
+          await file.sync();
+          const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
+            source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
+            image: { bytes: size.bytes }, builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
+          await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+          return manifest;
+        } finally {
+          await file.close();
+        }
+      });
+      // Pin while the unpublished image is still ours, before another source version can sweep it.
+      const pin = pins.use(await pinImage(join(partial, "root.img"), cacheDir, key));
+      signal?.throwIfAborted();
+      await rm(directory, { recursive: true, force: true });
+      await rename(partial, directory);
+      await sweep(cacheDir, basename(directory), source);
+      prepared = { ...pin, sha256: manifest.source.sha256, cache: "miss", buildMs: manifest.buildMs };
+    }
   } finally {
     await rm(partial, { recursive: true, force: true });
     await unlock();
   }
+  signal?.throwIfAborted();
+  return deliver(prepared);
 }

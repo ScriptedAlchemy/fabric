@@ -252,7 +252,7 @@ export async function spanCommand(args: string[], help: () => void) {
   try {
     const { request, image, container } = await resolveGuestRequest(requested.request, requested.image, signal);
     const execute = async (archive: string | undefined) => {
-      const fleet = await prepareFleetGuest(archive, { signal });
+      await using fleet = await prepareFleetGuest(archive, { signal });
       const selected = await selectSpanProviders(fleet, values.provider);
       const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
       const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
@@ -262,7 +262,7 @@ export async function spanCommand(args: string[], help: () => void) {
       }
       const binaries = await prepareSpanMembers(fleet, selected, pinnedBackend);
       const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
-      return runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB }, ...(archive && { root: archive }) },
+      return await runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB }, ...(archive && { root: archive }) },
         { home: fabricHome(), mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
           signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
           output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
