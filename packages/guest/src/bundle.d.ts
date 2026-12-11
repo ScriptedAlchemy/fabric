@@ -20,8 +20,9 @@ declare module "#unkernel-saved-state" {
 
 declare const __UNKERNEL_BUNDLED_SMP_ASSET__: string;
 declare const __UNKERNEL_BUNDLED_CPU_LIMIT__: number;
-declare const __webpack_public_path__: string;
+declare let __webpack_public_path__: string;
 declare const __webpack_require__: undefined | ((id: string) => unknown) & {
+  initContainer?: (scope: unknown, initScope: unknown, options?: { plugins?: { name?: string; assetBase?: string }[] }) => unknown;
   federation?: { instance?: { options?: { plugins?: { name?: string; assetBase?: string }[] } } };
 };
 declare const __UNKERNEL_BANKED_IMAGE__: { name: string; digest: string; cpus: number } | null;

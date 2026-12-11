@@ -115,7 +115,8 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
             "./span": "./packages/cli/src/exposes/span.ts",
             ...nodeExposes,
           });
-          const options = { ...createSSRMFConfig(nodeRemote), dts: nodeRemote.dts };
+          const options = { ...createSSRMFConfig(nodeRemote), dts: nodeRemote.dts,
+            runtimePlugins: [resolve("packages/guest/src/node-chunk-base.ts")] };
           patchSSRRspackConfig(config, options, "", "rsbuild", false, false);
           config.plugins.push(new ModuleFederationPlugin(options));
         },
