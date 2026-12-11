@@ -143,9 +143,11 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
       ? { kind: "wasm", wasmKernel: "a".repeat(64) } : { kind: "native-vm", nativeLinuxImage: "a".repeat(64) }, processes: 1 })),
   });
   let spans = 0;
+  const execution = executionFor(providers, backend);
+  execution.providers[0].limits.cores = 15;
   const record = await runSpanBenchmark({
     root, providers, physicalHosts, rounds: 2, batchRounds: 1, cpus: 5, backend, workload: "mix",
-    execution: executionFor(providers, backend),
+    execution,
     work: { command: ["/bin/together"], expected, decode: new Map([["threads/proof", "gzip"]]), output: "out", tier: "base", jobs: mixJobs, inputHashes: { helper: digest("fixture"), scripts: digest("scripts"), tree: digest("inputs"), package: digest("package") } },
     method: "fabric bench span --workload mix",
     exporter: { providerId: "a", host: physicalHosts[0] }, clientHost: physicalHosts[0],
@@ -465,6 +467,55 @@ test("matched Span controls pair budgets and prove first and steady workloads in
   assert.ok(complete.runs.find(run => run.arm === "persistent-wide").errors.includes("Steady: SHA-256 mismatch for proof"));
   assert.equal(spanExitStatusFor({ ...complete, alone: [] }), 1);
   assert.deepEqual(await readdir(root), [], "both output trees are removed");
+});
+
+test("Span preflights the reservations of only the selected missing steps", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-preflight-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["a", "b"].map(id => ({ id, name: id }));
+  const physicalHosts = ["A", "B"].map(hostIdentity);
+  const execution = executionFor(providers);
+  for (const { limits } of execution.providers) Object.assign(limits, { cores: 5, maxGuestMemoryMiB: 256 });
+  const calls = [];
+  const options = {
+    root, providers, physicalHosts, rounds: 1, cpus: 5, backend: "wasm", workload: "command",
+    execution, warmup: false, matchedControls: true,
+    work: { command: ["/bin/sh"], expected: new Map(), output: "out" },
+    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+    sampleLoad: async () => [], signal: t.signal,
+    async run({ providers, cpus, memoryMiB, repeat }) {
+      calls.push([providers.map(({ id }) => id), cpus, memoryMiB, Boolean(repeat)]);
+      return { exit: { status: 0 }, records: [], members: [], agentDiagnostics: [] };
+    },
+  };
+  let previous;
+  for (const [arm, ids, repeat] of [
+    ["one", ["a"], false], ["supervised", ["a"], false], ["span", ["a", "b"], false],
+    ["persistent-span", ["a", "b"], true],
+  ]) {
+    const record = await runSpanBenchmark({ ...options, only: [arm], previous });
+    assert.deepEqual(record.runs.at(-1).arm, arm);
+    assert.deepEqual(calls.pop(), [ids, 5, 256, repeat]);
+    if (previous) assert.deepEqual(record.plan, previous.plan);
+    previous = { ...record, alone: [] };
+  }
+  await runSpanBenchmark({ ...options, only: ["span"], previous });
+  assert.deepEqual(calls, []);
+  for (const arm of ["wide", "supervised-wide", "persistent-wide", undefined]) {
+    await assert.rejects(runSpanBenchmark({ ...options, ...(arm && { only: [arm] }) }),
+      new RegExp(`arm ${arm ?? "wide"} needs 10 cores, 5 available and 512 MiB of guest RAM, 256 MiB available on provider a`));
+    assert.deepEqual(calls, [], "refusal precedes any dispatch");
+  }
+  await runSpanBenchmark({ ...options, only: ["span", "wide"], maxRuns: 1 });
+  assert.deepEqual(calls.pop(), [["a", "b"], 5, 256, false]);
+  execution.providers[1].limits.cores = 4;
+  await runSpanBenchmark({ ...options, only: ["one"] });
+  assert.deepEqual(calls.pop(), [["a"], 5, 256, false]);
+  await assert.rejects(runSpanBenchmark({ ...options, only: ["span"] }), /5 cores, 4 available on provider b/);
+  execution.providers[0].limits.cores = 10;
+  await assert.rejects(runSpanBenchmark({ ...options, only: ["wide"] }), /512 MiB of guest RAM, 256 MiB available/);
+  await runSpanBenchmark({ ...options, matchedControls: false, only: ["wide"] });
+  assert.deepEqual(calls.pop(), [["a"], 10, undefined, false]);
 });
 
 test("completed span records preserve warm-up, solo and measured failures on every reopen", async t => {
