@@ -11,6 +11,7 @@
 // Every mode puts FABRIC_SPAN=remote first in the environment it passes on.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <sched.h>
 #include <signal.h>
@@ -55,6 +56,11 @@ static int reuse_child(void *unused) {
 
 int main(int argc, char **argv) {
   if (argc < 2) return 2;
+  if (!strcmp(argv[1], "empty") && argc == 3) {
+    char *args[] = {NULL};
+    execve(argv[2], args, remote_env());
+    return 127;
+  }
   if (!strcmp(argv[1], "reuse")) {
     // A CLONE_VM|CLONE_VFORK child's exec fails before the open. Then the parent reuses its buffer and
     // forks until a child gets the dead child's pid; that child execs /bin/true locally.

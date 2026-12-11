@@ -13,7 +13,7 @@ const processId = name => {
   const id = createHash("sha256").update(name).digest("hex");
   return [id.slice(0, 8), id.slice(8, 12), id.slice(12, 16), id.slice(16, 20), id.slice(20, 32)].join("-");
 };
-const stats = { userMs: 4.25, systemMs: 2, maxRssKiB: 64 };
+const stats = { userMs: 4.25, systemMs: 2, elapsedMs: 10, maxRssKiB: 64 };
 
 function scripted(t, cpus, options) {
   const members = new Map(Object.entries(cpus).map(([name, cpus]) => {

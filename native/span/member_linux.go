@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // route receives the frames the hub sends for one process id.
@@ -446,6 +447,7 @@ func (m *member) startPlain(st *starting) {
 // run streams a started process's descriptors and reports its exit once both outputs reach end of file.
 // The process's route stays its start, which hands it the frames held so far.
 func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup string) {
+	started := time.Now()
 	for _, f := range fds.child {
 		f.Close()
 	}
@@ -474,6 +476,7 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 	go func() {
 		defer m.running.Done()
 		state, err := process.Wait()
+		elapsed := time.Since(started)
 		outputs.Wait()
 		if p.stdin != nil {
 			p.stdin.close()
@@ -491,7 +494,8 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 		}
 		if usage, ok := state.SysUsage().(*syscall.Rusage); ok {
 			ms := func(t syscall.Timeval) float64 { return float64(t.Sec)*1000 + float64(t.Usec)/1000 }
-			m.toHub.push(Stats{ID: id, UserMs: ms(usage.Utime), SystemMs: ms(usage.Stime), MaxRssKiB: float64(usage.Maxrss)})
+			m.toHub.push(Stats{ID: id, UserMs: ms(usage.Utime), SystemMs: ms(usage.Stime),
+				ElapsedMs: float64(elapsed) / float64(time.Millisecond), MaxRssKiB: float64(usage.Maxrss)})
 		}
 		m.toHub.push(exitFrame(id, state.Sys().(syscall.WaitStatus)))
 	}()

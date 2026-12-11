@@ -1,9 +1,14 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+var cpuBurstCost = execCost{hint: costHint{cpu: time.Second}, setup: time.Millisecond}
 
 func TestPlace(t *testing.T) {
-	busy := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 2, Local: 2, RemoteCapacity: 3}
+	busy := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 2, Local: 2, RemoteCapacity: 3, Cost: cpuBurstCost}
 	with := func(edit func(*ExecFacts)) ExecFacts {
 		f := busy
 		edit(&f)
@@ -63,7 +68,7 @@ func TestPlaceSplitsABurst(t *testing.T) {
 		{2, 3, 3, 2, 1},
 		{5, 5, 4, 4, 0},
 	} {
-		f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: c.cpus, RemoteCapacity: c.remote}
+		f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: c.cpus, RemoteCapacity: c.remote, Cost: cpuBurstCost}
 		for range c.jobs {
 			placeAll(&f)
 		}
@@ -76,7 +81,7 @@ func TestPlaceSplitsABurst(t *testing.T) {
 
 // make -j10 on 5+5 vCPUs keeps five jobs on each member: each job that ends is replaced on its own side.
 func TestPlaceHoldsASteadyJobCount(t *testing.T) {
-	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: 5}
+	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: 5, Cost: cpuBurstCost}
 	var running []Where
 	for range 10 {
 		running = append(running, placeAll(&f))
@@ -98,7 +103,7 @@ func TestPlaceHoldsASteadyJobCount(t *testing.T) {
 
 // A job's own pipeline stays with it, so its stages count once, as the job does on the other member.
 func TestPlaceKeepsAPipelineWithItsJob(t *testing.T) {
-	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: 5}
+	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: 5, Cost: cpuBurstCost}
 	for range 20 {
 		if placeAll(&f) == Local {
 			for range 2 {

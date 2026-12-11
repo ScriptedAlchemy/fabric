@@ -7,12 +7,14 @@ const process = "00112233-4455-6677-8899-aabbccddeeff";
 const root = "fedcba98-7654-3210-0123-456789abcdef";
 const spawn = { t: "spawn", id: process, root, path: "cat", argv: ["cat"], cwd: "/", env: [], stdin: "null-device" };
 const { root: _, ...rootSpawn } = spawn;
+const stats = { t: "stats", id: process, userMs: 4, systemMs: 2, elapsedMs: 8, maxRssKiB: 64 };
 
 test("span parses strict stream controls and preserves spawn credentials", () => {
   for (const frame of [
     { t: "credit", id: process, fd: 0, bytes: 1 },
     { t: "credit", id: process, fd: 2, bytes: 0x7fffffff },
     { t: "closed", id: process, fd: 1 },
+    stats,
     { ...rootSpawn, supervise: true, cwd: "", env: ["PATH=/bin"] },
     { ...rootSpawn, supervise: true, stdin: "stream" }, { ...spawn, stdin: "eof-pipe" },
     { ...spawn, uid: 0, gid: 0xffffffff, groups: [10, 0xffffffff], umask: 0o777,
@@ -27,6 +29,7 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
     { t: "credit", id: process, fd: 0, bytes: 0x80000000 },
     { t: "closed", id: process, fd: 0 },
     { t: "closed", id: process, fd: 2, bytes: 1 },
+    { ...stats, elapsedMs: undefined }, { ...stats, elapsedMs: -1 }, { ...stats, elapsedMs: "8" },
     { ...spawn, cwd: "" }, { ...rootSpawn, supervise: true, cwd: "relative" },
     rootSpawn, { ...spawn, root: "" }, { ...spawn, root: null }, { ...spawn, supervise: true },
     { ...spawn, stdin: "stream" }, { ...spawn, stdin: null }, { ...spawn, stdin: undefined },

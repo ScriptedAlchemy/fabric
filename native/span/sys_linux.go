@@ -216,6 +216,11 @@ func (r *execMemory) cString(addr uint64) (string, error) {
 
 // stringArray reads a NULL-terminated array of string pointers such as argv or envp.
 func (r *execMemory) stringArray(addr uint64) ([]string, error) {
+	return r.stringArrayPrefix(addr, 0)
+}
+
+// A zero limit reads the entire vector.
+func (r *execMemory) stringArrayPrefix(addr uint64, limit int) ([]string, error) {
 	out := []string{}
 	if addr == 0 {
 		return out, nil
@@ -258,6 +263,9 @@ func (r *execMemory) stringArray(addr uint64) ([]string, error) {
 				return nil, err
 			}
 			out = append(out, s)
+			if len(out) == limit {
+				return out, nil
+			}
 		}
 		addr += uint64(8 * n)
 		i += n

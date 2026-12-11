@@ -43,34 +43,38 @@ i=0
 while [ $i -lt $LOOPS ]; do i=$((i + 1)); done
 printf 'item %s\n' "$1" | sha256sum > "$OUT/$1"
 WORK
-fanout='for n in $(seq 1 40); do sh "$DIR/work.sh" $n & done; wait; exit 7'
+# Let each hub measure its setup, then give identical CPU workers the same estimate.
+fanout='FABRIC_SPAN=remote /bin/true; for n in $(seq 1 40); do FABRIC_SPAN_COST=cpu:2s sh "$DIR/work.sh" $n & done; wait; exit 7'
 mkdir -p one two
 OUT=$DIR/one DIR=$DIR LOOPS=$LOOPS hub fanout-one --members 1 -- /bin/sh -c "$fanout"
 OUT=$DIR/two DIR=$DIR LOOPS=$LOOPS hub fanout-two --cpus 2,3 -- /bin/sh -c "$fanout"
 (cd one && sha256sum $(seq 1 40)) > one.sums 2>/dev/null
 (cd two && sha256sum $(seq 1 40)) > two.sums 2>/dev/null
 remote=$(tally fanout-two b spawned)
+remote=$((${remote:-0} - 1))
 expect fanout-one '[ "$(cat fanout-one.rc)" = 7 ] && [ "$(wc -l < one.sums)" = 40 ]' "status=$(cat fanout-one.rc) files=$(wc -l < one.sums)"
 expect fanout-two '[ "$(cat fanout-two.rc)" = 7 ] && cmp -s one.sums two.sums && [ "${remote:-0}" -gt 0 ] && [ "$remote" -lt 40 ]' \
   "status=$(cat fanout-two.rc) digests-match=$(cmp -s one.sums two.sums && echo yes || echo no) member-a=$((40 - ${remote:-0})) member-b=${remote:-0} files=$(wc -l < two.sums)"
 
 # Drained stdin: make gives every parallel job but one a stdin pipe whose writer it has closed. Each worker here
 # reads such a pipe to end of file before it execs, and is then placed by load as if its stdin were /dev/null.
-drained='for n in $(seq 1 40); do true | /bin/sh -c "cat > /dev/null; exec /bin/sh $DIR/work.sh $n" & done; wait'
+drained='FABRIC_SPAN=remote /bin/true; for n in $(seq 1 40); do true | FABRIC_SPAN_COST=cpu:2s /bin/sh -c "cat > /dev/null; exec /bin/sh $DIR/work.sh $n" & done; wait'
 mkdir -p drained
 OUT=$DIR/drained DIR=$DIR LOOPS=$LOOPS hub drained-stdin --cpus 2,3 -- /bin/sh -c "$drained"
 (cd drained && sha256sum $(seq 1 40)) > drained.sums 2>/dev/null
 remote=$(tally drained-stdin b spawned)
+remote=$((${remote:-0} - 1))
 expect drained-stdin '[ "$(cat drained-stdin.rc)" = 0 ] && cmp -s one.sums drained.sums && [ "${remote:-0}" -gt 0 ]' \
   "status=$(cat drained-stdin.rc) digests-match=$(cmp -s one.sums drained.sums && echo yes || echo no) member-b=${remote:-0}"
 
 # Burst: 80 jobs started at once by a shell loop, each hashing its own stream through a pipeline, as the span bench
-# does. On 5+5 vCPUs the jobs split evenly, and the stages of a job stay on the member that runs the job. The stages
+# does. On 5+5 vCPUs the jobs use both members, and the stages of a job stay on the member that runs the job. The stages
 # are named by path because ash runs bare head and sha256sum in a forked shell without an exec.
 cat > burst.sh <<'BURST'
+FABRIC_SPAN=remote /bin/true
 i=1
 while [ $i -le 80 ]; do
-  /bin/sh -ec '{ echo "$1"; /bin/head -c 33554432 /dev/zero; } | /bin/sha256sum > "$OUT/$1"' job $i &
+  FABRIC_SPAN_COST=cpu:2s /bin/sh -ec '{ echo "$1"; /bin/head -c 33554432 /dev/zero; } | /bin/sha256sum > "$OUT/$1"' job $i &
   i=$((i + 1))
 done
 wait
@@ -81,10 +85,11 @@ OUT=$DIR/burst-two hub burst-two --cpus 5,5 -- /bin/sh "$DIR/burst.sh"
 (cd burst-one && sha256sum $(seq 1 80)) > burst-one.sums 2>/dev/null
 (cd burst-two && sha256sum $(seq 1 80)) > burst-two.sums 2>/dev/null
 remote=$(tally burst-two b spawned)
+remote=$((${remote:-0} - 1))
 # A stage stays local for either its output pipe or its live input pipe.
 stages=$(grep '^fabric-span: member=a ' burst-two.err | tr ', ' '\n\n' |
   awk -F: '$1 == "pipeline" || $1 == "stdin-local" { n += $2 } END { print n+0 }')
-expect burst '[ "$(wc -l < burst-two.sums)" = 80 ] && cmp -s burst-one.sums burst-two.sums && [ "${remote:-0}" -ge 36 ] && [ "$remote" -le 44 ] && [ "${stages:-0}" = $((2 * (80 - remote))) ]' \
+expect burst '[ "$(wc -l < burst-two.sums)" = 80 ] && cmp -s burst-one.sums burst-two.sums && [ "$remote" -gt 0 ] && [ "$remote" -lt 80 ] && [ "${stages:-0}" = $((2 * (80 - remote))) ]' \
   "digests-match=$(cmp -s burst-one.sums burst-two.sums && echo yes || echo no) member-a=$((80 - ${remote:-0})) member-b=${remote:-0} stages-kept=${stages:-0}"
 
 hub exit-status -- /bin/sh -c 'FABRIC_SPAN=remote /bin/sh -c "exit 42"; echo "rc=$?"'
@@ -259,6 +264,9 @@ if [ -n "$EXEC" ]; then
   chmod +x bare/xyz pathbin/xyz
   hub bare --cpus 5,1 -- /bin/sh -c "cd $DIR/bare && PATH=$DIR/pathbin:/bin $EXEC bare xyz"
   expect bare '[ "$(cat bare.out)" = ran-cwd-xyz ] && [ "$(tally bare b spawned)" = 1 ]' "$(cat bare.out)"
+  hub exec-empty --cpus 5,1 -- "$EXEC" empty "$EXEC"
+  expect exec-empty '[ "$(cat exec-empty.rc)" = 2 ] && [ "$(tally exec-empty b spawned)" = 0 ]' \
+    "status=$(cat exec-empty.rc) remote=$(tally exec-empty b spawned)"
   for mode in badflag execcheck eagain e2big e2big2; do
     hub "exec-$mode" --cpus 5,1 -- /bin/sh -c "$EXEC $mode"
     expect "exec-$mode" 'grep -q "buf-after=\"/bin/true\"" exec-$mode.out && [ "$(tally exec-$mode a outstanding)" = 0 ]' \

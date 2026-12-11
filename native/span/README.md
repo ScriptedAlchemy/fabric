@@ -36,7 +36,8 @@ The proof builds the agent a second time with the `spanproof` tag into `span-pro
 
 ## Protocol
 
-One JSON object per line on the member's stdin and stdout. The frames are in `frame.go` and follow the shared brief and its 2026-12-09 addendum: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit`, `stats`, `credit` and `closed`. Bytes travel as base64. A frame is at most 4 MiB including its newline, and `in` and `out` carry at most 64 KiB of raw data. A redirected `spawn` may carry the caller's `uid`, `gid`, `groups`, `umask` and `rlimits`. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket.
+One JSON object per line on the member's stdin and stdout. The frames are in `frame.go` and follow the shared brief and its 2026-12-09 addendum: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit`, `stats`, `credit` and `closed`. Bytes travel as base64. A frame is at most 4 MiB including its newline, and `in` and `out` carry at most 64 KiB of raw data. A redirected `spawn` may carry the caller's `uid`, `gid`, `groups`, `umask` and `rlimits`. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket. A `stats` frame
+includes `elapsedMs` from process start confirmation to wait completion.
 
 Every `spawn` but the root command's names in `root` the id of the root command it descends from, and the root command's carries none. Each root command has its own exec filter and listener, so the supervisor knows which root an exec belongs to. The hub uses `root` to credit a placed process to its command and to end it with that command.
 
@@ -62,6 +63,7 @@ An exec stays local when any of these hold:
 - it is an `execveat` with any flag or relative to a descriptor;
 - the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;
+- the caller supplies no argv or an empty argv[0], which the hub cannot place;
 - its complete spawn frame would exceed 4 MiB including the newline or 10,000 JSON values and containers. The supervisor reports `wire-limit` before changing the caller's exec, including when `FABRIC_SPAN=remote` is set;
 - its credentials do not fit the Span wire format, including more than 64 supplementary groups or a finite resource limit beyond 2^53−1. The supervisor reports `credentials-local` and does not change the caller's credentials;
 - fd 0 cannot be recreated on another member: only a read-only `/dev/null` and an anonymous pipe already at EOF are eligible. A pipe with pending bytes or a writer, or a regular file whose position a parent could share, stays local even with `FABRIC_SPAN=remote`. GNU make gives its parallel jobs that do not own stdin a drained pipe. The supervisor polls the task's own open file with `pidfd_getfd` and does not read it;
@@ -76,9 +78,42 @@ descriptors and reports `no-remote-slot`. With a peer, an explicit `FABRIC_SPAN=
 inspection and is not counted by load. The supervisor reads argument and environment vectors in page
 batches and does not reuse their bytes across exec notifications.
 
-Otherwise the decision is by load. The origin's load is the number of processes the supervisor itself kept here by load that have not exited. It watches each one through a pidfd. A process counts once however many times it execs, and stops counting when it exits or one of its later execs is redirected. While that count is below the member's vCPUs the exec stays local. Then it goes to whichever side has fewer processes per vCPU: redirected processes outstanding over the vCPUs in the last `capacity` frame, against the origin's count over its own vCPUs. A tie stays local. 80 jobs started at once on 5 and 5 vCPUs split 40 and 40, and `make -j10` holds five on each.
+Automatic placement first checks CPU availability. The origin tracks each eligible
+local process through a pidfd until it exits or another exec redirects it. It samples
+up to 32 of those processes every 25 ms when there is a peer and the tracked count
+reaches the available vCPUs. Two consecutive observations of a single-threaded
+process asleep with the same CPU ticks discount it from the estimated active load.
+The remote side uses the outstanding reservations over the vCPUs advertised in
+the last `capacity` frame. A free origin vCPU or a tie favors the origin.
 
-The rule does not read `procs_running`. It counts each runnable task, so a job's pipeline weighs two or three times what one outstanding remote job weighs, and in `hub-local` it also counts the other member's work. Load from processes outside the supervised tree is not counted. `FABRIC_SPAN=remote` skips the output pipeline and load checks, which the tests use to place a process remotely.
+Under pressure, Span compares projected CPU time saved with measured offload
+overhead. It estimates the CPU slowdown from processes sharing vCPUs. The peer
+reports elapsed execution time and CPU use. The origin subtracts the reported
+elapsed time from the interval between its exec inspection and the peer's stats
+arriving. The difference includes setup, dispatch and return delivery. Span keeps
+a smoothed overhead estimate and adds smoothed variation to it. It tracks up to
+256 command families, keyed by the executable pathname with shell scripts, inline
+shell commands and BusyBox applets distinguished by their first arguments. A short
+local lifetime bounds useful work. A remote run that uses less than half its
+elapsed time on CPU gives no evidence of useful CPU work. Family estimates and
+startup samples are measured separately. One outstanding exploration can sample
+an unknown family when the origin is loaded and the peer has spare capacity, with
+at least eight eligible exec attempts between probes.
+
+The projected saving must exceed estimated overhead by 25% to start automatically
+placing a known family. A family that has cleared that threshold keeps placing above
+a 10% margin until it falls below it. Span reports `break-even` when the cost
+model keeps a process local and counts that process toward local load.
+
+Set `FABRIC_SPAN_COST=cpu:250ms` on a command with an expected useful CPU duration
+or `FABRIC_SPAN_COST=io` on a command that should stay near its shared data. The
+first matching environment entry supplies the hint. `FABRIC_SPAN=remote` skips
+the output pipeline, load and cost checks and still requires a peer and eligible
+process. `FABRIC_SPAN=local` keeps the process here without counting it toward load.
+
+Each member inspects at most four exec notifications at a time across its roots.
+Before substituting the stub path it checks the notification is still valid and
+checks and reserves capacity under the member lock.
 
 `/proc/self/exe` is sent as the caller's own executable, because BusyBox runs its applets that way. Any other path under `/proc` stays local.
 

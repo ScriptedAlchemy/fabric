@@ -118,6 +118,7 @@ type Stats struct {
 	ID        string  `json:"id"`
 	UserMs    float64 `json:"userMs"`
 	SystemMs  float64 `json:"systemMs"`
+	ElapsedMs float64 `json:"elapsedMs"`
 	MaxRssKiB float64 `json:"maxRssKiB"`
 }
 
@@ -166,7 +167,7 @@ var shapes = map[string]shape{
 	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
 	"signal":   {[]string{"id", "signal"}, nil, decodeInto[Signal]},
 	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, decodeInto[Exit]},
-	"stats":    {[]string{"id", "userMs", "systemMs", "maxRssKiB"}, nil, decodeInto[Stats]},
+	"stats":    {[]string{"id", "userMs", "systemMs", "elapsedMs", "maxRssKiB"}, nil, decodeInto[Stats]},
 	"credit":   {[]string{"id", "fd", "bytes"}, nil, decodeInto[Credit]},
 	"closed":   {[]string{"id", "fd"}, nil, decodeInto[Closed]},
 }
@@ -423,7 +424,7 @@ func validate(f Frame) error {
 		}
 		return id(v.ID)
 	case Stats:
-		for _, n := range []float64{v.UserMs, v.SystemMs, v.MaxRssKiB} {
+		for _, n := range []float64{v.UserMs, v.SystemMs, v.ElapsedMs, v.MaxRssKiB} {
 			if n < 0 || math.IsInf(n, 0) || math.IsNaN(n) {
 				return fmt.Errorf("stats must be finite and not negative")
 			}

@@ -65,7 +65,7 @@ export type SpanFrame = SpanHello | SpanSpawn
   | { t: "closed"; id: string; fd: 1 | 2 }
   | { t: "signal"; id: string; signal: number }
   | ({ t: "exit"; id: string } & SpanStatus)
-  | ({ t: "stats"; id: string } & SpanUsage);
+  | ({ t: "stats"; id: string; elapsedMs: number } & SpanUsage);
 
 const text = (value: unknown): value is string => typeof value === "string" && !value.includes("\0");
 const nonempty = (value: unknown): value is string => text(value) && value.length > 0;
@@ -149,9 +149,10 @@ function control(value: unknown): SpanFrame | undefined {
       return;
     }
     case "stats": {
-      const userMs = record.userMs, systemMs = record.systemMs, maxRssKiB = record.maxRssKiB;
-      if (only("id", "userMs", "systemMs", "maxRssKiB") && measurement(userMs) && measurement(systemMs) && measurement(maxRssKiB)) {
-        return { t, id, userMs, systemMs, maxRssKiB };
+      const userMs = record.userMs, systemMs = record.systemMs, elapsedMs = record.elapsedMs, maxRssKiB = record.maxRssKiB;
+      if (only("id", "userMs", "systemMs", "elapsedMs", "maxRssKiB") && measurement(userMs) && measurement(systemMs) &&
+          measurement(elapsedMs) && measurement(maxRssKiB)) {
+        return { t, id, userMs, systemMs, elapsedMs, maxRssKiB };
       }
     }
   }

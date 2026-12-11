@@ -35,6 +35,7 @@ const (
 	ReasonFreeCPU      Reason = "free-cpu"
 	ReasonNoRemoteSlot Reason = "no-remote-slot" // no other member has announced capacity
 	ReasonLessLoaded   Reason = "less-loaded"    // the origin has fewer runnable processes per vCPU than the other members
+	ReasonBreakEven    Reason = "break-even"     // offloading has insufficient expected benefit
 	ReasonBusy         Reason = "busy"
 	ReasonOptIn        Reason = "opt-in"
 )
@@ -58,8 +59,10 @@ type ExecFacts struct {
 	Preference           Preference
 	CPUs                 int // vCPUs the origin member offers
 	Local                int // processes this supervisor kept here by load that have not exited
+	Waiting              int // tracked local processes recently observed waiting without using CPU
 	Outstanding          int // redirected processes that have not exited
 	RemoteCapacity       int // vCPUs on other members, from the last capacity frame
+	Cost                 execCost
 }
 
 type Decision struct {
@@ -73,16 +76,19 @@ func Place(f ExecFacts) Decision {
 	if r := f.blocked(); r != "" {
 		return local(r)
 	}
+	running := f.Local - f.Waiting
 	switch {
-	case f.Preference != PreferRemote && f.Local < f.CPUs:
+	case f.Preference != PreferRemote && running < f.CPUs:
 		return local(ReasonFreeCPU)
 	case f.RemoteCapacity <= 0:
 		return local(ReasonNoRemoteSlot)
 	case f.Preference == PreferRemote:
 		return Decision{Remote, ReasonOptIn}
-	case f.Outstanding*f.CPUs >= f.Local*f.RemoteCapacity:
+	case f.Outstanding*f.CPUs >= running*f.RemoteCapacity:
 		// Outstanding/RemoteCapacity >= Local/CPUs. A burst larger than every vCPU splits in proportion to them.
 		return local(ReasonLessLoaded)
+	case !f.Cost.worthwhile(running, f.CPUs, f.Outstanding, f.RemoteCapacity):
+		return local(ReasonBreakEven)
 	}
 	return Decision{Remote, ReasonBusy}
 }
@@ -109,7 +115,7 @@ func (f ExecFacts) blocked() Reason {
 // countsAsLoad names the decisions that keep an exec here by load. Its process counts in Local until it exits or
 // a later exec of it is redirected.
 func countsAsLoad(r Reason) bool {
-	return r == ReasonFreeCPU || r == ReasonLessLoaded || r == ReasonNoRemoteSlot
+	return r == ReasonFreeCPU || r == ReasonLessLoaded || r == ReasonNoRemoteSlot || r == ReasonBreakEven
 }
 
 // preferenceFromEnv reads FABRIC_SPAN the way getenv does: the first entry wins.
