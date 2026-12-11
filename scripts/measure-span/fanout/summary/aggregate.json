@@ -1,0 +1,320 @@
+{
+  "cap16:old": {
+    "origin": {
+      "fanoutMsAcrossRuns": {
+        "n": 6,
+        "median": 743.376,
+        "min": 462.141,
+        "max": 842.733,
+        "range": [
+          462.141,
+          842.733
+        ]
+      },
+      "medianSpawnP50AcrossRuns": {
+        "n": 6,
+        "median": 412.545,
+        "min": 247.791,
+        "max": 476.587,
+        "range": [
+          247.791,
+          476.587
+        ]
+      },
+      "spawnMaxAcrossRuns": {
+        "n": 6,
+        "median": 742.105,
+        "min": 461.693,
+        "max": 842.078,
+        "range": [
+          461.693,
+          842.078
+        ]
+      },
+      "maxStreamGapAcrossRuns": {
+        "n": 6,
+        "median": 343.894,
+        "min": 268.729,
+        "max": 573.978,
+        "range": [
+          268.729,
+          573.978
+        ]
+      },
+      "allSpawnLatencies": {
+        "n": 384,
+        "median": 369.404,
+        "min": 12.179,
+        "max": 842.078,
+        "range": [
+          12.179,
+          842.078
+        ]
+      }
+    },
+    "peer": {
+      "fanoutMsAcrossRuns": {
+        "n": 6,
+        "median": 529.055,
+        "min": 447.013,
+        "max": 573.014,
+        "range": [
+          447.013,
+          573.014
+        ]
+      },
+      "medianSpawnP50AcrossRuns": {
+        "n": 6,
+        "median": 306.716,
+        "min": 256.189,
+        "max": 339.342,
+        "range": [
+          256.189,
+          339.342
+        ]
+      },
+      "spawnMaxAcrossRuns": {
+        "n": 6,
+        "median": 528.337,
+        "min": 446.454,
+        "max": 572.146,
+        "range": [
+          446.454,
+          572.146
+        ]
+      },
+      "maxStreamGapAcrossRuns": {
+        "n": 6,
+        "median": 288.793,
+        "min": 243.362,
+        "max": 339.056,
+        "range": [
+          243.362,
+          339.056
+        ]
+      },
+      "allSpawnLatencies": {
+        "n": 384,
+        "median": 293.76,
+        "min": 16.607,
+        "max": 572.146,
+        "range": [
+          16.607,
+          572.146
+        ]
+      }
+    }
+  },
+  "cap16:new": {
+    "origin": {
+      "fanoutMsAcrossRuns": {
+        "n": 6,
+        "median": 311.786,
+        "min": 201.712,
+        "max": 410.916,
+        "range": [
+          201.712,
+          410.916
+        ]
+      },
+      "medianSpawnP50AcrossRuns": {
+        "n": 6,
+        "median": 284.563,
+        "min": 176.798,
+        "max": 379.318,
+        "range": [
+          176.798,
+          379.318
+        ]
+      },
+      "spawnMaxAcrossRuns": {
+        "n": 6,
+        "median": 311.397,
+        "min": 201.345,
+        "max": 408.965,
+        "range": [
+          201.345,
+          408.965
+        ]
+      },
+      "maxStreamGapAcrossRuns": {
+        "n": 6,
+        "median": 48.368,
+        "min": 28.624,
+        "max": 58.555,
+        "range": [
+          28.624,
+          58.555
+        ]
+      },
+      "allSpawnLatencies": {
+        "n": 384,
+        "median": 282.354,
+        "min": 107.145,
+        "max": 408.965,
+        "range": [
+          107.145,
+          408.965
+        ]
+      }
+    },
+    "peer": {
+      "fanoutMsAcrossRuns": {
+        "n": 6,
+        "median": 177.702,
+        "min": 140.693,
+        "max": 211.492,
+        "range": [
+          140.693,
+          211.492
+        ]
+      },
+      "medianSpawnP50AcrossRuns": {
+        "n": 6,
+        "median": 167.295,
+        "min": 122.381,
+        "max": 196.107,
+        "range": [
+          122.381,
+          196.107
+        ]
+      },
+      "spawnMaxAcrossRuns": {
+        "n": 6,
+        "median": 176.739,
+        "min": 140.305,
+        "max": 211.208,
+        "range": [
+          140.305,
+          211.208
+        ]
+      },
+      "maxStreamGapAcrossRuns": {
+        "n": 6,
+        "median": 25.752,
+        "min": 21.642,
+        "max": 36.442,
+        "range": [
+          21.642,
+          36.442
+        ]
+      },
+      "allSpawnLatencies": {
+        "n": 384,
+        "median": 159.297,
+        "min": 86.931,
+        "max": 211.208,
+        "range": [
+          86.931,
+          211.208
+        ]
+      }
+    }
+  },
+  "cap20:cap20": {
+    "origin": {
+      "fanoutMsAcrossRuns": {
+        "n": 6,
+        "median": 202.384,
+        "min": 164.154,
+        "max": 249.009,
+        "range": [
+          164.154,
+          249.009
+        ]
+      },
+      "medianSpawnP50AcrossRuns": {
+        "n": 6,
+        "median": 185.643,
+        "min": 154.743,
+        "max": 223.938,
+        "range": [
+          154.743,
+          223.938
+        ]
+      },
+      "spawnMaxAcrossRuns": {
+        "n": 6,
+        "median": 201.447,
+        "min": 163.794,
+        "max": 248.65,
+        "range": [
+          163.794,
+          248.65
+        ]
+      },
+      "maxStreamGapAcrossRuns": {
+        "n": 6,
+        "median": 34.944,
+        "min": 29.17,
+        "max": 49.993,
+        "range": [
+          29.17,
+          49.993
+        ]
+      },
+      "allSpawnLatencies": {
+        "n": 384,
+        "median": 185.297,
+        "min": 109.672,
+        "max": 248.65,
+        "range": [
+          109.672,
+          248.65
+        ]
+      }
+    },
+    "peer": {
+      "fanoutMsAcrossRuns": {
+        "n": 6,
+        "median": 190.102,
+        "min": 170.197,
+        "max": 215.063,
+        "range": [
+          170.197,
+          215.063
+        ]
+      },
+      "medianSpawnP50AcrossRuns": {
+        "n": 6,
+        "median": 175.779,
+        "min": 152.483,
+        "max": 203.755,
+        "range": [
+          152.483,
+          203.755
+        ]
+      },
+      "spawnMaxAcrossRuns": {
+        "n": 6,
+        "median": 189.781,
+        "min": 169.797,
+        "max": 214.533,
+        "range": [
+          169.797,
+          214.533
+        ]
+      },
+      "maxStreamGapAcrossRuns": {
+        "n": 6,
+        "median": 35.017,
+        "min": 30.025,
+        "max": 53.456,
+        "range": [
+          30.025,
+          53.456
+        ]
+      },
+      "allSpawnLatencies": {
+        "n": 384,
+        "median": 176.001,
+        "min": 104.599,
+        "max": 214.533,
+        "range": [
+          104.599,
+          214.533
+        ]
+      }
+    }
+  }
+}
