@@ -38,9 +38,25 @@ printf 'manifest='; sha256sum '${build}/build/native-vm/arm64/manifest.json' | c
 };
 const hostLoad = () => ({ at:new Date().toISOString(), acer:hostProbe('acer',a.build), gx:hostProbe('gx',a['peer-build']) });
 
+function driverProblem(report, spawns) {
+  if (report?.readError) return report.readError;
+  if (!report || !Array.isArray(report.failures)) return 'missing failure report';
+  if (report.failures.length) return report.failures.join('; ');
+  const rows = report.spawnTimesMs;
+  if (report.spawns !== spawns || !Array.isArray(rows) || rows.length !== spawns) return 'missing child outcomes';
+  const pending = new Set(Array.from({ length: spawns }, (_, i) => `p${i}`));
+  for (const row of rows) {
+    if (!pending.delete(row?.id) || row.status !== 0 || row.signal != null || row.error != null) {
+      return `unsuccessful or unexpected child outcome: ${row?.id}`;
+    }
+  }
+}
+
 const imageDir=join(a.build,'build/native-vm/arm64');
 const scratch=await mkdtemp(join(tmpdir(),'measure-two-member-'));
 const share=join(scratch,'share'), home=a.home;
+const processes = [];
+try {
 await mkdir(join(share,'measure-span'),{recursive:true}); await mkdir(home,{recursive:true}); await mkdir(a.out,{recursive:true});
 await copyFile(join(a.build,'scripts/measure-span/fanout/dist/fanout-driver'), join(share,'measure-span','fanout-driver'));
 await copyFile(a.agent, join(share,'measure-span',`fabric-span-${a.variant}`));
@@ -51,8 +67,9 @@ const loadBefore=hostLoad();
 const env={...process.env,FABRIC_HOME:home,FABRIC_NATIVE_IMAGE_DIR:imageDir};
 const runCli=args=>new Promise((resolve,reject)=>{const p=spawn(process.execPath,[cli,...args],{env,stdio:['ignore','pipe','pipe']});let out='',err='';p.stdout.on('data',d=>out+=d);p.stderr.on('data',d=>err+=d);p.on('error',reject);p.on('close',code=>resolve({code,out,err}));});
 const startUp=()=>{const p=spawn(process.execPath,[cli,'up','--fabric-name',fabricName,'--name',originName,'--listen',`${a['acer-listen']}:0`,'--no-announce'],{env,stdio:['ignore','pipe','pipe']});let out='',err='';const ready=new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('up timeout '+err)),90000);p.stdout.on('data',d=>{out+=d;if(/^Fabric .* at https:\/\//m.test(out)){clearTimeout(t);res();}});p.stderr.on('data',d=>err+=d);p.on('close',c=>{clearTimeout(t);rej(new Error('up closed '+c+' '+err));});});return {p,ready};};
-const origin=startUp(); await origin.ready;
+const origin=startUp(); processes.push(origin.p); await origin.ready;
 const sharing=spawn(process.execPath,[cli,'share',share,'--as',fabricName,'--allow-all-members','--ttl','8h'],{env,stdio:['ignore','pipe','pipe']});
+processes.push(sharing);
 let shareOut='', shareErr='';
 await new Promise((resolve,reject)=>{const t=setTimeout(()=>reject(new Error('share readiness '+shareErr+shareOut)),20000); sharing.stdout.setEncoding('utf8').on('data',d=>{shareOut+=d;if(/Exporting /.test(shareOut)){clearTimeout(t);resolve();}}); sharing.stderr.setEncoding('utf8').on('data',d=>shareErr+=d); sharing.on('close',c=>{clearTimeout(t);reject(new Error('share closed '+c+' '+shareErr+shareOut));});});
 const invite=join(scratch,'invite'); const inv=await runCli(['invite','--out',invite]); if(inv.code) throw new Error(inv.err);
@@ -65,8 +82,16 @@ trap 'kill $pid 2>/dev/null||:; wait $pid 2>/dev/null||:; rm -rf $d' EXIT INT TE
 for i in $(seq 1 180); do grep -q ' at https://' $d/p.log 2>/dev/null && { echo ready; sleep 900; exit 0; }; kill -0 $pid||{ cat $d/p.log; exit 1; }; sleep .5; done
 cat $d/p.log; exit 1`;
 const peer=spawn('ssh',['-o','IdentityAgent=none','-o','BatchMode=yes',a['peer-ssh'],'bash -s'],{stdio:['pipe','pipe','pipe']});
+processes.push(peer);
 let po='',pe='';peer.stdout.on('data',d=>po+=d);peer.stderr.on('data',d=>pe+=d);peer.stdin.end(peerScript);
-await new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('peer timeout '+pe+po)),90000);const iv=setInterval(()=>{if(po.includes('ready')){clearInterval(iv);clearTimeout(t);res();}if(peer.exitCode!==null){clearInterval(iv);clearTimeout(t);rej(new Error('peer exit '+pe+po));}},500);});
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(`peer timeout ${pe}${po}`)), 90_000);
+  peer.stdout.on('data', () => {
+    if (po.split('\n').includes('ready')) { clearTimeout(timer); resolve(); }
+  });
+  peer.on('error', error => { clearTimeout(timer); reject(error); });
+  peer.on('close', code => { clearTimeout(timer); reject(new Error(`peer exit ${code} ${pe}${po}`)); });
+});
 const recordPath=join(a.out,`records-${a.label}-${a.round}.jsonl`);
 const n=a.n ?? 64;
 const agentName=`fabric-span-${a.variant}`;
@@ -96,13 +121,21 @@ const readShared=async name=>readFile(join(share,'measure-span',name),'utf8').th
 const originDriver=await readShared(`driver-origin-${a.label}-${a.round}.json`);
 const peerDriver=await readShared(`driver-peer-${a.label}-${a.round}.json`);
 const loadAfter=hostLoad();
-const payload={version:8,label:a.label,round:Number(a.round),variant:a.variant,starters:Number(a.starters),spawns:Number(n),commit:a.commit??null,hostLoadBefore:loadBefore,hostLoadAfter:loadAfter,agentSha256:agentSha,fanoutDriverSha256:createHash('sha256').update(await readFile(join(a.build,'scripts/measure-span/fanout/dist/fanout-driver'))).digest('hex'),at:new Date().toISOString(),wallMs,code:result.code,originDriver,peerDriver,receipt,records,stdout:result.out,stderr:result.err,scratch};
+const errors = result.code === 0 ? [] : [`Span CLI exit: ${result.code ?? 'signal'}`];
+for (const [side, report] of [['origin', originDriver], ['peer', peerDriver]]) {
+  const problem = driverProblem(report, Number(n));
+  if (problem !== undefined) errors.push(`${side} driver: ${problem}`);
+}
+const code = errors.length ? 1 : 0;
+const payload={version:8,label:a.label,round:Number(a.round),variant:a.variant,starters:Number(a.starters),spawns:Number(n),commit:a.commit??null,hostLoadBefore:loadBefore,hostLoadAfter:loadAfter,agentSha256:agentSha,fanoutDriverSha256:createHash('sha256').update(await readFile(join(a.build,'scripts/measure-span/fanout/dist/fanout-driver'))).digest('hex'),at:new Date().toISOString(),wallMs,code,cliCode:result.code,errors,originDriver,peerDriver,receipt,records,stdout:result.out,stderr:result.err,scratch};
 await writeFile(join(a.out,`two-member-${a.label}-${a.round}.json`),JSON.stringify(payload,null,2)+'\n');
-console.log(JSON.stringify({label:a.label,round:a.round,code:result.code,wallMs,origin:{host:originDriver.hostname,boot:originDriver.bootId,fanoutMs:originDriver.fanoutMs,p50:originDriver.spawnToExitMs?.p50,maxGap:originDriver.stream?.maxGapMs,failures:originDriver.failures},peer:{host:peerDriver.hostname,boot:peerDriver.bootId,fanoutMs:peerDriver.fanoutMs,p50:peerDriver.spawnToExitMs?.p50,maxGap:peerDriver.stream?.maxGapMs,failures:peerDriver.failures},receiptHosts:receipt?.members?.map(m=>m.provider.name)}));
-origin.p.kill('SIGTERM'); sharing.kill('SIGTERM'); peer.kill('SIGTERM');
+console.log(JSON.stringify(code ? {label:a.label,round:a.round,code,errors} : {label:a.label,round:a.round,code,wallMs,origin:{host:originDriver.hostname,boot:originDriver.bootId,fanoutMs:originDriver.fanoutMs,p50:originDriver.spawnToExitMs?.p50,maxGap:originDriver.stream?.maxGapMs,failures:originDriver.failures},peer:{host:peerDriver.hostname,boot:peerDriver.bootId,fanoutMs:peerDriver.fanoutMs,p50:peerDriver.spawnToExitMs?.p50,maxGap:peerDriver.stream?.maxGapMs,failures:peerDriver.failures},receiptHosts:receipt?.members?.map(m=>m.provider.name)}));
+process.exitCode = code;
+} finally {
+for (const child of processes) child.kill('SIGTERM');
+if (processes.length) {
 await writeFile(join(a.out,`scratch-${a.label}-${a.round}.txt`), scratch + '\n');
-// Preserve the guest-visible files until the parent has read them. Copy the
-// complete evidence directory into the result directory for failed smoke tests.
 await cp(join(share,'measure-span'), join(a.out,`shared-${a.label}-${a.round}`), {recursive:true}).catch(()=>{});
+}
 await rm(scratch,{recursive:true,force:true});
-if(result.code!==0 || originDriver.readError || peerDriver.readError) process.exitCode=1;
+}
