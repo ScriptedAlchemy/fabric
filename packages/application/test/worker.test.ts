@@ -97,6 +97,16 @@ test("worker admission cap rejects an extra call and frees the slot on cancel", 
   assert.equal(typeof await host.invoke("counter", "add", 3), "number");
 });
 
+test("an oversized worker result fails its request and leaves both services available", async t => {
+  const host = await createWorkerApplicationHost({ module: probe, data: { mode: "large-result" }, maxMessageBytes: 2_048 });
+  t.after(() => host.terminate());
+  await host.create({ name: "first", capability: "example.text" });
+  await host.create({ name: "second", capability: "example.text" });
+  await assert.rejects(host.invoke("first", "text", 3_000), /Application message exceeds 2048 bytes/);
+  assert.equal(await host.invoke("first", "text", 2), "xx");
+  assert.equal(await host.invoke("second", "text", 3), "xxx");
+});
+
 test("worker request timeout fails that call and does not retry it", async (t) => {
   const host = await createWorkerApplicationHost({ module: bootstrap, timeoutMs: 1_000 });
   t.after(() => host.terminate());
