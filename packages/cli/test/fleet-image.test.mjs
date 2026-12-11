@@ -33,15 +33,18 @@ async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-fleet-image-"));
   const home = join(directory, "home"), bin = join(directory, "bin");
   await mkdir(bin);
-  const log = join(directory, "docker.log"), revision = join(directory, "revision");
+  const log = join(directory, "docker-log"), revision = join(directory, "revision");
+  await mkdir(log);
   await writeFile(revision, "a");
   for (const name of ["a", "b"]) await writeFile(join(directory, `${name}.tar`), tar([{ path: "generation", data: `${name}\n` }]));
   // Docker describes every platform it is asked for, as its containerd store does for a multi-platform image.
   await writeFile(join(bin, "docker"), `#!${process.execPath}
-import { appendFileSync, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2), directory = ${JSON.stringify(directory)};
-appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+const record = join(directory, "docker-log", String(process.pid));
+writeFileSync(record + ".partial", JSON.stringify(args));
+renameSync(record + ".partial", record + ".json");
 const current = readFileSync(join(directory, "revision"), "utf8");
 const platform = args.includes("--platform") ? args[args.indexOf("--platform") + 1] : "linux/riscv64";
 switch (args[0]) {
@@ -53,7 +56,7 @@ switch (args[0]) {
   case "export": {
     if (process.env.FABRIC_TEST_DOCKER === "interrupt") {
       writeFileSync(args[args.indexOf("--output") + 1], "partial");
-      console.error("export waiting");
+      mkdirSync(join(directory, "export-waiting"));
       setInterval(() => {}, 1000);
       break;
     }
@@ -77,7 +80,8 @@ switch (args[0]) {
     }
     await rm(directory, { recursive: true, force: true });
   });
-  const commands = async () => existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line)) : [];
+  const commands = async () => Promise.all((await readdir(log)).filter(name => name.endsWith(".json"))
+    .map(async name => JSON.parse(await readFile(join(log, name), "utf8"))));
   const count = async action => (await commands()).filter(([name]) => name === action).length;
   const reports = [];
   const run = ({ platform, signal = t.signal } = {}) => runFleet({ size: {} }, image, platform, {
@@ -151,9 +155,16 @@ test("a cancelled fleet export removes its container and keeps no archive", asyn
   process.env.FABRIC_TEST_DOCKER = "interrupt";
   const stop = new AbortController(), reason = new Error("caller cancelled the export");
   const running = run({ signal: AbortSignal.any([t.signal, stop.signal]) });
-  while (!(await count("export"))) await new Promise(resolve => setImmediate(resolve));
+  const cancelled = assert.rejects(running, error => error === reason);
+  let finished = false;
+  void cancelled.then(() => { finished = true; }, () => { finished = true; });
+  while (!finished && !existsSync(join(directory, "export-waiting"))) {
+    t.signal.throwIfAborted();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(finished, false, "the export must reach the partial archive before cancellation");
   stop.abort(reason);
-  await assert.rejects(running, error => error === reason);
+  await cancelled;
   assert.equal(await count("rm"), 1);
   assert.deepEqual((await readdir(directory)).filter(name => name.startsWith("fabric-image-")), []);
   assert.deepEqual(await entries(), []);
