@@ -97,6 +97,40 @@ function spawn(id, root) {
   return { t: "spawn", id, root, path: "/bin/cat", argv: ["/bin/cat"], env: ["PATH=/bin"], cwd: "/", stdin: "eof-pipe" };
 }
 
+for (const stage of ["register", "unregister"]) {
+  test(`a throwing span signal ${stage} hook does not strand the command queue`, async t => {
+    const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+    const [alpha] = members.values();
+    const failure = new Error(`signal ${stage} failed`);
+    const first = span.run(command, {
+      listenForSignals() {
+        if (stage === "register") throw failure;
+        return () => { throw failure; };
+      },
+    });
+    const rejected = assert.rejects(first, error => error === failure);
+    await alpha.hello();
+    assert.deepEqual(await alpha.next(), { t: "capacity", remote: 0 });
+    if (stage === "unregister") {
+      const root = await alpha.next();
+      await alpha.exit(root.id, { status: 0 });
+    }
+    await rejected;
+
+    const next = span.run(command);
+    next.catch(() => {});
+    // The fixture has no asynchronous I/O. Complete its promise continuations before checking dispatch.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(alpha.pending, 1, "a failed signal hook must hand the queue to the next command");
+    const root = await alpha.next();
+    assert.equal(root.t, "spawn");
+    await alpha.exit(root.id, { status: 7 });
+    assert.deepEqual((await next).exit, { status: 7 });
+    assert.equal((await span.close()).error, undefined);
+    assert.equal(alpha.endCount, 1);
+  });
+}
+
 test("span batches relay frames behind an outstanding write and preserves order", async t => {
   const { members, span, result } = scripted(t, { alpha: 1, beta: 1 });
   const [alpha, beta] = members.values();
