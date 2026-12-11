@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair } from "node:stream";
@@ -301,4 +301,37 @@ test("closing a local mount returns after its teardown bound while a filesystem 
     assert.equal((await stuck).code, "ENOENT");
     await fileClosed.promise;
   } finally { returns.resolve(); }
+});
+
+test("two sessions each keep their own open file on one export", async t => {
+  const fabric = await openFabric(t);
+  const member = await fabric.enroll("reader");
+  await writeFile(join(fabric.root, "mine"), "exporter");
+  await writeFile(join(fabric.root, "theirs"), "member");
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: [member.id], ttlMs: 60_000 });
+  const mounted = [];
+  t.after(() => Promise.all(mounted.map(fs => fs.close().catch(() => {}))));
+  async function mount(key, name) {
+    const grant = await fabric.post(key, "/v1/files/grants", { export: "fixtures", audience: key.id, job: name, mode: "rw" });
+    assert.equal(grant.status, 200, JSON.stringify(grant.body));
+    const fs = await fabric.mount(key, grant.body);
+    mounted.push(fs);
+    return fs;
+  }
+  // The exporter mounts its own export through a session to itself, as its own guest does.
+  const own = await mount(fabric.seedKey, "job-own");
+  const other = await mount(member, "job-other");
+  const flags = { read: true, write: true, truncate: false, append: false };
+  const mine = await own.open("/mine", flags);
+  const theirs = await other.open("/theirs", flags);
+  const text = async file => Buffer.from(await file.read(0, 16)).toString();
+  assert.equal(await text(mine), "exporter");
+  assert.equal(await text(theirs), "member");
+  await theirs.write(0, Buffer.from("MEMBER"));
+  assert.equal(await text(mine), "exporter");
+  await theirs.close();
+  assert.equal(await text(mine), "exporter");
+  await mine.close();
+  assert.equal(await readFile(join(fabric.root, "theirs"), "utf8"), "MEMBER");
+  assert.equal(await readFile(join(fabric.root, "mine"), "utf8"), "exporter");
 });
