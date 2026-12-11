@@ -15,6 +15,9 @@ import (
 	"unsafe"
 )
 
+// Linux prctl options are architecture-independent; syscall omits this one on amd64.
+const prSetNoNewPrivs = 38
+
 // The arm64 user ABI, which the Wasm kernel also reports to seccomp.
 const (
 	sysSeccomp       = 277
@@ -83,7 +86,7 @@ func execFilter() []sockFilter {
 // installExecFilter applies the filter to the calling thread and returns the listener.
 func installExecFilter() (int, error) {
 	if os.Geteuid() != 0 {
-		if _, _, e := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NO_NEW_PRIVS, 1, 0); e != 0 {
+		if _, _, e := syscall.RawSyscall(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0); e != 0 {
 			return -1, fmt.Errorf("no_new_privs: %w", e)
 		}
 	}
