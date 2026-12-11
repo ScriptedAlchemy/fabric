@@ -97,6 +97,9 @@ const hello = { protocol: nativeJobProtocol, kernel: "6.12.0", arch: "arm64" };
 const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
 const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
 
+// The simulated kill schedules close on setImmediate; allow that close and its promise continuations to run.
+const afterVmCloseTurn = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+
 function simulate(vm, options = {}, exportMounts = []) {
   return driveNativeJob(vm.child, { command: "cat", args: [], payload: jobPayload("cat", [], options), hypervisor: "kvm",
     imageDigest: "0".repeat(64), start: performance.now(),
@@ -159,6 +162,87 @@ test("an output callback can wait for its own stdin write", async () => {
   assert.deepEqual(await vm.next(), ["O", Buffer.from("1")]);
   vm.send(["X", exited]);
   assert.equal((await ran).exitCode, 0);
+});
+
+test("native start diagnostics finish delivery before status 126 or 127 settles", async () => {
+  for (const exitCode of [126, 127]) {
+    const vm = simulatedVm(), entered = Promise.withResolvers(), observer = Promise.withResolvers();
+    let settled = false;
+    const ran = simulate(vm, { onStderr() { entered.resolve(); return observer.promise; } });
+    void ran.then(() => { settled = true; }, () => { settled = true; });
+    vm.send(["H", hello]);
+    assert.equal((await vm.next())?.[0], "J");
+    // The agent's notStarted path reports immediately after its diagnostic, without waiting for O.
+    vm.send(["S", startedGuest], ["2", Buffer.from("cannot start command\n")], ["X", { ...exited, exitCode }]);
+    await entered.promise;
+    await afterVmCloseTurn();
+    try { assert.equal(settled, false, "the result must wait for its diagnostic observer"); }
+    finally { observer.resolve(); }
+    const result = await ran;
+    assert.equal(result.exitCode, exitCode);
+    assert.equal(result.stderr.toString(), "cannot start command\n");
+  }
+});
+
+test("a diagnostic observer failure after the native result frame fails the job", async () => {
+  const vm = simulatedVm(), entered = Promise.withResolvers(), observer = Promise.withResolvers();
+  const failure = new Error("cannot deliver diagnostic");
+  const ran = simulate(vm, { onStderr() { entered.resolve(); return observer.promise; } });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["2", Buffer.from("missing command\n")], ["X", { ...exited, exitCode: 127 }]);
+  await entered.promise;
+  await afterVmCloseTurn();
+  observer.reject(failure);
+  await assert.rejects(ran, error => error === failure);
+  assert.equal(vm.child.signalCode, "SIGKILL");
+});
+
+test("cancellation releases a diagnostic observer held past the native result frame", async () => {
+  const vm = simulatedVm(), entered = Promise.withResolvers(), observer = Promise.withResolvers();
+  const controller = new AbortController(), reason = new Error("cancel delivery");
+  const ran = simulate(vm, { signal: controller.signal, onStderr() { entered.resolve(); return observer.promise; } });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["2", Buffer.from("missing command\n")], ["X", { ...exited, exitCode: 127 }]);
+  await entered.promise;
+  await afterVmCloseTurn();
+  controller.abort(reason);
+  await assert.rejects(ran, error => error === reason);
+  observer.reject(new Error("observer rejected after cancellation"));
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test("the native deadline still cancels diagnostic delivery after the result frame", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const vm = simulatedVm(), entered = Promise.withResolvers(), observer = Promise.withResolvers();
+  const timeoutMs = 100;
+  const ran = simulate(vm, { timeoutMs, onStderr() { entered.resolve(); return observer.promise; } });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["2", Buffer.from("missing command\n")], ["X", { ...exited, exitCode: 127 }]);
+  await entered.promise;
+  await afterVmCloseTurn();
+  t.mock.timers.tick(timeoutMs);
+  await assert.rejects(ran, { name: "TimeoutError" });
+  observer.resolve();
+});
+
+test("a native result closes pending stdin before waiting for a diagnostic observer", async () => {
+  const vm = simulatedVm();
+  let writer, refused = false;
+  const ran = simulate(vm, {
+    onStdin(value) { writer = value; },
+    async onStderr() {
+      await assert.rejects(writer.write(Buffer.from("input")), { name: "JobStdinClosed" });
+      refused = true;
+    },
+  });
+  vm.send(["H", hello]);
+  assert.equal((await vm.next())?.[0], "J");
+  vm.send(["S", startedGuest], ["2", Buffer.from("missing command\n")], ["X", { ...exited, exitCode: 127 }]);
+  assert.equal((await ran).exitCode, 127);
+  assert.equal(refused, true);
 });
 
 test("one-shot input goes one acknowledged frame at a time and stops when the command closes stdin", async () => {

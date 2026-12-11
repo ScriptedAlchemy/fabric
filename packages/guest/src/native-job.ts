@@ -13,6 +13,7 @@ import { guestObservation } from "./kernel-info.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
+import { abortable } from "./abort.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
 import type { Duplex, Readable, Writable } from "node:stream";
@@ -138,6 +139,7 @@ interface Output {
   callback: ((data: Buffer) => unknown) | undefined;
   /** The agent sends this stream's next frame after the host takes this one. */
   taking: boolean;
+  pending?: Promise<void>;
 }
 import { resolveNative } from "./native.ts";
 
@@ -594,11 +596,20 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
         stream.taking = true;
         const took = () => {
           stream.taking = false;
-          if (!stopping.signal.aborted) post("O", Buffer.from(kind));
+          if (!stopping.signal.aborted && !report) post("O", Buffer.from(kind));
         };
-        if (stream.callback) Promise.resolve(stream.callback(Buffer.from(data))).then(took, stop);
+        if (stream.callback) {
+          stream.pending = Promise.resolve(stream.callback(Buffer.from(data))).then(took);
+          void stream.pending.catch(stop);
+        }
         else took();
       } else throw new Error(`Unexpected native VM frame ${kind}`);
+    }
+    if (report) {
+      // A command that did not start can report X before its diagnostic is acknowledged.
+      // No stdin acknowledgements can follow X; release callbacks waiting on their own writes.
+      stdin?.close();
+      await abortable(() => Promise.all([output["1"].pending, output["2"].pending]), stopping.signal);
     }
   } catch (error) {
     failure ??= error;

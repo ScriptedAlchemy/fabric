@@ -215,7 +215,13 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
     catch: rejection,
   }).pipe(
     Effect.catch(error => Effect.succeed(errorResponse(request.id, error.cause))),
-    Effect.map(response => { try { send(response); } catch { port.close(); } }),
+    Effect.map(response => {
+      try { send(response); }
+      catch (error) {
+        // A reply that exceeds the transport budget fails only its request.
+        try { send(errorResponse(request.id, error)); } catch { port.close(); }
+      }
+    }),
     Effect.ensuring(Effect.sync(() => { active.delete(request.id); })),
   );
 

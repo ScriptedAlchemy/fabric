@@ -17,6 +17,7 @@ import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { createFilesystemOperations, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
+import { FileGrantStore } from "./file-grant-store.ts";
 
 /** Keep the request readable on refusal so the route can send its 413 before closing the connection. */
 export async function readFileGrantBody(request: IncomingMessage, maxBytes = membershipBodyLimit) {
@@ -168,7 +169,7 @@ export function createFileExports(options: {
   const published = new Map<ExportName, LiveExport>();
   const publishing = new Map<ExportName, Promise<PublishedExport>>();
   const retiring = new Set<Promise<void>>();
-  const grants = new Map<string, Issued>();
+  const grants = new FileGrantStore<Issued>();
   const holders = new Map<ExportName, ServerResponse>();
   const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
   const leases = new MembershipLeases(options.liveMembers);
@@ -201,10 +202,6 @@ export function createFileExports(options: {
     const id = tlsPeerId(socket);
     if (id) tlsIdentities.set(socket, id);
     return id;
-  }
-
-  function forgetExpired(now: number) {
-    for (const [scope, grant] of grants) if (grant.expiresAt <= now) grants.delete(scope);
   }
 
   function release(binding: MountScope | Binding, reason?: unknown) {
@@ -528,6 +525,7 @@ export function createFileExports(options: {
 
     async close() {
       closing = true;
+      grants.clear();
       leases.close();
       const names = [...published.keys()];
       for (const name of names) this.unpublish(name);
@@ -570,13 +568,12 @@ export function createFileExports(options: {
           const refusal = fileGrantDecision({
             caller, audience: asked.audience, mode: asked.mode, published: entry, accepted: await options.liveMembers(),
           });
-          if (refusal || !entry) {
+          if (refusal || !entry || closing || published.get(asked.export) !== entry) {
             const reason = refusal ?? "unknown export";
             json(response, refusalStatus[reason], { error: reason });
             return true;
           }
           const now = Date.now();
-          forgetExpired(now);
           const token = randomBytes(32).toString("hex");
           const expiresAt = now + entry.ttlMs;
           const grant = parseMountGrant({

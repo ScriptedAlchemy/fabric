@@ -23,7 +23,7 @@ async function document(response) {
   return { status: response.statusCode, body: JSON.parse(text) };
 }
 
-async function openFabric(t) {
+async function openFabric(t, beforeMemberView = () => {}) {
   const dir = await mkdtemp(join(tmpdir(), "fabric-files-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, "fixtures");
@@ -35,7 +35,10 @@ async function openFabric(t) {
   const files = createFileExports({
     exporter: seedKey.id,
     origin: () => address.url,
-    liveMembers: async () => new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]),
+    liveMembers: async () => {
+      await beforeMemberView();
+      return new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]);
+    },
   });
   const hash = "b".repeat(64);
   const membership = computeMembership({
@@ -155,6 +158,50 @@ test("file grants name the refusal for an unknown export, the wrong mode, the wr
   assert.equal(revokedRequest.status, 403);
   assert.equal(revokedRequest.body.error, "revoked member");
 });
+
+test("a file grant can mount again after close until expiry or unpublication", async t => {
+  const fabric = await openFabric(t);
+  const member = fabric.seedKey;
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: [member.id], ttlMs: 60_000 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "ro" });
+  assert.equal(grant.status, 200);
+  for (let index = 0; index < 2; index++) {
+    const mount = await fabric.mount(member, grant.body);
+    try { assert.equal((await mount.getattr("/hello")).size, 5); }
+    finally { await mount.close(); }
+  }
+  // Deadline checks must refuse immediately even before the cleanup timer has run.
+  t.mock.timers.enable({ apis: ["Date"], now: grant.body.expiresAt });
+  try { await assert.rejects(fabric.files.openLocal(grant.body, t.signal), /expired grant/); }
+  finally { t.mock.timers.reset(); }
+  assert.equal(fabric.files.unpublish("fixtures"), true);
+  await assert.rejects(fabric.mount(member, grant.body), /unknown export/);
+});
+
+for (const action of ["unpublish", "close"]) {
+  test(`a pending file grant cannot outlive export ${action}`, async t => {
+    const reading = Promise.withResolvers(), resume = Promise.withResolvers();
+    t.after(() => resume.resolve());
+    let reads = 0;
+    const fabric = await openFabric(t, () => {
+      if (++reads === 2) { reading.resolve(); return resume.promise; }
+    });
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: "enrolled", ttlMs: 60_000 });
+    const pending = fabric.post(fabric.seedKey, "/v1/files/grants", {
+      export: "fixtures", audience: fabric.seedKey.id, job, mode: "ro",
+    });
+    await reading.promise;
+    if (action === "close") await fabric.files.close();
+    else {
+      assert.equal(fabric.files.unpublish("fixtures"), true);
+      await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: "enrolled", ttlMs: 60_000 });
+    }
+    resume.resolve();
+    const refused = await pending;
+    assert.equal(refused.status, 404);
+    assert.equal(refused.body.error, "unknown export");
+  });
+}
 
 // A job's own-provider mount waited for every filesystem call it had started before closing its files, and the job's
 // slot and RAM waited for that. A call that never returned held them after the VM was gone.

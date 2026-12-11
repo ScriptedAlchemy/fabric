@@ -54,6 +54,42 @@ test("piped output preserves backpressure until the active observer finishes", a
   assert.equal(closes, 1);
 });
 
+test("a failed output observer retires the other drain before a piped command rejects", async t => {
+  const failed = Promise.withResolvers(), blocked = Promise.withResolvers(), entered = Promise.withResolvers();
+  t.after(() => { blocked.resolve(); });
+  const reason = new Error("stdout observer failed");
+  const delivered = [];
+  let closes = 0;
+  const child = {
+    stdin: new WritableStream(),
+    stdout: new ReadableStream({ start(controller) { controller.enqueue(Uint8Array.of(1)); controller.close(); } }),
+    stderr: new ReadableStream({ start(controller) {
+      controller.enqueue(Uint8Array.of(2)); controller.enqueue(Uint8Array.of(3)); controller.close();
+    } }),
+    ended: Promise.resolve({ type: "exit", code: 0 }),
+    async close() { closes++; },
+  };
+  const running = execPiped({ async spawn() { return child; } }, "work", [], {
+    onStdin() {},
+    onOutput(stream, bytes) {
+      delivered.push([stream, bytes[0]]);
+      if (stream === "stdout") return failed.promise;
+      entered.resolve();
+      return blocked.promise;
+    },
+  });
+  const rejected = assert.rejects(running, error => error === reason);
+  await entered.promise;
+  failed.reject(reason);
+  await rejected;
+  assert.equal(closes, 1);
+  assert.equal(child.stdout.locked, false);
+  assert.equal(child.stderr.locked, false);
+  blocked.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered, [["stdout", 1], ["stderr", 2]]);
+});
+
 test("runCommand retains the truncation flags while delivering the full output stream", async () => {
   const bytes = new Uint8Array(1_048_577).fill(65);
   let delivered = 0;

@@ -90,6 +90,9 @@ export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, a
   let closing: Promise<void> | undefined;
   const close = () => closing ??= child.close();
   const stop = () => { void close().catch(() => {}); };
+  const outputLifetime = new AbortController();
+  const outputSignal = signal ? AbortSignal.any([signal, outputLifetime.signal]) : outputLifetime.signal;
+  let drains: Promise<void>[] = [];
   signal?.addEventListener("abort", stop, { once: true });
   try {
     signal?.throwIfAborted();
@@ -112,20 +115,24 @@ export async function execPiped(vm: Pick<KernelHandle, "spawn">, file: string, a
       const reader = child[stream].getReader();
       try {
         for (;;) {
-          const { value, done } = await abortable(() => reader.read(), signal);
+          const { value, done } = await abortable(() => reader.read(), outputSignal);
           if (done) break;
           capture.append(stream, value);
-          await abortable(() => onOutput(stream, value), signal);
+          await abortable(() => onOutput(stream, value), outputSignal);
         }
       } finally { reader.releaseLock(); }
     };
-    await Promise.all([drain("stdout"), drain("stderr")]);
+    drains = [drain("stdout"), drain("stderr")];
+    await Promise.all(drains);
     const result = await abortable(() => child.ended, signal);
     signal?.throwIfAborted();
     if (result.type !== "exit" && result.type !== "signal") throw new Error("The Wasm guest did not report an exit status");
     return { exitCode: result.type === "exit" ? result.code : null, signal: result.type === "signal" ? result.signal : null, ...capture.finish() };
   } finally {
     signal?.removeEventListener("abort", stop);
+    // A failed pump must retire its sibling even when the caller has not aborted.
+    outputLifetime.abort(new Error("The Wasm command output is closing"));
+    await Promise.allSettled(drains);
     await close();
   }
 }

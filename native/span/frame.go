@@ -133,6 +133,8 @@ func (Closed) kind() string   { return "closed" }
 const (
 	// maxLine is the longest frame, newline included.
 	maxLine = 4 << 20
+	// maxFrameNodes matches spanFrameNodes in packages/contract/src/span.ts.
+	maxFrameNodes = 10_000
 	// maxData is the most raw bytes one in or out frame carries.
 	maxData = 64 << 10
 	// initialCredit is each stream's allowance when its process starts.
@@ -174,6 +176,34 @@ func Encode(f Frame) []byte {
 	}
 	line := append([]byte(`{"t":"`+f.kind()+`"`), ',')
 	return append(line, body[1:]...)
+}
+
+// spawnFitsWire checks the complete spawn before the supervisor replaces an exec with a stub. JSON counts each
+// value, including arrays and objects, toward its node limit; field names do not count. The byte limit includes LF.
+func spawnFitsWire(s Spawn, byteLimit, nodeLimit int) bool {
+	nodes := 8 + len(s.Argv) + len(s.Env) // the frame object, t, and the six required Spawn fields
+	if s.Root != "" {
+		nodes++
+	}
+	if s.Supervise {
+		nodes++
+	}
+	if s.UID != nil {
+		nodes++
+	}
+	if s.GID != nil {
+		nodes++
+	}
+	if s.Groups != nil {
+		nodes += 1 + len(*s.Groups)
+	}
+	if s.Umask != nil {
+		nodes++
+	}
+	if len(s.Rlimits) != 0 {
+		nodes += 1 + 4*len(s.Rlimits) // array, then object/resource/soft/hard for each limit
+	}
+	return nodes <= nodeLimit && len(Encode(s)) < byteLimit
 }
 
 // Decode parses one line. A missing, null, unknown or invalid field is a protocol error.

@@ -359,10 +359,7 @@ func (s *supervisor) watch(listener int, root string) {
 
 func (s *supervisor) answer(listener int, n *seccompNotif, root string) {
 	tid := int(n.Pid)
-	r, d, tgid := s.decide(listener, n, tid)
-	if r != nil {
-		r.spawn.Root = root
-	}
+	r, d, tgid := s.decide(listener, n, tid, root)
 	m := s.m
 	m.mu.Lock()
 	m.tally.decisions[d.Reason]++
@@ -386,7 +383,7 @@ func (s *supervisor) answer(listener int, n *seccompNotif, root string) {
 
 // decide gathers the facts for one exec and, for a remote placement, writes the stub path into the caller.
 // It returns as soon as a gathered fact keeps the exec local.
-func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, Decision, int) {
+func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string) (*redirect, Decision, int) {
 	m := s.m
 	facts := ExecFacts{StubPathLen: len(stubPath), CPUs: m.cpus}
 	tgid, err := taskStatusField(tid, "Tgid")
@@ -492,6 +489,14 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int) (*redirect, 
 	r.spawn = creds
 	r.spawn.Path, r.spawn.Argv, r.spawn.Env, r.spawn.Cwd = program, argv, env, cwd
 	r.spawn.Stdin = stdin
+	r.spawn.Root = root
+	// The id is assigned when the stub connects. Reserve the longest signed 64-bit sequence now so concurrent
+	// redirects cannot make an accepted frame too long before it is sent. The placeholder is never transmitted.
+	wire := r.spawn
+	wire.ID = m.name + ".-9223372036854775808"
+	if !spawnFitsWire(wire, maxLine, maxFrameNodes) {
+		return local(ReasonWireLimit)
+	}
 	r.saved = make([]byte, len(stubPath)+1)
 	if _, err := mem.f.ReadAt(r.saved, int64(pathArg)); err != nil {
 		return local(ReasonUnreadable)

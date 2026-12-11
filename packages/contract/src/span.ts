@@ -37,6 +37,8 @@ interface SpanRlimit {
 
 export const spanWindowBytes = 1024 * 1024;
 export const spanFrameBytes = 4 * 1024 * 1024;
+/** Includes containers and values, but not object keys. Shared with native/span/frame.go. */
+export const spanFrameNodes = 10_000;
 export const spanDataBytes = 64 * 1024;
 
 export type SpanStatus = { status: number } | { signal: number } | { error: string };
@@ -166,7 +168,9 @@ function frame(value: unknown): SpanFrame | undefined {
 
 export function parseSpanFrame(line: Uint8Array): SpanFrame {
   if (line.byteLength >= spanFrameBytes) throw new TypeError("Span frame exceeds 4194304 bytes including newline");
-  const decoded = decodeJsonText(new TextDecoder("utf-8", { fatal: true }).decode(line));
+  const decoded = decodeJsonText(new TextDecoder("utf-8", { fatal: true }).decode(line), {
+    maxBytes: spanFrameBytes, maxNodes: spanFrameNodes,
+  });
   if (!decoded.ok) throw new TypeError(decoded.error.message);
   const parsed = frame(decoded.value);
   if (!parsed) throw new TypeError("Invalid span frame");

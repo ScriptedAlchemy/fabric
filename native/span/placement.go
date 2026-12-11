@@ -21,6 +21,7 @@ const (
 	ReasonNproc       Reason = "nproc"        // the caller is past RLIMIT_NPROC, so its exec fails before the open
 	ReasonNamespace   Reason = "namespace"    // the caller is in another network namespace, where the stub cannot reach us
 	ReasonNotText     Reason = "not-utf8"     // path, argv, env or cwd that JSON cannot carry
+	ReasonWireLimit   Reason = "wire-limit"   // the complete exec exceeds the frame's byte or JSON node limit
 	ReasonUnreadable  Reason = "unreadable"   // the caller's memory could not be read or written
 	ReasonDevShm      Reason = "dev-shm"      // path, argv or environment names /dev/shm, which each member keeps to itself
 
