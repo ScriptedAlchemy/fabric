@@ -810,17 +810,27 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   const { dir, seed, authority } = await enrollment(t);
   const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("batch only reads the enrollment"));
   const path = join(dir, "jobs");
-  await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n{"command":"fixture","cpus":99}\n');
-  const batch = await call("batch", path, "--deadline", "500ms", "--json");
+  await writeFile(path, '# both formats\necho fixture\n{"command":"fixture","args":["fail"],"cwd":"/","env":{"CHECK":"1"},"cpus":1,"memoryMiB":64}\n');
+  const batch = await call("batch", path, "--json");
   assert.equal(batch.code, 1, batch.stderr);
   assert.equal(batch.stderr, "");
-  const [ok, failed, queued, summary] = batch.stdout.trim().split("\n").map(JSON.parse);
-  assert.deepEqual([ok.index, failed.index, queued.index], [0, 1, 2]);
+  const [ok, failed, summary] = batch.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual([ok.index, failed.index], [0, 1]);
   assert.equal(ok.outcome.receipt.backend.kind, "wasm");
   assert.equal(ok.outcome.receipt.provider.id, seed.address.id);
   assert.equal(failed.outcome.exitCode, 7);
+  assert.deepEqual({ ...summary, elapsedMs: 0 }, { type: "summary", done: 1, failed: 1, queued: [], deadlineMs: 60_000, elapsedMs: 0 });
+
+  // The unfittable jobs can expire without imposing a short admission budget on the receipt checks above.
+  await writeFile(path, '{"command":"fixture","cpus":99}\n{"command":"fixture","cpus":99}\n');
+  const expired = await call("batch", path, "--deadline", "500ms", "--json");
+  assert.equal(expired.code, 1, expired.stderr);
+  assert.equal(expired.stderr, "");
+  const [queued, alsoQueued, expiredSummary] = expired.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual([queued.index, alsoQueued.index], [0, 1]);
   assert.equal(queued.outcome.status, "queued");
-  assert.deepEqual({ ...summary, elapsedMs: 0 }, { type: "summary", done: 1, failed: 1, queued: [2], deadlineMs: 500, elapsedMs: 0 });
+  assert.equal(alsoQueued.outcome.status, "queued");
+  assert.deepEqual({ ...expiredSummary, elapsedMs: 0 }, { type: "summary", done: 0, failed: 0, queued: [0, 1], deadlineMs: 500, elapsedMs: 0 });
   assert.deepEqual(seed.runs, ["/bin/sh", "fixture"]);
 
   await writeFile(path, 'echo fixture\n{"command":"fixture","args":["output"]}\n');
