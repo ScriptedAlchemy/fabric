@@ -488,7 +488,8 @@ export interface NativeVmProcess {
   readonly stdio: readonly unknown[];
   kill(signal: NodeJS.Signals): boolean;
   once(event: "spawn" | "close", listener: () => void): unknown;
-  once(event: "error", listener: (error: Error) => void): unknown;
+  /** Every refused kill emits this, so the listener must outlive the first one. */
+  on(event: "error", listener: (error: Error) => void): unknown;
 }
 
 export interface NativeVmJob {
@@ -523,9 +524,15 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   let started: ReturnType<typeof startedFrame> | undefined;
   let failure: unknown, runTimer: ReturnType<typeof setTimeout> | undefined;
   const stopping = new AbortController();
+  // A kill the host refuses arrives as an error event on the child, not as a throw, and a VM that cannot be killed
+  // never closes. Record the refusal, stop waiting for a close that cannot come, and let teardown finish.
+  const unkillable = Promise.withResolvers<void>();
+  // Set once the control pipe exists. Destroying it ends the frame loop even when the VM has gone silent.
+  let control: Duplex | undefined;
   const stop = (error?: unknown) => {
     failure ??= error;
     stopping.abort(error);
+    control?.destroy();
     child.kill("SIGKILL");
   };
   const abort = () => stop(signal?.reason);
@@ -537,7 +544,13 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
-  child.once("error", stop);
+  // Every refusal must be observed: a single once() listener is consumed by the first one, and the next would reach
+  // the process as an uncaught exception from an abort listener or from this job's own cleanup.
+  child.on("error", error => {
+    failure ??= error;
+    stopping.abort(error);
+    unkillable.resolve();
+  });
   child.stdout.on("data", (data: Buffer) => {
     tail = Buffer.concat([tail, data]).subarray(-8192);
     if (tail.includes("Kernel panic - not syncing:")) stop(new Error("Native VM kernel panicked"));
@@ -550,6 +563,7 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   // stdio is configured with pipes for the control FD and, on VZ, for its separate response FD.
   const writer = child.stdio[3] as Duplex;
   const reader = vz ? child.stdio[4] as Duplex : writer;
+  control = reader;
   const stdin = onStdin || input !== undefined ? nativeStdin(writer) : undefined;
   writer.on("error", error => { if (!sending) stop(error); });
   // A write that fails once the agent has reported or the VM has gone does not fail the job.
@@ -628,7 +642,7 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
     stdin?.close();
     emit("stop");
     stop();
-    await closed;
+    await Promise.race([closed, unkillable.promise]);
     for (const unmounted of await Promise.allSettled(closeMounts.map(close => close()))) {
       if (unmounted.status === "rejected") failure ??= unmounted.reason;
     }

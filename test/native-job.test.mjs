@@ -894,3 +894,32 @@ vm("a command that is missing or cannot be executed exits as it would under a sh
     await rm(tools, { recursive: true, force: true });
   }
 });
+
+// Node reports a kill the host refused as an error event on the child, and the escalation can emit a second one.
+// A VM that cannot be killed never closes, so waiting for its close would hold the job and its admission for good.
+test("a VM the host refuses to kill fails its job without waiting for a close", async () => {
+  const vm = simulatedVm();
+  const refusals = [];
+  vm.child.kill = signal => {
+    refusals.push(signal);
+    vm.child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
+    return false;
+  };
+  const uncaught = [];
+  const record = error => uncaught.push(error);
+  process.on("uncaughtException", record);
+  try {
+    const stop = new AbortController();
+    const running = simulate(vm, { signal: stop.signal, bootTimeoutMs: 30_000 });
+    vm.send(["H", hello]);
+    // The host answers hello with the job frame, which is where a cancel finds it waiting.
+    assert.equal((await vm.next())[0], "J");
+    stop.abort(new Error("cancelled while the host refuses to kill"));
+    await assert.rejects(running, /refuses to kill|kill EPERM/);
+    assert.ok(refusals.length >= 1, "the job asked the VM to die");
+    await afterVmCloseTurn();
+    assert.deepEqual(uncaught.map(error => error.message), [], "no refusal reached the process");
+  } finally {
+    process.off("uncaughtException", record);
+  }
+});

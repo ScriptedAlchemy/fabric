@@ -76,3 +76,33 @@ test("native runner reaps after cancellation, boot failure and explicit stop", a
   await held.stop();
   assert.equal((await held.exited).signal, "SIGTERM");
 });
+
+// A kill the host refuses arrives as a child error event, and the SIGKILL escalation can produce a second one.
+// This fixture starts no process and sends no signal: it drives serialGuest with a stand-in that refuses.
+test("a serial VM the host refuses to kill still runs its caller's cleanup", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  const refusals = [];
+  const child = Object.assign(new EventEmitter(), {
+    exitCode: null, signalCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    kill(signal) {
+      refusals.push(signal);
+      child.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
+      return false;
+    },
+  });
+  const uncaught = [];
+  const record = error => uncaught.push(error);
+  process.on("uncaughtException", record);
+  try {
+    let cleaned = 0;
+    const vm = serialGuest(child, { backend: "test", stopTimeoutMs: 1, async cleanup() { cleaned++; } });
+    await assert.rejects(vm.stop(), /kill EPERM|could not be stopped/);
+    assert.equal(cleaned, 1, "the caller's cleanup ran even though the VM could not be killed");
+    assert.deepEqual(refusals, ["SIGTERM"], "the stop asked once before the escalation was cancelled");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(uncaught.map(error => error.message), [], "no refusal reached the process");
+  } finally {
+    process.off("uncaughtException", record);
+  }
+});

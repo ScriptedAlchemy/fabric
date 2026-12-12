@@ -120,6 +120,9 @@ export function serialGuest(child: ChildProcessWithoutNullStreams, { backend, si
   let marker = readyText ? Buffer.from(readyText) : undefined;
   let tail = Buffer.alloc(0), stderr = "", stopping = false;
   let failure: unknown, killTimer: ReturnType<typeof setTimeout> | undefined;
+  // A VM the host cannot kill never closes. Its caller must still be able to clean up what it staged.
+  const unkillable = Promise.withResolvers<ImageExit>();
+  unkillable.promise.catch(() => {});
   const stop = () => {
     if (stopping || child.exitCode !== null || child.signalCode !== null) return;
     stopping = true;
@@ -134,7 +137,13 @@ export function serialGuest(child: ChildProcessWithoutNullStreams, { backend, si
   };
   const abort = () => fail(signal?.reason);
   signal?.addEventListener("abort", abort, { once: true });
-  child.once("error", fail);
+  // A refused kill emits this, and the escalation can emit it a second time, so the listener must outlive the first.
+  // Without that, the second refusal reaches the process as an uncaught exception from a timer.
+  child.on("error", error => {
+    const refused = field(error, "code") === "EPERM";
+    if (refused) unkillable.resolve({ backend, exitCode: null, signal: null });
+    fail(error);
+  });
   // A serial write racing guest shutdown reports EPIPE through its write callback and this event.
   child.stdin.on("error", () => {});
   child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-8192); });
@@ -163,7 +172,16 @@ export function serialGuest(child: ChildProcessWithoutNullStreams, { backend, si
   return { backend, ready: ready.promise, exited, write(input: string | Uint8Array) {
     if (stopping || !child.stdin.writable) return Promise.reject(new Error("The VM console is closed"));
     return new Promise<void>((resolve, reject) => child.stdin.write(input, error => error ? reject(error) : resolve()));
-  }, async stop() { stop(); await exited; } };
+  }, async stop() {
+    stop();
+    // Either the VM closed, which runs cleanup, or the host refused to kill it, and cleanup runs here instead.
+    const refused = await Promise.race([exited.then(() => undefined, () => undefined), unkillable.promise]);
+    if (!refused) return;
+    clearTimeout(killTimer);
+    signal?.removeEventListener("abort", abort);
+    await cleanup();
+    throw failure ?? new Error(`${backend} could not be stopped: the host refused to signal it`);
+  } };
 }
 
 export function runLinuxImage(options: LinuxImageOptions): Promise<ReturnType<typeof serialGuest>>;
