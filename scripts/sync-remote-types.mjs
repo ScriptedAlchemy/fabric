@@ -38,6 +38,12 @@ export async function syncRemoteTypes(buildDir = federationDirectory, { origin }
       : JSON.parse(await readFile(join(buildDir, "node/mf-manifest.json"), "utf8"));
     const { zip, api } = manifest.metaData?.types ?? {};
     if (!zip || !api) throw new Error(`The Node remote at ${origin ?? buildDir} published no declarations. Build it first.`);
+    // A manifest can name an archive the build has not written. Say that, rather than failing later on a missing
+    // declaration file, because the consumer only logs its own failed download and returns.
+    if (!origin) await readFile(join(buildDir, "node", zip)).catch(() => {
+      throw new Error(`The Node remote's manifest names ${zip}, which ${join(buildDir, "node")} does not hold. ` +
+        "Its declarations were not written by the build.");
+    });
     await consumeTypes({ host: {
       context: remoteTypesContext,
       moduleFederationConfig: { name: "fabric_checkout" },
@@ -52,7 +58,10 @@ export async function syncRemoteTypes(buildDir = federationDirectory, { origin }
     await served.close();
   }
   // consumeTypes reports a failed download on its own output and still returns, so check what it wrote.
-  await readFile(join(remoteTypesDirectory, "machine.d.ts"), "utf8");
+  await readFile(join(remoteTypesDirectory, "machine.d.ts"), "utf8").catch(() => {
+    throw new Error(`The remote's declarations did not reach ${remoteTypesDirectory}. ` +
+      `Its archive came from ${origin ?? buildDir}; run with FEDERATION_DEBUG=true for the consumer's own reason.`);
+  });
   return remoteTypesDirectory;
 }
 

@@ -29,8 +29,19 @@ if (before.digest !== after.digest || before.directory !== after.directory) {
 // test fixture, never loads the sync or its dependencies.
 const manifest = join(after.directory, "node/mf-manifest.json");
 const published = await readFile(manifest, "utf8").then(text => JSON.parse(text).metaData?.types?.zip, () => undefined);
-if (published) {
+// The declarations are written by a plugin of the build, so wait a little for the archive the manifest names.
+const archive = published && join(after.directory, "node", published);
+for (let waited = 0; archive && waited < 30_000; waited += 500) {
+  if (await readFile(archive).then(() => true, () => false)) break;
+  await new Promise(resolve => setTimeout(resolve, 500));
+}
+if (archive && await readFile(archive).then(() => true, () => false)) {
   const { syncRemoteTypes } = await import("./sync-remote-types.mjs");
-  console.log(`Remote declarations in ${await syncRemoteTypes(after.directory)}`);
+  // A failed sync leaves an editor without the remote's types. It does not make the build's output wrong.
+  await syncRemoteTypes(after.directory).then(
+    directory => console.log(`Remote declarations in ${directory}`),
+    error => console.warn(`Remote declarations were not synced: ${error.message}`));
+} else if (published) {
+  console.warn(`Remote declarations were not synced: the build wrote no ${published}`);
 }
 writeFileSync(outputStamp, before.digest + "\n");
