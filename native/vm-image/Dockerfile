@@ -10,8 +10,8 @@ ARG TARGETARCH
 WORKDIR /src
 COPY agent agent
 COPY archive.go archive.go
-RUN cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go vet . && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w -buildid=' -o /out/fabric-agent . && \
+RUN cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go test -mod=readonly -vet=all . && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags='-s -w -buildid=' -o /out/fabric-agent . && \
     cd .. && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w -buildid=' -o /out/archive archive.go
 
 FROM ${DEBIAN_IMAGE} AS build
@@ -61,7 +61,8 @@ RUN case "$TARGETARCH" in \
     mkdir -p /out && cp "arch/$karch/boot/$target" "/out/$target" && cp .config /work/kernel.final.config && \
     echo "$target" > /work/kernel.name
 COPY --from=tools /out/fabric-agent /out/archive /work/tools/
-COPY agent/main.go agent/go.mod archive.go /work/sources/
+COPY agent/ /work/sources/agent/
+COPY archive.go /work/sources/
 ARG GO_IMAGE
 ARG DEBIAN_IMAGE
 # Linux opens /dev/console before starting init. Go opens /dev/null for any
@@ -84,7 +85,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
     esac && \
     digest() { sha256sum "$1" | cut -d' ' -f1; } && \
     version() { dpkg-query -W -f '${Version}' "$1"; } && \
-    agent_protocol="$(sed -n -E 's/^[[:space:]]*protocol[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' sources/main.go)" && \
+    agent_protocol="$(sed -n -E 's/^[[:space:]]*protocol[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' sources/agent/main.go)" && \
     { [ -n "$agent_protocol" ] || { echo "agent/main.go declares no protocol" >&2; exit 1; }; } && \
     { \
       echo '{'; \
@@ -106,8 +107,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
       echo '  "sources": {'; \
-      echo "    \"agent/main.go\": \"$(digest sources/main.go)\","; \
-      echo "    \"agent/go.mod\": \"$(digest sources/go.mod)\","; \
+      for file in sources/agent/*; do echo "    \"${file#sources/}\": \"$(digest "$file")\","; done; \
       echo "    \"archive.go\": \"$(digest sources/archive.go)\","; \
       echo "    \"kernel.config\": \"$(digest kernel.config)\","; \
       echo "    \"kernel.$TARGETARCH.config\": \"$(digest "kernel.$TARGETARCH.config")\","; \

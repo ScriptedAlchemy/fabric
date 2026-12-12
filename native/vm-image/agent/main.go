@@ -186,7 +186,15 @@ func openPort(portName string, flags int) (int, error) {
 			if err != nil || strings.TrimSpace(string(text)) != portName {
 				continue
 			}
-			return syscall.Open("/dev/"+filepath.Base(filepath.Dir(name)), syscall.O_RDWR|syscall.O_CLOEXEC|flags, 0)
+			fd, err := syscall.Open("/dev/"+filepath.Base(filepath.Dir(name)), syscall.O_RDWR|syscall.O_CLOEXEC|flags, 0)
+			if err != nil {
+				return -1, err
+			}
+			if err := awaitPortConnection(fd, portName, deadline); err != nil {
+				syscall.Close(fd)
+				return -1, err
+			}
+			return fd, nil
 		}
 		if time.Now().After(deadline) {
 			return -1, errors.New("no virtio port named " + portName)

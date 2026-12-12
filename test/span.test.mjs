@@ -17,7 +17,9 @@ import { needsFederationBuild } from "./built-checkout.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
-const native = kvm ? await checkNative() : undefined;
+const apple = process.platform === "darwin" && process.arch === "arm64";
+const native = kvm || apple ? await checkNative() : undefined;
+const runNative = kvm || native?.available;
 
 // The origin looks up and reads two names, a process on the other member writes them, and the origin reads them back at once.
 const script = `
@@ -40,9 +42,9 @@ printf '%s\\n' records-verified >&2
 exit 19`;
 
 for (const backend of ["wasm", "native-vm"]) {
-  const skip = built || backend === "native-vm" && !kvm && "needs KVM";
+  const skip = built || backend === "native-vm" && !runNative && (apple ? "needs Apple Virtualization" : "needs KVM");
   test(`fabric span uses real ${backend} guests, a shared export and a streamed root command`, { skip }, async t => {
-    if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === "kvm", native?.reason);
+    if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === (kvm ? "kvm" : "vz"), native?.reason);
     await using fleet = await startLoopbackFleet(t.signal);
     await fleet.join("fleet-2");
     const root = join(fleet.directory, "shared");
