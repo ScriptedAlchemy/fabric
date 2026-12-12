@@ -229,6 +229,15 @@ export async function createFileExports(options: {
     return id;
   }
 
+  /**
+   * Release a mount without waiting for it. Every caller here is a listener or a failure path, where a rejection
+   * would reach the process rather than a caller and end the provider. The mount's binding and stream are gone
+   * either way; what a failure costs is the report, and any native descriptor the engine has yet to reap.
+   */
+  function abandon(binding: MountScope | Binding, reason?: unknown) {
+    void release(binding, reason).catch(() => {});
+  }
+
   function release(binding: MountScope | Binding, reason?: unknown) {
     return binding.closing ??= Promise.resolve().then(async () => {
       binding.stop.abort(reason);
@@ -275,7 +284,7 @@ export async function createFileExports(options: {
     };
     check();
     binding.export = entry;
-    lease.signal.addEventListener("abort", () => { void release(binding, lease.signal.reason); }, { once: true });
+    lease.signal.addEventListener("abort", () => abandon(binding, lease.signal.reason), { once: true });
     const access = { scope: binding.scope, mode: issued.mode, expiresAt: issued.expiresAt, check: () => check() };
     return { entry, lease, check, access };
   }
@@ -359,7 +368,7 @@ export async function createFileExports(options: {
       state = created;
       sessions.set(session, created);
       session.frames.signal.addEventListener("abort", () => {
-        for (const binding of created.mounts.values()) void release(binding, session.frames.signal.reason);
+        for (const binding of created.mounts.values()) abandon(binding, session.frames.signal.reason);
       }, { once: true });
     }
     const { stream, operation } = frame;
@@ -391,7 +400,7 @@ export async function createFileExports(options: {
         const opening = bind(session, stream, body, state, binding);
         binding.pending.add(opening);
         try { await opening; }
-        catch (error) { void release(binding, error); state.mounts.delete(stream); throw error; }
+        catch (error) { abandon(binding, error); state.mounts.delete(stream); throw error; }
         finally { binding.pending.delete(opening); }
         return { body: reply(null) };
       }
@@ -470,7 +479,7 @@ export async function createFileExports(options: {
       if (closing) throw filesystemAccessError(403, "The file exports are shutting down");
       const binding: MountScope = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set() };
       bindings.add(binding);
-      const abort = () => { void release(binding, signal.reason); };
+      const abort = () => abandon(binding, signal.reason);
       signal.addEventListener("abort", abort, { once: true });
       const opening = authorize(binding, grant, options.exporter, () => {});
       binding.pending.add(opening);
@@ -498,7 +507,7 @@ export async function createFileExports(options: {
         };
       } catch (error) {
         signal.removeEventListener("abort", abort);
-        void release(binding, error);
+        abandon(binding, error);
         throw error;
       } finally {
         binding.pending.delete(opening);

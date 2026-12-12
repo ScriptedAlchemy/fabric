@@ -222,3 +222,62 @@ test("cancelling publication after a partial copy removes its tree without start
   assert.deepEqual(await readdir(join(home, "export-snapshots")), []);
   assert.equal(await readFile(join(publication.directory, "input"), "utf8"), "source");
 });
+
+// A lost peer session releases its mounts from an abort listener. A rejection there reaches the process rather than
+// a caller, which would end the provider; the mount is gone either way, so the failure stays with it.
+test("a native retirement that fails on a lost session does not end the provider", async t => {
+  const { Readable } = await import("node:stream");
+  const { rootCertificates, TLSSocket } = await import("node:tls");
+  const { certificateIdentity } = await import("@fabric/contract/membership-tls");
+  const { peerOperation } = await import("@fabric/contract/peer");
+
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fabric-retire-")));
+  const home = join(root, "home");
+  const directory = join(root, "source");
+  await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(directory)]);
+  const certificate = rootCertificates[0]!;
+  const peer = certificateIdentity(certificate);
+  const files = await createFileExports({
+    exporter: peer, home, origin: () => "https://127.0.0.1:7700", liveMembers: async () => new Set([peer]),
+  });
+  t.after(async () => {
+    await files.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await files.publish({ name: "fixtures", directory, mode: "ro", allow: "enrolled", ttlMs: 60_000 });
+
+  const request = Readable.from([Buffer.from(JSON.stringify({ audience: peer, export: "fixtures", job: randomUUID(), mode: "ro" }))]);
+  Object.assign(request, { method: "POST", headers: {}, socket: Object.assign(Object.create(TLSSocket.prototype), {
+    getProtocol: () => "TLSv1.3", getPeerCertificate: () => ({ raw: Buffer.from(certificate) }),
+  }) });
+  let grant: unknown;
+  await files.route(request as never, { writeHead(status: number) { assert.equal(status, 200); },
+    end(body: string) { grant = JSON.parse(body); } } as never, "/v1/files/grants");
+
+  // The engine refuses to retire the mount, as it would when it cannot allocate for the call.
+  const refused = Object.assign(new Error("simulated retirement failure"), { code: "ENOMEM" });
+  const lifetime = new AbortController();
+  let retirements = 0, retains = 0;
+  const session = { peer, frames: { signal: lifetime.signal, retain: () => () => { retains++; } },
+    native: { bindMount() {}, renewMount() {}, retireMount() { retirements++; throw refused; } } };
+  const mounted = await files.handlePeer(session as never,
+    { stream: 1, operation: peerOperation.mount } as never, Buffer.from(JSON.stringify(grant)), lifetime.signal);
+  assert.deepEqual(JSON.parse(String(mounted.body)), { result: null });
+
+  const escaped: unknown[] = [];
+  const record = (error: unknown) => escaped.push(error);
+  process.on("unhandledRejection", record);
+  process.on("uncaughtException", record);
+  try {
+    lifetime.abort(new Error("the peer session was lost"));
+    // Two turns, because an unhandled rejection is only reported once the microtask queue has drained.
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(retirements, 1, "the exporter asked the engine to retire the mount");
+    assert.equal(retains, 1, "the session's retain was released");
+    assert.deepEqual(escaped, [], "the refused retirement stayed with the mount");
+  } finally {
+    process.off("unhandledRejection", record);
+    process.off("uncaughtException", record);
+  }
+});
