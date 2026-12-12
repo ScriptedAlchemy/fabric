@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
 import { fingerprintDirectory } from "../src/fingerprint.ts";
-import { mixCommand, mixProbeOverlap, readMixObservation } from "../src/span-mix.ts";
+import { mixCommand, mixJobCommand, mixProbeOverlap, readMixObservation } from "../src/span-mix.ts";
 import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanExitStatusFor, spanMount, spanPlan, writeSpanRecord } from "@fabric/bench/span";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
@@ -249,6 +249,11 @@ test("mixed Span timing requires a successful tagged workload and every member's
     ["partial accounting", records("threads"), [...withoutLastTally, partial], missing],
     ["wrong provider accounting", records("threads"), [...withoutLastTally, { ...complete[2], provider: { ...providers[2], id: "foreign" } }], missing],
     ["wrong member accounting", records("threads"), [...withoutLastTally, { ...complete[1], provider: providers[2] }], missing],
+    ["only successful processes count toward job placement", [
+      ...records("threads"),
+      { id: "failed", provider: providers[2], argv0: mixJobCommand("threads")[0], label: "threads", exit: { status: 1 } },
+      { id: "killed", provider: providers[2], argv0: "/bin/sha256sum", label: "threads", exit: { signal: 9 } },
+    ], complete, undefined],
     ["successful child and complete accounting", records("threads"), [boot, ...complete], undefined],
   ];
   for (const [name, processRecords, agentDiagnostics, error] of cases) await t.test(name, async () => {
@@ -278,7 +283,14 @@ test("mixed Span timing requires a successful tagged workload and every member's
     assert.deepEqual(record.runs[0].errors, error ? [error] : []);
     assert.deepEqual(record.runs[0].records, processRecords);
     assert.deepEqual(record.runs[0].agentDiagnostics, agentDiagnostics);
-    assert.equal(record.summary.find(({ arm }) => arm === "span").medianMs, error ? null : 10);
+    const summary = record.summary.find(({ arm }) => arm === "span");
+    assert.equal(summary.medianMs, error ? null : 10);
+    if (!error) {
+      const threads = record.runs[0].jobs.find(job => job.id === "threads");
+      assert.deepEqual(threads.routed, processRecords.map(record => record.id));
+      assert.deepEqual(threads.providers, providers.slice(0, 2));
+      assert.deepEqual(summary.jobs.find(job => job.id === "threads").placements, { a: 1, b: 1 });
+    }
   });
 });
 

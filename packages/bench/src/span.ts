@@ -444,9 +444,10 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const env = environment(guestDirectory);
       const { targets, count, memoryMiB } = allocation(arm);
       const remoteTargets = targets.slice(1);
-      const hasRemoteWork = (records: SpanResult["records"]) => records.some(({ provider, exit, label }) =>
-        "status" in exit && exit.status === 0 && remoteTargets.some(target => target.id === provider.id) &&
-        (!mix || mix.jobs.some(({ id }) => id !== "probe" && id === label)));
+      const successfulRemote = ({ provider, exit }: SpanResult["records"][number]) =>
+        "status" in exit && exit.status === 0 && remoteTargets.some(target => target.id === provider.id);
+      const hasRemoteWork = (records: SpanResult["records"]) => records.some(record => successfulRemote(record) &&
+        (!mix || mix.jobs.some(({ id }) => id !== "probe" && id === record.label)));
       const reservation = options.matchedControls && arm !== "batch" && !solo ? {
         cpus: count * targets.length, memoryMiB: memoryMiB * targets.length,
         members: targets.map(provider => ({ provider, cpus: count, memoryMiB })),
@@ -564,7 +565,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         const outputCorrect = jobErrors.length === 0;
         if (observation.error) jobErrors.unshift(observation.error);
         const routed = records.filter(record => record.label === id);
-        const completed = routed.filter(record => !("error" in record.exit));
+        const completed = routed.filter(successfulRemote);
         const command = mixJobCommand(id)[0];
         const remoteRoot = completed.find(record => record.argv0 === command);
         const isolated = arm === "batch" || arm === "alone";
