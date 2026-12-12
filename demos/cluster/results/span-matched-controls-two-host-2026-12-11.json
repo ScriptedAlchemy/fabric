@@ -47,8 +47,8 @@
     "ordinaryVsSupervisedOneMember": {
       "ordinaryWorkMs": 40766.115234375,
       "supervisedWorkMs": 40025.80078125,
-      "ratioSupervisedOverOrdinary": 1.0184959310913224,
-      "interpretation": "One unmodified sample each; supervision did not measurably cost."
+      "ratioSupervisedOverOrdinary": 0.9818399558341838,
+      "interpretation": "The supervised run's work time divided by the ordinary run's. The earlier value here was the inverse. One sample each cannot establish that supervision is faster; it shows supervision did not measurably cost."
     },
     "defaultPolicyDistributedPlacement": {
       "workMs": 29732.459716796875,
