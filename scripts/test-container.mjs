@@ -16,8 +16,12 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 export const containerImage =
   "docker.io/library/node:24.23-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6";
 
-/** What the Node project needs beyond Node: git for temporary repositories, python3 and a C compiler for the Span shims. */
-export const containerPackages = ["git", "python3", "gcc", "libc6-dev"];
+/**
+ * What the Node project needs beyond Node: git for temporary repositories, python3 and a C compiler for the Span
+ * shims. The pinned image ships all of them, and the run checks for them rather than installing anything, because
+ * a container with no network cannot install and a missing tool would otherwise turn into silent test skips.
+ */
+export const containerTools = ["git", "python3", "cc"];
 
 function quote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -35,7 +39,8 @@ export function containerPlan(argv = [], { image = containerImage, uid = process
   }
   const script = [
     "set -e",
-    `apt-get update -qq && apt-get install -y -qq --no-install-recommends ${containerPackages.join(" ")} >/dev/null`,
+    // Fail on the missing tool rather than on whatever test needs it first.
+    `for tool in ${containerTools.join(" ")}; do command -v "$tool" >/dev/null || { echo "the container image has no $tool" >&2; exit 1; }; done`,
     `exec node scripts/test.mjs --project node ${selectors.map(quote).join(" ")}`,
   ].join("\n");
   return [

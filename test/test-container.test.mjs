@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { containerImage, containerPackages, containerPlan } from "../scripts/test-container.mjs";
+import { containerImage, containerPlan, containerTools } from "../scripts/test-container.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -34,8 +34,13 @@ test("the container runner forwards selectors to the Node project and refuses th
   for (const argument of ["--project", "--project=browser"]) {
     assert.throws(() => containerPlan([argument, "browser"]), /runs the Node project/);
   }
-  // The Node project needs these beyond Node itself, so the image install list cannot quietly lose one.
+  // The Node project needs these beyond Node itself. The run checks for them, because a container with no network
+  // cannot install anything and a missing tool would otherwise show up as a test that quietly skips.
   const suite = readFileSync(new URL("./span-shim.test.mjs", import.meta.url), "utf8");
   assert.ok(suite.includes("python3") && suite.includes("process.env.CC"), "the Span shim suite needs python3 and a compiler");
-  for (const name of ["git", "python3", "gcc"]) assert.ok(containerPackages.includes(name), `${name} is installed`);
+  assert.deepEqual(containerTools, ["git", "python3", "cc"]);
+  const script = containerPlan([]).at(-1);
+  assert.ok(!/apt-get|apk add|install/.test(script), "the run installs nothing inside the container");
+  for (const tool of containerTools) assert.ok(script.includes(tool), `the run checks for ${tool}`);
+  assert.match(script, /command -v "\$tool" >\/dev\/null \|\| \{ echo "the container image has no \$tool" >&2; exit 1; \}/);
 });
