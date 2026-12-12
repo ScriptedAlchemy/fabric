@@ -250,9 +250,11 @@ test("a native retirement that fails on a lost session does not end the provider
   Object.assign(request, { method: "POST", headers: {}, socket: Object.assign(Object.create(TLSSocket.prototype), {
     getProtocol: () => "TLSv1.3", getPeerCertificate: () => ({ raw: Buffer.from(certificate) }),
   }) });
-  let grant: unknown;
+  // The route's body is already the grant document the peer call expects, so it travels as it came.
+  let grant = "";
   await files.route(request as never, { writeHead(status: number) { assert.equal(status, 200); },
-    end(body: string) { grant = JSON.parse(body); } } as never, "/v1/files/grants");
+    end(body: string) { grant = body; } } as never, "/v1/files/grants");
+  assert.ok(grant.includes("fixtures"), grant);
 
   // The engine refuses to retire the mount, as it would when it cannot allocate for the call.
   const refused = Object.assign(new Error("simulated retirement failure"), { code: "ENOMEM" });
@@ -261,8 +263,8 @@ test("a native retirement that fails on a lost session does not end the provider
   const session = { peer, frames: { signal: lifetime.signal, retain: () => () => { retains++; } },
     native: { bindMount() {}, renewMount() {}, retireMount() { retirements++; throw refused; } } };
   const mounted = await files.handlePeer(session as never,
-    { stream: 1, operation: peerOperation.mount } as never, Buffer.from(JSON.stringify(grant)), lifetime.signal);
-  assert.deepEqual(JSON.parse(String(mounted.body)), { result: null });
+    { stream: 1, operation: peerOperation.mount } as never, Buffer.from(grant), lifetime.signal);
+  assert.equal(String(mounted.body), `{"result":null}`);
 
   const escaped: unknown[] = [];
   const record = (error: unknown) => escaped.push(error);
