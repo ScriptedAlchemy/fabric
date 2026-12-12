@@ -100,15 +100,6 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       spanRootFits(selected, fleet.architecture);
       const [first, second, ...others] = selected;
       if (!first || !second || selected.length !== members) throw new Error(`The span benchmark needs ${members} ready ${backend} providers.`);
-      const originCpus = members * cpus;
-      if (first.capabilities.limits.cores < originCpus || selected.slice(1).some(p => p.capabilities.limits.cores < cpus)) {
-        throw new Error(`The span benchmark needs ${originCpus} cores on the first provider and ${cpus} on each other provider.`);
-      }
-      const memoryMiB = request.size.memoryMiB!;
-      if (values["matched-controls"] && (members * memoryMiB > first.capabilities.limits.maxGuestMemoryMiB ||
-        selected.some(provider => memoryMiB > provider.capabilities.limits.maxGuestMemoryMiB))) {
-        throw new Error(`Matched Span controls need ${members * memoryMiB} MiB on the first provider and ${memoryMiB} MiB on each member.`);
-      }
       const provider = ({ capabilities: { id, name } }: typeof first) => ({ id, name });
       const providers = [provider(first), provider(second), ...others.map(provider)] as const;
       const binaries = await prepareSpanMembers(selected, backend);
