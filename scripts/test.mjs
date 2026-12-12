@@ -76,8 +76,13 @@ if (import.meta.main) {
     try {
       const commands = testCommands(argv);
       readCurrentNativeImage();
+      const { configuredFederationDirectory } = await import("./federation-inputs.mjs");
       for (const args of commands) {
-        const { status, error, signal } = spawnSync(process.execPath, args, { cwd: root, stdio: "inherit" });
+        // Checkout consumers such as the CLI read the shell setting rather than loading Rsbuild's env files.
+        const env = args[0] === "--test" && configuredFederationDirectory !== undefined
+          ? { ...process.env, UNKERNEL_BUILD_DIR: configuredFederationDirectory }
+          : process.env;
+        const { status, error, signal } = spawnSync(process.execPath, args, { cwd: root, stdio: "inherit", env });
         if (error) throw error;
         if (signal) console.error(`Test runner exited on ${signal}`);
         if (status !== 0) process.exitCode = status ?? 1;

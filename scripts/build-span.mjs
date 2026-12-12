@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { federationDirectory } from "./federation-inputs.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const source = join(root, "native/span");
@@ -136,5 +137,5 @@ function buildSpan(dist) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  buildSpan(resolve(process.argv[2] ?? process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist")));
+  buildSpan(resolve(process.argv[2] ?? federationDirectory));
 }

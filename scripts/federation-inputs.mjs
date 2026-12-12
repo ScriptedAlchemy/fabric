@@ -4,17 +4,23 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const checkoutRoot = fileURLToPath(new URL("../", import.meta.url));
-export const federationDirectory = resolve(checkoutRoot, process.env.UNKERNEL_BUILD_DIR ?? "dist");
+export const configuredFederationDirectory = (await buildEnvironment(checkoutRoot)).UNKERNEL_BUILD_DIR;
+export const federationDirectory = resolve(checkoutRoot, configuredFederationDirectory ?? "dist");
 export const federationStamp = ".fabric-inputs";
 const outputs = ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"];
 
-export async function federationInputs(root = checkoutRoot) {
+async function buildEnvironment(root) {
   const env = { ...process.env, NODE_ENV: process.env.NODE_ENV || "production" };
   const mode = env.NODE_ENV;
   if ([".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`].some(file => existsSync(join(root, file)))) {
     const { loadEnv } = await import("@rsbuild/core");
     loadEnv({ cwd: root, mode, processEnv: env });
   }
+  return env;
+}
+
+export async function federationInputs(root = checkoutRoot) {
+  const env = await buildEnvironment(root);
   const { UNKERNEL_KERNEL_FILE, UNKERNEL_STATE_FILE, UNKERNEL_STARTUP_FILE } = env;
   const inputs = [
     "package.json", "package-lock.json", "rsbuild.config.mjs",
