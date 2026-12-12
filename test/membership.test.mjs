@@ -24,6 +24,7 @@ import { computeMembership } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { openFleet } from "../packages/cli/src/fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { guestArchitecture } from "@fabric/contract";
 
@@ -570,26 +571,39 @@ test("fleet placement uses slots, cores, aggregate memory, per-guest limits and 
   assert.equal(placeFleetJob(big, [pressured, roomier])?.view, roomier);
 });
 
-test("fleet dispatches queued work to a provider that joins mid-run and records admission refusal", { timeout: 10_000 }, async t => {
+test("fleet notifies a job that completes after a retry while an earlier job still runs", { timeout: 10_000 }, async t => {
   const { seed, reader, member } = await enrollment(t);
-  const [occupied, refused, joinedWork] = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const [occupied, refused, completed] = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const notifications = [];
   let attempts = 0;
   seed.starts.on("start", () => {
     if (++attempts === 2) refused.resolve();
   });
-  const batch = pool(reader).schedule([guest("hold", seed.address.id), guest()], { deadlineMs: 5_000, onEvent(index, event) {
-    if (event.type !== "accepted") return;
-    if (index === 0) occupied.resolve();
-    else joinedWork.resolve();
-  } });
-  await occupied.promise;
-  await refused.promise;
-  const beta = await member("beta", ["guest-jobs"]);
-  await joinedWork.promise;
-  assert.deepEqual(seed.runs, ["hold"]);
-  seed.release();
+  const batch = pool(reader).schedule([guest("hold", seed.address.id), guest()], { signal: t.signal,
+    onEvent(index, event) {
+      if (index === 0 && event.type === "accepted") occupied.resolve();
+    },
+    onSettled(job) {
+      notifications.push(job);
+      if (job.index === 1) completed.resolve(job);
+    },
+  });
+  let beta;
+  try {
+    await occupied.promise;
+    await refused.promise;
+    beta = await member("beta", ["guest-jobs"]);
+    const early = await Promise.race([completed.promise, batch.then(() => assert.fail("The batch settled before the held guest was released"))]);
+    assert.deepEqual(notifications, [early]);
+    assert.equal(early.outcome.status, "done");
+    assert.equal(seed.server.active.size, 1);
+    assert.deepEqual(seed.runs, ["hold"]);
+  } finally {
+    seed.release();
+  }
   const results = await batch;
   assert.deepEqual(results.map(job => [job.index, job.provider.name, job.outcome.status]), [[0, "seed", "done"], [1, "beta", "done"]]);
+  assert.deepEqual(notifications, [results[1], results[0]]);
   assert.equal(results[1].outcome.receipt.provider.id, beta.key.id);
   assert.equal(results[1].outcome.receipt.backend.kind, "wasm");
   assert.ok(results[1].refusals.some(item => item.state === "refused" && item.provider === seed.address.id && /at a time/.test(item.why)));
@@ -640,10 +654,14 @@ test("aborting a fleet schedule rejects with the caller's reason, stops the acce
   const stop = new AbortController();
   const accepted = Promise.withResolvers();
   const events = [];
-  const batch = pool(reader).schedule([guest("hold"), guest()], { deadlineMs: 5_000, signal: stop.signal, onEvent(index, event) {
-    events.push([index, event.type]);
-    if (event.type === "accepted") accepted.resolve();
-  } });
+  const notifications = [];
+  const batch = pool(reader).schedule([guest("hold"), guest()], { deadlineMs: 5_000, signal: stop.signal,
+    onSettled: job => { notifications.push(job); },
+    onEvent(index, event) {
+      events.push([index, event.type]);
+      if (event.type === "accepted") accepted.resolve();
+    },
+  });
   await accepted.promise;
   const aborted = performance.now();
   stop.abort(new Error("caller stopped the batch"));
@@ -655,6 +673,7 @@ test("aborting a fleet schedule rejects with the caller's reason, stops the acce
   await delay(600);
   assert.deepEqual(seed.runs, ["hold"]);
   assert.deepEqual(events, [[0, "accepted"]]);
+  assert.deepEqual(notifications, []);
 
   await assert.rejects(pool(reader).schedule([guest()], { signal: AbortSignal.abort(new Error("stopped before placement")) }), /stopped before placement/);
   assert.deepEqual(seed.runs, ["hold"]);
@@ -676,6 +695,7 @@ for (const accepted of [false, true]) {
     const target = beta.key.id;
     let session;
     let attempts = 0;
+    const notifications = [];
     const departing = Promise.withResolvers();
     beta.peer.starts.on("start", started => {
       attempts++;
@@ -683,7 +703,7 @@ for (const accepted of [false, true]) {
       if (!accepted) departing.resolve();
     });
     const batch = pool(reader).schedule([guest("hold", target), guest("fixture", seed.address.id), guest("fixture", seed.address.id)], {
-      deadlineMs: 4_000, onEvent(index, event) {
+      deadlineMs: 4_000, onSettled: job => { notifications.push(job); }, onEvent(index, event) {
         if (accepted && index === 0 && event.type === "accepted") departing.resolve();
       },
     });
@@ -692,6 +712,7 @@ for (const accepted of [false, true]) {
     await beta.peer.close();
     const results = await batch;
     assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, accepted ? "lost" : "unknown"], [1, "done"], [2, "done"]]);
+    assert.deepEqual(notifications.sort((a, b) => a.index - b.index), results);
     assert.equal(results[0].outcome.provider, target);
     assert.equal(attempts, 1);
     assert.deepEqual(seed.runs, ["fixture", "fixture"]);
@@ -713,8 +734,58 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.deepEqual(seed.runs, ["fixture"]);
 });
 
-// A stand-in for a running provider's control socket at home/control.sock, and the installed CLI pointed at it.
-async function installedFabric(t, home, origin, access, onRequest = () => {}) {
+test("an attempt that returns to the queue after expiry notifies before an accepted guest finishes", { timeout: 10_000 }, async t => {
+  const { seed, seedKey, reader, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const accepted = Promise.withResolvers();
+  const grantRequested = Promise.withResolvers();
+  const releaseGrant = Promise.withResolvers();
+  const expired = Promise.withResolvers();
+  const returned = Promise.withResolvers();
+  const client = { ...reader, async grant(audience, scope, signal) {
+    if (audience === beta.key.id && scope === "guest-jobs") {
+      grantRequested.resolve();
+      await releaseGrant.promise;
+    }
+    return reader.grant(audience, scope, signal);
+  } };
+  const fleet = new EnrolledProviderPool(new ProviderRegistry({ client }), client, seedKey);
+  const deadlineMs = 60_000;
+  const now = performance.now.bind(performance);
+  let advance = 0;
+  t.mock.method(performance, "now", () => now() + advance);
+  const notifications = [];
+  const batch = fleet.schedule([guest("hold", seed.address.id), guest("fixture", beta.key.id), guest("fixture", undefined, { cpus: 2 })], {
+    signal: t.signal, deadlineMs,
+    onEvent(index, event) {
+      if (index === 0 && event.type === "accepted") accepted.resolve();
+    },
+    onSettled(job) {
+      notifications.push(job);
+      if (job.index === 1) returned.resolve();
+      if (job.index === 2) expired.resolve();
+    },
+  });
+  const premature = batch.then(() => assert.fail("The batch settled before the held guest was released"));
+  try {
+    await Promise.race([Promise.all([accepted.promise, grantRequested.promise]), premature]);
+    advance = deadlineMs;
+    await Promise.race([expired.promise, premature]);
+    releaseGrant.resolve();
+    await Promise.race([returned.promise, premature]);
+    assert.deepEqual(notifications.map(job => [job.index, job.outcome.status]), [[2, "queued"], [1, "queued"]]);
+    assert.deepEqual(beta.peer.runs, []);
+    assert.equal(seed.server.active.size, 1);
+  } finally {
+    releaseGrant.resolve();
+    seed.release();
+  }
+  const results = await batch;
+  assert.deepEqual(notifications, [results[2], results[1], results[0]]);
+});
+
+// A stand-in for a running provider's control socket at home/control.sock.
+async function enrolledControl(t, home, origin, access, onRequest = () => {}) {
   const socket = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/") {
       response.end(JSON.stringify({ self: { url: origin, id: access.self.id }, enrollment: { schema: 1, fabricName: "fixture", seed: access.seed, access: access.self } }));
@@ -723,6 +794,10 @@ async function installedFabric(t, home, origin, access, onRequest = () => {}) {
   t.after(() => socket[Symbol.asyncDispose]());
   socket.listen(join(home, "control.sock"));
   await once(socket, "listening", { signal: t.signal });
+}
+
+async function installedFabric(t, home, origin, access, onRequest) {
+  await enrolledControl(t, home, origin, access, onRequest);
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
   const execute = promisify(execFile);
   const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 })
@@ -742,6 +817,45 @@ async function installedFabric(t, home, origin, access, onRequest = () => {}) {
   };
   return call;
 }
+
+test("fleet scheduleMany notifies refusals and queue expiry while an accepted guest still runs", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  await enrolledControl(t, dir, seed.address.url, { seed: seed.address, self: authority.self });
+  await using fleet = await openFleet({ home: dir, roots: false, signal: t.signal });
+  const deadlineMs = 60_000;
+  const now = performance.now.bind(performance);
+  let advance = 0;
+  t.mock.method(performance, "now", () => now() + advance);
+  const expired = Promise.withResolvers();
+  const notifications = [];
+  const batch = fleet.scheduleMany([
+    { command: ["hold"], size: {} },
+    { command: ["fixture"], size: {}, mounts: [{ export: "missing", at: "/out", mode: "rw" }] },
+    { command: ["fixture"], size: { cpus: 2 } },
+  ], {
+    signal: t.signal, deadlineMs,
+    onEvent(index, event) {
+      if (index === 0 && event.type === "accepted") advance = deadlineMs;
+    },
+    onSettled(job) {
+      notifications.push(job);
+      if (job.index === 1) throw new Error("the observer failed");
+      if (job.index === 2) expired.resolve();
+    },
+  });
+  try {
+    await Promise.race([expired.promise, batch.then(() => assert.fail("The batch settled before the held guest was released"))]);
+    assert.deepEqual(notifications.map(job => [job.index, job.outcome.status]), [[1, "refused"], [2, "queued"]]);
+    assert.equal(notifications[0].outcome.reason.kind, "mount-denied");
+    assert.equal(seed.server.active.size, 1);
+    assert.deepEqual(seed.runs, ["hold"]);
+  } finally {
+    seed.release();
+  }
+  const results = await batch;
+  assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, "done"], [1, "refused"], [2, "queued"]]);
+  assert.deepEqual(notifications, [results[1], results[2], results[0]]);
+});
 
 test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);

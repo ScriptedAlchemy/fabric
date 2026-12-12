@@ -1,0 +1,560 @@
+{
+  "scope": "Individual loaded ARM64 KVM trials on 20-core providers. Background workloads varied. These observations do not establish a speedup. Chromium is headless and uses local documentation. The Git clone uses local file transport and the dependencies are restored offline.",
+  "method": [
+    "Pinned upstream Rspack and T3 Code revisions. Used frozen dependencies in each image. Used scripts/developer-mix/run.mjs with the named providers. The matched trials used the upstream root pnpm test. A failing test can stop later packages from running.",
+    "One trial per listed configuration in chronological order. The simultaneous interval uses the owner's file timestamps. Guest durations use uptime. Each group runs in a separate VM. The elapsed time includes CLI preparation and publication. The two matched trials started with warm root images. The desktop retry included cold root preparation.",
+    "Checked Rspack by bundling and executing its upstream basic example. Chromium printed both READMEs and 87 T3 documents, checked headings with pdftotext and took screenshots at 390, 768 and 1440 CSS pixels at device scale factor 2.",
+    "The first two trials used warm roots and the same workload. Later trials are coverage follow-ups, excluded from the comparison. Each named directory in packages received its own pnpm test after the root command stopped early. The first desktop retry added Electron to the image. The final retry also installed the libsecret development headers. The first load reading is for the origin, the second for the peer, even when idle. Earlier setup attempts are excluded."
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "initramfsSha256": "c038abb04de4bff6238e597ae26468231cffb8f0385ef4919331bf829c3b2f82",
+  "trials": [
+    {
+      "ok": false,
+      "testOverlapMs": 41366.080322265625,
+      "image": "sha256:9f014f599f1e47ce0d6e6ed25c185c7211d293e48ae33554bf97fbf2e725a04b",
+      "rspack": "adef82d5ce8b676bf980cf019ca89b5c4a9ac973",
+      "t3code": "1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d",
+      "elapsedMs": 135273.49342800002,
+      "overlapMs": 58754.114013671875,
+      "runs": [
+        {
+          "id": "rspack",
+          "provider": "node-beta",
+          "cpus": 9,
+          "boot": "fc53bbb4-6904-49fb-a4f2-3c5d574d273c",
+          "exit": 0,
+          "startMs": 1797103921929.0015,
+          "endMs": 1797104054758.2593,
+          "seconds": 132.82999999999998,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "15896c5705fb77e423e79acdf45d57aec7cfad8619e609bf31e0758235953e89"
+        },
+        {
+          "id": "t3code",
+          "provider": "node-gamma",
+          "cpus": 8,
+          "boot": "70cd0a97-4d32-4189-a8e3-a886d80fc520",
+          "exit": 1,
+          "startMs": 1797103921908.0015,
+          "endMs": 1797104056325.2622,
+          "seconds": 134.41,
+          "testsStartMs": 1797103939317.0352,
+          "cloneSeconds": 4.17,
+          "testSeconds": 117,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "507034075b1699cfee552d9b98f3b8c4412649e1c32e3fb9e2e6ebc0df082159",
+          "reportedTests": {
+            "passed": 3797,
+            "failed": 1,
+            "skipped": 3,
+            "todo": 0
+          },
+          "startedPackages": [
+            "apps/marketing",
+            "evals",
+            "infra/task-cache",
+            "oxlint-plugin-t3code",
+            "packages/contracts",
+            "packages/effect-acp",
+            "packages/effect-codex-app-server",
+            "packages/issue-tracker-jira",
+            "packages/issue-tracker-linear",
+            "packages/provider-acp",
+            "packages/provider-acp-registry",
+            "packages/provider-core",
+            "packages/provider-cursor",
+            "packages/provider-fx",
+            "packages/provider-kiro",
+            "packages/provider-muse",
+            "packages/provider-opencode",
+            "packages/provider-pi",
+            "packages/provider-testing",
+            "packages/secret-provider-core",
+            "packages/secret-provider-onepassword",
+            "packages/shared",
+            "packages/source-control-azure-devops",
+            "packages/source-control-bitbucket",
+            "packages/source-control-core",
+            "packages/source-control-cursor-origin",
+            "packages/source-control-forgejo",
+            "packages/source-control-gitcafe",
+            "packages/source-control-github",
+            "packages/source-control-gitlab",
+            "packages/source-control-tanstack-source",
+            "packages/ssh",
+            "packages/tailscale",
+            "scripts"
+          ],
+          "failures": [
+            "FAIL  src/server/driver.test.ts > OpenCodeDriver updates > opens sessions through OpenCode 2 after the binary is upgraded in place from 1.x",
+            "TestTimeoutError: Test timed out in 60000ms."
+          ]
+        },
+        {
+          "id": "browser",
+          "provider": "node-beta",
+          "cpus": 3,
+          "boot": "1d3e44cd-36e5-4929-8e1c-f2e6a53da180",
+          "exit": 0,
+          "startMs": 1797103921841.0015,
+          "endMs": 1797103980683.1155,
+          "seconds": 58.82,
+          "pages": 89,
+          "firstRenderMs": 1237.6821759999998,
+          "pageP95Ms": 1058.4183039999998,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "a3d5ccf7e934946d742ccdfefa6e3a7eac76c4b93489e53519c0300f6069bb1b"
+        }
+      ],
+      "loadAtEntry": [
+        37.89,
+        27.06
+      ],
+      "loadAtExit": [
+        40.36,
+        23.62
+      ],
+      "loadOrder": [
+        "node-beta",
+        "node-gamma"
+      ]
+    },
+    {
+      "ok": false,
+      "testOverlapMs": 19985.03857421875,
+      "image": "sha256:9f014f599f1e47ce0d6e6ed25c185c7211d293e48ae33554bf97fbf2e725a04b",
+      "rspack": "adef82d5ce8b676bf980cf019ca89b5c4a9ac973",
+      "t3code": "1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d",
+      "elapsedMs": 240795.06893399998,
+      "overlapMs": 48013.093017578125,
+      "runs": [
+        {
+          "id": "rspack",
+          "provider": "node-beta",
+          "cpus": 9,
+          "boot": "81f6247a-e784-43ca-9dc5-191e3a9a434a",
+          "exit": 0,
+          "startMs": 1797104085036.318,
+          "endMs": 1797104292818.7212,
+          "seconds": 207.78,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "75e6aeb50d03de84ee16fb4048aba7060590d79d04f0b039e62c7f016a6e836c"
+        },
+        {
+          "id": "t3code",
+          "provider": "node-beta",
+          "cpus": 8,
+          "boot": "c7b819d7-f8e6-46b0-8ccb-555ebc8ca592",
+          "exit": 1,
+          "startMs": 1797104085061.318,
+          "endMs": 1797104324963.7834,
+          "seconds": 239.9,
+          "testsStartMs": 1797104113089.3726,
+          "cloneSeconds": 4.38,
+          "testSeconds": 211.87,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "b68eaa40401e13ce68ad70c166366c0ba47c088be43dfb33f15bd7de0503c9ba",
+          "reportedTests": {
+            "passed": 3797,
+            "failed": 1,
+            "skipped": 3,
+            "todo": 0
+          },
+          "startedPackages": [
+            "apps/marketing",
+            "evals",
+            "infra/task-cache",
+            "oxlint-plugin-t3code",
+            "packages/contracts",
+            "packages/effect-acp",
+            "packages/effect-codex-app-server",
+            "packages/issue-tracker-jira",
+            "packages/issue-tracker-linear",
+            "packages/provider-acp",
+            "packages/provider-acp-registry",
+            "packages/provider-core",
+            "packages/provider-cursor",
+            "packages/provider-fx",
+            "packages/provider-kiro",
+            "packages/provider-muse",
+            "packages/provider-opencode",
+            "packages/provider-pi",
+            "packages/provider-testing",
+            "packages/secret-provider-core",
+            "packages/secret-provider-onepassword",
+            "packages/shared",
+            "packages/source-control-azure-devops",
+            "packages/source-control-bitbucket",
+            "packages/source-control-core",
+            "packages/source-control-cursor-origin",
+            "packages/source-control-forgejo",
+            "packages/source-control-gitcafe",
+            "packages/source-control-github",
+            "packages/source-control-gitlab",
+            "packages/source-control-tanstack-source",
+            "packages/ssh",
+            "packages/tailscale",
+            "scripts"
+          ],
+          "failures": [
+            "FAIL  src/server/driver.test.ts > OpenCodeDriver updates > opens sessions through OpenCode 2 after the binary is upgraded in place from 1.x",
+            "TestTimeoutError: Test timed out in 60000ms."
+          ]
+        },
+        {
+          "id": "browser",
+          "provider": "node-beta",
+          "cpus": 3,
+          "boot": "e5c07b25-f3d6-4d26-a19d-a855954d39d0",
+          "exit": 0,
+          "startMs": 1797104084950.3179,
+          "endMs": 1797104133074.4111,
+          "seconds": 48.099999999999994,
+          "pages": 89,
+          "firstRenderMs": 772.18,
+          "pageP95Ms": 837.8559679999998,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "b500535517c5e88ce16f44b89010d8cf9d07e431bbc19a93d5026bc428f9c400"
+        }
+      ],
+      "loadAtEntry": [
+        37.77,
+        17.47
+      ],
+      "loadAtExit": [
+        37.76,
+        2.32
+      ],
+      "loadOrder": [
+        "node-beta",
+        "node-gamma"
+      ]
+    },
+    {
+      "ok": false,
+      "testOverlapMs": 37155.072265625,
+      "packages": [
+        "apps/server",
+        "apps/web",
+        "apps/mobile",
+        "apps/desktop",
+        "infra/relay",
+        "packages/client-runtime"
+      ],
+      "image": "sha256:9f014f599f1e47ce0d6e6ed25c185c7211d293e48ae33554bf97fbf2e725a04b",
+      "rspack": "adef82d5ce8b676bf980cf019ca89b5c4a9ac973",
+      "t3code": "1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d",
+      "elapsedMs": 1356450.91902,
+      "overlapMs": 48695.094482421875,
+      "runs": [
+        {
+          "id": "rspack",
+          "provider": "node-beta",
+          "cpus": 9,
+          "boot": "ae9d6f38-f4e6-4800-bd74-514a4529b538",
+          "exit": 0,
+          "startMs": 1797104338497.8098,
+          "endMs": 1797104460720.0469,
+          "seconds": 122.22,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "6d1d2e5faf47ca231d60e82527d4cec7b66ba1dae88ce8d8cb1441565f9a6e84"
+        },
+        {
+          "id": "t3code",
+          "provider": "node-gamma",
+          "cpus": 8,
+          "boot": "3dcfb7b6-9906-47e7-8c0c-dc2356c8dae3",
+          "exit": 1,
+          "startMs": 1797104338711.8103,
+          "endMs": 1797105693401.439,
+          "seconds": 1354.53,
+          "testsStartMs": 1797104350251.8325,
+          "cloneSeconds": 3.69,
+          "testSeconds": 1342.99,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "a0fd9824b5d77091054b0b09da8dbd0004a772dc7de9ba8d56b45539b81a5ce2",
+          "reportedTests": {
+            "passed": 15650,
+            "failed": 7,
+            "skipped": 9,
+            "todo": 0
+          },
+          "startedPackages": [
+            "apps/server",
+            "apps/web",
+            "apps/mobile",
+            "apps/desktop",
+            "infra/relay",
+            "packages/client-runtime"
+          ],
+          "summaries": {
+            "apps/server": "5 failed | 6416 passed | 9 skipped (6430)",
+            "apps/web": "2 failed | 4883 passed (4885)",
+            "apps/mobile": "2306 passed (2306)",
+            "apps/desktop": "no tests",
+            "infra/relay": "197 passed (197)",
+            "packages/client-runtime": "1848 passed (1848)"
+          },
+          "runnerErrors": [
+            "Web had an unhandled JSON parse rejection in speech-rule-engine.",
+            "Desktop setup tried to download Electron in a loopback-only guest. No desktop tests ran."
+          ],
+          "failures": [
+            "FAIL  src/storageCleanup.test.ts > removes a task folder's clean worktrees and keeps the one with uncommitted work",
+            "FAIL  src/cli/theme.test.ts > t3 theme > restores the previous theme when a re-publish fails to set",
+            "FAIL  src/peer/PeerLinks.test.ts > reaches a peer saved under a host name while other peers' names do not resolve",
+            "FAIL  src/peer/PeerLinks.test.ts > reaches a peer by host name while unseen slow names are held and more names queue",
+            "FAIL  src/provider/Drivers/AntigravityDriver.test.ts > AntigravityDriver > keeps package-managed, wrapped, read-only, and non-standard PATH agy installs manual-only",
+            "FAIL   browser (chromium)  src/speech/readAloudMath.browser.test.ts > reads rendered formulas the way screen readers say them, and TeX when math shows as text",
+            "TestTimeoutError: Test timed out in 15000ms.",
+            "FAIL   browser (chromium)  src/components/ChatMarkdown.browser.test.tsx > ChatMarkdown favicon privacy > suppresses private link images while preserving public links across updates"
+          ]
+        },
+        {
+          "id": "browser",
+          "provider": "node-beta",
+          "cpus": 3,
+          "boot": "de718795-f6b4-44d1-a8f0-7384b6e463f1",
+          "exit": 0,
+          "startMs": 1797104338428.8098,
+          "endMs": 1797104387406.9048,
+          "seconds": 48.96,
+          "pages": 89,
+          "firstRenderMs": 861.863936,
+          "pageP95Ms": 870.8769119999997,
+          "root": {
+            "sha256": "0046b58bc2373b356247a6e94104b7a97519c1b9a914b1c1275d3e0aaf3faa8d",
+            "cache": "hit"
+          },
+          "logSha256": "620d52f48be5c21d31161750e10007da3f662d82c2f210b9981d097d2e1befe7"
+        }
+      ],
+      "loadAtEntry": [
+        36.66,
+        2.19
+      ],
+      "loadAtExit": [
+        34.82,
+        31.6
+      ],
+      "loadOrder": [
+        "node-beta",
+        "node-gamma"
+      ]
+    },
+    {
+      "ok": false,
+      "testOverlapMs": 31917.06494140625,
+      "packages": [
+        "apps/desktop"
+      ],
+      "image": "sha256:6cb7f2953470d95014c5c9f0b87947630c7f1df1a12c1307fc8f9ecca53ff225",
+      "rspack": "adef82d5ce8b676bf980cf019ca89b5c4a9ac973",
+      "t3code": "1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d",
+      "elapsedMs": 269098.865614,
+      "overlapMs": 49719.101318359375,
+      "runs": [
+        {
+          "id": "rspack",
+          "provider": "node-beta",
+          "cpus": 9,
+          "boot": "d987ca6d-32d3-40c4-bff0-8c3fe44f4ab2",
+          "exit": 0,
+          "startMs": 1797106174880.392,
+          "endMs": 1797106302171.6511,
+          "seconds": 127.29,
+          "root": {
+            "sha256": "bd3ef663c5e1ee9a4bd659c745eab91bb6b2c955e682f8a2ed45a81fe68630bf",
+            "cache": "hit"
+          },
+          "logSha256": "e6a06175aeedec2bf2457a1840d9a910cfd1efd9203f335d7d296a5e2ae17460"
+        },
+        {
+          "id": "t3code",
+          "provider": "node-beta",
+          "cpus": 8,
+          "boot": "fcbe872b-74cd-4428-bb4f-8578ff3d9714",
+          "exit": 1,
+          "startMs": 1797106174518.768,
+          "endMs": 1797106233460.5115,
+          "seconds": 58.94,
+          "testsStartMs": 1797106192682.4285,
+          "cloneSeconds": 3.84,
+          "testSeconds": 40.769999999999996,
+          "root": {
+            "sha256": "bd3ef663c5e1ee9a4bd659c745eab91bb6b2c955e682f8a2ed45a81fe68630bf",
+            "cache": "miss",
+            "buildMs": 45658
+          },
+          "logSha256": "98cfaa814bc5eeacf2056799365cda2e70eaf87c5afa2a6e8698ee61857f5c9d",
+          "reportedTests": {
+            "passed": 666,
+            "failed": 1,
+            "skipped": 5,
+            "todo": 0
+          },
+          "startedPackages": [
+            "apps/desktop"
+          ],
+          "summaries": {
+            "apps/desktop": "1 failed | 666 passed | 5 skipped (672)"
+          },
+          "runnerErrors": [
+            "Five native helper tests skipped after the suite setup could not find libsecret-1."
+          ],
+          "failures": [
+            "FAIL   unit  scripts/browser-secret-native.test.mjs > bundled libsecret helper",
+            "FAIL   unit  src/app/DesktopExitChildren.test.ts > stopChildProcessesBeforeExit > kills zygote children before returning and leaves other helpers running"
+          ]
+        },
+        {
+          "id": "browser",
+          "provider": "node-beta",
+          "cpus": 3,
+          "boot": "35cb9488-7f6f-4f35-b142-6cc93e458072",
+          "exit": 0,
+          "startMs": 1797106174793.3918,
+          "endMs": 1797106224599.4934,
+          "seconds": 49.79,
+          "pages": 89,
+          "firstRenderMs": 619.92328,
+          "pageP95Ms": 901.0112799999988,
+          "root": {
+            "sha256": "bd3ef663c5e1ee9a4bd659c745eab91bb6b2c955e682f8a2ed45a81fe68630bf",
+            "cache": "hit"
+          },
+          "logSha256": "2c86f4b5e413aba9c5065e46f89a25c5e85faf7aa8f661cd3c0563e08a5ae5ae"
+        }
+      ],
+      "loadAtEntry": [
+        16.48,
+        17.05
+      ],
+      "loadAtExit": [
+        22.34,
+        11.98
+      ],
+      "loadOrder": [
+        "node-beta",
+        "node-gamma"
+      ]
+    },
+    {
+      "ok": true,
+      "testOverlapMs": 14479.029296875,
+      "packages": [
+        "apps/desktop"
+      ],
+      "image": "sha256:0597c11341176011fca474ddc9bce744d123c16123f8c659c1a14b30a40c5408",
+      "rspack": "adef82d5ce8b676bf980cf019ca89b5c4a9ac973",
+      "t3code": "1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d",
+      "elapsedMs": 259445.070926,
+      "overlapMs": 23332.04736328125,
+      "runs": [
+        {
+          "id": "rspack",
+          "provider": "node-beta",
+          "cpus": 9,
+          "boot": "c99a7074-d4ad-4ff6-9f4c-df8e69afab2b",
+          "exit": 0,
+          "startMs": 1797106573554.2036,
+          "endMs": 1797106664244.3882,
+          "seconds": 90.69,
+          "root": {
+            "sha256": "0663bb006b215de68ed6f8d9177c7b9d96286e5fd3b7aa774a52903bb0c3769b",
+            "cache": "hit"
+          },
+          "logSha256": "6c02d0b8b48bc0a112dffc4123e04389b1b4a817813f9ab43c11169f4a99c7c9"
+        },
+        {
+          "id": "t3code",
+          "provider": "node-beta",
+          "cpus": 8,
+          "boot": "9580714b-4a73-447d-b592-20118387a2cd",
+          "exit": 0,
+          "startMs": 1797106573322.2031,
+          "endMs": 1797106596886.251,
+          "seconds": 23.560000000000002,
+          "testsStartMs": 1797106582407.2217,
+          "cloneSeconds": 3.5300000000000002,
+          "testSeconds": 14.470000000000002,
+          "root": {
+            "sha256": "0663bb006b215de68ed6f8d9177c7b9d96286e5fd3b7aa774a52903bb0c3769b",
+            "cache": "miss",
+            "buildMs": 66863
+          },
+          "logSha256": "8377d502009a33473c3fdb330d93a30a9b54b2a79d96e087752b1989dab73483",
+          "reportedTests": {
+            "passed": 672,
+            "failed": 0,
+            "skipped": 0,
+            "todo": 0
+          },
+          "startedPackages": [
+            "apps/desktop"
+          ],
+          "summaries": {
+            "apps/desktop": "672 passed (672)"
+          },
+          "runnerErrors": [],
+          "failures": []
+        },
+        {
+          "id": "browser",
+          "provider": "node-beta",
+          "cpus": 3,
+          "boot": "eebdb2b7-11ee-42fc-8d26-949687ab9313",
+          "exit": 0,
+          "startMs": 1797106573476.2034,
+          "endMs": 1797106611617.281,
+          "seconds": 38.13,
+          "pages": 89,
+          "firstRenderMs": 442.52320000000003,
+          "pageP95Ms": 610.4180639999977,
+          "root": {
+            "sha256": "0663bb006b215de68ed6f8d9177c7b9d96286e5fd3b7aa774a52903bb0c3769b",
+            "cache": "hit"
+          },
+          "logSha256": "d097bc703e8aa0ee3c4837846553e497182e9e0abeeda40012f355d2b048ce00"
+        }
+      ],
+      "loadAtEntry": [
+        16.61,
+        15.72
+      ],
+      "loadAtExit": [
+        21.19,
+        6.53
+      ],
+      "loadOrder": [
+        "node-beta",
+        "node-gamma"
+      ]
+    }
+  ]
+}

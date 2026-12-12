@@ -1,0 +1,39 @@
+# Developer contention run
+
+Use an ARM64 Docker client with an enrolled native Fabric provider, the [mix base image](../../native/span/mix-work/README.md) and a built CLI. The base supplies Chromium, Node and system tools. This run builds and tests upstream checkouts. It does not run the sample project in the base image.
+
+Prepare the image once. The build needs network access and stores both repositories, the Rust toolchain, browser and dependencies in the image. Leave room for the Docker build, the exported root and the provider disk cache.
+
+```sh
+context=$(mktemp -d)
+git clone --revision=adef82d5ce8b676bf980cf019ca89b5c4a9ac973 --depth=1 https://github.com/web-infra-dev/rspack.git "$context/rspack"
+git clone --revision=1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d --depth=1 https://github.com/pingdotgg/t3code.git "$context/t3code"
+docker build --build-arg BASE=fabric-span-mix:real -f scripts/developer-mix/Dockerfile -t developer-mix:local "$context"
+```
+
+Replace ALPHA and BETA with distinct enrolled provider names. Use a new output path for each run.
+
+```sh
+node scripts/developer-mix/run.mjs --image developer-mix:local --provider ALPHA --out one
+node scripts/developer-mix/run.mjs --image developer-mix:local --provider ALPHA --peer BETA --out two
+```
+
+The single host needs 20 available cores and 60 GiB of guest budget. The second command moves T3 Code to BETA. Add `--only rspack`, `--only t3code` or `--only browser` for a solo control. Establish a warm root on each provider before comparing elapsed times.
+
+- Rspack compiles its native binding and JS packages with `pnpm run build:cli:dev`, then builds and runs its own basic example.
+- T3 Code clones the pinned Git repository over local file transport inside the guest, restores dependencies from the frozen install and runs the repository's root `pnpm test`. Guests have loopback only, so this measures checkout and local Git transfer, excluding GitHub latency and dependency download time.
+- Headless Chromium takes mobile, tablet and desktop screenshots at double resolution and prints the upstream READMEs and T3 documentation, and checks that each heading survives PDF text extraction. First render includes browser launch. The browser stops when it finishes the documents.
+
+The command retains the plan, Fabric receipts, per-job logs and result. The guest wrapper returns after saving diagnostics even on workload failure. Use the runner exit code and `result.json` for success. The common interval comes from the owner's start and end file modification times. It includes cloning and preparation, so it can show simultaneous activity even if the browser finishes before the test runner starts. Guest durations use each VM's uptime.
+
+For a mixed run to pass, the browser and Rspack must still be active during the T3 test phase. The runner reports that narrower interval as `testOverlapMs`. The reported page p95 includes rendering, screenshots, printing and text extraction. It measures document processing under load, excluding interactive input latency and network access.
+
+If the root command stops early, repeat `--t3-package` once per remaining directory, for example `--t3-package apps/web --t3-package apps/server`. This runs those packages' own `pnpm test` scripts sequentially in a fresh clone, continues after failures, and records the subset. Keep this follow-up separate from full-suite timings.
+
+## Hardware observations
+
+The [loaded-host record](../../demos/cluster/results/developer-mix-2026-12-12.json) includes one matched pair. The initial trial put T3 Code on a second provider. The next put all three jobs on one provider. Both used warm roots. The Rspack build and bundle check took 133 seconds with two hosts and 208 seconds with one. Chromium processed the same 89 documents in 59 and 48 seconds respectively. T3's root command stopped at the same OpenCode upgrade timeout in both runs. It reached 34 packages. The remaining packages ran separately. Varying background load, the single pair and the failed test command preclude a full-suite speedup claim.
+
+The matched pair used the Dockerfile before the Electron runtime and libsecret development headers were added. To reproduce the desktop follow-up, build the current image and pass `--t3-package apps/desktop`.
+
+Counting the 34 packages in one root trial, the five remaining packages that produced summaries, and the final desktop retry gives 20,119 passed, eight failed and 12 skipped. The web runner also reported an unhandled JSON parse rejection. The failures were in OpenCode (one), server (five) and web (two). The record keeps the unsuccessful desktop setup attempts separately. These counts combine package runs across images and are not the outcome of a single passing command.

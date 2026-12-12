@@ -88,7 +88,7 @@ import { basename, join } from "node:path";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 const [verb, plan, imageFlag, image, outFlag, out, deadlineFlag, deadline, json, ...extra] = process.argv.slice(2);
 if (image.startsWith("workspace")) assert.deepEqual(extra, ["--workspace", ${JSON.stringify(join(root, "snapshot"))}]);
-else assert.deepEqual(extra, []);
+else if (!process.send) assert.deepEqual(extra, []);
 assert.deepEqual([verb, basename(plan), imageFlag, outFlag, basename(out), deadlineFlag, deadline, json],
   ["groups", "plan.json", "--image", "--out", "outputs", "--deadline", "12m", "--json"]);
 const { groups } = JSON.parse(await readFile(plan, "utf8"));
@@ -123,10 +123,24 @@ for (const [index, group] of groups.entries()) {
     await writeFile(join(directory, path), bytes);
     outputs.push({ path, sha256: createHash("sha256").update(bytes).digest("hex") });
   }
-  const provider = { name: group.provider, id: group.provider };
+  if (process.send && !(image === "missing" && group.id === "pigz-0")) {
+    process.send({ type: "group-ready", id: group.id, directory, outputs });
+  }
+  const name = group.provider ?? (image === "outside" ? "third" : "peer");
+  const provider = { name, id: name };
   const receipt = { kind: "guest", provider, backend: { kind: "native-vm" },
     placement: { onlineCpus: group.cpus }, root: { sha256: "b".repeat(64) } };
   receipts.push({ id: group.id, provider, outcome: { status: "done", exitCode: 0, receipt }, outputs });
+}
+if (process.send) {
+  const verdict = await new Promise(resolve => {
+    process.once("message", resolve);
+    process.once("disconnect", resolve);
+    process.send({ type: "groups-ready" });
+  });
+  process.removeAllListeners("message");
+  if (process.connected) process.disconnect();
+  if (verdict !== "verified") process.exitCode = 1;
 }
 if (image === "missing-receipt") delete receipts[0].outcome.receipt;
 if (image === "changed-root") receipts[1].outcome.receipt.root.sha256 = "c".repeat(64);
@@ -154,6 +168,17 @@ console.log(JSON.stringify({ published: image === "missing-publication" ? undefi
   await assert.rejects(measureSplit("different", "different", history), /Incompatible/);
   assert.equal((await measureSplit("corrupt-part", "corrupt")).ok, false);
   await assert.rejects(readdir(join(root, "corrupt/assembled")), { code: "ENOENT" });
+  for (const image of ["streamed", "missing", "outside", "corrupt-part"]) {
+    const out = join(root, image + "-stream");
+    const record = await measureGroups({ image, out, providers, compressionParts: 2, pipeline: true, workStealing: true },
+      { cli, fixture: split });
+    assert.equal(record.ok, image === "streamed", record.errors.join(", "));
+    if (image === "corrupt-part" || image === "missing") assert.equal(record.cliExit.code, 1);
+    if (record.ok) {
+      assert.equal(record.assembled.length, 4);
+      for (const archive of record.assembled) assert.equal(archive.decodedSha256, hash(archive.key));
+    } else await assert.rejects(readdir(join(out, "assembled")), { code: "ENOENT" });
+  }
   const success = await run("success");
   assert.equal(success.ok, true, JSON.stringify(success.errors));
   assert.deepEqual(success.cliExit, { code: 0, signal: null, error: undefined });

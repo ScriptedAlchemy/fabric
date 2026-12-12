@@ -145,3 +145,12 @@ balance ties. Repeat `--history` to take medians over several successful
 runs. Without history, split runs use estimates. The default unsplit run
 without history keeps the original fixed placement. Planning happens before
 the CLI timer starts. The planner does not migrate a running job.
+
+With multiple compression parts, add `--work-stealing` to let either named
+provider take queued ranges as capacity becomes available. Running ranges stay
+on their original provider. Add `--pipeline` to stream completed ranges into
+the archive verifier while other guests run. The CLI withdraws each export
+and hashes its files before handing them to the verifier over Node IPC.
+The assembled directory appears only after receipt checks and decoded hashes
+pass. With pipelining, `assemblyMs` covers only the remaining work at final
+publication. Use `elapsedMs` to compare full runs.

@@ -8,14 +8,14 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { createGunzip, createZstdDecompress } from "node:zlib";
-import { compressionScript, assembleCompression } from "./group-compression.mjs";
+import { compressionScript, assembleCompression, createCompressionPipeline } from "./group-compression.mjs";
 import { placeGroups } from "./group-placement.mjs";
 import { hash } from "../packages/bench/src/derive.ts";
 import { readMixObservation } from "../packages/bench/src/span-mix.ts";
 import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts, stageBuildKernel } from "../packages/bench/src/span-mix-real.ts";
 
 const bundledCli = fileURLToPath(new URL("../packages/cli/dist/cli/main.mjs", import.meta.url));
-const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch | --workspace DIR [--incremental]] [--compression-parts N] [--history RESULT.json ...]";
+const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch | --workspace DIR [--incremental]] [--compression-parts N [--pipeline] [--work-stealing]] [--history RESULT.json ...]";
 const originJobs = new Set(["pigz", "gzip", "c-build", "browser", "install", "probe"]);
 const phases = ["setup", "work", "end"];
 const statsFiles = ["boot-id", "clock-ticks", ...phases.map(phase => `stats-${phase}`)];
@@ -161,7 +161,7 @@ async function readGuestStats(directory) {
     workCpuSeconds: (end.busyTicks - work.busyTicks) / clockTicksPerSecond };
 }
 
-async function verifyOutputs(output, { plan, expected, decoders }, receipts, errors, signal) {
+async function verifyOutputs(output, { plan, expected, decoders }, receipts, errors, signal, early) {
   const groups = [];
   const bootIds = new Set();
   const directoryInfo = await lstat(output).catch(error => {
@@ -192,7 +192,7 @@ async function verifyOutputs(output, { plan, expected, decoders }, receipts, err
         }
         try {
           const decode = decoders.get(key);
-          const hashes = await (decode ? archiveHashes : fileHashes)(join(directory, path), decode, signal);
+          const hashes = early?.get(key) ?? await (decode ? archiveHashes : fileHashes)(join(directory, path), decode, signal);
           const expectedSha256 = expected.get(key);
           evidence.outputs.push({ path, ...hashes, expectedSha256 });
           if (expectedSha256 !== undefined && (hashes.decodedSha256 ?? hashes.sha256) !== expectedSha256) {
@@ -243,39 +243,99 @@ function checkReceipts(receipts, plan, errors) {
   for (const { id, provider, cpus } of plan.groups) {
     const group = actual.get(id);
     const name = typeof group?.provider === "string" ? group.provider : group?.provider?.name;
-    if (name !== provider) errors.push(`${id}: expected provider ${provider}, received ${name ?? "no provider"}`);
+    if (provider ? name !== provider : !plan.providers?.includes(name)) errors.push(`${id}: expected provider ${provider}, received ${name ?? "no provider"}`);
     if (group?.error) errors.push(`${id}: ${group.error}`);
     else if (group?.outcome?.status !== "done" || group.outcome.exitCode !== 0) {
       errors.push(`${id}: CLI receipt reports an unsuccessful guest outcome`);
     }
     const receipt = group?.outcome?.receipt;
     if (receipt?.kind !== "guest" || receipt.backend?.kind !== "native-vm" ||
-        receipt.placement?.onlineCpus !== cpus || !receipt.provider?.id || receipt.provider.name !== provider ||
+        receipt.placement?.onlineCpus !== cpus || !receipt.provider?.id || receipt.provider.name !== name ||
         receipt.provider.id !== group.provider?.id || !/^[a-f0-9]{64}$/.test(receipt.root?.sha256 ?? "")) {
       errors.push(`${id}: missing or mismatched native guest receipt`);
       continue;
     }
     roots.add(receipt.root.sha256);
-    if (providerIds.has(provider) && providerIds.get(provider) !== receipt.provider.id) {
+    if (providerIds.has(name) && providerIds.get(name) !== receipt.provider.id) {
       errors.push(`${id}: provider identity changed`);
     }
-    providerIds.set(provider, receipt.provider.id);
+    providerIds.set(name, receipt.provider.id);
   }
   if (roots.size !== 1) errors.push("Expected one immutable root across the run");
   if (new Set(providerIds.values()).size !== providerIds.size) errors.push("Provider names resolve to the same provider");
+  for (const name of plan.providers ?? []) if (!providerIds.has(name)) errors.push("No work ran on " + name);
   return actual;
 }
 
-async function runCli([program, ...argv], stdio, signal) {
+async function startVerification(fixture, destination, signal) {
+  const { parts, expected, decoders } = fixture;
+  const assembly = await createCompressionPipeline({ parts, destination, expected, signal });
+  const ids = new Set(parts.map(part => part.id));
+  const seen = new Set();
+  const hashes = new Map();
+  const pending = [];
+  let failure;
+  async function consume({ id, directory, outputs }) {
+    if (seen.has(id)) throw new Error("Duplicate group " + id);
+    seen.add(id);
+    if (ids.has(id)) {
+      await assembly.accept(id, directory, outputs);
+      for (const { path, sha256 } of outputs) {
+        if (path.endsWith(".gz")) hashes.set(id + "/" + path, { sha256 });
+      }
+    } else {
+      for (const { path, sha256 } of outputs) {
+        const key = id + "/" + path;
+        if (!decoders.has(key)) continue;
+        const proof = await archiveHashes(join(directory, path), decoders.get(key), signal);
+        if (proof.sha256 !== sha256 || proof.decodedSha256 !== expected.get(key)) throw new Error("Invalid archive " + key);
+        hashes.set(key, proof);
+      }
+    }
+  }
+  return {
+    hashes,
+    ready(message) {
+      pending.push(consume(message).catch(error => { failure ??= error; }));
+    },
+    async drain() {
+      if (fixture.plan.groups.some(group => !seen.has(group.id))) throw new Error("Missing group notification");
+      await Promise.all(pending);
+      if (failure) throw failure;
+      await assembly.verify();
+    },
+    finish: assembly.finish,
+    async close() {
+      await assembly.abort();
+      await Promise.all(pending);
+    },
+  };
+}
+
+async function runCli([program, ...argv], stdio, signal, verifier) {
   return new Promise(resolveResult => {
-    const child = spawn(program, argv, { stdio, signal });
-    let error;
-    child.once("error", failure => { error = failure.message; });
+    const child = spawn(program, argv, { stdio: verifier ? [...stdio, "ipc"] : stdio, signal });
+    let error, draining = false;
+    function fail(failure) {
+      if (error) return;
+      error = failure.message;
+      if (child.connected) child.send("failed", () => {});
+    }
+    child.on("error", fail);
+    if (verifier) child.on("message", message => {
+      if (draining) return fail(new Error("Unexpected message after verification"));
+      if (message?.type === "group-ready") return verifier.ready(message);
+      if (message?.type !== "groups-ready") return fail(new Error("Unexpected Groups message"));
+      draining = true;
+      verifier.drain().then(() => {
+        if (child.connected) child.send("verified", err => { if (err) fail(err); });
+      }).catch(fail);
+    });
     child.once("close", (code, signal) => resolveResult({ code, signal, error }));
   });
 }
 
-export async function measureGroups({ image, out, providers, sharedScratch = false, workspace, incremental = false, compressionParts = 1, history = [] }, {
+export async function measureGroups({ image, out, providers, sharedScratch = false, workspace, incremental = false, compressionParts = 1, history = [], pipeline: stream = false, workStealing = false }, {
   cli = bundledCli, signal, fixture,
 } = {}) {
   if (incremental && !workspace) throw new Error(usage);
@@ -290,6 +350,18 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     return run;
   }));
   fixture ??= createGroupsFixture(providers, sharedScratch, workspace, compressionParts, samples);
+  if ((stream || workStealing) && !fixture.parts?.length) throw new Error(usage);
+  if (workStealing) {
+    const parts = new Map(fixture.parts.map(part => [part.id, part]));
+    const groups = fixture.plan.groups.map(group => {
+      if (!parts.has(group.id)) return group;
+      const { provider, ...job } = group;
+      return job;
+    });
+    const ordered = groups.filter(group => parts.has(group.id)).sort((a, b) => parts.get(a.id).index - parts.get(b.id).index);
+    let next = 0;
+    fixture = { ...fixture, plan: { providers, groups: groups.map(group => parts.has(group.id) ? ordered[next++] : group) } };
+  }
   for (const sample of samples) {
     const ids = new Set(sample.groups.map(group => group?.id));
     if (ids.size !== sample.groups.length || ids.size !== fixture.plan.groups.length ||
@@ -306,19 +378,21 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
   const stdoutPath = join(directory, "cli.stdout");
   const command = [process.execPath, cli, "groups", planPath, "--image", image, "--out", output, "--deadline", "12m", "--json"];
   if (workspace) command.push("--workspace", resolve(workspace));
+  if (stream) command.push("--verify-ipc");
   if (incremental) command.push("--incremental");
   await writeFile(planPath, JSON.stringify(fixture.plan, null, 2) + "\n");
   const errors = [];
-  let assembled, assemblyMs;
+  let assembled, assemblyMs, verifier;
   let cliExit = null, cliMs = null, receipts = null, groups = [];
   const stdout = await open(stdoutPath, "wx");
   const startedAt = new Date().toISOString();
   let start;
   try {
+    if (stream) verifier = await startVerification(fixture, join(directory, "assembled"), signal);
     const stderr = await open(join(directory, "cli.stderr"), "wx");
     try {
       start = performance.now();
-      cliExit = await runCli(command, ["ignore", stdout.fd, stderr.fd], signal);
+      cliExit = await runCli(command, ["ignore", stdout.fd, stderr.fd], signal, verifier);
       cliMs = performance.now() - start;
     } finally {
       await stderr.close();
@@ -336,11 +410,11 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
       if (sample.receipts.workspaceSha256 !== receipts?.workspaceSha256 ||
           sample.receipts.image?.identity !== receipts?.image?.identity) errors.push("History input digest changed");
     }
-    groups = await verifyOutputs(output, fixture, actual, errors, signal);
+    groups = await verifyOutputs(output, fixture, actual, errors, signal, verifier?.hashes);
     if (!errors.length && fixture.parts?.length) {
       const begin = performance.now();
       try {
-        assembled = await assembleCompression({ output, parts: fixture.parts, destination: join(directory, "assembled"),
+        assembled = verifier ? await verifier.finish() : await assembleCompression({ output, parts: fixture.parts, destination: join(directory, "assembled"),
           expected: fixture.expected, signal });
       } finally {
         assemblyMs = performance.now() - begin;
@@ -351,10 +425,11 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     errors.push(error.message);
   } finally {
     await stdout.close();
+    await verifier?.close();
   }
   const elapsedMs = start === undefined ? null : performance.now() - start;
   const record = { image, providers, ...(workspace && { workspace: resolve(workspace) }), scratch, compressionParts,
-    history, incremental, ...(assemblyMs !== undefined && { assemblyMs }), ...(assembled && { assembled }), command, startedAt,
+    history, incremental, pipeline: stream, workStealing, ...(assemblyMs !== undefined && { assemblyMs }), ...(assembled && { assembled }), command, startedAt,
     endedAt: new Date().toISOString(), cliMs, elapsedMs, ok: errors.length === 0, cliExit, receipts, groups, errors };
   await writeFile(join(directory, "result.json"), JSON.stringify(record, null, 2) + "\n");
   return record;
@@ -371,13 +446,13 @@ if (!isMainThread && import.meta.main) {
     const { values } = parseArgs({ options: {
       image: { type: "string" }, out: { type: "string" }, provider: { type: "string", multiple: true, default: [] },
       "compression-parts": { type: "string", default: "1" }, history: { type: "string", multiple: true },
-      incremental: { type: "boolean" }, workspace: { type: "string" }, "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
+      pipeline: { type: "boolean" }, "work-stealing": { type: "boolean" }, incremental: { type: "boolean" }, workspace: { type: "string" }, "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
     } });
     if (values.help) console.log(usage);
     else {
       if (!values.image?.trim() || !values.out?.trim()) throw new Error(usage);
       const record = await measureGroups({ image: values.image, out: values.out, providers: values.provider,
-        compressionParts: Number(values["compression-parts"]), history: values.history, incremental: values.incremental,
+        compressionParts: Number(values["compression-parts"]), history: values.history, pipeline: values.pipeline, workStealing: values["work-stealing"], incremental: values.incremental,
         workspace: values.workspace, sharedScratch: values["shared-scratch"] }, { signal: controller.signal });
       const result = join(resolve(values.out), "result.json");
       if (!record.ok) {

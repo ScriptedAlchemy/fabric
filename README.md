@@ -565,14 +565,17 @@ cat results/first/proof results/second/proof
 ```
 
 Group IDs must be unique ignoring case. Expect `0` and `1` on separate lines. Omit `provider` to let the fleet choose
-a compatible provider. The deadline bounds admission. The report lists each
+a compatible provider. Set a top-level `"providers": ["alpha", "beta"]` in the
+plan to limit scheduling and access to unpinned output exports to those providers.
+Pins must resolve within the list. The deadline bounds admission. The report lists each
 guest's provider, outcome, and timings in plan order.
 
 Declare every file under `/out`. Fabric computes each file's SHA-256 and checks
 any digest you supply. It publishes the directory only after every command
 succeeds and every output passes. Linux clients need GNU `mv` with `--no-copy`.
 See the [mixed workload comparison](native/span/mix-work/README.md#compare-independent-fleet-guests)
-for a build, browser, install, and test example.
+for a build, browser, install, and test example. The [developer workload](scripts/developer-mix/README.md)
+runs an upstream Rspack build, a T3 Code clone and test run, and Chromium together.
 
 In [five warm comparisons](demos/cluster/results/groups-mix-real-two-host-2026-12-12.json),
 the median time through output verification was 30.47 seconds on one host and

@@ -224,8 +224,8 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin }:
-    Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin">) {
+    { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin, onSettled }:
+    Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
     const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, provider: target = provider, mounts: mounted = mounts }): GuestJob => ({
@@ -240,7 +240,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
       ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
       ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
       ...(onRootTransfer && { onRootTransfer }),
-      ...(onEvent && { onEvent }), ...(onStdin && { onStdin }),
+      ...(onEvent && { onEvent }), ...(onStdin && { onStdin }), ...(onSettled && { onSettled }),
     });
     pending.add(scheduled);
     try { return await scheduled; }

@@ -1,3 +1,4 @@
+import { UsageError } from "../src/usage.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -47,8 +48,8 @@ async function fixture(t) {
   calls.withdrawals.length = 0;
   calls.onWithdraw = undefined;
   exports.clear();
-  const run = async (groups, signal = t.signal, workspace) => {
-    await writeFile(file, JSON.stringify({ groups }));
+  const run = async (groups, signal = t.signal, workspace, providers) => {
+    await writeFile(file, JSON.stringify({ groups, providers }));
     const stdout = [];
     const writer = t.mock.method(process.stdout, "write", chunk => { stdout.push(chunk); return true; });
     try {
@@ -299,4 +300,26 @@ test("two groups can independently publish the same workspace path only with com
   for (const { id } of plan) assert.equal(await readFile(join(out, id, ".fabric-changes.bin"), "utf8"), id);
   assert.deepEqual(await readdir(source), []);
   assert.equal(exports.size, 0);
+});
+
+test("a plan can restrict unpinned work and its exports to one provider", async t => {
+  const { run } = await fixture(t);
+  const jobs = [group("first", { outputs: [] }), group("second", { outputs: [] })];
+  await assert.rejects(run(jobs, t.signal, undefined, ["alpha", alpha.id]), UsageError);
+  await assert.rejects(run([group("third", { provider: "beta" })], t.signal, undefined, ["alpha"]), UsageError);
+  control.schedule = async (requests, options) => {
+    assert.deepEqual(options.providers, new Set([alpha.id]));
+    const [first, second] = requests.map(request => request.mounts[0].export);
+    assert.deepEqual(exports.get(first).allow, [alpha.id]);
+    const finished = done(0, alpha);
+    const withdrawn = Promise.withResolvers();
+    calls.onWithdraw = mount => withdrawn.resolve(mount.name);
+    options.onSettled(finished);
+    assert.equal(await withdrawn.promise, first);
+    assert.equal(exports.has(second), true);
+    return [finished, done(1, alpha)];
+  };
+  const { result } = await run(jobs, t.signal, undefined, ["alpha"]);
+  assert.equal(result.published, true);
+  assert.deepEqual(result.groups.map(group => group.id), ["first", "second"]);
 });

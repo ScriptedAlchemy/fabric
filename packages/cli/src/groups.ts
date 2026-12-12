@@ -31,6 +31,7 @@ export interface GroupSpec {
 }
 
 export interface GroupPlan {
+  readonly providers?: readonly string[];
   readonly groups: readonly GroupSpec[];
 }
 
@@ -64,10 +65,14 @@ function outputDirectories(paths: Iterable<string>) {
 export function parseGroupPlan(text: string): GroupPlan {
   const decoded = decodeJsonText(text);
   if (!decoded.ok) throw new UsageError(`Group plan ${decoded.error.path}. ${decoded.error.message}`);
-  const { groups } = fields(decoded.value, ["groups"], "Group plan");
+  const { groups, providers } = fields(decoded.value, ["groups", "providers"], "Group plan");
+  if (providers !== undefined && (!Array.isArray(providers) || !providers.length ||
+      providers.some(name => typeof name !== "string" || !name.trim()) || new Set(providers).size !== providers.length)) {
+    throw new UsageError("Group plan providers must be distinct nonempty provider names or IDs.");
+  }
   if (!Array.isArray(groups) || !groups.length) throw new UsageError("Group plan needs a nonempty groups array.");
   const ids = new Set<string>();
-  return Object.freeze({ groups: Object.freeze(groups.map((raw: unknown, index): GroupSpec => {
+  return Object.freeze({ ...(providers && { providers: Object.freeze(providers) }), groups: Object.freeze(groups.map((raw: unknown, index): GroupSpec => {
     const at = `Group plan groups[${index}]`;
     const { id, command, cpus, memoryMiB, provider, outputs, changes } = fields(raw, ["id", "command", "cpus", "memoryMiB", "provider", "outputs", "changes"], at);
     const name = parseExportName(id);
@@ -124,21 +129,28 @@ async function resolveProviders(fleet: Fleet, plan: GroupPlan, signal: AbortSign
   signal.throwIfAborted();
   const ready = fleet.pool.registry.list().filter((view): view is ReadyProviderView => view.state === "ready");
   const native = ready.filter(view => view.capabilities.backends.some(backend => backend.kind === "native-vm"));
-  const named = plan.groups.map(({ provider }) => {
-    if (provider === undefined) return;
+  const resolveProvider = (provider: string) => {
     const matches = ready.filter(view => view.capabilities.id === provider || view.capabilities.name === provider);
     if (!matches.length) throw new UsageError(`No ready provider named ${JSON.stringify(provider)}.`);
     if (matches.length > 1) throw new UsageError(`Multiple ready providers are named ${JSON.stringify(provider)}. Use a provider ID.`);
     const match = matches[0]!;
     if (!native.includes(match)) throw new UsageError(`Provider ${provider} does not offer native VM guests.`);
     return match;
+  };
+  const allowed = plan.providers?.map(resolveProvider) ?? native;
+  if (new Set(allowed).size !== allowed.length) throw new UsageError("Group plan providers resolve to the same provider.");
+  const named = plan.groups.map(({ provider }) => {
+    if (provider === undefined) return;
+    const match = resolveProvider(provider);
+    if (!allowed.includes(match)) throw new UsageError(`Provider ${provider} is outside the group plan providers.`);
+    return match;
   });
   const pinned = named.filter(view => view !== undefined);
-  const eligible = pinned.length ? pinned : native;
+  const eligible = plan.providers || !pinned.length ? allowed : pinned;
   if (new Set(eligible.map(view => view.capabilities.architecture)).size > 1) {
     throw new UsageError("A groups run uses one image platform. Pin groups to providers with the same native guest architecture.");
   }
-  return { named, eligible, native };
+  return { named, eligible, native: allowed };
 }
 
 async function verifyOutputs(directory: string, outputs: readonly GroupOutput[], signal: AbortSignal) {
@@ -228,9 +240,44 @@ function inside(directory: string, path: string) {
   return suffix !== ".." && !suffix.startsWith("../");
 }
 
-type GroupRunOptions = { readonly incremental?: boolean; readonly workspace?: string; readonly signal: AbortSignal; readonly image: string; readonly out: string; readonly deadlineMs: number };
+interface GroupVerifier {
+  ready(id: string, directory: string, outputs: readonly Required<GroupOutput>[]): Promise<void>;
+  drain(): Promise<void>;
+}
 
-async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, workspace, incremental }: GroupRunOptions) {
+function ipcVerifier(signal: AbortSignal): GroupVerifier {
+  if (!process.send) throw new UsageError("--verify-ipc needs a parent IPC channel.");
+  return {
+    async ready(id, directory, outputs) {
+      await new Promise<void>((resolve, reject) => {
+        process.send!({ type: "group-ready", id, directory, outputs }, (error: Error | null) => error ? reject(error) : resolve());
+      });
+    },
+    async drain() {
+      signal.throwIfAborted();
+      if (!process.connected) throw new Error("Group verifier disconnected.");
+      const reply = Promise.withResolvers<void>();
+      const disconnected = () => reply.reject(new Error("Group verifier disconnected."));
+      const abort = () => reply.reject(signal.reason);
+      const receive = (message: unknown) => message === "verified" ? reply.resolve() : reply.reject(new Error("Group verifier failed."));
+      process.once("disconnect", disconnected);
+      process.once("message", receive);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        process.send!({ type: "groups-ready" }, (error: Error | null) => { if (error) reply.reject(error); });
+        await reply.promise;
+      } finally {
+        process.off("message", receive);
+        process.off("disconnect", disconnected);
+        signal.removeEventListener("abort", abort);
+      }
+    },
+  };
+}
+
+type GroupRunOptions = { readonly verifier?: GroupVerifier; readonly incremental?: boolean; readonly workspace?: string; readonly signal: AbortSignal; readonly image: string; readonly out: string; readonly deadlineMs: number };
+
+async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, workspace, incremental, verifier }: GroupRunOptions) {
   const started = performance.now();
   await requireUnused(out);
   const parent = await realpath(dirname(out));
@@ -252,11 +299,43 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
     elapsedMs: performance.now() - started, ...(error !== undefined && { error }) });
   const guestWritable = 0o777, ownerOnly = 0o700;
   const stage = await mkdtemp(join(parent, ".fabric-groups-"));
-  const exports: { name: Mount["export"]; response: { destroy(): void } }[] = [];
-  const withdraw = () => Promise.allSettled(exports.splice(0).map(async ({ name, response }) => {
-    try { if (!await withdrawExport(fleet.home, name)) throw new Error("Export withdrawal was not confirmed."); }
-    finally { response.destroy(); }
-  }));
+  const exports = new Map<number, { name: Mount["export"]; response: { destroy(): void } }>();
+  const checks = new Map<number, Promise<GroupResult>>();
+  async function withdraw(index: number) {
+    const entry = exports.get(index)!;
+    exports.delete(index);
+    try { if (!await withdrawExport(fleet.home, entry.name)) throw new Error("Export withdrawal was not confirmed."); }
+    finally { entry.response.destroy(); }
+  }
+  async function verify(scheduled: ScheduledJob): Promise<GroupResult> {
+    const { index, ...job } = scheduled;
+    const group = plan.groups[index]!;
+    const { outcome } = job;
+    const cleanup = await withdraw(index).then(() => undefined, error => `Could not withdraw /out. ${explain(error)}`);
+    if (outcome.status !== "done" || outcome.exitCode !== 0 || cleanup !== undefined) {
+      return { id: group.id, ...job, error: [outcome.status === "done" && outcome.exitCode === 0 ? undefined :
+        describe(scheduled), cleanup].filter(Boolean).join(". ") };
+    }
+    try {
+      signal.throwIfAborted();
+      const directory = join(stage, group.id);
+      await chmod(directory, ownerOnly);
+      const expected = group.changes ? [...group.outputs, ...bundleNames.map(path => ({ path }))] : group.outputs;
+      const outputs = await verifyOutputs(directory, expected, signal);
+      let changes;
+      if (group.changes) {
+        if (!attached.snapshot) throw new Error("Missing workspace baseline.");
+        changes = await verifyGroupChanges(directory, group.changes, attached.snapshot.baseline, signal);
+      }
+      await verifier?.ready(group.id, directory, outputs);
+      return { id: group.id, ...job, outputs, ...(changes && { changeCount: changes.length }) };
+    } catch (error) {
+      return { id: group.id, ...job, error: explain(error) };
+    }
+  }
+  function onSettled(job: ScheduledJob) {
+    if (!checks.has(job.index)) checks.set(job.index, verify(job));
+  }
   try {
     const requests = [];
     for (const [index, group] of plan.groups.entries()) {
@@ -269,46 +348,22 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
       await chmod(directory, guestWritable);
       const { response } = await publishExport(fleet.home, { name: name.value, directory, mode: "rw",
         allow: provider ? [provider] : audience, ttlMs: 86_400_000 });
-      exports.push({ name: name.value, response });
+      exports.set(index, { name: name.value, response });
       requests.push({ ...attached.request, command: group.command, size: { cpus: group.cpus, memoryMiB: group.memoryMiB },
         ...(attached.snapshot?.edits && { workspaceEdits: attached.snapshot.edits }),
         ...(workspace && { cwd: "/workspace", workspaceChanges: group.changes ?? [] }),
         ...(provider && { provider }), mounts: [{ export: name.value, at: "/out", mode: "rw" }] as const });
     }
-    const jobs = await fleet.scheduleMany(requests, { signal, deadlineMs, backend: "native-vm", providers: new Set(audience) });
-    const withdrawals = await withdraw();
-    const byIndex = new Map(jobs.map(job => [job.index, job]));
+    const jobs = await fleet.scheduleMany(requests, { signal, deadlineMs, backend: "native-vm", providers: new Set(audience), onSettled });
+    for (const job of jobs) onSettled(job);
     for (const [index, group] of plan.groups.entries()) {
-      signal.throwIfAborted();
-      const scheduled = byIndex.get(index);
-      if (!scheduled) throw new Error(`The scheduler returned no outcome for group ${group.id}.`);
-      const { index: _, ...job } = scheduled;
-      const { outcome } = job;
-      const withdrawn = withdrawals[index];
-      const cleanup = withdrawn?.status === "rejected" ? `Could not withdraw /out. ${explain(withdrawn.reason)}` : undefined;
-      if (outcome.status !== "done" || outcome.exitCode !== 0 || cleanup !== undefined) {
-        reports.push({ id: group.id, ...job, error: [outcome.status === "done" && outcome.exitCode === 0 ? undefined :
-          describe(scheduled), cleanup].filter(Boolean).join(". ") });
-        continue;
-      }
-      try {
-        const directory = join(stage, group.id);
-        await chmod(directory, ownerOnly);
-        const expected = group.changes ? [...group.outputs, ...bundleNames.map(path => ({ path }))] : group.outputs;
-        const outputs = await verifyOutputs(directory, expected, signal);
-        if (group.changes) {
-          if (!attached.snapshot) throw new Error("Missing workspace baseline.");
-          const changes = await verifyGroupChanges(directory, group.changes, attached.snapshot.baseline, signal);
-          reports.push({ id: group.id, ...job, outputs, changeCount: changes.length });
-        } else {
-          reports.push({ id: group.id, ...job, outputs });
-        }
-      } catch (error) {
-        signal.throwIfAborted();
-        reports.push({ id: group.id, ...job, error: explain(error) });
-      }
+      const check = checks.get(index);
+      if (!check) throw new Error(`The scheduler returned no outcome for group ${group.id}.`);
+      reports.push(await check);
     }
+    signal.throwIfAborted();
     if (reports.every(group => group.error === undefined)) {
+      await verifier?.drain();
       signal.throwIfAborted();
       await publishDirectory(stage, destination);
       published = true;
@@ -317,7 +372,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
     signal.throwIfAborted();
     failure = explain(error);
   } finally {
-    await withdraw();
+    await Promise.allSettled([...checks.values(), ...Array.from(exports.keys(), withdraw)]);
     if (!published) await removeStage(stage).catch(error => {
       failure = [failure, `Could not remove groups staging directory ${stage}. ${explain(error)}`].filter(Boolean).join(". ");
     });
@@ -327,7 +382,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
 
 export async function groupsCommand(args: string[], signal: AbortSignal) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    incremental: { type: "boolean", default: false }, workspace: { type: "string" }, image: { type: "string" }, out: { type: "string" }, deadline: { type: "string", default: "60s" }, json: { type: "boolean" },
+    "verify-ipc": { type: "boolean" }, incremental: { type: "boolean", default: false }, workspace: { type: "string" }, image: { type: "string" }, out: { type: "string" }, deadline: { type: "string", default: "60s" }, json: { type: "boolean" },
   } });
   if ((values.incremental && !values.workspace) || positionals.length !== 1 || !positionals[0] || !values.image || !values.out || values.workspace === "" || /[\s\0]/.test(values.image) || values.out.includes("\0")) {
     throw new UsageError("Use fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json].");
@@ -341,7 +396,8 @@ export async function groupsCommand(args: string[], signal: AbortSignal) {
   const plan = parseGroupPlan(text);
   if (!values.workspace && plan.groups.some(group => group.changes)) throw new UsageError("Group changes require --workspace DIR.");
   const workspace = values.workspace && await realpath(values.workspace);
-  const result = await runGroups(plan, { signal, image: values.image, out, deadlineMs, incremental: values.incremental, ...(workspace && { workspace }) });
+  const result = await runGroups(plan, { signal, image: values.image, out, deadlineMs, incremental: values.incremental,
+    ...(values["verify-ipc"] && { verifier: ipcVerifier(signal) }), ...(workspace && { workspace }) });
   if (values.json) process.stdout.write(JSON.stringify(result) + "\n");
   else {
     for (const group of result.groups) {
