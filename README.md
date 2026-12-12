@@ -308,7 +308,11 @@ The record contains the makespan, each job's placement, duration, slowdown
 against its solo run, and checked output hashes. It includes p50, p95 and p99 wake
 lateness, host loads, and agent accounting. Each arm has a warm-up and five measured
 rounds by default, with rotated arm order and a range alongside the ratio of medians.
-A span sample with no remote placement fails validation. A failed job keeps its
+A distributed Span sample needs a process that exits successfully on a selected
+peer. In the mixed workload that process must carry a selected job's label.
+The latency probe alone cannot qualify, and each supervised member must report
+its final counters. These checks establish placement but do not measure how much
+useful work overlapped across hosts. A failed job keeps its
 error and the record retains the other jobs' evidence. The summary gives each
 job's solo time and, for each arm, its median time, slowdown with range, the
 members it ran on and its failures, with the probe's median p50, p95 and p99.
@@ -524,6 +528,121 @@ An invite works once. After the first join saves membership, the service starts 
 `fabric service install` checks first that the provider could start: that this checkout or package has a build, and that the build reads every saved file in `FABRIC_HOME`. When it could not, the command names the file or the missing build and leaves the running service alone. Without that check a provider that exits at start is restarted every five seconds.
 
 A service inherits its groups from `systemd --user`, which started at your first login. If you were added to `kvm` after that, the service cannot open `/dev/kvm` and guests fall back to Wasm. `fabric service install` and `fabric service status` say so, unless `/dev/kvm` grants your user access another way, as an ACL does; restart the user manager (`sudo systemctl restart user@$UID.service`) or reboot.
+
+### Run independent commands across hosts
+
+Use `fabric groups` when a build and its tests can run in separate checkouts.
+Each group gets a native guest with a private writable root, temporary files,
+and local sockets. Keep processes that need live shared state in one group.
+For a shell whose children share files across guests, use [Span](#one-command-across-guests).
+
+Start a local provider and enroll a second native provider of the same
+architecture. Replace ALPHA and BETA with their names or IDs. Save this plan
+as `groups.json`. Both guests use the same temporary path.
+
+```json
+{
+  "groups": [
+    {
+      "id": "first", "provider": "ALPHA", "cpus": 1, "memoryMiB": 512,
+      "command": ["/bin/sh", "-ec", "echo 0 >/tmp/same; cat /tmp/same >/out/proof"],
+      "outputs": [{"path": "proof", "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"}]
+    },
+    {
+      "id": "second", "provider": "BETA", "cpus": 1, "memoryMiB": 512,
+      "command": ["/bin/sh", "-ec", "echo 1 >/tmp/same; cat /tmp/same >/out/proof"],
+      "outputs": [{"path": "proof", "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"}]
+    }
+  ]
+}
+```
+
+Use an image with a shell and `cat`. Choose a new output path in an existing directory.
+
+```sh
+fabric groups groups.json --image debian:bookworm-slim --out results --deadline 12m --json
+cat results/first/proof results/second/proof
+```
+
+Expect `0` and `1` on separate lines. Omit `provider` to let the fleet choose
+a compatible provider. The deadline bounds admission. The report lists each
+guest's provider, outcome, and timings in plan order.
+
+Declare every file under `/out`. Fabric computes each file's SHA-256 and checks
+any digest you supply. It publishes the directory only after every command
+succeeds and every output passes. Linux clients need GNU `mv` with `--no-copy`.
+See the [mixed workload comparison](native/span/mix-work/README.md#compare-independent-fleet-guests)
+for a build, browser, install, and test example.
+
+In [five warm comparisons](demos/cluster/results/groups-mix-real-two-host-2026-12-12.json),
+the median time through output verification was 30.47 seconds on one host and
+29.41 seconds on two. The ranges overlapped. The peer ran the build and tests,
+but the three sequential pigz compressions on the origin finished last in every
+retained run. A [separate 40-task compression check](demos/cluster/results/groups-capacity-2026-12-12.json)
+averaged 32.53 guest CPUs over one complete two-host command. Each process
+stayed in one guest. This single check measures capacity only.
+
+### Give each group a private checkout
+
+Use `--workspace` for commands that expect to write beside their inputs. For
+example, save this plan as `edit.json` and point it at a small directory
+containing `message.txt`. Both commands read the same starting version.
+
+```json
+{
+  "groups": [
+    {
+      "id": "edit", "cpus": 1, "memoryMiB": 512,
+      "command": ["sh", "-ec", "echo edited >>message.txt"],
+      "changes": ["message.txt"], "outputs": []
+    },
+    {
+      "id": "check", "cpus": 1, "memoryMiB": 512,
+      "command": ["sh", "-ec", "cat message.txt >/out/original"],
+      "outputs": [{"path": "original"}]
+    }
+  ]
+}
+```
+
+```sh
+fabric groups edit.json --workspace ./checkout --image debian:bookworm-slim --out ./results-edit --deadline 12m --json
+cat results-edit/check/original
+cat results-edit/edit/.fabric-changes.json
+cat results-edit/edit/.fabric-changes.bin
+```
+
+Keep the source still during capture. The directory walk cannot take an atomic
+snapshot of concurrent edits. Use a directory suitable for sharing in full
+with every selected provider, including hidden files. Keep the output directory
+and `FABRIC_HOME` outside it. The image must leave `/workspace` unused.
+The snapshot preserves file contents, permission bits and symlink targets.
+It gives ownership to the image user, flattens hard links to separate files
+and normalizes timestamps. Special files such as sockets cannot be inputs.
+Create sockets inside the guest and keep them outside selected outputs.
+
+Fabric packages the checkout with the image and starts each command in
+`/workspace`. Each guest reads a cached disk and writes to its own RAM overlay.
+Allow guest memory for files created or copied up as well as the build itself.
+A source change can require rebuilding and transferring the combined root.
+Unchanged runs still read the source to identify it. Use `/out` for ordinary
+artifacts and leave short-lived build files in the private checkout.
+
+The optional `changes` list selects disjoint relative files or subtrees.
+Use literal paths. Fabric compares those entries before and after a successful
+command. It publishes each group's changes separately under its ID. Two
+groups may edit the same path. Fabric never merges those edits or writes them
+back into the checkout. Omit `changes` to discard all private edits.
+
+* `.fabric-changes.json` lists `path`, `before` and `after` in UTF-8 byte order.
+  A missing entry is `null`. A rename appears as a removal and an addition
+  when both paths are selected. Symlink targets are data. Permissions are
+  numeric Unix mode bits. The manifest limit is 16 MiB.
+* `.fabric-changes.bin` concatenates whole new or modified file contents in
+  manifest order. Read `after.size` bytes for each regular file whose SHA-256
+  differs from its previous content. Unchanged files, permission-only edits,
+  links and removals consume no bytes. Both filenames are reserved when
+  `changes` is set.
 
 ### Native Linux images and jobs
 

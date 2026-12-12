@@ -51,6 +51,7 @@ const guestJobFields = [
   "cwd",
   "user",
   "mounts",
+  "workspaceChanges",
   "root",
   "architecture",
 ] as const;
@@ -279,6 +280,27 @@ function parseJobCommon(record: Record<string, unknown>, path: string): ParseRes
   return ok(job);
 }
 
+export function parseWorkspaceChanges(value: unknown, path = "$"): ParseResult<readonly string[]> {
+  const paths = stringArrayAt(value, path);
+  if (!paths.ok) return paths;
+  const utf8 = new TextEncoder();
+  const selected = new Set(paths.value);
+  if (selected.size !== paths.value.length) {
+    return fail(path, "invalid-value", "Select distinct workspace paths.");
+  }
+  for (const name of selected) {
+    const parts = name.split("/");
+    if (/[\\\0\uD800-\uDFFF]/u.test(name) || name !== name.normalize("NFC") || utf8.encode(name).length >= 4096 ||
+        parts.some(part => !part || part === "." || part === ".." || utf8.encode(part).length > 255)) {
+      return fail(path, "invalid-value", "Expected normalized relative workspace paths.");
+    }
+    for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1)) {
+      if (selected.has(name.slice(0, i))) return fail(path, "invalid-value", "Workspace selections overlap.");
+    }
+  }
+  return ok(Object.freeze([...selected]));
+}
+
 function parseGuestJob(record: Record<string, unknown>, path: string): ParseResult<GuestJob> {
   const unexpected = onlyFields(record, guestJobFields, path);
   if (unexpected) return unexpected;
@@ -349,6 +371,16 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     const root = guestRootAt(record.root, rootPath);
     if (!root.ok) return root;
     job.root = root.value;
+  }
+  if (Object.hasOwn(record, "workspaceChanges")) {
+    const at = child(path, "workspaceChanges");
+    if (!job.root || job.cwd !== "/workspace" || job.mounts?.length !== 1 ||
+        job.mounts[0]?.at !== "/out" || job.mounts[0].mode !== "rw") {
+      return fail(at, "invalid-value", "Workspace changes require a fleet root, cwd /workspace and one writable /out mount.");
+    }
+    const changes = parseWorkspaceChanges(record.workspaceChanges, at);
+    if (!changes.ok) return changes;
+    job.workspaceChanges = changes.value;
   }
   if (Object.hasOwn(record, "architecture")) {
     if (where.kind === "here" || job.backend === "wasm") {

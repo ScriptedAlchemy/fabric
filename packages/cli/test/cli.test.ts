@@ -62,6 +62,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
       /^--platform linux\/ARCH selects the image's platform/m, /^--mount EXPORT@SNAPSHOT:/m]],
     [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
+    [["groups", "--help"], [/plan command in its own native fleet guest/, /paths relative to \/out/, /--workspace DIR/, /--json emits one report/]],
     [["doctor", "-h"], []],
     [["open", "-h"], [/^fabric open serves/m, /--no-browser/]],
     [["share", "--help"], [/^fabric share exports DIR/m, /^--mode is rw/m, /--snapshot publishes a read-only copy/,
@@ -85,6 +86,17 @@ test("each subcommand's help prints only its own usage and notes", () => {
     if (command !== "run") assert.doesNotMatch(result.stdout, /local prefers|Run reports/, args.join(" "));
     if (command !== "share" && command !== "unshare") assert.doesNotMatch(result.stdout, /--allow/, args.join(" "));
   }
+});
+
+test("groups validates the entire plan before it opens the fleet", () => {
+  const file = join(missing, "groups.json");
+  const out = join(missing, "groups-output");
+  const group = { id: "first", command: ["true"], cpus: 1, memoryMiB: 128, outputs: [] };
+  writeFileSync(file, JSON.stringify({ groups: [group, { ...group, id: "second", outputs: [{ path: "../outside" }] }] }));
+  const result = call("groups", file, "--image", "fabric-test:current", "--out", out, "--deadline", "12m", "--json");
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /groups\[1\]\.outputs\[0\]\.path needs a normalized relative file path under \/out/);
 });
 
 test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {

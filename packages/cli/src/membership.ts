@@ -129,6 +129,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
       onStderr: data => onEvent({ type: "output", stream: "stderr", data }),
       ...(onStdin && { onStdin }),
       ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
+      ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
       ...(job.root && { root: job.root }),
       ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
     });

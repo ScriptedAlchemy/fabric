@@ -1,0 +1,336 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { createGunzip, createZstdDecompress } from "node:zlib";
+import { hash } from "../packages/bench/src/derive.ts";
+import { readMixObservation } from "../packages/bench/src/span-mix.ts";
+import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts } from "../packages/bench/src/span-mix-real.ts";
+
+const bundledCli = fileURLToPath(new URL("../packages/cli/dist/cli/main.mjs", import.meta.url));
+const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch]";
+const originJobs = new Set(["pigz", "gzip", "c-build", "browser", "install", "probe"]);
+const phases = ["setup", "work", "end"];
+const statsFiles = ["boot-id", "clock-ticks", ...phases.map(phase => `stats-${phase}`)];
+const timingFiles = ["setup", "start", "result"];
+
+function groupCommand(id, sharedScratch) {
+  const { setup = "", body } = realScripts[id];
+  const work = id === "probe"
+    ? `/opt/span/mix-work probe ${realProbeSamples} "$out/samples" "" > "$out/deadlines.txt"`
+    : body;
+  const scratchPattern = sharedScratch ? '"$out/.scratch.XXXXXXXX"' : "/tmp/fabric-groups.XXXXXXXX";
+  return ["/bin/sh", "-c", `set -eu
+unset FABRIC_SPAN
+export FABRIC_SPAN_MIX_JOB=${id}
+out=/out
+snapshot() {
+  cat /proc/stat /proc/meminfo > "$out/stats-$1"
+}
+cat /proc/sys/kernel/random/boot_id > "$out/boot-id"
+getconf CLK_TCK > "$out/clock-ticks"
+read -r setup_start _ </proc/uptime
+printf '%s\\n' "$setup_start" > "$out/setup"
+snapshot setup
+scratch=$(mktemp -d ${scratchPattern})
+trap 'rm -rf -- "$scratch"' 0
+set +e
+(
+  set -e
+${setup}
+  snapshot work
+  read -r start _ </proc/uptime
+  printf '%s %s\\n' "$setup_start" "$start" > "$out/start"
+${work}
+)
+status=$?
+set -e
+read -r end _ </proc/uptime
+printf '%s %s\\n' "$end" "$status" > "$out/result"
+snapshot end
+rm -rf -- "$scratch"
+trap - 0
+exit "$status"`];
+}
+
+export function createGroupsFixture(providers, sharedScratch = false) {
+  if (providers.length < 1 || providers.length > 2 || providers.some(name => !name.trim()) ||
+      new Set(providers).size !== providers.length) {
+    throw new Error("Pass one or two distinct --provider names.");
+  }
+  const deadlines = Array.from({ length: realProbeSamples }, (_, index) => `${(index + 1) * 50}\n`).join("");
+  const expected = new Map([...realExpected, ["probe/deadlines.txt", hash(deadlines)]]);
+  const [origin, peer = origin] = providers;
+  const groups = realJobs.map(({ id, cpus, memoryMiB }) => {
+    const outputs = [...expected].flatMap(([key, sha256]) => key.startsWith(id + "/")
+      ? [{ path: key.slice(id.length + 1), ...(!realDecoders.has(key) && { sha256 }) }] : []);
+    outputs.push(...[...timingFiles, ...statsFiles].map(path => ({ path })));
+    if (id === "probe") outputs.push({ path: "samples" });
+    return { id, command: groupCommand(id, sharedScratch), cpus, memoryMiB: id === "gzip" ? 2048 : memoryMiB,
+      provider: originJobs.has(id) ? origin : peer, outputs };
+  });
+  return { plan: { groups }, expected, decoders: realDecoders };
+}
+
+async function fileHashes(file, decode, signal) {
+  const sha256 = createHash("sha256");
+  const stream = createReadStream(file, { signal, highWaterMark: 1 << 20 });
+  if (!decode) {
+    for await (const chunk of stream) sha256.update(chunk);
+    return { sha256: sha256.digest("hex") };
+  }
+  const decoded = createHash("sha256");
+  await pipeline(stream, async function* (chunks) {
+    for await (const chunk of chunks) {
+      sha256.update(chunk);
+      yield chunk;
+    }
+  }, decode === "gzip" ? createGunzip({ chunkSize: 1 << 20 }) : createZstdDecompress({ chunkSize: 1 << 20 }), async chunks => {
+    for await (const chunk of chunks) decoded.update(chunk);
+  });
+  return { sha256: sha256.digest("hex"), decodedSha256: decoded.digest("hex") };
+}
+
+function archiveHashes(file, decode, signal) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { file, decode } });
+    const abort = () => { void worker.terminate(); };
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", () => {
+      signal?.removeEventListener("abort", abort);
+      reject(signal?.reason ?? new Error("Archive verifier exited without a digest"));
+    });
+  });
+}
+
+const cpuFields = ["user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal", "guest", "guestNice"];
+
+async function readGuestStats(directory) {
+  const [boot, clock, ...snapshots] = await Promise.all(statsFiles.map(name => readFile(join(directory, name), "utf8")));
+  const bootId = boot.trim();
+  const clockTicksPerSecond = Number(clock);
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(bootId) ||
+      !Number.isSafeInteger(clockTicksPerSecond) || clockTicksPerSecond <= 0) {
+    throw new Error("Invalid guest boot ID or clock tick rate");
+  }
+  const readings = snapshots.map(text => {
+    const [cpu, ...fields] = text.split("\n", 1)[0].trim().split(/\s+/);
+    const ticks = fields.map(Number);
+    const memoryKiB = Object.fromEntries(Array.from(text.matchAll(/^([A-Za-z_()]+):\s+(\d+) kB$/gm),
+      ([, name, value]) => [name, Number(value)]));
+    if (cpu !== "cpu" || ticks.length !== cpuFields.length || !ticks.every(n => Number.isSafeInteger(n) && n >= 0) ||
+        !(memoryKiB.MemTotal > 0) || !Number.isSafeInteger(memoryKiB.MemAvailable) || !Number.isSafeInteger(memoryKiB.Shmem)) {
+      throw new Error("Invalid /proc/stat or /proc/meminfo snapshot");
+    }
+    const cpuTicks = Object.fromEntries(cpuFields.map((key, index) => [key, ticks[index]]));
+    // Linux includes guest and guest_nice in user and nice. Count them once.
+    const busyTicks = cpuTicks.user + cpuTicks.nice + cpuTicks.system + cpuTicks.irq + cpuTicks.softirq;
+    const onlineCpus = Array.from(text.matchAll(/^cpu\d+\s/gm)).length;
+    return { cpuTicks, busyTicks, onlineCpus, memoryKiB };
+  });
+  const [setup, work, end] = readings;
+  if (setup.busyTicks > work.busyTicks || work.busyTicks > end.busyTicks) throw new Error("Guest CPU counters went backwards");
+  return { bootId, clockTicksPerSecond, setup, work, end,
+    setupCpuSeconds: (work.busyTicks - setup.busyTicks) / clockTicksPerSecond,
+    workCpuSeconds: (end.busyTicks - work.busyTicks) / clockTicksPerSecond };
+}
+
+async function verifyOutputs(output, { plan, expected, decoders }, receipts, errors, signal) {
+  const groups = [];
+  const bootIds = new Set();
+  const directoryInfo = await lstat(output).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!directoryInfo?.isDirectory()) {
+    errors.push("Missing or invalid CLI output directory");
+    return groups;
+  }
+  await Promise.all(plan.groups.map(async group => {
+    signal?.throwIfAborted();
+    const { id } = group;
+    const directory = join(output, id);
+    const reported = receipts.get(id)?.outputs;
+    const reportedHashes = new Map(Array.isArray(reported) ? reported.map(item => [item?.path, item?.sha256]) : []);
+    const evidence = { id, outputs: [], observation: null, guest: null };
+    groups.push(evidence);
+    try {
+      if (!(await lstat(directory)).isDirectory()) throw new Error("Expected a real output directory");
+      const entries = new Map((await readdir(directory, { withFileTypes: true })).map(entry => [entry.name, entry]));
+      const paths = new Set(group.outputs.map(item => item.path));
+      for (const name of entries.keys()) if (!paths.has(name)) errors.push(`Unexpected output ${id}/${name}`);
+      await Promise.all(group.outputs.map(async ({ path }) => {
+        const key = `${id}/${path}`;
+        if (!entries.get(path)?.isFile()) {
+          errors.push(`Missing or nonregular output ${key}`);
+          return;
+        }
+        try {
+          const decode = decoders.get(key);
+          const hashes = await (decode ? archiveHashes : fileHashes)(join(directory, path), decode, signal);
+          const expectedSha256 = expected.get(key);
+          evidence.outputs.push({ path, ...hashes, expectedSha256 });
+          if (expectedSha256 !== undefined && (hashes.decodedSha256 ?? hashes.sha256) !== expectedSha256) {
+            errors.push(`SHA-256 mismatch for ${key}`);
+          }
+          if (reportedHashes.get(path) !== hashes.sha256) errors.push(`CLI and owner output digests differ for ${key}`);
+        } catch (error) {
+          errors.push(`Could not verify ${key}: ${error.message}`);
+        }
+      }));
+      evidence.outputs.sort((a, b) => a.path.localeCompare(b.path));
+      const observationFiles = [...timingFiles, ...(id === "probe" ? ["samples"] : [])];
+      if (observationFiles.every(path => entries.get(path)?.isFile()) && !entries.has("stderr") && !entries.has("stdout")) {
+        const { exporterTimeline, ...observation } = await readMixObservation(output, id, "real", false);
+        const [start, result] = await Promise.all(["start", "result"].map(name => readFile(join(directory, name), "utf8")));
+        const [setup, work] = start.trim().split(" ").map(Number);
+        const [end] = result.trim().split(" ").map(Number);
+        evidence.observation = { ...observation, guestUptimeSeconds: observation.error ? null : { setup, work, end },
+          outputFileMtimeMs: exporterTimeline };
+        if (observation.error) errors.push(`${id}: ${observation.error}`);
+        if (observation.setupMs !== null && observation.setupMs < 0) errors.push(`${id}: setup clock went backwards`);
+      }
+      if (statsFiles.every(path => entries.get(path)?.isFile())) {
+        evidence.guest = await readGuestStats(directory);
+        if (bootIds.has(evidence.guest.bootId)) errors.push(`Repeated guest boot ID for ${id}`);
+        bootIds.add(evidence.guest.bootId);
+      }
+    } catch (error) {
+      errors.push(`${id}: ${error.message}`);
+    }
+  }));
+  return groups;
+}
+
+function checkReceipts(receipts, plan, errors) {
+  if (!Array.isArray(receipts?.groups)) {
+    errors.push("Missing Groups CLI receipts");
+    return new Map();
+  }
+  if (receipts.error) errors.push(`Groups CLI: ${receipts.error}`);
+  if (receipts.published !== true) errors.push("Groups CLI did not publish its outputs");
+  const actual = new Map(receipts.groups.map(group => [group?.id, group]));
+  if (actual.size !== plan.groups.length || receipts.groups.length !== plan.groups.length) {
+    errors.push("Expected one CLI receipt per group");
+  }
+  const roots = new Set();
+  const providerIds = new Map();
+  for (const { id, provider, cpus } of plan.groups) {
+    const group = actual.get(id);
+    const name = typeof group?.provider === "string" ? group.provider : group?.provider?.name;
+    if (name !== provider) errors.push(`${id}: expected provider ${provider}, received ${name ?? "no provider"}`);
+    if (group?.error) errors.push(`${id}: ${group.error}`);
+    else if (group?.outcome?.status !== "done" || group.outcome.exitCode !== 0) {
+      errors.push(`${id}: CLI receipt reports an unsuccessful guest outcome`);
+    }
+    const receipt = group?.outcome?.receipt;
+    if (receipt?.kind !== "guest" || receipt.backend?.kind !== "native-vm" ||
+        receipt.placement?.onlineCpus !== cpus || !receipt.provider?.id || receipt.provider.name !== provider ||
+        receipt.provider.id !== group.provider?.id || !/^[a-f0-9]{64}$/.test(receipt.root?.sha256 ?? "")) {
+      errors.push(`${id}: missing or mismatched native guest receipt`);
+      continue;
+    }
+    roots.add(receipt.root.sha256);
+    if (providerIds.has(provider) && providerIds.get(provider) !== receipt.provider.id) {
+      errors.push(`${id}: provider identity changed`);
+    }
+    providerIds.set(provider, receipt.provider.id);
+  }
+  if (roots.size !== 1) errors.push("Expected one immutable root across the run");
+  if (new Set(providerIds.values()).size !== providerIds.size) errors.push("Provider names resolve to the same provider");
+  return actual;
+}
+
+async function runCli([program, ...argv], stdio, signal) {
+  return new Promise(resolveResult => {
+    const child = spawn(program, argv, { stdio, signal });
+    let error;
+    child.once("error", failure => { error = failure.message; });
+    child.once("close", (code, signal) => resolveResult({ code, signal, error }));
+  });
+}
+
+export async function measureGroups({ image, out, providers, sharedScratch = false }, {
+  cli = bundledCli, signal, fixture = createGroupsFixture(providers, sharedScratch),
+} = {}) {
+  const directory = resolve(out);
+  await mkdir(directory);
+  const planPath = join(directory, "plan.json");
+  const output = join(directory, "outputs");
+  const stdoutPath = join(directory, "cli.stdout");
+  const command = [process.execPath, cli, "groups", planPath, "--image", image, "--out", output, "--deadline", "12m", "--json"];
+  await writeFile(planPath, JSON.stringify(fixture.plan, null, 2) + "\n");
+  const errors = [];
+  let cliExit = null, cliMs = null, receipts = null, groups = [];
+  const stdout = await open(stdoutPath, "wx");
+  const startedAt = new Date().toISOString();
+  let start;
+  try {
+    const stderr = await open(join(directory, "cli.stderr"), "wx");
+    try {
+      start = performance.now();
+      cliExit = await runCli(command, ["ignore", stdout.fd, stderr.fd], signal);
+      cliMs = performance.now() - start;
+    } finally {
+      await stderr.close();
+    }
+    if (cliExit.code !== 0 || cliExit.error) errors.push(`Groups CLI failed: ${cliExit.error ?? cliExit.signal ?? cliExit.code}`);
+    let actual = new Map();
+    try {
+      receipts = JSON.parse(await readFile(stdoutPath, "utf8"));
+      actual = checkReceipts(receipts, fixture.plan, errors);
+    } catch (error) {
+      errors.push(`Could not read Groups CLI JSON: ${error.message}`);
+    }
+    groups = await verifyOutputs(output, fixture, actual, errors, signal);
+    signal?.throwIfAborted();
+  } catch (error) {
+    errors.push(error.message);
+  } finally {
+    await stdout.close();
+  }
+  const elapsedMs = start === undefined ? null : performance.now() - start;
+  const record = { image, providers, scratch: sharedScratch ? "shared-export" : "guest-private", command, startedAt,
+    endedAt: new Date().toISOString(), cliMs, elapsedMs, ok: errors.length === 0, cliExit, receipts, groups, errors };
+  await writeFile(join(directory, "result.json"), JSON.stringify(record, null, 2) + "\n");
+  return record;
+}
+
+if (!isMainThread && import.meta.main) {
+  parentPort.postMessage(await fileHashes(workerData.file, workerData.decode));
+} else if (import.meta.main) {
+  const controller = new AbortController();
+  const interrupt = () => controller.abort();
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.once(signal, interrupt);
+  try {
+    const { values } = parseArgs({ options: {
+      image: { type: "string" }, out: { type: "string" }, provider: { type: "string", multiple: true, default: [] },
+      "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
+    } });
+    if (values.help) console.log(usage);
+    else {
+      if (!values.image?.trim() || !values.out?.trim()) throw new Error(usage);
+      const record = await measureGroups({ image: values.image, out: values.out, providers: values.provider,
+        sharedScratch: values["shared-scratch"] }, { signal: controller.signal });
+      const result = join(resolve(values.out), "result.json");
+      if (!record.ok) {
+        process.exitCode = 1;
+        console.error(record.errors.join("\n"));
+      }
+      console.log(result);
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  } finally {
+    for (const signal of signals) process.off(signal, interrupt);
+  }
+}

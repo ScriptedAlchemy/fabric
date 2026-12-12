@@ -1,0 +1,1399 @@
+{
+  "scope": "Capacity diagnostic only. Two native Linux guests each compress the same Linux archive 16 times. This is repeated independent work, not a mixed development benchmark or a single process with shared memory. One observation each, no speedup estimate.",
+  "method": [
+    "Use the groups mix image and save each plan as plan.json. Run fabric groups plan.json --image REF --deadline 12m --out NEW_DIR --json on the origin. Run the two-host plan first. Both plans reserve 8192 MiB total. Each pipeline checks the deterministic gzip digest against the archive already decoded by the mix verifier. All 32 digests per plan matched.",
+    "Sample field 43 of each QEMU process in /proc/PID/stat on the host about every 500 ms. Retain the first 41 samples. Sum guest tick differences at 100 Hz and divide by the interval from earliest first timestamp to latest last timestamp in nanoseconds. These counters include guest OS work. The hosts use their respective wall clocks.",
+    "Report the overlap interval separately from whole-command time. The second host had competing work. Guest shell CPU counters overstated activity compared with host accounting. No inference of a sustained whole-command rate above 20 cores.",
+    "The initial 41-sample window was selected after observing the traces. Running containers changed in both trials. Whole-command guest CPUs divide total lifetime guest milliseconds by command elapsed milliseconds. The overlap window cannot establish the whole-command rate."
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "image": {
+    "reference": "fabric-groups:groups403.3ifIHsg0",
+    "identity": "sha256:3e4ef0ff9169bcaae16caf07303608ee864543a7a2f4f3f293029ba1cea346d0",
+    "platform": "linux/arm64"
+  },
+  "cases": [
+    {
+      "plan": {
+        "groups": [
+          {
+            "id": "batch0",
+            "provider": "node-alpha",
+            "cpus": 16,
+            "memoryMiB": 4096,
+            "command": [
+              "/bin/bash",
+              "-c",
+              "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 16 | xargs -P 16 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+            ],
+            "outputs": [
+              {
+                "path": "start"
+              },
+              {
+                "path": "end"
+              },
+              {
+                "path": "digests",
+                "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+              }
+            ]
+          },
+          {
+            "id": "batch1",
+            "provider": "node-gamma",
+            "cpus": 16,
+            "memoryMiB": 4096,
+            "command": [
+              "/bin/bash",
+              "-c",
+              "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 16 | xargs -P 16 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+            ],
+            "outputs": [
+              {
+                "path": "start"
+              },
+              {
+                "path": "end"
+              },
+              {
+                "path": "digests",
+                "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+              }
+            ]
+          }
+        ]
+      },
+      "commandElapsedMs": 42271.676083,
+      "receipts": [
+        {
+          "provider": {
+            "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+            "name": "node-alpha"
+          },
+          "outputs": [
+            {
+              "path": "start",
+              "sha256": "6c560055a6cbd207771469f997ea8ca4613742d90fefb0bf0b2dcee6d4e2471a"
+            },
+            {
+              "path": "end",
+              "sha256": "0967a3c3944584dfd0fd8a0b837282b7150c048a2cea3882e4571473e2ea4987"
+            },
+            {
+              "path": "digests",
+              "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+            }
+          ],
+          "backend": {
+            "kind": "native-vm",
+            "cost": "native",
+            "hypervisor": "kvm",
+            "nativeLinuxImage": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+          },
+          "placement": {
+            "onlineCpus": 16,
+            "cpuList": "0-15",
+            "memoryMiB": 3935
+          },
+          "root": {
+            "sha256": "8632332eea08a5f18f2532f6ce83a3c9db1675a499bba972cfd2accec1824623",
+            "cache": "hit"
+          },
+          "job": "397b44d1-dc1a-473e-82f0-c4a87781dcec"
+        },
+        {
+          "provider": {
+            "id": "SHA256:9801585589bff287aeb9fc73f98598583cae8ac94701418b4f8d854ff32db036",
+            "name": "node-gamma"
+          },
+          "outputs": [
+            {
+              "path": "start",
+              "sha256": "9114bd8e266d89dc9d4028e3cca5d7c09ccdf049433c80580c40b211416ec003"
+            },
+            {
+              "path": "end",
+              "sha256": "8209ca967fffd9fe565be50853c5dd301a0d1c5eaff1453c3e67b149b1de68f4"
+            },
+            {
+              "path": "digests",
+              "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+            }
+          ],
+          "backend": {
+            "kind": "native-vm",
+            "cost": "native",
+            "hypervisor": "kvm",
+            "nativeLinuxImage": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+          },
+          "placement": {
+            "onlineCpus": 16,
+            "cpuList": "0-15",
+            "memoryMiB": 3935
+          },
+          "root": {
+            "sha256": "8632332eea08a5f18f2532f6ce83a3c9db1675a499bba972cfd2accec1824623",
+            "cache": "hit"
+          },
+          "job": "43f363b7-62e2-4299-bcea-2f768924d676"
+        }
+      ],
+      "changedContainers": true,
+      "hostSnapshots": [
+        [
+          {
+            "host": "node-alpha",
+            "date": "2026-12-12T09:33:48Z",
+            "uptime": "01:33:48 up  8:16,  4 users,  load average: 5.73, 7.15, 11.13",
+            "cores": 20,
+            "load": 5.73,
+            "availableKiB": 120498444
+          },
+          {
+            "host": "node-gamma",
+            "date": "2026-12-12T09:33:49Z",
+            "uptime": "01:33:49 up  8:11,  4 users,  load average: 41.85, 28.99, 24.51",
+            "cores": 20,
+            "load": 41.85,
+            "availableKiB": 89587408
+          }
+        ],
+        [
+          {
+            "host": "node-alpha",
+            "date": "2026-12-12T09:34:33Z",
+            "uptime": "01:34:33 up  8:17,  4 users,  load average: 7.27, 7.52, 11.08",
+            "cores": 20,
+            "load": 7.27,
+            "availableKiB": 120548972
+          },
+          {
+            "host": "node-gamma",
+            "date": "2026-12-12T09:34:34Z",
+            "uptime": "01:34:34 up  8:12,  4 users,  load average: 51.29, 33.22, 26.15",
+            "cores": 20,
+            "load": 51.29,
+            "availableKiB": 102770304
+          }
+        ]
+      ],
+      "traces": [
+        {
+          "host": "node-alpha",
+          "pid": 2616076,
+          "lifetimeGuestMs": 392130.0,
+          "samples": [
+            [
+              "1797068031014388930",
+              399
+            ],
+            [
+              "1797068031524286142",
+              1215
+            ],
+            [
+              "1797068032033617484",
+              2031
+            ],
+            [
+              "1797068032542106139",
+              2843
+            ],
+            [
+              "1797068033050532811",
+              3657
+            ],
+            [
+              "1797068033557894236",
+              4469
+            ],
+            [
+              "1797068034066692174",
+              5282
+            ],
+            [
+              "1797068034575736032",
+              6097
+            ],
+            [
+              "1797068035084543251",
+              6911
+            ],
+            [
+              "1797068035593679527",
+              7724
+            ],
+            [
+              "1797068036102212172",
+              8537
+            ],
+            [
+              "1797068036609416643",
+              9347
+            ],
+            [
+              "1797068037117590474",
+              10162
+            ],
+            [
+              "1797068037626723314",
+              10976
+            ],
+            [
+              "1797068038135164970",
+              11788
+            ],
+            [
+              "1797068038642556997",
+              12600
+            ],
+            [
+              "1797068039143877026",
+              13401
+            ],
+            [
+              "1797068039652958253",
+              14215
+            ],
+            [
+              "1797068040161333417",
+              15027
+            ],
+            [
+              "1797068040670738022",
+              15843
+            ],
+            [
+              "1797068041179011460",
+              16655
+            ],
+            [
+              "1797068041686344339",
+              17466
+            ],
+            [
+              "1797068042194865699",
+              18280
+            ],
+            [
+              "1797068042703668195",
+              19094
+            ],
+            [
+              "1797068043213556436",
+              19910
+            ],
+            [
+              "1797068043721916999",
+              20723
+            ],
+            [
+              "1797068044230304026",
+              21535
+            ],
+            [
+              "1797068044738725198",
+              22349
+            ],
+            [
+              "1797068045247126579",
+              23162
+            ],
+            [
+              "1797068045756385432",
+              23976
+            ],
+            [
+              "1797068046265292319",
+              24790
+            ],
+            [
+              "1797068046773834294",
+              25604
+            ],
+            [
+              "1797068047282802782",
+              26418
+            ],
+            [
+              "1797068047792246791",
+              27233
+            ],
+            [
+              "1797068048300469297",
+              28045
+            ],
+            [
+              "1797068048808588588",
+              28860
+            ],
+            [
+              "1797068049316671976",
+              29672
+            ],
+            [
+              "1797068049826441604",
+              30486
+            ],
+            [
+              "1797068050335816498",
+              31302
+            ],
+            [
+              "1797068050844782640",
+              32116
+            ],
+            [
+              "1797068051352874591",
+              32923
+            ]
+          ]
+        },
+        {
+          "host": "node-gamma",
+          "pid": 267294,
+          "lifetimeGuestMs": 406580.0,
+          "samples": [
+            [
+              "1797068031143362986",
+              55
+            ],
+            [
+              "1797068031645863369",
+              554
+            ],
+            [
+              "1797068032155034926",
+              1199
+            ],
+            [
+              "1797068032655839681",
+              1750
+            ],
+            [
+              "1797068033158738241",
+              2305
+            ],
+            [
+              "1797068033668832405",
+              2858
+            ],
+            [
+              "1797068034168833242",
+              3399
+            ],
+            [
+              "1797068034670549533",
+              3909
+            ],
+            [
+              "1797068035171345377",
+              4387
+            ],
+            [
+              "1797068035677034382",
+              4898
+            ],
+            [
+              "1797068036183239930",
+              5373
+            ],
+            [
+              "1797068036690830596",
+              5868
+            ],
+            [
+              "1797068037192266376",
+              6380
+            ],
+            [
+              "1797068037693038638",
+              6886
+            ],
+            [
+              "1797068038193258805",
+              7420
+            ],
+            [
+              "1797068038699715522",
+              7944
+            ],
+            [
+              "1797068039206865342",
+              8475
+            ],
+            [
+              "1797068039709880113",
+              8977
+            ],
+            [
+              "1797068040220017353",
+              9531
+            ],
+            [
+              "1797068040724825977",
+              10107
+            ],
+            [
+              "1797068041227060127",
+              10616
+            ],
+            [
+              "1797068041735629098",
+              11090
+            ],
+            [
+              "1797068042239844188",
+              11585
+            ],
+            [
+              "1797068042749468246",
+              12077
+            ],
+            [
+              "1797068043253642137",
+              12574
+            ],
+            [
+              "1797068043757026798",
+              13079
+            ],
+            [
+              "1797068044263446990",
+              13627
+            ],
+            [
+              "1797068044768981103",
+              14186
+            ],
+            [
+              "1797068045274774161",
+              14733
+            ],
+            [
+              "1797068045779286149",
+              15308
+            ],
+            [
+              "1797068046287342307",
+              15866
+            ],
+            [
+              "1797068046795645185",
+              16414
+            ],
+            [
+              "1797068047296976779",
+              16970
+            ],
+            [
+              "1797068047797880806",
+              17512
+            ],
+            [
+              "1797068048306092469",
+              18003
+            ],
+            [
+              "1797068048807070177",
+              18538
+            ],
+            [
+              "1797068049307836829",
+              19094
+            ],
+            [
+              "1797068049811909460",
+              19644
+            ],
+            [
+              "1797068050321924497",
+              20201
+            ],
+            [
+              "1797068050830784144",
+              20734
+            ],
+            [
+              "1797068051340501518",
+              21266
+            ]
+          ]
+        }
+      ],
+      "intervalSeconds": 20.338485661,
+      "guestCpuSeconds": 537.35,
+      "averageActiveGuestCpus": 26.42035444312326,
+      "wholeCommandGuestCpus": 18.894684905129882
+    },
+    {
+      "plan": {
+        "groups": [
+          {
+            "id": "batch0",
+            "provider": "node-alpha",
+            "cpus": 10,
+            "memoryMiB": 4096,
+            "command": [
+              "/bin/bash",
+              "-c",
+              "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 16 | xargs -P 10 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+            ],
+            "outputs": [
+              {
+                "path": "start"
+              },
+              {
+                "path": "end"
+              },
+              {
+                "path": "digests",
+                "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+              }
+            ]
+          },
+          {
+            "id": "batch1",
+            "provider": "node-alpha",
+            "cpus": 10,
+            "memoryMiB": 4096,
+            "command": [
+              "/bin/bash",
+              "-c",
+              "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 16 | xargs -P 10 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+            ],
+            "outputs": [
+              {
+                "path": "start"
+              },
+              {
+                "path": "end"
+              },
+              {
+                "path": "digests",
+                "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+              }
+            ]
+          }
+        ]
+      },
+      "commandElapsedMs": 55955.703968999995,
+      "receipts": [
+        {
+          "provider": {
+            "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+            "name": "node-alpha"
+          },
+          "outputs": [
+            {
+              "path": "start",
+              "sha256": "062c7a8ed6c54b2bd9cf6322ac1b1d64e0a88249768f25a7925a2eac4c0eae36"
+            },
+            {
+              "path": "end",
+              "sha256": "8e6cf0c637d6f9cdb20d3658e954d51ee3a53864d53c9e03622739d5bbfa7d77"
+            },
+            {
+              "path": "digests",
+              "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+            }
+          ],
+          "backend": {
+            "kind": "native-vm",
+            "cost": "native",
+            "hypervisor": "kvm",
+            "nativeLinuxImage": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+          },
+          "placement": {
+            "onlineCpus": 10,
+            "cpuList": "0-9",
+            "memoryMiB": 3935
+          },
+          "root": {
+            "sha256": "8632332eea08a5f18f2532f6ce83a3c9db1675a499bba972cfd2accec1824623",
+            "cache": "hit"
+          },
+          "job": "ce79e09a-e423-42d7-8933-76274e4183f7"
+        },
+        {
+          "provider": {
+            "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+            "name": "node-alpha"
+          },
+          "outputs": [
+            {
+              "path": "start",
+              "sha256": "ed8d12aeb5fd5eb5f551225e14ae622c13b5c77bf74e0aa09e16db01801895d7"
+            },
+            {
+              "path": "end",
+              "sha256": "7a40af25e5f19d04589c14dea02b29a1c5c7a9b466ad2ddb4cb19a80b96b5b7a"
+            },
+            {
+              "path": "digests",
+              "sha256": "aacce727b78cc81b1b46550281fb9ee559b80fcfea8892e216d6a5d884ce63a9"
+            }
+          ],
+          "backend": {
+            "kind": "native-vm",
+            "cost": "native",
+            "hypervisor": "kvm",
+            "nativeLinuxImage": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+          },
+          "placement": {
+            "onlineCpus": 10,
+            "cpuList": "0-9",
+            "memoryMiB": 3935
+          },
+          "root": {
+            "sha256": "8632332eea08a5f18f2532f6ce83a3c9db1675a499bba972cfd2accec1824623",
+            "cache": "hit"
+          },
+          "job": "3a7ec5a8-30c4-4226-b92c-88e3dcb2db9b"
+        }
+      ],
+      "changedContainers": true,
+      "hostSnapshots": [
+        [
+          {
+            "host": "node-alpha",
+            "date": "2026-12-12T09:34:39Z",
+            "uptime": "01:34:39 up  8:17,  4 users,  load average: 6.76, 7.42, 11.02",
+            "cores": 20,
+            "load": 6.76,
+            "availableKiB": 120483700
+          },
+          {
+            "host": "node-gamma",
+            "date": "2026-12-12T09:34:40Z",
+            "uptime": "01:34:40 up  8:12,  4 users,  load average: 49.74, 33.20, 26.19",
+            "cores": 20,
+            "load": 49.74,
+            "availableKiB": 100451228
+          }
+        ],
+        [
+          {
+            "host": "node-alpha",
+            "date": "2026-12-12T09:35:37Z",
+            "uptime": "01:35:37 up  8:18,  4 users,  load average: 11.21, 8.84, 11.30",
+            "cores": 20,
+            "load": 11.21,
+            "availableKiB": 120634260
+          },
+          {
+            "host": "node-gamma",
+            "date": "2026-12-12T09:35:37Z",
+            "uptime": "01:35:37 up  8:13,  4 users,  load average: 40.30, 33.46, 26.69",
+            "cores": 20,
+            "load": 40.3,
+            "availableKiB": 105288604
+          }
+        ]
+      ],
+      "traces": [
+        {
+          "host": "node-alpha",
+          "pid": 2629056,
+          "lifetimeGuestMs": 414740.0,
+          "samples": [
+            [
+              "1797068081566965909",
+              274
+            ],
+            [
+              "1797068082070731607",
+              774
+            ],
+            [
+              "1797068082575771019",
+              1273
+            ],
+            [
+              "1797068083076371967",
+              1765
+            ],
+            [
+              "1797068083584970723",
+              2268
+            ],
+            [
+              "1797068084094154792",
+              2772
+            ],
+            [
+              "1797068084602343245",
+              3263
+            ],
+            [
+              "1797068085108080324",
+              3752
+            ],
+            [
+              "1797068085610487133",
+              4245
+            ],
+            [
+              "1797068086114486662",
+              4743
+            ],
+            [
+              "1797068086618720095",
+              5242
+            ],
+            [
+              "1797068087122803802",
+              5743
+            ],
+            [
+              "1797068087627061525",
+              6243
+            ],
+            [
+              "1797068088131213665",
+              6739
+            ],
+            [
+              "1797068088635367790",
+              7237
+            ],
+            [
+              "1797068089139216556",
+              7735
+            ],
+            [
+              "1797068089642892810",
+              8235
+            ],
+            [
+              "1797068090147716601",
+              8736
+            ],
+            [
+              "1797068090655708696",
+              9237
+            ],
+            [
+              "1797068091155711066",
+              9734
+            ],
+            [
+              "1797068091664494586",
+              10239
+            ],
+            [
+              "1797068092171090348",
+              10739
+            ],
+            [
+              "1797068092671228752",
+              11236
+            ],
+            [
+              "1797068093172427797",
+              11732
+            ],
+            [
+              "1797068093680812648",
+              12232
+            ],
+            [
+              "1797068094189039933",
+              12719
+            ],
+            [
+              "1797068094692927875",
+              13220
+            ],
+            [
+              "1797068095197142778",
+              13722
+            ],
+            [
+              "1797068095702279649",
+              14221
+            ],
+            [
+              "1797068096207010042",
+              14723
+            ],
+            [
+              "1797068096712707411",
+              15221
+            ],
+            [
+              "1797068097216865869",
+              15723
+            ],
+            [
+              "1797068097722771495",
+              16224
+            ],
+            [
+              "1797068098226805667",
+              16725
+            ],
+            [
+              "1797068098732728991",
+              17227
+            ],
+            [
+              "1797068099239474235",
+              17727
+            ],
+            [
+              "1797068099749690344",
+              18233
+            ],
+            [
+              "1797068100259276197",
+              18739
+            ],
+            [
+              "1797068100769525155",
+              19244
+            ],
+            [
+              "1797068101272115620",
+              19740
+            ],
+            [
+              "1797068101782079619",
+              20242
+            ]
+          ]
+        },
+        {
+          "host": "node-alpha",
+          "pid": 2629057,
+          "lifetimeGuestMs": 412360.0,
+          "samples": [
+            [
+              "1797068081582379424",
+              295
+            ],
+            [
+              "1797068082089101218",
+              795
+            ],
+            [
+              "1797068082594666693",
+              1298
+            ],
+            [
+              "1797068083098972041",
+              1798
+            ],
+            [
+              "1797068083605104542",
+              2299
+            ],
+            [
+              "1797068084111547939",
+              2799
+            ],
+            [
+              "1797068084620865144",
+              3300
+            ],
+            [
+              "1797068085122053600",
+              3792
+            ],
+            [
+              "1797068085628173832",
+              4294
+            ],
+            [
+              "1797068086133981952",
+              4796
+            ],
+            [
+              "1797068086641656777",
+              5296
+            ],
+            [
+              "1797068087150524802",
+              5800
+            ],
+            [
+              "1797068087659445021",
+              6303
+            ],
+            [
+              "1797068088168631143",
+              6810
+            ],
+            [
+              "1797068088677646659",
+              7310
+            ],
+            [
+              "1797068089178890849",
+              7801
+            ],
+            [
+              "1797068089686836175",
+              8303
+            ],
+            [
+              "1797068090194682829",
+              8808
+            ],
+            [
+              "1797068090699741437",
+              9306
+            ],
+            [
+              "1797068091205575853",
+              9810
+            ],
+            [
+              "1797068091711840958",
+              10313
+            ],
+            [
+              "1797068092219314272",
+              10818
+            ],
+            [
+              "1797068092729491538",
+              11322
+            ],
+            [
+              "1797068093233416150",
+              11822
+            ],
+            [
+              "1797068093739885818",
+              12324
+            ],
+            [
+              "1797068094246480175",
+              12828
+            ],
+            [
+              "1797068094751005365",
+              13326
+            ],
+            [
+              "1797068095255285356",
+              13828
+            ],
+            [
+              "1797068095760451331",
+              14330
+            ],
+            [
+              "1797068096266810940",
+              14833
+            ],
+            [
+              "1797068096771477173",
+              15337
+            ],
+            [
+              "1797068097276119311",
+              15837
+            ],
+            [
+              "1797068097780617450",
+              16339
+            ],
+            [
+              "1797068098285566277",
+              16841
+            ],
+            [
+              "1797068098792609089",
+              17340
+            ],
+            [
+              "1797068099300036813",
+              17844
+            ],
+            [
+              "1797068099800484252",
+              18341
+            ],
+            [
+              "1797068100301365164",
+              18839
+            ],
+            [
+              "1797068100802155164",
+              19336
+            ],
+            [
+              "1797068101311292875",
+              19842
+            ],
+            [
+              "1797068101813530172",
+              20341
+            ]
+          ]
+        }
+      ],
+      "intervalSeconds": 20.246564263,
+      "guestCpuSeconds": 400.14,
+      "averageActiveGuestCpus": 19.76335316956685,
+      "wholeCommandGuestCpus": 14.781334901232258
+    }
+  ],
+  "fortyTaskCheck": {
+    "scope": "Separate, single observations with 40 verified gzip streams. No speed comparison. Check whether total QEMU guest time per command second exceeds 20.",
+    "method": "Preselected the entire command interval reported by the CLI before starting either run. Run one host first, then two. Divide summed QEMU lifetime guest milliseconds by command elapsed milliseconds, including preparation, boot and verified publication. The repeated input is identical. Each guest emits the digest of 20 lines of gzip SHA-256 output.",
+    "cases": [
+      {
+        "plan": {
+          "groups": [
+            {
+              "id": "batch0",
+              "provider": "node-alpha",
+              "cpus": 10,
+              "memoryMiB": 4096,
+              "command": [
+                "/bin/bash",
+                "-c",
+                "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 20 | xargs -P 10 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+              ],
+              "outputs": [
+                {
+                  "path": "start"
+                },
+                {
+                  "path": "end"
+                },
+                {
+                  "path": "digests",
+                  "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+                }
+              ]
+            },
+            {
+              "id": "batch1",
+              "provider": "node-alpha",
+              "cpus": 10,
+              "memoryMiB": 4096,
+              "command": [
+                "/bin/bash",
+                "-c",
+                "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 20 | xargs -P 10 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+              ],
+              "outputs": [
+                {
+                  "path": "start"
+                },
+                {
+                  "path": "end"
+                },
+                {
+                  "path": "digests",
+                  "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+                }
+              ]
+            }
+          ]
+        },
+        "receipts": [
+          {
+            "id": "batch0",
+            "outputs": [
+              {
+                "path": "start",
+                "sha256": "178e97dbb0f4c6aa7021f9bcd013af98f825ee3fcf236b29145ef95ab59ce37e"
+              },
+              {
+                "path": "end",
+                "sha256": "d36b40b2e8f38eae47317a20dc6b017bc180a5b933675a0f0b339688500962be"
+              },
+              {
+                "path": "digests",
+                "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+              }
+            ],
+            "placement": {
+              "onlineCpus": 10,
+              "cpuList": "0-9",
+              "memoryMiB": 3935
+            },
+            "job": "4c37ed9f-fef9-46d6-a721-1f3246fe8ae6",
+            "provider": {
+              "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+              "name": "node-alpha"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 184.66224199999988,
+              "execMs": 59145.23,
+              "stopMs": 26.260850999999093
+            }
+          },
+          {
+            "id": "batch1",
+            "outputs": [
+              {
+                "path": "start",
+                "sha256": "e6574e87bedc1770594309c3b6e153aae98562c08973ecf986fce43279504691"
+              },
+              {
+                "path": "end",
+                "sha256": "ab274dd814ddeb30577f247c461e5b760804a498052aaf136522667d54e5e104"
+              },
+              {
+                "path": "digests",
+                "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+              }
+            ],
+            "placement": {
+              "onlineCpus": 10,
+              "cpuList": "0-9",
+              "memoryMiB": 3935
+            },
+            "job": "9b4488c7-d30f-4142-8652-d7e1fd2f5ba7",
+            "provider": {
+              "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+              "name": "node-alpha"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 178.45930999999996,
+              "execMs": 59441.27,
+              "stopMs": 21.161087000000407
+            }
+          }
+        ],
+        "qemu": [
+          {
+            "event": "exit",
+            "pid": 2728319,
+            "host": "node-alpha",
+            "atNs": "1797068564854908980",
+            "startedNs": "1797068505499892275",
+            "before": {
+              "state": "R",
+              "userTicks": 0,
+              "systemTicks": 0,
+              "startTicks": 3027947,
+              "guestTicks": 0
+            },
+            "after": {
+              "state": "Z",
+              "userTicks": 51609,
+              "systemTicks": 143,
+              "startTicks": 3027947,
+              "guestTicks": 51837
+            },
+            "clockTicksPerSecond": 100,
+            "finalSample": "zombie",
+            "guestCpuMs": 518370.0,
+            "guestProcessCpuMs": 517520.0
+          },
+          {
+            "event": "exit",
+            "pid": 2728320,
+            "host": "node-alpha",
+            "atNs": "1797068565153308931",
+            "startedNs": "1797068505507124856",
+            "before": {
+              "state": "R",
+              "userTicks": 0,
+              "systemTicks": 0,
+              "startTicks": 3027948,
+              "guestTicks": 0
+            },
+            "after": {
+              "state": "Z",
+              "userTicks": 51463,
+              "systemTicks": 142,
+              "startTicks": 3027948,
+              "guestTicks": 51677
+            },
+            "clockTicksPerSecond": 100,
+            "finalSample": "zombie",
+            "guestCpuMs": 516770.0,
+            "guestProcessCpuMs": 516050.0
+          }
+        ],
+        "commandElapsedMs": 59937.101938,
+        "wholeCommandGuestCpus": 17.270437951283782
+      },
+      {
+        "plan": {
+          "groups": [
+            {
+              "id": "batch0",
+              "provider": "node-alpha",
+              "cpus": 20,
+              "memoryMiB": 4096,
+              "command": [
+                "/bin/bash",
+                "-c",
+                "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 20 | xargs -P 20 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+              ],
+              "outputs": [
+                {
+                  "path": "start"
+                },
+                {
+                  "path": "end"
+                },
+                {
+                  "path": "digests",
+                  "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+                }
+              ]
+            },
+            {
+              "id": "batch1",
+              "provider": "node-gamma",
+              "cpus": 20,
+              "memoryMiB": 4096,
+              "command": [
+                "/bin/bash",
+                "-c",
+                "set -euo pipefail\nexport LC_ALL=C\ncat /proc/uptime >/out/start\ntimes\nseq 1 20 | xargs -P 20 -n1 bash -euo pipefail -c 'gzip -n -c /opt/span/linux-6.12.120.tar | sha256sum > /tmp/hash-$1' _\ntimes\ncat /proc/uptime >/out/end\ncat /tmp/hash-* >/out/digests\n"
+              ],
+              "outputs": [
+                {
+                  "path": "start"
+                },
+                {
+                  "path": "end"
+                },
+                {
+                  "path": "digests",
+                  "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+                }
+              ]
+            }
+          ]
+        },
+        "receipts": [
+          {
+            "id": "batch0",
+            "outputs": [
+              {
+                "path": "start",
+                "sha256": "a4c3dbe77165a3c0f92ff2f72c2e8156d8e4c54b4e4cf29d9894916da54a2d26"
+              },
+              {
+                "path": "end",
+                "sha256": "e8209404b82704163739b21ef7e0f449ce3f3197a3ad3d3ec671cb7cb9b6be54"
+              },
+              {
+                "path": "digests",
+                "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+              }
+            ],
+            "placement": {
+              "onlineCpus": 20,
+              "cpuList": "0-19",
+              "memoryMiB": 3933
+            },
+            "job": "a7a8d72d-7f6f-404f-a458-6feaed04f9d7",
+            "provider": {
+              "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+              "name": "node-alpha"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 245.9709469999998,
+              "execMs": 29712.901,
+              "stopMs": 18.036081999998714
+            }
+          },
+          {
+            "id": "batch1",
+            "outputs": [
+              {
+                "path": "start",
+                "sha256": "6805378af63ac60163df407db5e2e651e40a998072ac3aed699d98fc5a04ba71"
+              },
+              {
+                "path": "end",
+                "sha256": "c667c9ad70e74d13e8675da8511f66c4b2754a409d0197422c3c21c7c69086bb"
+              },
+              {
+                "path": "digests",
+                "sha256": "dab55def6efeae2f04eff008879df76d2d1512c79f4dc8f33b366c5526e50c99"
+              }
+            ],
+            "placement": {
+              "onlineCpus": 20,
+              "cpuList": "0-19",
+              "memoryMiB": 3933
+            },
+            "job": "5ebb9bb4-8c0c-4b22-8610-cbd4cc7f6bc8",
+            "provider": {
+              "id": "SHA256:9801585589bff287aeb9fc73f98598583cae8ac94701418b4f8d854ff32db036",
+              "name": "node-gamma"
+            },
+            "timings": {
+              "queuedMs": 0,
+              "bootMs": 282.72060999999985,
+              "execMs": 29785.402,
+              "stopMs": 22.21725200000219
+            }
+          }
+        ],
+        "qemu": [
+          {
+            "event": "exit",
+            "pid": 2821498,
+            "host": "node-alpha",
+            "atNs": "1797068925161629084",
+            "startedNs": "1797068895170432112",
+            "before": {
+              "state": "R",
+              "userTicks": 0,
+              "systemTicks": 1,
+              "startTicks": 3066914,
+              "guestTicks": 0
+            },
+            "after": {
+              "state": "Z",
+              "userTicks": 50334,
+              "systemTicks": 142,
+              "startTicks": 3066914,
+              "guestTicks": 50539
+            },
+            "clockTicksPerSecond": 100,
+            "finalSample": "zombie",
+            "guestCpuMs": 505390.0,
+            "guestProcessCpuMs": 504750.0
+          },
+          {
+            "event": "exit",
+            "pid": 490481,
+            "host": "node-gamma",
+            "atNs": "1797068925325473413",
+            "startedNs": "1797068895256053217",
+            "before": {
+              "state": "R",
+              "userTicks": 1,
+              "systemTicks": 1,
+              "startTicks": 3036292,
+              "guestTicks": 0
+            },
+            "after": {
+              "state": "Z",
+              "userTicks": 48280,
+              "systemTicks": 394,
+              "startTicks": 3036292,
+              "guestTicks": 48627
+            },
+            "clockTicksPerSecond": 100,
+            "finalSample": "zombie",
+            "guestCpuMs": 486270.0,
+            "guestProcessCpuMs": 486720.0
+          }
+        ],
+        "commandElapsedMs": 30485.639785000003,
+        "wholeCommandGuestCpus": 32.5287580314431
+      }
+    ]
+  }
+}

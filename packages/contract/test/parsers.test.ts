@@ -307,3 +307,24 @@ test("snapshot identity is validated in jobs, mount grants and guest receipts", 
   errorAt(parseMountGrant({ ...grant, mode: "rw" }), "$.mode");
   errorAt(parseMountGrant({ ...grant, snapshot: null }), "$.snapshot");
 });
+
+test("workspace change collection requires an isolated root and disjoint relative selections", () => {
+  const workspaceChanges = ["src", "bin/tool"];
+  const job = { isolation: "guest", where: { kind: "any" }, command: "make", cwd: "/workspace",
+    root: { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 },
+    mounts: [{ export: "results", at: "/out", mode: "rw" }], workspaceChanges };
+  const parsed = parseJob(job);
+  assert.ok(parsed.ok && parsed.value.isolation === "guest");
+  workspaceChanges[0] = "changed";
+  assert.deepEqual(parsed.value.workspaceChanges, ["src", "bin/tool"]);
+  assert.ok(parseJob({ ...job, workspaceChanges: [] }).ok);
+  for (const invalid of [["a", "a"], ["d/x", "d"], ["."], ["../x"], ["a//b"], ["x/."], ["/root"],
+    ["x\u0000"], ["a\\b"], ["\ud800"], ["e\u0301"], ["é".repeat(128)], [1]]) {
+    assert.equal(parseJob({ ...job, workspaceChanges: invalid }).ok, false);
+  }
+  const { root: _, ...withoutRoot } = job;
+  for (const invalid of [withoutRoot, { ...job, cwd: "/" }, { ...job, mounts: [] },
+    { ...job, mounts: [{ export: "results", at: "/out", mode: "ro" }] }]) {
+    assert.equal(parseJob(invalid).ok, false);
+  }
+});

@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+import { createGroupsFixture, measureGroups } from "../scripts/measure-groups.mjs";
+import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts } from "../packages/bench/src/span-mix-real.ts";
+
+const exec = promisify(execFile);
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+
+test("Groups fixture keeps the real scripts, proofs and reservations in both scratch modes", async () => {
+  const one = createGroupsFixture(["origin"]);
+  const two = createGroupsFixture(["origin", "peer"]);
+  const shared = createGroupsFixture(["origin", "peer"], true);
+  for (const providers of [[], [""], ["same", "same"], ["one", "two", "three"]]) {
+    assert.throws(() => createGroupsFixture(providers), /one or two distinct/);
+  }
+  assert.deepEqual(two, createGroupsFixture(["origin", "peer"]));
+  assert.deepEqual(two.plan.groups.map(({ id, cpus, memoryMiB }) => ({ id, cpus, memoryMiB })),
+    realJobs.map(({ id, cpus, memoryMiB }) => ({ id, cpus, memoryMiB: id === "gzip" ? 2048 : memoryMiB })));
+  assert.ok(one.plan.groups.every(({ provider }) => provider === "origin"));
+  assert.deepEqual(two.plan.groups.filter(({ provider }) => provider === "origin").map(({ id }) => id),
+    ["pigz", "browser", "install", "c-build", "gzip", "probe"]);
+  for (const [provider, cpus, memoryMiB] of [["origin", 20, 7424], ["peer", 13, 7168]]) {
+    const groups = two.plan.groups.filter(group => group.provider === provider);
+    assert.equal(groups.reduce((sum, group) => sum + group.cpus, 0), cpus);
+    assert.equal(groups.reduce((sum, group) => sum + group.memoryMiB, 0), memoryMiB);
+  }
+  assert.deepEqual(two.decoders, realDecoders);
+  assert.equal(two.expected.size, realExpected.size + 1);
+  for (const [key, digest] of realExpected) assert.equal(two.expected.get(key), digest);
+  for (const [index, group] of two.plan.groups.entries()) {
+    const [sh, flag, script] = group.command;
+    assert.deepEqual([sh, flag], ["/bin/sh", "-c"]);
+    await exec(sh, ["-n", "-c", script]);
+    assert.deepEqual(shared.plan.groups[index], { ...group,
+      command: [sh, flag, script.replace('/tmp/fabric-groups.XXXXXXXX', '"$out/.scratch.XXXXXXXX"')] });
+    assert.equal(one.plan.groups[index].command[2], script);
+    const { setup, body } = realScripts[group.id];
+    if (setup) assert.ok(script.includes(setup));
+    if (body) assert.ok(script.includes(body));
+    else assert.ok(script.includes('/opt/span/mix-work probe ' + realProbeSamples + ' "$out/samples" ""'));
+    for (const { path, sha256 } of group.outputs) {
+      const key = group.id + "/" + path;
+      assert.equal(sha256, realDecoders.has(key) ? undefined : two.expected.get(key));
+    }
+  }
+});
+
+test("the guest wrapper records success and setup failure and removes shared scratch", async t => {
+  const root = await mkdtemp(join(tmpdir(), "groups-wrapper-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const gzip = createGroupsFixture(["origin"], true).plan.groups.find(({ id }) => id === "gzip");
+  await writeFile(join(root, "uptime"), "10.00 0.00\n");
+  const shell = gzip.command[2]
+    .replace("out=/out", 'out="$1"')
+    .replaceAll("</proc/uptime", '<"$out/uptime"')
+    .replace("cat /proc/stat /proc/meminfo", "printf 'guest counters\\n'")
+    .replace("cat /proc/sys/kernel/random/boot_id", "printf 'guest boot\\n'");
+  const run = script => exec("/bin/sh", ["-c", script, "groups-test", root]);
+  await run(shell.replace(realScripts.gzip.body, 'printf worked > "$out/proof"'));
+  assert.equal(await readFile(join(root, "proof"), "utf8"), "worked");
+  assert.equal(await readFile(join(root, "result"), "utf8"), "10.00 0\n");
+  assert.ok(!(await readdir(root)).some(name => name.startsWith(".scratch.")));
+  await rm(join(root, "start"));
+  await assert.rejects(run(shell.replace("  snapshot work", "  exit 7\n  snapshot work")), { code: 7 });
+  assert.equal(await readFile(join(root, "result"), "utf8"), "10.00 7\n");
+  await assert.rejects(readFile(join(root, "start")), { code: "ENOENT" });
+  assert.ok(!(await readdir(root)).some(name => name.startsWith(".scratch.")));
+});
+
+test("measures through owner verification and retains CLI and verification failures", async t => {
+  const root = await mkdtemp(join(tmpdir(), "groups-harness-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, "cli.mjs");
+  const providers = ["origin", "peer"];
+  const fixture = createGroupsFixture(providers);
+  for (const key of realExpected.keys()) fixture.expected.set(key, hash(key));
+  await writeFile(cli, `
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { gzipSync, zstdCompressSync } from "node:zlib";
+const [verb, plan, imageFlag, image, outFlag, out, deadlineFlag, deadline, json] = process.argv.slice(2);
+assert.deepEqual([verb, basename(plan), imageFlag, outFlag, basename(out), deadlineFlag, deadline, json],
+  ["groups", "plan.json", "--image", "--out", "outputs", "--deadline", "12m", "--json"]);
+const { groups } = JSON.parse(await readFile(plan, "utf8"));
+const sampleCount = ${realProbeSamples};
+const deadlines = Array.from({ length: sampleCount }, (_, index) => (index + 1) * 50);
+await mkdir(out);
+const receipts = [];
+for (const [index, group] of groups.entries()) {
+  const directory = join(out, group.id);
+  const outputs = [];
+  await mkdir(directory);
+  for (const { path } of group.outputs) {
+    const key = group.id + "/" + path;
+    const busy = { "stats-setup": 100, "stats-work": 145, "stats-end": 370 }[path];
+    let bytes = {
+      setup: "10.25\\n", start: "10.25 12.00\\n", result: "15.40 0\\n",
+      "boot-id": "00000000-0000-0000-0000-" + String(index + 1).padStart(12, "0") + "\\n",
+      "clock-ticks": "100\\n",
+      "deadlines.txt": deadlines.join("\\n") + "\\n",
+      samples: "count " + sampleCount + "\\n" + deadlines.map(deadline => deadline + " 2000000\\n").join(""),
+    }[path] ?? key;
+    if (busy !== undefined) bytes = "cpu  " + busy + " 0 11 1355 0 2 3 0 5 0\\ncpu0 1 0 1 2 0 0 0 0 0 0\\n" +
+      "MemTotal: 2048000 kB\\nMemAvailable: 1216000 kB\\nShmem: 882 kB\\n";
+    if (image === "bad-samples" && path === "samples") bytes = "count 1\\n50 0\\n";
+    if (path.endsWith(".gz")) bytes = gzipSync(image === "bad-archive" && group.id === "pigz" ? "wrong" : bytes);
+    if (path.endsWith(".zst")) bytes = zstdCompressSync(bytes);
+    if (image === "cli-failure" && group.id === "project-test" && path === "proof") continue;
+    await writeFile(join(directory, path), bytes);
+    outputs.push({ path, sha256: createHash("sha256").update(bytes).digest("hex") });
+  }
+  const provider = { name: group.provider, id: group.provider };
+  const receipt = { kind: "guest", provider, backend: { kind: "native-vm" },
+    placement: { onlineCpus: group.cpus }, root: { sha256: "b".repeat(64) } };
+  receipts.push({ id: group.id, provider, outcome: { status: "done", exitCode: 0, receipt }, outputs });
+}
+if (image === "missing-receipt") delete receipts[0].outcome.receipt;
+if (image === "changed-root") receipts[1].outcome.receipt.root.sha256 = "c".repeat(64);
+if (image === "bad-placement") receipts[0].provider.name = "unexpected-provider";
+if (image === "bad-receipt-digest") receipts[0].outputs[0].sha256 = "a".repeat(64);
+if (image === "cli-failure") {
+  process.exitCode = 7;
+  console.error("fixture guest failed");
+}
+console.log(JSON.stringify({ published: image === "missing-publication" ? undefined : image !== "cli-failure", groups: receipts }));
+`);
+
+  const run = image => measureGroups({ image, out: join(root, image), providers }, { cli, fixture });
+  const success = await run("success");
+  assert.equal(success.ok, true, JSON.stringify(success.errors));
+  assert.deepEqual(success.cliExit, { code: 0, signal: null, error: undefined });
+  assert.ok(success.elapsedMs >= success.cliMs);
+  assert.equal(success.scratch, "guest-private");
+  assert.equal(success.receipts.groups.length, realJobs.length);
+  assert.equal(success.groups.length, realJobs.length);
+  const probe = success.groups.find(({ id }) => id === "probe").observation.probe;
+  assert.equal(probe.mode, "fixed-window");
+  assert.equal(probe.sampleCount, realProbeSamples);
+  assert.equal(probe.p99Ms, 2);
+  for (const group of success.groups) {
+    assert.equal(group.observation.setupMs, 1750);
+    assert.equal(group.observation.durationMs, 3400);
+    assert.deepEqual(group.observation.guestUptimeSeconds, { setup: 10.25, work: 12, end: 15.4 });
+    assert.equal(group.guest.setupCpuSeconds, 0.45);
+    assert.equal(group.guest.workCpuSeconds, 2.25);
+    assert.equal(group.guest.end.memoryKiB.Shmem, 882);
+    for (const output of group.outputs) {
+      const key = group.id + "/" + output.path;
+      if (realDecoders.has(key)) {
+        assert.equal(output.decodedSha256, hash(key));
+        assert.notEqual(output.sha256, output.decodedSha256);
+      }
+    }
+  }
+  await assert.rejects(run("success"), { code: "EEXIST" });
+  for (const [image, error] of [["bad-archive", /SHA-256 mismatch for pigz\/linux-1.tar.gz/],
+    ["missing-receipt", /missing or mismatched native guest receipt/],
+    ["changed-root", /Expected one immutable root/],
+    ["missing-publication", /did not publish/],
+    ["bad-samples", /probe: Missing or invalid probe samples/],
+    ["bad-placement", /pigz: expected provider origin, received unexpected-provider/],
+    ["bad-receipt-digest", /CLI and owner output digests differ for pigz\/linux-1.tar.gz/],
+    ["cli-failure", /Groups CLI failed: 7/]]) {
+    const failure = await run(image);
+    assert.equal(failure.ok, false);
+    assert.match(failure.errors.join("\n"), error);
+    assert.equal(failure.receipts.groups.length, realJobs.length);
+    const stored = JSON.parse(await readFile(join(root, image, "result.json"), "utf8"));
+    assert.deepEqual(stored, JSON.parse(JSON.stringify(failure)));
+  }
+  const failed = JSON.parse(await readFile(join(root, "cli-failure", "result.json"), "utf8"));
+  assert.ok(failed.errors.includes("Missing or nonregular output project-test/proof"));
+  assert.match(await readFile(join(root, "cli-failure", "cli.stderr"), "utf8"), /fixture guest failed/);
+});
+
+test("the recorded mixed comparison includes only complete pairs with stable background containers", async () => {
+  const record = JSON.parse(await readFile(new URL("../demos/cluster/results/groups-mix-real-two-host-2026-12-12.json", import.meta.url)));
+  const pairs = record.pairs.filter(pair => pair.stableContainers);
+  assert.equal(pairs.length, 5);
+  for (const arm of ["one", "two"]) {
+    const samples = pairs.map(pair => pair[arm]);
+    const times = samples.map(sample => sample.elapsedMs).sort((a, b) => a - b);
+    assert.deepEqual(record.stablePairSummary[arm].elapsedMs, { min: times[0], median: times[2], max: times[4] });
+    for (const sample of samples) {
+      assert.equal(sample.proofs, 10);
+      assert.equal(Object.keys(sample.jobs).length, 8);
+      assert.equal(new Set(Object.values(sample.jobs).map(job => job.host)).size, arm === "one" ? 1 : 2);
+      assert.equal(sample.probe.sampleCount, 200);
+      const { pigz, "project-build": build } = sample.jobs;
+      assert.ok(pigz.workCpuSeconds > 0 && build.workCpuSeconds > 0);
+      assert.ok(Math.min(pigz.endAt, build.endAt) > Math.max(pigz.workAt, build.workAt));
+    }
+  }
+  const { one, two } = record.stablePairSummary;
+  assert.equal(record.ratioOfMedians, Number((one.elapsedMs.median / two.elapsedMs.median).toFixed(4)));
+});
+
+test("the capacity observation counts guest ticks once over a common interval", async () => {
+  const record = JSON.parse(await readFile(new URL("../demos/cluster/results/groups-capacity-2026-12-12.json", import.meta.url)));
+  for (const trial of record.cases) {
+    const times = trial.traces.map(trace => trace.samples);
+    const origin = BigInt(times[0][0][0]);
+    const offset = sample => Number(BigInt(sample[0]) - origin);
+    const start = Math.min(...times.map(samples => offset(samples[0])));
+    const end = Math.max(...times.map(samples => offset(samples.at(-1))));
+    const ticks = times.reduce((sum, samples) => sum + samples.at(-1)[1] - samples[0][1], 0);
+    assert.equal(trial.intervalSeconds, (end - start) / 1e9);
+    assert.equal(trial.averageActiveGuestCpus, ticks / 100 / trial.intervalSeconds);
+    for (const [i, group] of trial.plan.groups.entries()) {
+      assert.equal(trial.receipts[i].provider.name, group.provider);
+      assert.equal(trial.receipts[i].placement.onlineCpus, group.cpus);
+      assert.equal(trial.receipts[i].outputs.find(output => output.path === "digests").sha256,
+        group.outputs.find(output => output.path === "digests").sha256);
+    }
+  }
+});
+
+test("the 40-task capacity check uses the entire command and verifies both groups", async () => {
+  const record = JSON.parse(await readFile(new URL("../demos/cluster/results/groups-capacity-2026-12-12.json", import.meta.url)));
+  for (const trial of record.fortyTaskCheck.cases) {
+    assert.equal(trial.qemu.length, 2);
+    const cpuMs = trial.qemu.reduce((sum, vm) => {
+      assert.equal(vm.finalSample, "zombie");
+      return sum + (vm.after.guestTicks - vm.before.guestTicks) * 1000 / vm.clockTicksPerSecond;
+    }, 0);
+    assert.equal(trial.wholeCommandGuestCpus, cpuMs / trial.commandElapsedMs);
+    assert.equal(trial.receipts.length, 2);
+    for (const [i, receipt] of trial.receipts.entries()) {
+      const group = trial.plan.groups[i];
+      assert.equal(receipt.provider.name, group.provider);
+      assert.equal(receipt.placement.onlineCpus, group.cpus);
+      assert.equal(receipt.outputs.find(output => output.path === "digests").sha256,
+        group.outputs.find(output => output.path === "digests").sha256);
+    }
+  }
+});

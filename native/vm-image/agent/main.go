@@ -6,7 +6,7 @@
 //
 //	guest to host: H hello (JSON), S what the guest observed and the pid of
 //	               the started command (JSON), 1 stdout, 2 stderr, X exit (JSON),
-//	               F failure before the command ran (JSON)
+//	               F agent failure (JSON)
 //	host to guest: J job (JSON), I stdin bytes after a uint32 sequence, E just
 //	               its uint32 sequence, O the last output frame's stream byte
 //	guest to host: A acknowledges a stdin sequence with 1 on success or 0 on close
@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 6
+	protocol    = 7
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -57,13 +57,14 @@ type rootSpec struct {
 
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
-	Argv   [][]byte  `json:"argv"`
-	Env    [][]byte  `json:"env"`
-	Cwd    []byte    `json:"cwd"`
-	Stdin  bool      `json:"stdin"`
-	User   string    `json:"user"`
-	Mounts []mount   `json:"mounts"`
-	Root   *rootSpec `json:"root"`
+	WorkspaceChanges []string  `json:"workspaceChanges"`
+	Argv             [][]byte  `json:"argv"`
+	Env              [][]byte  `json:"env"`
+	Cwd              []byte    `json:"cwd"`
+	Stdin            bool      `json:"stdin"`
+	User             string    `json:"user"`
+	Mounts           []mount   `json:"mounts"`
+	Root             *rootSpec `json:"root"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -275,6 +276,21 @@ func reap(command int) (syscall.WaitStatus, syscall.Rusage, error) {
 	}
 }
 
+func reapWriters() error {
+	// Init adopts detached descendants as their parents exit. Reap the whole
+	// tree, including Linux clone children, before inspecting its writes.
+	for {
+		_, err := syscall.Wait4(-1, nil, syscall.WALL, nil)
+		switch err {
+		case nil, syscall.EINTR:
+		case syscall.ECHILD:
+			return nil
+		default:
+			return err
+		}
+	}
+}
+
 func milliseconds(value syscall.Timeval) float64 {
 	return float64(value.Sec)*1000 + float64(value.Usec)/1000
 }
@@ -283,7 +299,7 @@ func milliseconds(value syscall.Timeval) float64 {
 // read-only below, a tmpfs above for whatever the job writes, and the mounts
 // setupSystem made moved inside. A mount move and a chroot do this because
 // pivot_root cannot leave the initial RAM filesystem.
-func enterRoot(spec rootSpec) error {
+func enterRoot(spec rootSpec, workspace bool) error {
 	device := ""
 	names, _ := filepath.Glob("/sys/block/vd*/serial")
 	for _, name := range names {
@@ -316,7 +332,11 @@ func enterRoot(spec rootSpec) error {
 	if err := os.Chmod(upper, 0755); err != nil {
 		return err
 	}
-	if err := syscall.Mount("overlay", root, "overlay", 0, "lowerdir="+lower+",upperdir="+upper+",workdir="+work); err != nil {
+	options := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work
+	if workspace {
+		options += ",redirect_dir=on"
+	}
+	if err := syscall.Mount("overlay", root, "overlay", 0, options); err != nil {
 		return fmt.Errorf("mount overlay: %w", err)
 	}
 	for _, system := range []string{"/proc", "/sys", "/dev"} {
@@ -584,10 +604,22 @@ func run(control *port, work job) {
 		fail("job", errors.New("the job names no command"))
 		return
 	}
+	collectChanges := len(work.WorkspaceChanges) != 0
+	if work.WorkspaceChanges != nil {
+		if work.Root == nil || string(work.Cwd) != workspaceDirectory || len(work.Mounts) != 1 ||
+			work.Mounts[0].Path != workspaceOutput || work.Mounts[0].ReadOnly {
+			fail("job", errors.New("workspace changes require a root, cwd /workspace and one writable /out mount"))
+			return
+		}
+		if err := validateWorkspaceSelectors(work.WorkspaceChanges); err != nil {
+			fail("job", err)
+			return
+		}
+	}
 	var rootMs *float64
 	if work.Root != nil {
 		begun := time.Now()
-		if err := enterRoot(*work.Root); err != nil {
+		if err := enterRoot(*work.Root, work.WorkspaceChanges != nil); err != nil {
 			fail("root", err)
 			return
 		}
@@ -595,7 +627,13 @@ func run(control *port, work job) {
 		rootMs = &elapsed
 	}
 	attached, err := attach(work.Mounts)
-	release := sync.OnceFunc(func() { detach(work.Mounts[:len(attached)], attached) })
+	var output *os.File
+	release := sync.OnceFunc(func() {
+		if output != nil {
+			output.Close()
+		}
+		detach(work.Mounts[:len(attached)], attached)
+	})
 	defer release()
 	if err != nil {
 		release()
@@ -635,6 +673,20 @@ func run(control *port, work job) {
 	if shellStatus != 0 {
 		notStarted(shellStatus, map[int]string{126: "cannot execute", 127: "command not found"}[shellStatus])
 		return
+	}
+	var baseline map[string]workspaceEntry
+	var workspaceBuffer []byte
+	if collectChanges {
+		workspaceBuffer = make([]byte, 64<<10)
+		baseline, err = baselineWorkspace(work.WorkspaceChanges, workspaceBuffer)
+		if err == nil {
+			output, err = openWorkspaceDirectory(workspaceOutput)
+		}
+		if err != nil {
+			release()
+			fail("workspace-changes", err)
+			return
+		}
 	}
 	stdout, stdoutWriter, _ := os.Pipe()
 	stderr, stderrWriter, _ := os.Pipe()
@@ -765,11 +817,29 @@ func run(control *port, work job) {
 	wallMs := float64(time.Since(begun).Microseconds()) / 1000
 	// The machine exists for this command. Whatever it left running holds the
 	// output pipes open, so end it and then drain what was already written.
-	_ = syscall.Kill(-1, syscall.SIGKILL)
+	killErr := syscall.Kill(-1, syscall.SIGKILL)
+	var changeErr error
+	if collectChanges && err == nil && status.Exited() && status.ExitStatus() == 0 {
+		if killErr != nil && killErr != syscall.ESRCH {
+			changeErr = fmt.Errorf("kill remaining guest processes: %w", killErr)
+		} else if reapErr := reapWriters(); reapErr != nil {
+			changeErr = fmt.Errorf("reap remaining guest processes: %w", reapErr)
+		}
+		if changeErr != nil {
+			release()
+			fail("workspace-changes", changeErr)
+			return
+		}
+		changeErr = collectWorkspaceChanges(output, work.WorkspaceChanges, baseline, workspaceBuffer)
+	}
 	streams.Wait()
 	release()
 	if err != nil {
 		fail("wait", err)
+		return
+	}
+	if changeErr != nil {
+		fail("workspace-changes", changeErr)
 		return
 	}
 	report := map[string]any{"wallMs": wallMs, "userMs": milliseconds(usage.Utime), "systemMs": milliseconds(usage.Stime),

@@ -414,6 +414,15 @@ test("the host expects the protocol the agent source declares, and the image rec
   assert.match(recipe, /\\"agentProtocol\\": \$agent_protocol,/);
 });
 
+test("the native payload keeps workspace selections separate from the guest argv and environment", () => {
+  const workspaceChanges = ["src", "dist/a b"];
+  const options = { cwd: "/workspace", workspaceChanges, root: { image: "root.img" } };
+  const payload = JSON.parse(jobPayload("make", ["test"], options));
+  assert.deepEqual(payload.workspaceChanges, workspaceChanges);
+  assert.deepEqual(payload.argv.map(item => Buffer.from(item, "base64").toString()), ["make", "test"]);
+  assert.ok(!Object.hasOwn(JSON.parse(jobPayload("make", [])), "workspaceChanges"));
+});
+
 test("native validation considers guest paths and preserves raw argv", async () => {
   const payload = JSON.parse(jobPayload("printf", [Buffer.of(255)]));
   assert.equal(payload.argv[1], "/w==");

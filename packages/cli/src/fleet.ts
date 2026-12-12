@@ -117,6 +117,12 @@ interface FleetGuestOptions {
   onStdin?: GuestIo["onStdin"];
 }
 
+type FleetGuestRequest = Omit<GuestRequest, "root"> & {
+  readonly workspaceChanges?: readonly string[];
+  readonly provider?: ProviderId;
+  readonly mounts?: readonly Mount[];
+};
+
 /** A root for fleet guests: an uncompressed tar, what it holds when known, and the instruction set its programs need. */
 export interface FleetRoot {
   readonly archive: string;
@@ -216,15 +222,16 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     };
   const pending = new Set<Promise<unknown>>();
   let closing = false;
-  async function scheduleMany(requests: readonly Omit<GuestRequest, "root">[],
+  async function scheduleMany(requests: readonly FleetGuestRequest[],
     { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
-    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs }): GuestJob => ({
+    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, provider: target = provider, mounts: mounted = mounts }): GuestJob => ({
       ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(architecture && { architecture }),
       ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
-      ...(provider && { where: { kind: "provider", id: provider } }), ...(backend && { backend }), ...(mounts?.length && { mounts }),
+      ...(target && { where: { kind: "provider", id: target } }), ...(backend && { backend }),
+      ...(mounted?.length && { mounts: mounted }), ...(workspaceChanges && { workspaceChanges }),
     }));
     const path = archive;
     const scheduled = pool.schedule(guests, { signal, deadlineMs,
@@ -274,18 +281,20 @@ export async function prepareFleetGuest(source: string | FleetRoot | undefined, 
  * exported when the platform cannot be chosen.
  */
 export async function attachImage(fleet: Fleet, requested: RequestedGuest, reference: string, explicit: GuestArchitecture | undefined,
-  signal: AbortSignal, among?: readonly ReadyProviderView[]) {
+  signal: AbortSignal, among?: readonly ReadyProviderView[], workspace?: string) {
   const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
   const architecture = rootArchitecture(eligible, explicit, `image ${reference}`);
   const { request, image, container } = await resolveGuestRequest(requested, { reference, platform: guestPlatform(architecture) }, signal);
-  const prepared = await container!.prepareImageArchive(image!, signal, fleet.home);
+  const snapshot = workspace === undefined ? undefined :
+    await (await import("./group-root.ts")).prepareGroupRoot({ ...image!, user: request.user }, workspace, signal, fleet.home);
+  const prepared = snapshot?.prepared ?? await container!.prepareImageArchive(image!, signal, fleet.home);
   try {
     await fleet.attach({ archive: prepared.archive, root: prepared.root, architecture, lease: prepared });
   } catch (error) {
     await prepared[Symbol.asyncDispose]();
     throw error;
   }
-  return { request, image: image! };
+  return { request, image: image!, snapshot };
 }
 
 /** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */

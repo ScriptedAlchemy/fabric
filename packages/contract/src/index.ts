@@ -31,6 +31,7 @@ export {
   guestJob,
   MAX_CAPTURED_OUTPUT_UNITS,
   parseJob,
+  parseWorkspaceChanges,
   parseJobJson,
   parseFleetJobJson,
   parseJobEvent,

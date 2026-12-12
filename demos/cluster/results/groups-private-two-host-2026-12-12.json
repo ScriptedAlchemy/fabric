@@ -1,0 +1,123 @@
+{
+  "scope": "One correctness check of fabric groups on two physical ARM64 KVM hosts. Both jobs use the same private pathname. This does not demonstrate overlapping CPU work or measure speedup.",
+  "method": [
+    "Use the pinned real mix image with the static mix-work helper added as described in native/span/mix-work/README.md. Save the plan below as smoke.json.",
+    "fabric groups smoke.json --deadline 12m --json --image fabric-groups:groups403.3ifIHsg0 --out smoke2",
+    "Run sha256sum smoke2/*/proof on the owner. Both hashes matched the plan. The initial launcher passed an extra empty argument and exited before dispatch."
+  ],
+  "base": "403b4bc9dd1f778daf218a8ff885150cc44972c2 with uncommitted groups changes before comment cleanup",
+  "cliSha256": "71565bf3439ca455616da2be72a800515674928cd8c7495818ee4de390c4075f",
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "image": {
+    "reference": "fabric-groups:groups403.3ifIHsg0",
+    "identity": "sha256:3e4ef0ff9169bcaae16caf07303608ee864543a7a2f4f3f293029ba1cea346d0",
+    "platform": "linux/arm64"
+  },
+  "plan": {
+    "groups": [
+      {
+        "id": "job0",
+        "provider": "node-alpha",
+        "cpus": 1,
+        "memoryMiB": 512,
+        "command": [
+          "/bin/sh",
+          "-ec",
+          "echo 0 >/tmp/same; cat /tmp/same >/out/proof"
+        ],
+        "outputs": [
+          {
+            "path": "proof",
+            "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+          }
+        ]
+      },
+      {
+        "id": "job1",
+        "provider": "node-gamma",
+        "cpus": 1,
+        "memoryMiB": 512,
+        "command": [
+          "/bin/sh",
+          "-ec",
+          "echo 1 >/tmp/same; cat /tmp/same >/out/proof"
+        ],
+        "outputs": [
+          {
+            "path": "proof",
+            "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+          }
+        ]
+      }
+    ]
+  },
+  "published": true,
+  "groups": [
+    {
+      "id": "job0",
+      "exitCode": 0,
+      "receipt": {
+        "job": "afaeb242-e52e-4ea9-bbf3-f361a418db6a",
+        "provider": {
+          "id": "SHA256:ec0c5d7c4510b9c0fcc49320439d840a1138b2e1d47bdc223df08b6404bc29b6",
+          "name": "node-alpha"
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 485
+        },
+        "root": {
+          "sha256": "8632332eea08a5f18f2532f6ce83a3c9db1675a499bba972cfd2accec1824623",
+          "cache": "miss",
+          "buildMs": 11045
+        },
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+        }
+      },
+      "outputs": [
+        {
+          "path": "proof",
+          "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+        }
+      ]
+    },
+    {
+      "id": "job1",
+      "exitCode": 0,
+      "receipt": {
+        "job": "96d9caa9-8540-4ae6-86f9-3e41a8d6718d",
+        "provider": {
+          "id": "SHA256:9801585589bff287aeb9fc73f98598583cae8ac94701418b4f8d854ff32db036",
+          "name": "node-gamma"
+        },
+        "placement": {
+          "onlineCpus": 1,
+          "cpuList": "0",
+          "memoryMiB": 485
+        },
+        "root": {
+          "sha256": "8632332eea08a5f18f2532f6ce83a3c9db1675a499bba972cfd2accec1824623",
+          "cache": "miss",
+          "buildMs": 8043
+        },
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+        }
+      },
+      "outputs": [
+        {
+          "path": "proof",
+          "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+        }
+      ]
+    }
+  ]
+}

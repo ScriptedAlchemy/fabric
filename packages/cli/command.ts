@@ -39,6 +39,7 @@ const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
   fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
+  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR] [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
   ${shareUsage}
@@ -90,6 +91,13 @@ on different members.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
+fabric groups runs each plan command in its own native fleet guest from one image.
+Each group declares id, command (argv), cpus, memoryMiB, and outputs with paths relative to /out.
+A group can also name a provider and include a sha256 for any output.
+--workspace DIR starts each command in a private copy-on-write /workspace from a stable source directory.
+Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
+--deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.
+NEW_DIR is published only after every group succeeds and all outputs are verified.
 Run reports go to stderr by default. Use --report-fd with an open writable descriptor
 of 3 or higher to get separate workload stdout, workload stderr, and reports.
 fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
@@ -109,7 +117,7 @@ ${serviceNotes}
 // A note paragraph starts at a line naming its topic and runs until the next topic starts.
 // A note line also concerns any other command it names.
 const noteTopics: [prefix: string, command: string][] = [
-  ["local prefers ", "run"], ["fabric span ", "span"], ["Batch files ", "batch"], ["Run reports ", "run"],
+  ["local prefers ", "run"], ["fabric span ", "span"], ["Batch files ", "batch"], ["fabric groups ", "groups"], ["Run reports ", "run"],
   ["fabric open ", "open"], ["fabric share ", "share"], ["fabric bench ", "bench"],
   ["fabric service ", "service"],
 ];
@@ -253,7 +261,7 @@ Use fabric COMMAND --help for command details.
 `);
     return 0;
   }
-  const commands = ["run", "span", "batch", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands];
+  const commands = ["run", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands];
   if (command === "help") {
     const [topic] = args;
     if (!topic || args.length !== 1 || !commands.includes(topic)) throw new UsageError("Use fabric help COMMAND. See fabric --help for the command list.");
@@ -267,6 +275,7 @@ Use fabric COMMAND --help for command details.
   if (command === "run") return withJobSignals(async signal => (await import("./src/run.ts")).run(args, signal, () => { process.stdout.write(commandUsage("run")); }));
   if (command === "span") return (await import("./src/span.ts")).spanCommand(args, () => { process.stdout.write(commandUsage("span")); }).catch(usageFromArguments);
   if (command === "batch") return withJobSignals(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal).catch(usageFromArguments));
+  if (command === "groups") return withJobSignals(async signal => (await import("./src/groups.ts")).groupsCommand(args, signal).catch(usageFromArguments));
   if (command === "doctor") {
     if (args.length) throw new UsageError("fabric doctor takes no arguments.");
     return doctor();

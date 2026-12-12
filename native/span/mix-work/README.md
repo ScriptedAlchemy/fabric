@@ -51,3 +51,43 @@ not presented as evidence about a longer job.
 The BusyBox smoke tier uses `mix-work`, the static ARM64 workload fixture built
 beside the span agent. It exercises the same launch, verification and reporting
 paths in Wasm and native guests.
+
+## Compare independent fleet guests
+
+Run `npm run build` on the ARM64 client, then add the same static probe to
+the pinned image. Keep the original image for the Span control.
+
+```sh
+docker build --network none -t fabric-groups:real -f - dist/span/linux-arm64 <<'DOCKER'
+FROM fabric-span-mix:real
+COPY mix-work /opt/span/mix-work
+DOCKER
+```
+
+Replace ALPHA and BETA with enrolled providers on different physical hosts.
+Each invocation needs a new output directory. Keep enough disk space for
+five compressed Linux archives per invocation.
+
+```sh
+node scripts/measure-groups.mjs --image fabric-groups:real --out shared-one --provider ALPHA --shared-scratch
+node scripts/measure-groups.mjs --image fabric-groups:real --out private-one --provider ALPHA
+node scripts/measure-groups.mjs --image fabric-groups:real --out private-two --provider ALPHA --provider BETA
+```
+
+The first two runs isolate the cost of unpacking, building and cleaning up on
+an export versus guest storage. Each job has its own export in both cases.
+The last two runs isolate placement. The jobs request 33 vCPUs in total, so
+a 20-core provider must queue some jobs. ALPHA keeps the archive writers and the
+probe. BETA runs the project build and tests. The split reserves 20 vCPUs
+and 7,424 MiB on ALPHA and 13 vCPUs and 7,168 MiB on BETA. Both plans raise
+gzip's reservation to 2,048 MiB because the 512 MiB guest reported output
+errors during the initial mixed runs. The guest counters
+show how much CPU time each job actually used.
+
+Inspect `result.json` and the CLI logs in each directory. The elapsed time
+includes CLI launch, image preparation, queueing, guest startup, publication
+and independent verification of all ten proofs. The probe covers its own
+fixed ten-second window. Its latency can only describe jobs active during
+that window. A successful invocation alone cannot establish scaling. Check
+physical host identity and concurrent guest CPU activity independently,
+separate cold and warm caches, and alternate repeated comparisons.
