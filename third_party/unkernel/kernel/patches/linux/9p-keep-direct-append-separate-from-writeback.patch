@@ -1,4 +1,5 @@
 From: ScriptedAlchemy <zackary.l.jackson@gmail.com>
+Date: Fri, 11 Dec 2026 14:40:12 -0800
 Subject: [PATCH] 9p: Keep direct append separate from writeback
 
 On a direct I/O mount, a 9P2000.L server can choose the real EOF for
