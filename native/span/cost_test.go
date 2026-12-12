@@ -1,6 +1,7 @@
 package main
 
 import (
+	"hash/maphash"
 	"testing"
 	"time"
 )
@@ -16,15 +17,14 @@ func TestPlaceBreakEven(t *testing.T) {
 		{"short CPU", 4, 0, 0, execCost{cpu: 2 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
 		{"long CPU", 4, 0, 0, execCost{cpu: 150 * ms, known: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
 		{"slow offload", 4, 0, 0, execCost{cpu: 150 * ms, known: true, setup: 50 * ms}, Decision{Local, ReasonBreakEven}},
-		{"large shared read", 8, 0, 0, execCost{hint: costHint{local: true}, setup: ms, explore: true}, Decision{Local, ReasonBreakEven}},
+		{"large shared read", 8, 0, 0, execCost{hint: costHint{local: true}, setup: ms}, Decision{Local, ReasonBreakEven}},
 		{"waiting leaves free CPU", 6, 3, 0, execCost{cpu: 150 * ms, known: true, setup: ms}, Decision{Local, ReasonFreeCPU}},
-		{"waiting alone is not CPU work", 4, 0, 0, execCost{known: true, setup: ms, explore: true}, Decision{Local, ReasonBreakEven}},
+		{"waiting alone is not CPU work", 4, 0, 0, execCost{known: true, setup: ms}, Decision{Local, ReasonBreakEven}},
 		{"other member loaded", 4, 0, 4, execCost{hint: costHint{cpu: time.Second}, setup: ms}, Decision{Local, ReasonLessLoaded}},
 		{"near threshold stays local", 4, 0, 0, execCost{cpu: 48 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
 		{"above lower threshold stays remote", 4, 0, 0, execCost{cpu: 48 * ms, known: true, warm: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
 		{"explicit CPU hint", 4, 0, 0, execCost{hint: costHint{cpu: 90 * ms}, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
 		{"unmeasured family", 4, 0, 0, execCost{setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
-		{"probe unmeasured family", 4, 0, 0, execCost{explore: true}, Decision{Remote, ReasonBusy}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 4, Local: c.local, Waiting: c.waiting,
@@ -37,7 +37,7 @@ func TestPlaceBreakEven(t *testing.T) {
 	if !countsAsLoad(ReasonBreakEven) {
 		t.Fatal("a process kept for cost must still contribute to origin load")
 	}
-	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 20, Local: 12, RemoteCapacity: 20, Cost: execCost{explore: true}}
+	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 20, Local: 12, RemoteCapacity: 20}
 	if got := Place(f); got != (Decision{Local, ReasonFreeCPU}) {
 		t.Fatalf("a modest burst on 20 vCPUs went %+v", got)
 	}
@@ -51,37 +51,63 @@ func TestPlacementCostObservations(t *testing.T) {
 	const ms = time.Millisecond
 	var p placementCosts
 	const tiny, heavy, waiting, unknown = 1, 2, 3, 4
-	p.observeRemote(tiny, 41*ms, ms, ms)
-	p.observeRemote(heavy, 440*ms, 400*ms, 360*ms)
-	p.observeRemote(waiting, 440*ms, 400*ms, ms)
+	p.observeRemote(tiny, 41*ms, ms, ms, false)
+	p.observeRemote(heavy, 440*ms, 400*ms, 360*ms, false)
+	p.observeRemote(waiting, 440*ms, 400*ms, ms, false)
 	p.observeLocal(tiny, 2*ms)
 	p.observeLocal(unknown, time.Second)
-	facts := func(f uint64) execCost { return p.facts(f, costHint{}, 4, 4, 0, 4) }
+	facts := func(f uint64) execCost { return p.facts(f, costHint{}) }
 	if facts(tiny).setup != 40*ms || facts(tiny).worthwhile(4, 4, 0, 4) || facts(waiting).cpu != 0 {
 		t.Fatalf("bad setup, tiny, or waiting observation %+v %+v", facts(tiny), facts(waiting))
 	}
 	if !facts(heavy).worthwhile(4, 4, 0, 4) || facts(unknown).known {
 		t.Fatalf("bad heavy or unknown observation %+v %+v", facts(heavy), facts(unknown))
 	}
-	if !p.mayProbe(facts(unknown)) {
+	probes := func(f uint64) bool {
+		_, probe := p.decide(busyProbeFacts(), f, costHint{}, false)
+		return probe
+	}
+	if !probes(unknown) {
 		t.Fatal("an unknown family should be able to probe under pressure")
 	}
-	p.startProbe()
+	p.startProbe(unknown)
 	p.attempt += attemptsBetweenProbes - 1
-	if p.mayProbe(facts(unknown)) {
+	if probes(unknown) {
 		t.Fatal("a probe is already outstanding")
 	}
 	p.probing = false
-	if p.mayProbe(facts(unknown)) {
+	if probes(unknown) {
 		t.Fatal("another probe is too soon")
 	}
 	p.attempt++
-	if !p.mayProbe(facts(unknown)) || p.mayProbe(facts(tiny)) {
+	if !probes(unknown) || probes(tiny) {
 		t.Fatal("only the unknown family should be eligible to probe")
 	}
-	p.observeRemote(heavy, 500*ms, 40*ms, 40*ms)
+	p.observeRemote(heavy, 500*ms, 40*ms, 40*ms, false)
 	if facts(heavy).setup <= 40*ms {
 		t.Fatal("a slower transfer did not raise the measured setup cost")
+	}
+}
+
+func TestInterpreterFamilies(t *testing.T) {
+	seed := maphash.MakeSeed()
+	for _, interpreter := range []string{"/usr/bin/python3", "/bin/python3.14", "/usr/bin/node"} {
+		family := func(args ...string) uint64 {
+			return hashExecFamily(seed, interpreter, execFamilyKind(interpreter), append([]string{interpreter}, args...))
+		}
+		wait := family("wait_for_file")
+		small := family("cpu_worker", "small-input")
+		if wait == small || small != family("cpu_worker", "large-input", "extra") || small != family("--", "cpu_worker") {
+			t.Fatalf("%s did not separate programs or keep a script family stable", interpreter)
+		}
+		var p placementCosts
+		p.observeRemote(wait, 440*time.Millisecond, 400*time.Millisecond, time.Millisecond, false)
+		if d, probe := p.decide(busyProbeFacts(), wait, costHint{}, true); d.Reason != ReasonBreakEven || probe {
+			t.Fatalf("%s waiting script was placed: %+v, probe %v", interpreter, d, probe)
+		}
+		if d, probe := p.decide(busyProbeFacts(), small, costHint{}, true); d.Where != Remote || !probe {
+			t.Fatalf("%s other script could not explore: %+v, probe %v", interpreter, d, probe)
+		}
 	}
 }
 

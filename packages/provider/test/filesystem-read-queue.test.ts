@@ -46,24 +46,24 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
   const FileHandle = probe.constructor as unknown as { prototype: { read: ReadMethod } };
   await probe.close();
   const originalRead = FileHandle.prototype.read;
-  let releaseFirst: ReturnType<typeof deferred<ReadResult>> | undefined;
-  let releaseSecond: ReturnType<typeof deferred<ReadResult>> | undefined;
+  let releaseFirst: ReturnType<typeof deferred<void>> | undefined;
+  let releaseSecond: ReturnType<typeof deferred<void>> | undefined;
   let entered = 0;
-  const releaseRead = (args: Parameters<ReadMethod>, bytes: number) => ({ bytesRead: bytes, buffer: args[0] });
+  // Start the real call to prove entry, and hold its result until the test releases the gate. The result is the real
+  // read's, so a gate released before the disk answered cannot hand back a buffer that was never filled.
+  const gated = (real: Promise<ReadResult>, gate: Promise<unknown>) => Promise.all([real, gate]).then(([result]) => result);
   FileHandle.prototype.read = function patchedRead(this: unknown, ...args: Parameters<ReadMethod>) {
-    // Start the real call to prove entry, but keep the returned promise under test control. Resolving the gate with
-    // the requested byte count prevents a fast real completion from releasing the queue before the explicit step.
-    void originalRead.apply(this, args).catch(() => {});
+    const real = originalRead.apply(this, args);
     entered++;
     if (entered === 1) {
-      releaseFirst = deferred<ReadResult>();
-      return releaseFirst.promise.then(() => releaseRead(args, args[2] ?? args[0].byteLength));
+      releaseFirst = deferred();
+      return gated(real, releaseFirst.promise);
     }
     if (entered === 2) {
-      releaseSecond = deferred<ReadResult>();
-      return releaseSecond.promise.then(() => releaseRead(args, args[2] ?? args[0].byteLength));
+      releaseSecond = deferred();
+      return gated(real, releaseSecond.promise);
     }
-    return originalRead.apply(this, args);
+    return real;
   };
   t.after(() => { FileHandle.prototype.read = originalRead; });
 
@@ -79,10 +79,10 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
   await turn();
   assert.equal(mutationSettled, false, "a mutation waits for both active reads");
 
-  releaseFirst!.resolve({ bytesRead: 8, buffer: Buffer.from("abcdefgh") });
+  releaseFirst!.resolve();
   await turn();
   assert.equal(mutationSettled, false, "one finishing read does not release the barrier");
-  releaseSecond!.resolve({ bytesRead: 8, buffer: Buffer.from("ijklmnop") });
+  releaseSecond!.resolve();
   assert.equal(await mutation, 8);
 
   assert.deepEqual(Buffer.from(await operations.execute({ op: "read", args: [handle, 0, 8] }, undefined) as Uint8Array),
@@ -94,12 +94,9 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
   const closeReadGate = deferred();
   entered = 0;
   FileHandle.prototype.read = function patchedCloseRead(this: unknown, ...args: Parameters<ReadMethod>) {
-    const read = originalRead.apply(this, args);
+    const real = originalRead.apply(this, args);
     entered++;
-    if (entered === 1) {
-      return Promise.all([read, closeReadGate.promise]).then(([result]) => result);
-    }
-    return read;
+    return entered === 1 ? gated(real, closeReadGate.promise) : real;
   };
   const closingRead = operations.execute({ op: "read", args: [handle, 0, 4] }, undefined);
   await waitFor(() => entered === 1);

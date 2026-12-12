@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
 import { parseExportName, parseExportSnapshot, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { NativeFileLocks } from "@fabric/peer/native";
@@ -21,7 +21,7 @@ import { createFilesystemOperations, filesystemAccessError, filesystemFailure } 
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
 import { FileGrantStore } from "./file-grant-store.ts";
-import { copyExportSnapshot } from "./export-snapshot.ts";
+import { openExportSnapshots } from "./export-snapshot.ts";
 
 /** Keep the request readable on refusal so the route can send its 413 before closing the connection. */
 export async function readFileGrantBody(request: IncomingMessage, maxBytes = membershipBodyLimit) {
@@ -170,13 +170,15 @@ function json(response: ServerResponse, status: number, body: unknown) {
  */
 export const mountTeardownMs = 30_000;
 
-export function createFileExports(options: {
+export async function createFileExports(options: {
   readonly exporter: ProviderId;
+  readonly home: string;
   origin(): string;
   liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>>;
   signal?: AbortSignal;
   readonly nativeLocks?: NativeFileLocks | undefined;
 }) {
+  const snapshots = await openExportSnapshots(options.home);
   type LiveExport = PublishedExport & {
     readonly url: string;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
@@ -187,19 +189,10 @@ export function createFileExports(options: {
   const published = new Map<ExportName, LiveExport>();
   const publishing = new Map<ExportName, Promise<PublishedExport>>();
   const retiring = new Set<Promise<void>>();
-  const liveDirectories = new Set<{ path: string }>();
-  const snapshotDirectories = new Set<{ path: string }>();
   const contains = (parent: string, path: string) => {
     const suffix = relative(parent, path);
     return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
   };
-  const overlaps = (directories: typeof liveDirectories, path: string) =>
-    [...directories].some(dir => contains(dir.path, path) || contains(path, dir.path));
-  function reserve(directories: typeof liveDirectories, path: string) {
-    const directory = { path };
-    directories.add(directory);
-    return () => { directories.delete(directory); };
-  }
   const grants = new FileGrantStore<Issued>();
   const holders = new Map<ExportName, ServerResponse>();
   const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
@@ -224,6 +217,7 @@ export function createFileExports(options: {
   const sessions = new WeakMap<PeerSession, State>();
   const bindings = new Set<MountScope | Binding>();
   let closing = false;
+  const shutdown = new AbortController();
 
   function peer({ socket }: IncomingMessage) {
     if (!(socket instanceof TLSSocket)) return undefined;
@@ -372,6 +366,12 @@ export function createFileExports(options: {
     const pages = operation === peerOperation.path || operation === peerOperation.filesystem;
     let binding = state.mounts.get(stream);
     try {
+      if (operation === peerOperation.filesystemPageRelease) {
+        if (!isPeerFilesystemPageRelease(frame, body.byteLength)) return { error: peerFileErrors.indexOf("EINVAL") + 1 };
+        // Releasing data grants no access and is safe after the lease expires or the mount retires.
+        if (binding?.pages.delete(frame.handle)) state.pageCount--;
+        return {};
+      }
       if (operation === peerOperation.reset || operation === peerOperation.unmount) {
         if (binding) {
           await release(binding);
@@ -407,7 +407,11 @@ export function createFileExports(options: {
           signal.throwIfAborted();
           const bytes = current.pages.get(frame.handle);
           if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
-          current.admit?.();
+          try { current.admit?.(); }
+          catch (error) {
+            if (current.pages.delete(frame.handle)) state.pageCount--;
+            throw error;
+          }
           return filesystemPage(current, bytes, frame.handle);
         }
       }
@@ -445,6 +449,7 @@ export function createFileExports(options: {
       try {
         const value = await run;
         signal.throwIfAborted();
+        current.stop.signal.throwIfAborted();
         if (pages) return filesystemPage(current, reply(value));
         return { body: Buffer.isBuffer(value) ? value : reply(value) };
       } finally { current.pending.delete(run); }
@@ -521,24 +526,19 @@ export function createFileExports(options: {
         const id = seal ? parseExportSnapshot(randomUUID()) : undefined;
         if (id && !id.ok) throw new Error(id.error.message);
         const source = await realpath(requested.directory);
-        if (overlaps(snapshotDirectories, source)) throw new MembershipError(409, "Export directory overlaps private snapshot storage");
+        if (contains(snapshots.path, source) || contains(source, snapshots.path)) {
+          throw new MembershipError(409, "Export directory overlaps private snapshot storage");
+        }
         const stopped = new AbortController();
         const end = () => stopped.abort(new Error("The export publication ended"));
         if (hold?.destroyed) end();
         else hold?.once("close", end);
-        const signal = options.signal ? AbortSignal.any([options.signal, stopped.signal]) : stopped.signal;
-        const copy = id ? await copyExportSnapshot(source, path => {
-          if (contains(source, path) || overlaps(liveDirectories, path)) {
-            throw new MembershipError(409, "Private snapshot storage is inside an export directory");
-          }
-          return reserve(snapshotDirectories, path);
-        }, signal).finally(() => hold?.off("close", end)) : undefined;
-        if (!id) hold?.off("close", end);
-        const unreserve = copy ? undefined : reserve(liveDirectories, source);
+        const signal = AbortSignal.any([shutdown.signal, stopped.signal, ...(options.signal ? [options.signal] : [])]);
+        const copy = await (id ? snapshots.copy(source, signal) : Promise.resolve(undefined)).finally(() => hold?.off("close", end));
         const description = { ...requested, exporter: options.exporter, url, ...(id && { snapshot: id.value }) };
         try {
           const server = await createFilesystemOperations(copy?.directory ?? source, options.nativeLocks);
-          if (closing || hold?.destroyed) {
+          if (signal.aborted || hold?.destroyed) {
             await server.close();
             throw new MembershipError(503, "The export publication ended");
           }
@@ -546,17 +546,13 @@ export function createFileExports(options: {
             ...description, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
             async close() {
               try { await server.close(); }
-              finally {
-                unreserve?.();
-                await copy?.close();
-              }
+              finally { await copy?.close(); }
             },
           };
           published.set(requested.name, entry);
           if (hold) holders.set(requested.name, hold);
           return description;
         } catch (error) {
-          unreserve?.();
           await copy?.close();
           throw error;
         }
@@ -584,6 +580,7 @@ export function createFileExports(options: {
 
     async close() {
       closing = true;
+      shutdown.abort(new Error("The file exports are shutting down"));
       grants.clear();
       leases.close();
       const names = [...published.keys()];

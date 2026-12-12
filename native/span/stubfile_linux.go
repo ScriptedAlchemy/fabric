@@ -35,10 +35,9 @@ const (
 	fopenKeepCache = 1 << 1
 )
 
-func mountStubFile(opened func(tid int)) (*stubFile, error) {
-	data, err := os.ReadFile("/proc/self/exe")
-	if err != nil {
-		return nil, err
+func mountStubFile(data []byte, opened func(tid int)) (*stubFile, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("missing embedded Span stub")
 	}
 	syscall.Unmount(stubPath, syscall.MNT_DETACH)
 	if err := createStubMountPoint(); err != nil {

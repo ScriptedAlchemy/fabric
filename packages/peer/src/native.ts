@@ -3,12 +3,13 @@ import type { PeerOperation } from "@fabric/contract/peer";
 
 export const peerTimingBytes = 11 * 8;
 
-export type PeerCommandOperation = 17 | 20 | 21;
+export type PeerCommandOperation = 17 | 20 | 21 | 26;
 export type NativePeerCommand = (id: bigint, slot: number, operation: PeerCommandOperation, stream: number, handle: number, body: Buffer) => void;
 export interface PeerEngineStats {
   reservedBytes: number;
   descriptors: number;
   mounts: number;
+  directoryPages: number;
   busySlots: number;
   admittedOperations: number;
   lateAdmissions: number;

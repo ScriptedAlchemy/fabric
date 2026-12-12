@@ -6,9 +6,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { federationDirectory } from "./federation-inputs.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dist = resolve(process.argv.slice(2).find(argument => !argument.startsWith("--")) ?? process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist"));
+const dist = resolve(process.argv.slice(2).find(argument => !argument.startsWith("--")) ?? federationDirectory);
 const key = `${process.platform}-${process.arch}`;
 const nodeHeaders = resolve(dirname(process.execPath), "../include/node");
 const out = join(dist, "node/native", key);

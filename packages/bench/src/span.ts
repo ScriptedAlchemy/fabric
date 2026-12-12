@@ -376,7 +376,45 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   const kernels = new Set(previous?.kernels);
   const done = { alone: [...previous?.alone ?? []], warmup: [...previous?.warmup ?? []], runs: [...previous?.runs ?? []] };
   const finished = (step: SpanStep) => done[step.phase].some(run => run.round === step.round && run.arm === step.arm && run.job === step.job);
-  const batchCpus = (jobCpus: number) => Math.min(cpus, jobCpus);
+  const batchSize = ({ cpus: jobCpus, memoryMiB }: SpanMix["jobs"][number]) => ({
+    cpus: Math.min(cpus, jobCpus),
+    ...(memoryMiB !== undefined && { memoryMiB }),
+  });
+  function allocation(arm: Phase) {
+    const distributed = arm === "span" || arm === "persistent-span";
+    const wide = arm === "wide" || arm === "supervised-wide" || arm === "persistent-wide";
+    return {
+      targets: distributed ? [...providers] : [origin],
+      count: cpus * (wide ? providers.length : 1),
+      memoryMiB: options.execution.memoryMiB * (options.matchedControls && wide ? providers.length : 1),
+    };
+  }
+  const limits = new Map(options.execution.providers.map(({ id, limits }) => [id, limits]));
+  function shortages(provider: SpanProvider, count: number, memoryMiB: number) {
+    const { cores, maxGuestMemoryMiB } = limits.get(provider.id)!;
+    return [
+      ...(count > cores ? [`${count} cores, ${cores} available`] : []),
+      ...(memoryMiB > maxGuestMemoryMiB ? [`${memoryMiB} MiB of guest RAM, ${maxGuestMemoryMiB} MiB available`] : []),
+    ];
+  }
+  function preflight(arm: Phase) {
+    if (arm === "batch" && mix) {
+      for (const job of mix.jobs) {
+        const { cpus, memoryMiB = options.execution.memoryMiB } = batchSize(job);
+        const missing = providers.map(provider => shortages(provider, cpus, Math.min(memoryMiB, options.execution.memoryMiB)));
+        if (missing.every(items => items.length)) {
+          throw new Error(`Span benchmark batch job ${job.id} cannot fit: ${providers.map(({ name }, index) =>
+            `${name} needs ${missing[index]!.join(" and ")}`).join("; ")}.`);
+        }
+      }
+      return;
+    }
+    const { targets, count, memoryMiB } = allocation(arm);
+    for (const provider of targets) {
+      const missing = shortages(provider, count, memoryMiB);
+      if (missing.length) throw new Error(`Span benchmark arm ${arm} needs ${missing.join(" and ")} on provider ${provider.name}.`);
+    }
+  }
   const baseline = new Map<string, number>();
   const learn = (run: SpanMeasurement) => {
     for (const job of run.jobs ?? []) if (!job.errors.length && job.durationMs !== null) baseline.set(job.id, job.durationMs);
@@ -392,7 +430,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const steady = join(root, repeatDirectory);
     const distributed = arm === "span" || arm === "persistent-span";
     const persistent = arm === "persistent-wide" || arm === "persistent-span";
-    const wide = arm === "wide" || arm === "supervised-wide" || arm === "persistent-wide";
     const supervise = distributed || arm === "supervised" || arm === "supervised-wide" || persistent;
     const measured = mix && (solo ? mix.jobs.filter(job => job.id === solo) : mix.jobs);
     await mkdir(output, { recursive: true });
@@ -402,9 +439,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const environment = (path: string) => ({ FABRIC_SPAN_OUTPUT: `${path}/${work.output}`,
         ...(workload === "mix" && { FABRIC_SPAN_RUN: path, FABRIC_SPAN_PROBE_STOP: "" }) });
       const env = environment(guestDirectory);
-      const memoryMiB = options.execution.memoryMiB * (options.matchedControls && wide ? providers.length : 1);
-      const targets = distributed ? [...providers] : [origin];
-      const count = cpus * (wide ? providers.length : 1);
+      const { targets, count, memoryMiB } = allocation(arm);
       const reservation = options.matchedControls && arm !== "batch" && !solo ? {
         cpus: count * targets.length, memoryMiB: memoryMiB * targets.length,
         members: targets.map(provider => ({ provider, cpus: count, memoryMiB })),
@@ -417,8 +452,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       let attempts: PromiseSettledResult<SpanBenchAttempt>[];
       if (arm === "batch" && options.workload === "mix") {
         const requests = options.work.jobs.map(job => ({
-          command: mixJobCommand(job.id), cpus: batchCpus(job.cpus), env,
-          ...(job.memoryMiB !== undefined && { memoryMiB: job.memoryMiB }),
+          command: mixJobCommand(job.id), ...batchSize(job), env,
         }));
         try {
           const batch = await options.runBatch(requests);
@@ -647,10 +681,10 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   const unknown = options.only?.filter(arm => !known.has(arm));
   if (unknown?.length) throw new Error(`Unknown arm ${unknown.join(", ")}. This benchmark has ${[...known].join(", ")}.`);
   const order = options.only ? options.only.flatMap(arm => steps.filter(step => step.arm === arm)) : steps;
-  let budget = options.maxRuns ?? Infinity;
-  for (const step of order) {
-    if (finished(step)) continue;
-    if (budget-- <= 0) break;
+  const pending = [...new Set(order)].filter(step => !finished(step)).slice(0, options.maxRuns);
+  signal.throwIfAborted();
+  for (const arm of new Set(pending.map(step => step.arm))) preflight(arm);
+  for (const step of pending) {
     signal.throwIfAborted();
     const run = await measure(step);
     done[step.phase].push(run);

@@ -275,6 +275,59 @@ test("one span runs commands in turn on the same members and reports each comman
   assert.deepEqual([alpha.endCount, beta.endCount], [1, 1], "each member's input ends once, at close");
 });
 
+test("a span snapshots command arrays before readiness and queue waits", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const submitted = { ...command, argv: [...command.argv], env: [...command.env] };
+  const first = span.run(submitted);
+  submitted.argv[2] = "exit 3";
+  submitted.env.push("LABEL=queued");
+  await alpha.hello();
+  await alpha.next(); // capacity
+  const root = await alpha.next();
+
+  const second = span.run(submitted);
+  submitted.argv[2] = "exit 9";
+  submitted.argv.push("later");
+  submitted.env[0] = "PATH=/sbin";
+  submitted.env.push("ADDED=later");
+  await alpha.exit(root.id, { status: 7 });
+  const one = await first;
+  const next = await alpha.next();
+  await alpha.exit(next.id, { status: 3 });
+  const two = await second;
+  const closed = await span.close();
+
+  assert.deepEqual(root, { t: "spawn", id: root.id, ...command, stdin: "null-device", supervise: true });
+  assert.deepEqual(next, { t: "spawn", id: next.id, ...command, argv: ["/bin/sh", "-ec", "exit 3"],
+    env: ["PATH=/bin", "LABEL=queued"], stdin: "null-device", supervise: true });
+  assert.deepEqual(submitted.argv, ["/bin/sh", "-ec", "exit 9", "later"]);
+  assert.deepEqual(submitted.env, ["PATH=/sbin", "LABEL=queued", "ADDED=later"]);
+  assert.deepEqual([one.exit, two.exit], [{ status: 7 }, { status: 3 }]);
+  assert.equal(closed.error, undefined);
+  assert.equal(alpha.endCount, 1);
+});
+
+test("a span snapshots the serialized array values rather than a caller's custom iteration", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  const argv = [...command.argv];
+  const env = [...command.env];
+  argv[Symbol.iterator] = function* () { yield "/bin/false"; };
+  env[Symbol.iterator] = function* () { yield "PATH=/unexpected"; };
+  const run = span.run({ ...command, argv, env });
+  argv[0] = "/bin/false";
+  env[0] = "PATH=/later";
+  await alpha.hello();
+  await alpha.next(); // capacity
+  const spawn = await alpha.next();
+  await alpha.exit(spawn.id, { status: 7 });
+  await run;
+  await span.close();
+  assert.deepEqual(spawn.argv, command.argv);
+  assert.deepEqual(spawn.env, command.env);
+});
+
 test("a throwing Span signal registration releases its queue position and pending root", async t => {
   const { members, span } = scripted(t, { alpha: 1 }, { session: true });
   const alpha = members.get("alpha");
@@ -768,7 +821,9 @@ test("a command the agent would refuse is rejected by its own run, and the span 
   await alpha.hello();
   await alpha.next();
   await assert.rejects(runOnSpan(span, "/bin/true", [], { cwd: "relative" }), { name: "TypeError", message: /Invalid span command/ });
-  await assert.rejects(span.run({ ...command, argv: [] }), { name: "TypeError", message: /Invalid span command/ });
+  for (const invalid of [{ argv: [] }, { argv: "/bin/true" }, { argv: null }, { env: "PATH=/bin" }, { env: null }]) {
+    await assert.rejects(span.run({ ...command, ...invalid }), { name: "TypeError", message: /Invalid span command/ });
+  }
   const ran = runOnSpan(span, "/bin/true");
   const root = await alpha.next();
   assert.deepEqual(root, { t: "spawn", id: root.id, path: "/bin/true", argv: ["/bin/true"], env: [], cwd: "", stdin: "null-device", supervise: true });

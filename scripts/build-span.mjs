@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { federationDirectory } from "./federation-inputs.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const source = join(root, "native/span");
@@ -52,6 +53,53 @@ function goBuild(pkg, out, name, tags = []) {
   return execFileSync(go, ["env", "GOVERSION"], { env, encoding: "utf8" }).trim();
 }
 
+function compilerWorks(compiler) {
+  return spawnSync(compiler, ["--version"], { encoding: "utf8" }).status === 0;
+}
+
+function buildShimNative(out, name, sourceFiles, compiler) {
+  mkdirSync(out, { recursive: true });
+  const target = join(out, name);
+  execFileSync(compiler, ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+    ...sourceFiles.map(file => join(source, "shim", file)), "-o", target], { stdio: "inherit" });
+  return target;
+}
+
+function buildShimDocker(out, name, sourceFiles) {
+  const recipe = readFileSync(join(root, "native/vm-image/Dockerfile"), "utf8");
+  const image = /^ARG DEBIAN_IMAGE=(\S+)$/m.exec(recipe)?.[1];
+  if (!image) throw new Error("The native VM recipe does not pin DEBIAN_IMAGE.");
+  mkdirSync(out, { recursive: true });
+  const target = join(out, name);
+  const nativeArm64 = process.arch === "arm64";
+  const compiler = nativeArm64 ? "cc" : "aarch64-linux-gnu-gcc";
+  const packages = nativeArm64 ? "gcc libc6-dev" : "gcc-aarch64-linux-gnu libc6-dev-arm64-cross";
+  const command = [
+    "sh", "-ec",
+    `apt-get update && apt-get install -y --no-install-recommends ${packages} && ` +
+      `${compiler} -static -std=c11 -O2 -Wall -Wextra -Werror -pthread ` +
+      sourceFiles.map(file => `/src/shim/${file}`).join(" ") + ` -o /out/${name}`,
+  ];
+  execFileSync("docker", ["run", "--rm", "--network", "host",
+    "--volume", `${source}:/src:ro`, "--volume", `${out}:/out`, image, ...command], { stdio: "inherit" });
+  return target;
+}
+
+function buildShim(out, name, sourceFiles) {
+  const configured = process.env.FABRIC_SPAN_SHIM_CC;
+  if (configured && compilerWorks(configured)) return buildShimNative(out, name, sourceFiles, configured);
+  if (process.platform === "linux" && process.arch === "arm64" && compilerWorks("cc")) {
+    return buildShimNative(out, name, sourceFiles, "cc");
+  }
+  if (compilerWorks("aarch64-linux-gnu-gcc")) {
+    return buildShimNative(out, name, sourceFiles, "aarch64-linux-gnu-gcc");
+  }
+  if (spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0) {
+    return buildShimDocker(out, name, sourceFiles);
+  }
+  throw new Error("needs aarch64-linux-gnu-gcc or Docker to build the static Span shims");
+}
+
 /** Build the test program that writes a file through a shared writable mapping into `out/mapwrite`. */
 export function buildMapwrite(out) {
   goBuild("./test/mapwrite", out, "mapwrite");
@@ -73,16 +121,27 @@ export function buildSpanProof(out) {
 /** Build the span agent and the mixed benchmark's helper as static Linux ARM64 programs for Wasm and native ARM64 guests. */
 function buildSpan(dist) {
   const out = join(dist, "span/linux-arm64");
+  const shimOut = join(source, "shim");
+  const stub = buildShim(shimOut, "stub.bin", ["protocol.c", "stub.c"]);
+  const start = buildShim(shimOut, "start.bin", ["protocol.c", "start.c"]);
   const artifacts = Object.fromEntries([["fabric-span", "."], ["mix-work", "./mix-work"]].map(([name, pkg]) => {
-    const version = goBuild(pkg, out, name);
+    const tags = name === "fabric-span" ? ["span_shim"] : [];
+    const version = goBuild(pkg, out, name, tags);
     const sha256 = createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
     const file = `linux-arm64/${name}`;
     console.log(`span/${file} ${sha256} ${version}`);
     return [name, { file, sha256, go: version }];
   }));
+  for (const [name, path] of [["span-stub", stub], ["span-start", start]]) {
+    const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
+    const file = `linux-arm64/${name}`;
+    copyFileSync(path, join(out, name));
+    console.log(`span/${file} ${sha256} static-c`);
+    artifacts[name] = { file, sha256, kind: "static-c" };
+  }
   writeFileSync(join(dist, "span/manifest.json"), JSON.stringify({ "linux-arm64": artifacts }, null, 2) + "\n");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  buildSpan(resolve(process.argv[2] ?? process.env.UNKERNEL_BUILD_DIR ?? join(root, "dist")));
+  buildSpan(resolve(process.argv[2] ?? federationDirectory));
 }

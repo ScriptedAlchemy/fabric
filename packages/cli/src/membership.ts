@@ -188,8 +188,9 @@ async function launch({ command, args, home }: Launch) {
     return new Set(current.map(provider => provider.id));
   }
   let mountLocks: NativeFileLocks | undefined;
-  const files = createFileExports({
+  const files = await createFileExports({
     exporter: id,
+    home,
     get nativeLocks() { return mountLocks; },
     origin() {
       if (address === undefined) throw new MembershipError(503, "The provider is not listening");

@@ -102,7 +102,16 @@ func newSupervisor(m *member) (*supervisor, error) {
 		return nil, err
 	}
 	s.exits = exits
-	stub, err := mountStubFile(s.opened)
+	stubData := shimStubBytes
+	if runtime.GOARCH != "arm64" || len(stubData) < 64 {
+		stubData, err = os.ReadFile("/proc/self/exe")
+		if err != nil {
+			sock.Close()
+			syscall.Close(exits)
+			return nil, err
+		}
+	}
+	stub, err := mountStubFile(stubData, s.opened)
 	if err != nil {
 		sock.Close()
 		syscall.Close(exits)
@@ -553,10 +562,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	r.family = execFamily(s.familySeed, file, argvMem, argvArg)
 	hint := costHintFromEnv(env)
 	m.mu.Lock()
-	if facts.Preference == PreferAny {
-		s.costs.attempt++
-	}
-	d, _ := s.place(facts, tgid, r.family, hint)
+	d, _ := s.place(facts, tgid, r.family, hint, true)
 	m.mu.Unlock()
 	if d.Where == Local {
 		return nil, d, tgid
@@ -616,7 +622,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	}
 	// Another inspection may have taken the available capacity. Commit the final load
 	// decision and its reservation under one lock, before continuing the syscall.
-	d, r.probe = s.place(facts, tgid, r.family, hint)
+	d, r.probe = s.place(facts, tgid, r.family, hint, false)
 	if d.Where == Local {
 		syscall.Close(r.pidfd)
 		return nil, d, tgid
@@ -639,7 +645,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	s.pending++
 	s.untrack(tgid)
 	if r.probe {
-		s.costs.startProbe()
+		s.costs.startProbe(r.family)
 	} else if facts.Preference == PreferAny {
 		s.costs.update(r.family, func(c *familyCost) { c.warm = true })
 	}
@@ -648,7 +654,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 }
 
 // place checks current capacity and counts a local decision while the member lock is held.
-func (s *supervisor) place(facts ExecFacts, tgid int, family uint64, hint costHint) (Decision, bool) {
+func (s *supervisor) place(facts ExecFacts, tgid int, family uint64, hint costHint, first bool) (Decision, bool) {
 	facts.Local, facts.Outstanding, facts.RemoteCapacity = len(s.local), s.pending, s.m.capacity
 	facts.Waiting = s.waiting
 	if exec := s.local[tgid]; exec != nil {
@@ -657,46 +663,23 @@ func (s *supervisor) place(facts ExecFacts, tgid int, family uint64, hint costHi
 			facts.Waiting--
 		}
 	}
-	facts.Cost = s.costs.facts(family, hint, facts.Local-facts.Waiting, facts.CPUs, facts.Outstanding, facts.RemoteCapacity)
-	d := Place(facts)
+	d, probe := s.costs.decide(facts, family, hint, first)
 	if countsAsLoad(d.Reason) {
 		s.track(tgid, family)
 	}
-	if d.Reason == ReasonBreakEven && facts.Cost.warm {
-		s.costs.update(family, func(c *familyCost) { c.warm = false })
-	}
-	return d, d.Reason == ReasonBusy && s.costs.mayProbe(facts.Cost)
+	return d, probe
 }
 
 func execFamily(seed maphash.Seed, file string, mem *execMemory, argvAddr uint64) uint64 {
-	var key maphash.Hash
-	key.SetSeed(seed)
-	base := path.Base(file)
-	switch base {
-	case "sh", "ash", "dash", "bash", "zsh", "exe", "busybox":
-		// Shell scripts and inline programs have different costs. BusyBox can
-		// invoke an applet through the same binary with a different argv[0].
-		argv, err := mem.stringArrayPrefix(argvAddr, 3)
-		if err != nil {
-			return 0
-		}
-		key.WriteString(file)
-		if len(argv) != 0 && (file == "/proc/self/exe" || base == "busybox") {
-			key.WriteByte(0)
-			key.WriteString(argv[0])
-		}
-		if len(argv) >= 2 {
-			key.WriteByte(0)
-			key.WriteString(argv[1])
-			if len(argv) >= 3 && strings.HasPrefix(argv[1], "-") && strings.Contains(argv[1], "c") {
-				key.WriteByte(0)
-				key.WriteString(argv[2])
-			}
-		}
-	default:
-		key.WriteString(file)
+	kind := execFamilyKind(file)
+	if kind == "" {
+		return hashExecFamily(seed, file, kind, nil)
 	}
-	return key.Sum64()
+	argv, err := mem.stringArrayPrefix(argvAddr, 3)
+	if err != nil {
+		return 0
+	}
+	return hashExecFamily(seed, file, kind, argv)
 }
 
 // stdioPipe reports whether fd 1 or 2 of a task is a pipe or socket the root command was not started with.
@@ -858,7 +841,7 @@ func (l *stubLink) deliver(f Frame) {
 					return time.Duration(min(ms, float64(time.Hour/time.Millisecond)) * float64(time.Millisecond))
 				}
 				l.s.costs.observeRemote(l.family, l.statsAt.Sub(l.began),
-					millis(l.stats.ElapsedMs), millis(l.stats.UserMs+l.stats.SystemMs))
+					millis(l.stats.ElapsedMs), millis(l.stats.UserMs+l.stats.SystemMs), l.probe)
 			}
 			delete(m.routes, l.id)
 		}

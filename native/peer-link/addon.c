@@ -163,6 +163,9 @@ static napi_value statistics(napi_env env, struct engine *e)
     unsigned mounts = 0;
     for (unsigned i = 0; i < max_mounts; i++) mounts += e->mounts[i].scope && e->mounts[i].root >= 0;
     field(env, result, "mounts", mounts);
+    unsigned pages = 0;
+    for (unsigned i = 0; i < max_directory_pages; i++) pages += e->pages[i].ticket != 0;
+    field(env, result, "directoryPages", pages);
     field(env, result, "reservedBytes", e->registered);
     field(env, result, "rejectedProofs", e->rejected);
     field(env, result, "fallbacks", e->disk_fallbacks);
@@ -599,12 +602,16 @@ static napi_value command(napi_env env, napi_callback_info info)
     uint32_t op, scope, ticket;
     size_t length, capacity;
     void *input, *output;
-    if (!integer(env, args[0], op_filesystem, op_application, &op) || (op != op_filesystem && op != op_path && op != op_application) ||
+    if (!integer(env, args[0], op_filesystem, op_filesystem_page_release, &op) ||
+        (op != op_filesystem && op != op_path && op != op_application && op != op_filesystem_page_release) ||
         !integer(env, args[1], 1, UINT32_MAX, &scope) || !integer(env, args[2], 0, UINT32_MAX, &ticket) ||
         napi_get_buffer_info(env, args[3], &input, &length) != napi_ok || length > small_bytes || (!!ticket != !length) ||
         (op == op_application && ticket > 1) ||
-        napi_get_buffer_info(env, args[4], &output, &capacity) != napi_ok || capacity < small_bytes) return throw_error(env, EINVAL);
-    struct frame request = { .op = op, .scope = scope, .handle = ticket, .requested = small_bytes, .length = length };
+        (op == op_filesystem_page_release && !ticket) ||
+        napi_get_buffer_info(env, args[4], &output, &capacity) != napi_ok) return throw_error(env, EINVAL);
+    const unsigned requested = op == op_filesystem_page_release ? 0 : small_bytes;
+    if (capacity < requested) return throw_error(env, EINVAL);
+    struct frame request = { .op = op, .scope = scope, .handle = ticket, .requested = requested, .length = length };
     return submit(env, s, request, input, 0, (struct js_request){ .bytes = output }, args[4], NULL);
 }
 

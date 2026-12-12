@@ -12,6 +12,8 @@ import { peerTimingBytes } from "@fabric/peer/native";
 import { untilAbort } from "./abort.ts";
 import { filesystemFromOperations } from "./filesystem-client.ts";
 
+const mountTeardownMs = 30_000;
+
 function fault(code: string, message: string, cause?: unknown) {
   return Object.assign(new Error(message, { cause }), { code });
 }
@@ -63,6 +65,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   }
 
   let closed: Promise<void> | undefined;
+  let closing = false;
   let dispatched = false;
   const native = session.native;
   const pending = new Set<Promise<unknown>>();
@@ -72,6 +75,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
     let call: T | Promise<T>;
     for (;;) {
       deadline.throwIfAborted();
+      if (closing) throw fault("EBADF", "Peer mount is closed");
       try {
         call = invoke();
         break;
@@ -81,11 +85,18 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
       }
     }
     if (!(call instanceof Promise)) return call;
-    pending.add(call);
-    return untilAbort(() => call.finally(() => pending.delete(call)), deadline);
+    const tracked = call.finally(() => pending.delete(tracked));
+    pending.add(tracked);
+    // Observe even a late failure if the caller has already stopped waiting.
+    void tracked.catch(() => {});
+    return untilAbort(() => tracked, deadline);
   }
 
   const fs = filesystemFromOperations(async (op, args, transfer) => {
+    if (closing) {
+      if (op === "closeFile") return null;
+      throw fault("EBADF", "Peer mount is closed");
+    }
     const deadline = op === "closeFile" ? timeout() : AbortSignal.any([timeout(), signal]);
     if (grant.expiresAt <= Date.now() && op !== "closeFile") throw fault("EACCES", "Mount grant expired");
     try {
@@ -141,13 +152,26 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   function close() {
     return closed ??= (async () => {
       signal.removeEventListener("abort", abort);
+      closing = true;
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(new Error("Peer mount cleanup deadline reached")), mountTeardownMs);
       try {
-        if (!session.frames.signal.aborted) await session.frames.exchange({ operation: peerOperation.unmount, stream }, timeout());
+        await untilAbort(async () => {
+          try {
+            if (!session.frames.signal.aborted) {
+              await session.frames.exchange({ operation: peerOperation.unmount, stream }, deadline.signal);
+            }
+          } finally {
+            await Promise.allSettled(pending);
+            if (session.frames.signal.aborted) await native?.closed;
+          }
+        }, deadline.signal);
+      } catch (error) {
+        if (!deadline.signal.aborted) throw error;
       } finally {
-        try {
-          await Promise.allSettled(pending);
-          if (session.frames.signal.aborted) await native?.closed;
-        } finally { endStream(); }
+        // The engine still owns buffers and descriptors for unfinished operations.
+        clearTimeout(timer);
+        endStream();
       }
     })();
   }

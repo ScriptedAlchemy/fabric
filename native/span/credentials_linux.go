@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,7 +113,7 @@ func wireLimit(n uint64) (*uint64, error) {
 	return &n, nil
 }
 
-// startAs starts file for a spawn that carries credentials through the __start role, which applies them and execs it.
+// startAs starts file for a spawn through a trampoline that applies credentials and execs it.
 // An exec that fails is returned as the error os.StartProcess would give. forked, when not nil, gets the child as soon
 // as it exists, before the exec it waits for.
 func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, forked func(*os.Process)) (*os.Process, error) {
@@ -122,9 +123,28 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, f
 	}
 	ours, theirs := os.NewFile(uintptr(pair[0]), "start"), os.NewFile(uintptr(pair[1]), "start")
 	defer ours.Close()
-	self, _ := os.Executable()
-	process, err := os.StartProcess(self, []string{"fabric-span", "__start"}, &os.ProcAttr{Dir: s.Cwd, Env: s.Env,
-		Files: append(files, theirs), Sys: sys})
+	childFiles := append(append([]*os.File{}, files...), theirs)
+	var program string
+	var args []string
+	if useStaticStartShim() {
+		shimFile, err := startShimFile()
+		if err != nil {
+			theirs.Close()
+			return nil, err
+		}
+		// ProcAttr maps Files to descriptors 0,1,2, then the protocol socket at 3.
+		// The memfd is passed separately as descriptor 4 and the trampoline reads
+		// its spawn line from 3. The executable path is reached through fd 4.
+		childFiles = append(childFiles, shimFile)
+		program = "/proc/self/fd/4"
+		args = []string{"fabric-span-start"}
+	} else {
+		self, _ := os.Executable()
+		program = self
+		args = []string{"fabric-span", "__start"}
+	}
+	process, err := os.StartProcess(program, args, &os.ProcAttr{Dir: s.Cwd, Env: []string{},
+		Files: childFiles, Sys: sys})
 	theirs.Close()
 	if err != nil {
 		return nil, err
@@ -142,6 +162,10 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, f
 	process.Wait()
 	n, _ := strconv.Atoi(strings.TrimSpace(reply))
 	return nil, &os.PathError{Op: "fork/exec", Path: file, Err: syscall.Errno(n)}
+}
+
+func useStaticStartShim() bool {
+	return runtime.GOARCH == "arm64" && len(shimStartBytes) >= 64
 }
 
 // runStart is the child of startAs: it applies the spawn's limits, umask and credentials, in that order so that

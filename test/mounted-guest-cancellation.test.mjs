@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { openPeerMount } from "@fabric/client/peer-mount";
+import { peerOperation } from "@fabric/contract/peer";
 import { runMountedGuest } from "../packages/cli/src/mounted-guest.ts";
+import { providerFixture } from "./provider-fixture.mjs";
 
 function job() {
   const id = randomUUID();
@@ -12,6 +16,72 @@ function job() {
       url: "https://127.0.0.1:1", token: "mount-cancellation-test", expiresAt: Date.now() + 60_000,
     } }],
   };
+}
+
+for (const late of ["resolve", "reject"]) {
+  test(`native mount teardown releases provider admission before a late read can ${late}`, async t => {
+    const entered = Promise.withResolvers(), nativeRead = Promise.withResolvers();
+    const unmounted = Promise.withResolvers(), stopped = Promise.withResolvers();
+    let retained = 0, owned = 0;
+    let stoppedRead;
+    const fixture = await providerFixture(t, { limits: { concurrency: 1 }, startGuest: async (execution, context) => {
+      const mounted = job().mounts[0];
+      mounted.grant.job = context.id;
+      const frames = {
+        signal: new AbortController().signal, newStream: () => 7,
+        retain() { retained++; return () => { retained--; }; },
+        async exchange({ operation }) {
+          if (operation === peerOperation.unmount) unmounted.resolve();
+          else assert.equal(operation, peerOperation.mount);
+          return Buffer.from('{"result":null}');
+        },
+      };
+      const native = { invoke() {
+        owned++;
+        entered.resolve();
+        return nativeRead.promise.finally(() => { owned--; });
+      } };
+      const attr = { type: "file", mode: 0o644, uid: 0, gid: 0, size: "4096", dev: "0", ino: "1", nlink: "1",
+        atimeMs: "0", mtimeMs: "0", ctimeMs: "0" };
+      const machine = { async boot() { return {
+        async mount(_at, fs) {
+          const file = await fs.open("/held", { read: true, write: false, truncate: false, append: false });
+          stoppedRead = assert.rejects(file.read(0, 4096), { code: "ECANCELED" });
+          await stoppedRead;
+        },
+        async stop() { stopped.resolve(); },
+      }; } };
+      const session = { frames, native, async filesystem() {
+        return Buffer.from(JSON.stringify({ result: { handle: "1", writable: false, attr } }));
+      } };
+      return runMountedGuest(machine, new Uint8Array(), (_mount, signal) => openPeerMount(
+        { connect: async () => session }, { id: mounted.grant.exporter, url: mounted.grant.url }, mounted.grant,
+        mounted.grant, signal), { ...execution, mounts: [mounted] }, context);
+    } });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const submission = await fixture.submit();
+    assert.equal(submission.status, 200);
+    await Promise.race([entered.promise, submission.stream.then(outcome => assert.fail(JSON.stringify(outcome)))]);
+    assert.equal(fixture.server.freeSlots(), 0);
+    fixture.server.active.get(submission.id).controller.abort(new Error("cancel mounted guest"));
+    await Promise.all([unmounted.promise, stopped.promise, stoppedRead]);
+    assert.equal(fixture.server.freeSlots(), 0);
+    assert.equal(retained, 1);
+
+    t.mock.timers.tick(30_000);
+    await nextTurn();
+    assert.equal(fixture.server.freeSlots(), 1);
+    assert.equal(fixture.server.reservedMemoryMiB(), 0);
+    assert.equal(retained, 0);
+    assert.equal(owned, 1, "teardown did not release memory still owned by the engine");
+
+    if (late === "resolve") nativeRead.resolve(Buffer.alloc(4096));
+    else nativeRead.reject(new Error("read failed after teardown"));
+    await nextTurn();
+    assert.equal(owned, 0);
+    assert.equal(retained, 0);
+    await submission.stream;
+  });
 }
 
 test("cancelling during a pending mount stops the guest and waits for worker teardown", { timeout: 2000 }, async () => {

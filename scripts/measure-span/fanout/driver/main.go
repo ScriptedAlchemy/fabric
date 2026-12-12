@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -65,34 +66,10 @@ func sha256File(path string) string {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := copyBuffer(h, f); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-func copyBuffer(dst interface{ Write([]byte) (int, error) }, src *os.File) (int64, error) {
-	buf := make([]byte, 32*1024)
-	var total int64
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return total, werr
-			}
-			total += int64(n)
-		}
-		if err != nil {
-			if err.Error() == "EOF" {
-				return total, nil
-			}
-			// os.File returns io.EOF as a value; compare without importing io.
-			if strings.Contains(err.Error(), "EOF") {
-				return total, nil
-			}
-			return total, err
-		}
-	}
 }
 
 func envInt(name string, fallback int) int {
@@ -148,40 +125,46 @@ func main() {
 
 	var writeMu sync.Mutex
 	writer := bufio.NewWriter(stdin)
-	send := func(value map[string]any) {
+	send := func(value map[string]any) error {
 		line, err := json.Marshal(value)
 		if err != nil {
-			panic(err)
+			return err
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
 		if _, err := writer.Write(append(line, '\n')); err != nil {
-			panic(err)
+			return err
 		}
-		if err := writer.Flush(); err != nil {
-			panic(err)
-		}
+		return writer.Flush()
 	}
 
 	hello := make(chan struct{})
 	warm := make(chan struct{})
 	finished := make(chan struct{})
+	readerDone := make(chan struct{})
 	var mu sync.Mutex
 	var fanoutStart, fanoutEnd, lastOut time.Time
 	var maxGap time.Duration
 	var streamBytes, windowBytes int
 	sent := map[string]time.Time{}
-	startedAt := map[string]time.Time{}
 	done := map[string]time.Time{}
 	statuses := map[string]frame{}
 	failures := []string{}
 	warmOnce := sync.Once{}
+	helloOnce := sync.Once{}
+	stopping := false
 
 	go func() {
+		defer close(readerDone)
 		reader := bufio.NewReaderSize(stdout, 1<<20)
 		for {
 			line, err := reader.ReadBytes('\n')
 			if err != nil {
+				mu.Lock()
+				if !stopping || err != io.EOF {
+					failures = append(failures, fmt.Sprintf("member output ended: %v", err))
+				}
+				mu.Unlock()
 				return
 			}
 			var f frame
@@ -192,7 +175,7 @@ func main() {
 			mu.Lock()
 			switch {
 			case f.T == "hello":
-				close(hello)
+				helloOnce.Do(func() { close(hello) })
 			case f.ID == "stream" && f.T == "out":
 				streamBytes += len(f.Data)
 				if !fanoutStart.IsZero() && fanoutEnd.IsZero() {
@@ -208,14 +191,21 @@ func main() {
 					}
 				}
 				lastOut = now
-				func() {
-					defer func() { _ = recover() }()
-					send(map[string]any{"t": "credit", "id": "stream", "fd": 1, "bytes": len(f.Data)})
-				}()
+				if !stopping {
+					_ = send(map[string]any{"t": "credit", "id": "stream", "fd": 1, "bytes": len(f.Data)})
+				}
 				if streamBytes > 64<<20 {
 					warmOnce.Do(func() { close(warm) })
 				}
-			case f.T == "exit" && f.ID != "stream":
+			case f.T == "exit" && f.ID == "stream":
+				if !stopping {
+					failures = append(failures, "stream exited before shutdown")
+				}
+			case f.T == "exit":
+				if sent[f.ID].IsZero() || !done[f.ID].IsZero() {
+					failures = append(failures, f.ID+": unexpected or duplicate exit")
+					break
+				}
 				done[f.ID] = now
 				statuses[f.ID] = f
 				if f.Error != nil {
@@ -224,6 +214,8 @@ func main() {
 					failures = append(failures, fmt.Sprintf("%s: status %d", f.ID, *f.Status))
 				} else if f.Signal != nil {
 					failures = append(failures, fmt.Sprintf("%s: signal %d", f.ID, *f.Signal))
+				} else if f.Status == nil {
+					failures = append(failures, f.ID+": missing exit status")
 				}
 				if len(done) == n {
 					fanoutEnd = now
@@ -243,54 +235,89 @@ func main() {
 		}
 	}()
 
-	select {
-	case <-hello:
-	case <-time.After(30 * time.Second):
-		panic("member hello timeout")
-	}
-	send(map[string]any{"t": "spawn", "id": "stream", "root": "r", "path": "/bin/cat",
-		"argv": []string{"cat", "/dev/zero"}, "env": []string{"FABRIC_SPAN=local"}, "cwd": "/", "stdin": "null-device"})
-	select {
-	case <-warm:
-	case <-time.After(90 * time.Second):
-		panic("stream warm timeout")
+	await := func(event <-chan struct{}, limit time.Duration, stage string) error {
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		select {
+		case <-event:
+			return nil
+		case <-readerDone:
+			return fmt.Errorf("member output stopped before %s", stage)
+		case <-timer.C:
+			return fmt.Errorf("timed out waiting for %s", stage)
+		}
 	}
 
-	groups, _ := os.Getgroups()
-	if groups == nil {
-		groups = []int{}
-	}
-	groupIDs := make([]uint32, 0, len(groups))
-	for _, group := range groups {
-		groupIDs = append(groupIDs, uint32(group))
-	}
-	mu.Lock()
-	fanoutStart = time.Now()
-	mu.Unlock()
-	for i := 0; i < n; i++ {
-		id := "p" + strconv.Itoa(i)
-		now := time.Now()
+	measure := func() error {
+		if err := await(hello, 30*time.Second, "member hello"); err != nil {
+			return err
+		}
+		if err := send(map[string]any{"t": "spawn", "id": "stream", "root": "r", "path": "/bin/cat",
+			"argv": []string{"cat", "/dev/zero"}, "env": []string{"FABRIC_SPAN=local"}, "cwd": "/", "stdin": "null-device"}); err != nil {
+			return err
+		}
+		if err := await(warm, 90*time.Second, "stream warmup"); err != nil {
+			return err
+		}
+		groups, _ := os.Getgroups()
+		groupIDs := make([]uint32, 0, len(groups))
+		for _, group := range groups {
+			groupIDs = append(groupIDs, uint32(group))
+		}
 		mu.Lock()
-		sent[id] = now
-		startedAt[id] = now
+		fanoutStart = time.Now()
 		mu.Unlock()
-		send(map[string]any{
-			"t": "spawn", "id": id, "root": "r", "path": executable, "argv": []string{executable},
-			"env": []string{"FABRIC_SPAN=local", "PATH=/usr/bin:/bin"}, "cwd": "/", "stdin": "null-device",
-			"uid": os.Getuid(), "gid": os.Getgid(), "groups": groupIDs, "umask": 0o022,
-		})
-	}
-	select {
-	case <-finished:
-	case <-time.After(180 * time.Second):
-		panic("fan-out timeout")
+		for i := 0; i < n; i++ {
+			id := "p" + strconv.Itoa(i)
+			mu.Lock()
+			sent[id] = time.Now()
+			mu.Unlock()
+			if err := send(map[string]any{
+				"t": "spawn", "id": id, "root": "r", "path": executable, "argv": []string{executable},
+				"env": []string{"FABRIC_SPAN=local", "PATH=/usr/bin:/bin"}, "cwd": "/", "stdin": "null-device",
+				"uid": os.Getuid(), "gid": os.Getgid(), "groups": groupIDs, "umask": 0o022,
+			}); err != nil {
+				return err
+			}
+		}
+		return await(finished, 180*time.Second, "fan-out")
 	}
 
+	if err := measure(); err != nil {
+		_ = cmd.Process.Kill()
+		mu.Lock()
+		failures = append(failures, err.Error())
+		mu.Unlock()
+	}
 	mu.Lock()
+	stopping = true
+	mu.Unlock()
+	if err := send(map[string]any{"t": "signal", "id": "stream", "signal": 9}); err != nil {
+		mu.Lock()
+		failures = append(failures, "stop stream: "+err.Error())
+		mu.Unlock()
+	}
+	_ = stdin.Close()
+	if err := await(readerDone, 30*time.Second, "member shutdown"); err != nil {
+		_ = cmd.Process.Kill()
+		_ = stdout.Close()
+		<-readerDone
+		failures = append(failures, err.Error())
+	}
+	if err := cmd.Wait(); err != nil {
+		failures = append(failures, "member: "+err.Error())
+	}
+
 	latencies := []float64{}
 	rows := []latency{}
-	for id, start := range sent {
+	for i := 0; i < n; i++ {
+		id := "p" + strconv.Itoa(i)
+		start := sent[id]
 		end := done[id]
+		if end.IsZero() {
+			failures = append(failures, id+": missing outcome")
+			continue
+		}
 		ms := float64(end.Sub(start).Microseconds()) / 1000
 		latencies = append(latencies, ms)
 		row := latency{ID: id, Ms: ms, StartedAt: start.UTC().Format(time.RFC3339Nano),
@@ -307,6 +334,9 @@ func main() {
 	sort.Float64s(latencies)
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	quantile := func(p float64) float64 {
+		if len(latencies) == 0 {
+			return 0
+		}
 		return latencies[min(len(latencies)-1, int(p*float64(len(latencies))))]
 	}
 	hostname, _ := os.Hostname()
@@ -314,9 +344,8 @@ func main() {
 	out := report{
 		Version: 2, Hostname: hostname, BootID: strings.TrimSpace(string(bootID)), MemberCPUs: cpus, Spawns: n,
 		FanoutStartedAt: fanoutStart.UTC().Format(time.RFC3339Nano), FanoutEndedAt: fanoutEnd.UTC().Format(time.RFC3339Nano),
-		FanoutMs: float64(fanoutEnd.Sub(fanoutStart).Microseconds()) / 1000,
 		SpawnToExitMs: map[string]float64{
-			"min": latencies[0], "p50": quantile(0.5), "p95": quantile(0.95), "max": latencies[len(latencies)-1],
+			"min": quantile(0), "p50": quantile(0.5), "p95": quantile(0.95), "max": quantile(1),
 		},
 		SpawnTimesMs: rows,
 		Stream: map[string]any{
@@ -328,13 +357,15 @@ func main() {
 		Failures: failures, MemberBinary: binary, MemberSHA256: sha256File(binary),
 		Executable: executable, ExecutableSHA256: sha256File(executable),
 	}
-	mu.Unlock()
-	encoded, _ := json.Marshal(out)
-	fmt.Println(string(encoded))
-	func() {
-		defer func() { _ = recover() }()
-		send(map[string]any{"t": "signal", "id": "stream", "signal": 9})
-	}()
-	_ = stdin.Close()
-	_ = cmd.Wait()
+	if !fanoutEnd.IsZero() {
+		out.FanoutMs = float64(fanoutEnd.Sub(fanoutStart).Microseconds()) / 1000
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(failures) != 0 {
+		fmt.Fprintf(os.Stderr, "fan-out failed: %s\n", strings.Join(failures, "; "))
+		os.Exit(1)
+	}
 }

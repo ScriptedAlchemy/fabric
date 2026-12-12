@@ -441,6 +441,7 @@ static struct read_work *idle_worker(struct engine *e)
 
 static uint32_t request_handle(const struct frame *frame)
 {
+    if (frame->op == op_filesystem_page_release) return 0;
     if (frame->op != op_path) return frame->handle;
     if (frame->handle || !frame->length) return 0;
     const uint8_t *command = (const void *)(frame + 1);
@@ -506,6 +507,23 @@ static void close_handle(struct engine *e, struct handle *handle)
     remove_handle(e, handle);
 }
 
+static void free_directory_page(struct directory_page *page)
+{
+    free(page->data);
+    *page = (struct directory_page){ 0 };
+}
+
+static struct directory_page *find_directory_page(struct engine *e, uint32_t scope, uint32_t ticket)
+{
+    if (ticket) {
+        for (unsigned i = 0; i < max_directory_pages; i++) {
+            struct directory_page *page = &e->pages[i];
+            if (page->scope == scope && page->ticket == ticket) return page;
+        }
+    }
+    return NULL;
+}
+
 static void directory_page(struct frame *result, struct directory_page *page)
 {
     char *body = (void *)(result + 1);
@@ -517,8 +535,7 @@ static void directory_page(struct frame *result, struct directory_page *page)
     result->length = sizeof(next) + bytes;
     page->offset += bytes;
     if (!next) {
-        free(page->data);
-        *page = (struct directory_page){ 0 };
+        free_directory_page(page);
     }
 }
 
@@ -676,17 +693,16 @@ static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned
     int error = mount ? 0 : EACCES;
     if (mount) {
         const struct lease_observation check = { now(), mount->deadline };
+        struct directory_page *page = find_directory_page(e, request->scope, request->handle);
         if (check.time >= check.deadline) {
             record_admission(e, check, false);
+            if (page) free_directory_page(page);
             error = ETIMEDOUT;
         } else if (request->handle) {
-            for (unsigned i = 0; i < max_directory_pages; i++) {
-                struct directory_page *page = &e->pages[i];
-                if (page->ticket == request->handle && page->scope == request->scope) {
-                    record_admission(e, check, true);
-                    directory_page(result, page);
-                    return request_answered;
-                }
+            if (page) {
+                record_admission(e, check, true);
+                directory_page(result, page);
+                return request_answered;
             }
             error = EINVAL;
         } else {
@@ -753,7 +769,10 @@ static enum outcome service(struct engine *e, struct read_work *job, unsigned in
     const uint32_t scope = request->scope, handle_id = request->handle;
     *result = (struct frame){ .id = request->id, .scope = scope, .handle = handle_id, .op = request->op,
         .direction = reply, .verify_ns = verify_ns, .requested = request->requested };
-    if (request->op == op_path) {
+    if (request->op == op_filesystem_page_release) {
+        struct directory_page *page = find_directory_page(e, scope, handle_id);
+        if (page) free_directory_page(page);
+    } else if (request->op == op_path) {
         lane->send[tx].synthetic = false;
         enum outcome queued = queue_path(e, job, index, tx, rx, arrived);
         if (queued != request_answered) return queued;
@@ -933,7 +952,10 @@ static bool receive_frame(struct engine *e, unsigned index, unsigned slot, uint3
             e->notify(e);
             return true;
         }
-        if (frame->op == op_path) {
+        if (frame->op == op_filesystem_page_release) {
+            if (index != lane_small || frame->id != frame->seq || frame->error ||
+                (frame->scope >= 0x80000000u) == e->server) return false;
+        } else if (frame->op == op_path) {
             if (index != lane_small || frame->id != frame->seq || frame->error || !frame->scope ||
                 (frame->scope >= 0x80000000u) == e->server || frame->offset || frame->requested != small_bytes ||
                 (!!frame->handle != !frame->length)) return false;
@@ -1096,8 +1118,7 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
         mount->path = NULL;
         for (unsigned j = 0; j < max_directory_pages; j++) {
             if (e->pages[j].scope != mount->scope) continue;
-            free(e->pages[j].data);
-            e->pages[j] = (struct directory_page){ 0 };
+            free_directory_page(&e->pages[j]);
         }
         if (mount->retiring) e->notify(e);
         if (mount->lock_owner) peer_locks_release_handle(mount->lock_owner, 0);
@@ -1194,7 +1215,7 @@ void link_release(struct engine *e)
         free(mount->path);
         mount->path = NULL;
     }
-    for (unsigned i = 0; i < max_directory_pages; i++) free(e->pages[i].data);
+    for (unsigned i = 0; i < max_directory_pages; i++) free_directory_page(&e->pages[i]);
     e->registered = 0;
     OPENSSL_cleanse(e->key, sizeof(e->key));
 }
