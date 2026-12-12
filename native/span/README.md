@@ -161,4 +161,4 @@ and the origin independently decompresses and verifies all twelve outputs agains
 - The ARM64 stub and credential trampoline are static C binaries built by `scripts/build-span.mjs`; `scripts/build-native.mjs` runs that build, and `span/manifest.json` publishes their digests. The Go member embeds the two binaries so the FUSE stub and exec trampoline match the agent. The C stub uses three tasks, including two descriptor writer threads. The single-host comparison records stub and member process measurements. The old Go stub held about 7.5 MB RSS and six to eight tasks per process and could fail when `RLIMIT_NPROC` had no room for Go threads.
 - A remote process's stdout and stderr are separate pipes, so with `2>&1` their order across the two is lost.
 - A spawn has no deadline. A hub that never answers holds the caller until the member stops.
-- Two members appending to one file at once can lose lines.
+- The export owner places each append write at EOF. A large guest write can span multiple 9P writes, and other members can append between those writes.

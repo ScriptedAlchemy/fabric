@@ -85,6 +85,8 @@ const S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
 const DT_DIR = 4, DT_REG = 8, DT_LNK = 10;
 const AT_REMOVEDIR = 0x200;
 const O_ACCMODE = 3, O_EXCL = 0o200, O_TRUNC = 0o1000, O_APPEND = 0o2000;
+const P9_LOCK_RDLCK = 0, P9_LOCK_WRLCK = 1, P9_LOCK_UNLCK = 2;
+const P9_LOCK_SUCCESS = 0, P9_LOCK_BLOCKED = 1;
 const P9_STATS_BASIC = 0x7ff;
 const V9FS_MAGIC = 0x01021997;
 
@@ -1213,16 +1215,15 @@ class Session {
 			checkName(name);
 			const path = join(f.path, name);
 			let file: FsFile;
-			let how = { read: true, write: true, append: false };
+			const how = { read: (flags & O_ACCMODE) !== 1, write: true, append: (flags & O_APPEND) !== 0 };
 			try {
-				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777), false);
+				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777, { append: how.append }), false);
 			} catch (e) {
 				// The guest sends Tlcreate for a name it believes missing; if it exists now (the host made
 				// it meanwhile), open(O_CREAT) without O_EXCL opens it, as on a local file system.
 				if (flags & O_EXCL || (e as { code?: unknown } | null)?.code !== "EEXIST") throw e;
 				const a = await fs.getattr(path);
 				if (a.type !== "file") throw new FsError(a.type === "dir" ? "EISDIR" : "EEXIST");
-				how = { read: (flags & O_ACCMODE) !== 1, write: true, append: (flags & O_APPEND) !== 0 };
 				file = await this.#open(f, state, fs.open(path, { ...how, truncate: (flags & O_TRUNC) !== 0 }), true);
 			}
 			const a = (await file.getattr?.()) ?? (await fs.getattr(path));
@@ -1387,15 +1388,29 @@ class Session {
 			await this.#ordered(f, () => file?.fsync?.());
 			return new Writer(HDR);
 		}
-		case Tlock:
-			// Locks are the guest's own: its kernel checks conflicts before asking.
-			this.#fid(r.u32());
-			return new Writer(HDR + 1).u8(0);
-		case Tgetlock: {
-			this.#fid(r.u32());
-			r.u8();
+		case Tlock: {
+			const f = this.#fid(r.u32());
+			const type = r.u8(), flags = r.u8();
+			if (type !== P9_LOCK_RDLCK && type !== P9_LOCK_WRLCK && type !== P9_LOCK_UNLCK) throw new FsError("EINVAL");
+			if (type === P9_LOCK_WRLCK && this.exp.readOnly) throw new FsError("EROFS");
 			const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();
-			return new Writer().u8(2).u64(start).u64(length).u32(procId).str(client);
+			const file = fileOf(f);
+			if (!file?.lock) throw new FsError("EOPNOTSUPP");
+			const result = await this.#ordered(f, () => file.lock!({ type, block: (flags & 1) !== 0, start, length, procId, clientId: client }));
+			return new Writer(HDR + 1).u8(result.status === 0 ? P9_LOCK_SUCCESS : P9_LOCK_BLOCKED);
+		}
+		case Tgetlock: {
+			const f = this.#fid(r.u32());
+			const query = r.u8();
+			// Linux sends UNLCK after checking for a conflicting local lock.
+			const type = query === P9_LOCK_UNLCK ? P9_LOCK_WRLCK : query;
+			if (type !== P9_LOCK_RDLCK && type !== P9_LOCK_WRLCK) throw new FsError("EINVAL");
+			const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();
+			const file = fileOf(f);
+			const result = file?.getLock
+				? await this.#ordered(f, () => file.getLock!({ type, start, length, procId, clientId: client }))
+				: { type: P9_LOCK_UNLCK as const, start, length, procId, clientId: client };
+			return new Writer().u8(result.type).u64(result.start).u64(result.length).u32(result.procId).str(result.clientId);
 		}
 		case Txattrwalk:
 		case Txattrcreate:

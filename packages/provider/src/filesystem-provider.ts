@@ -14,6 +14,8 @@ import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWr
 import { isPeerWalkName, peerWalkNames } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import { fileAttributesVersion } from "@fabric/peer";
+import type { NativeFileLocks } from "@fabric/peer/native";
+import { createFileLocks } from "./file-locks.ts";
 
 export interface FilesystemAccess {
   readonly scope: string;
@@ -36,16 +38,17 @@ export type FilesystemServerOptions = {
   token: string;
 };
 
-type NodeFilesystem = Fs & Required<Pick<Fs, "create" | "mkdir" | "symlink" | "readlink" | "remove" | "rename" | "link" | "setattr" | "statfs">>;
+type NodeFilesystem = Fs & { create(path: string, mode: number, options?: { append?: boolean }): FsFile | Promise<FsFile> } & Required<Pick<Fs, "mkdir" | "symlink" | "readlink" | "remove" | "rename" | "link" | "setattr" | "statfs">>;
 type NodeFile = FsFile & Required<Pick<FsFile, "getattr" | "setattr" | "fsync" | "close">>;
 type PathOp = (...args: unknown[]) => unknown;
-type FileOp = (file: NodeFile, ...args: unknown[]) => unknown;
+type FileOp = (entry: OpenHandle, ...args: any[]) => unknown;
 
 interface OpenHandle {
   file: NodeFile;
   lastUsed: number;
   queue: HandleQueue;
   access: FilesystemAccess | undefined;
+  locks?: ReturnType<ReturnType<typeof createFileLocks>>;
   closing?: Promise<void>;
 }
 
@@ -56,7 +59,7 @@ interface HandleQueue {
   activeReaders: number;
 }
 
-const readOnlyOperations = new Set(["getattr", "walk", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile"]);
+const readOnlyOperations = new Set(["getattr", "walk", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile", "getLock"]);
 const maxBodyBytes = 192 * 1024;
 const handleTtlMs = 30 * 60 * 1000;
 const maxHandles = 1024;
@@ -201,7 +204,7 @@ export function filesystemAccessError(status: number, message: string) {
   return Object.assign(new Error(message), { status, code: "EACCES" });
 }
 
-export async function createFilesystemOperations(root: string) {
+export async function createFilesystemOperations(root: string, nativeLocks?: NativeFileLocks) {
   if (typeof root !== "string" || !isAbsolute(root)) throw new TypeError("A filesystem provider needs an absolute directory");
   const directory = await realpath(root);
   const identity = await lstat(directory, { bigint: true });
@@ -212,6 +215,7 @@ export async function createFilesystemOperations(root: string) {
   // A mount numbers its own handles, so a handle number names a file only together with the mount that opened it.
   // Two mounts of one export both open handle 1. Keyed by the number alone, the second replaced the first.
   const handles = new Map<string, OpenHandle>();
+  const openLocks = createFileLocks(nativeLocks);
   const handleKey = (permission: FilesystemAccess | undefined, handle: string) =>
     permission === undefined ? handle : `${permission.scope}/${handle}`;
   let stopping = false;
@@ -259,19 +263,26 @@ export async function createFilesystemOperations(root: string) {
   }
 
   /** An open answers the attributes of the descriptor it opened, after any truncation; a create answers none. */
-  async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined, attributes: boolean) {
+  async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined, attributes = true) {
     if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
     opening++;
     try {
       // Handles from nodeFs always implement metadata, sync and close.
       const id = permission?.nextHandle?.();
       const file = await open() as NodeFile;
-      let attr;
-      try { attr = attributes ? cacheAttributes(await file.getattr()) : undefined; }
-      catch (error) { await Promise.resolve().then(() => file.close()).catch(() => {}); throw error; }
-      const handle = id === undefined ? randomUUID() : String(id);
-      handles.set(handleKey(permission, handle), { file, lastUsed: Date.now(), queue: createHandleQueue(), access: permission });
-      return { handle, writable: !!file.write, ...(attr && { attr }) };
+      try {
+        const attr = cacheAttributes(await file.getattr());
+        const handle = id === undefined ? randomUUID() : String(id);
+        const locks = attr.dev !== undefined && attr.ino !== undefined
+          ? openLocks(attr.dev, attr.ino, permission?.scope ?? handle, handle) : undefined;
+        handles.set(handleKey(permission, handle), {
+          file, lastUsed: Date.now(), queue: createHandleQueue(), access: permission, ...(locks && { locks }),
+        });
+        return { handle, writable: !!file.write, ...(attributes && { attr }) };
+      } catch (error) {
+        await Promise.resolve().then(() => file.close()).catch(() => {});
+        throw error;
+      }
     } finally {
       opening--;
     }
@@ -280,8 +291,10 @@ export async function createFilesystemOperations(root: string) {
   async function closeFile(key: string) {
     const entry = handles.get(key);
     if (!entry) return;
-    return entry.closing ??= enqueueExclusive(entry.queue, () => entry.file.close())
-      .finally(() => handles.delete(key));
+    return entry.closing ??= enqueueExclusive(entry.queue, async () => {
+      try { entry.locks?.close(); }
+      finally { await entry.file.close(); }
+    }).finally(() => handles.delete(key));
   }
 
   function createHandleQueue(): HandleQueue {
@@ -361,19 +374,40 @@ export async function createFilesystemOperations(root: string) {
   };
   const exclusive = new Set(["rename", "remove", "symlink"]);
   const fileOps: Record<string, FileOp> = {
-    async read(file, offset, length) {
+    async read({ file }, offset, length) {
       const count = integer(length, filesystemChunkBytes);
       const data = await file.read(integer(offset, Number.MAX_SAFE_INTEGER - count), count);
       return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     },
-    write(file, offset, data) {
+    write({ file }, offset, data) {
       if (!file.write) throw new RequestError("EBADF", "Handle is read-only");
       if (!Buffer.isBuffer(data)) throw new RequestError("EINVAL", "Expected a binary write body");
       return file.write(integer(offset, Number.MAX_SAFE_INTEGER - data.length), data);
     },
-    async fileGetattr(file) { return cacheAttributes(await file.getattr()); },
-    fileSetattr(file, attr) { return file.setattr(attributes(attr)); },
-    fsync(file) { return file.fsync(); },
+    lockFile(entry, request) {
+      if (!entry.locks) throw new RequestError("EINVAL", "Locked file has no stable identity");
+      const value = object(request);
+      const type = value.type;
+      if (type !== 0 && type !== 1 && type !== 2) throw new RequestError("EINVAL", "Invalid lock type");
+      const block = flag(value.block);
+      const start = integer(value.start, Number.MAX_SAFE_INTEGER);
+      const length = integer(value.length, Math.min(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - start + 1));
+      const procId = integer(value.procId, 0xffffffff);
+      return entry.locks.lock({ type, block, start, length, procId });
+    },
+    getLock(entry, request) {
+      if (!entry.locks) throw new RequestError("EINVAL", "Locked file has no stable identity");
+      const value = object(request);
+      const type = value.type;
+      if (type !== 0 && type !== 1) throw new RequestError("EINVAL", "Invalid lock query type");
+      const start = integer(value.start, Number.MAX_SAFE_INTEGER);
+      const length = integer(value.length, Math.min(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - start + 1));
+      const procId = integer(value.procId, 0xffffffff);
+      return entry.locks.query({ type, start, length, procId });
+    },
+    async fileGetattr({ file }) { return cacheAttributes(await file.getattr()); },
+    fileSetattr({ file }, attr) { return file.setattr(attributes(attr)); },
+    fsync({ file }) { return file.fsync(); },
   };
 
   function checkAccess(permission: FilesystemAccess | undefined, op: string) {
@@ -418,26 +452,27 @@ export async function createFilesystemOperations(root: string) {
     const { op, args } = object(body);
     if (typeof op !== "string" || !Array.isArray(args)) throw new RequestError("EINVAL", "Expected a filesystem operation and arguments");
     checkAccess(permission, op);
-    if ((op === "open" || op === "create") && args.length === 2) {
+    if ((op === "open" || op === "create") && (args.length === 2 || (op === "create" && args.length === 3))) {
       return withNamespace(async () => {
         await checkRoot();
         const path = await checkPath(args[0], { child: true });
         checkAccess(permission, op);
+        const append = op === "create" && args[2] !== undefined && flag(object(args[2]).append);
         if (permission?.native) {
           if (op !== "create") throw new RequestError("EINVAL", "Open requires the native path operation");
-          const { O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = constants;
-          const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK, mode(args[1]));
+          const { O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_APPEND } = constants;
+          const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0), mode(args[1]));
           try {
             checkAccess(permission, op);
             return { handle: String(permission.native.register(descriptor.fd, true)), writable: true };
           } finally { await descriptor.close(); }
         }
-        if (op === "create") return openHandle(() => fs.create(path, mode(args[1])), permission, false);
+        if (op === "create") return openHandle(() => fs.create(path, mode(args[1]), { append }), permission, false);
         const flags = openFlags(args[1]);
         if (permission?.mode === "ro" && (flags.write || flags.truncate || flags.append)) {
           throw new RequestError("EROFS", "Mount grant is read-only", 403);
         }
-        return openHandle(() => fs.open(path, flags), permission, true);
+        return openHandle(() => fs.open(path, flags), permission);
       }, false);
     }
     const pathOp = Object.hasOwn(pathOps, op) ? pathOps[op] : undefined;
@@ -468,11 +503,11 @@ export async function createFilesystemOperations(root: string) {
       const run = op === "read"
         ? enqueueRead(entry.queue, () => {
             checkAccess(permission, op);
-            return fileOp(entry.file, ...rest);
+            return fileOp(entry, ...rest);
           })
         : enqueueExclusive(entry.queue, () => {
         checkAccess(permission, op);
-        return fileOp(entry.file, ...rest);
+        return fileOp(entry, ...rest);
       });
       return run;
     }

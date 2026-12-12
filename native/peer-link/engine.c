@@ -374,7 +374,7 @@ struct native_mount *link_mount(struct engine *e, uint32_t scope)
     return NULL;
 }
 
-int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, uint64_t deadline, bool gate)
+int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, bool append, uint64_t deadline, bool gate)
 {
     if (atomic_load(&e->stopping)) return ENOTCONN;
     if (e->descriptors + e->opening >= max_handles) return EMFILE;
@@ -389,6 +389,7 @@ int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool w
         handle->scope = scope;
         handle->last_used = now();
         handle->writable = writable;
+        handle->append = append;
         handle->gate_read = gate;
         handle->expired = false;
         atomic_store(&handle->expires, deadline);
@@ -442,10 +443,13 @@ static uint32_t request_handle(const struct frame *frame)
 {
     if (frame->op == op_filesystem_page_release) return 0;
     if (frame->op != op_path) return frame->handle;
-    if (frame->handle || frame->length != 6) return 0;
+    if (frame->handle || !frame->length) return 0;
     const uint8_t *command = (const void *)(frame + 1);
     uint32_t id = 0;
-    if (*command == path_close || *command == path_file_getattr) memcpy(&id, command + 2, sizeof(id));
+    if (frame->length == 6 && (*command == path_close || *command == path_file_getattr))
+        memcpy(&id, command + 2, sizeof(id));
+    if (frame->length == 28 && (*command == path_lock || *command == path_get_lock))
+        memcpy(&id, command + 4, sizeof(id));
     return id;
 }
 
@@ -487,6 +491,8 @@ bool link_return(struct engine *e, uint32_t scope, uint32_t id)
 
 static void remove_handle(struct engine *e, struct handle *handle)
 {
+    struct native_mount *mount = link_mount(e, handle->scope);
+    if (mount) peer_locks_release_handle(mount->lock_owner, handle->id);
     handle->fd = -1;
     e->descriptors--;
     if (handle->notify_retirement) {
@@ -548,7 +554,7 @@ static void complete_path(struct engine *e, const struct read_work *work, struct
     if (work->path.operation == path_open) e->opening--;
     if (result->opened >= 0) {
         uint32_t id = 1;
-        error = link_register(e, work->mount->scope, &id, result->opened, result->writable, work->mount->deadline, false);
+        error = link_register(e, work->mount->scope, &id, result->opened, result->writable, result->append, work->mount->deadline, false);
         if (error) close(result->opened);
         else result->length = path_opened((void *)(ticket + 1), id, result);
     }
@@ -578,7 +584,9 @@ static int write_file(const struct read_work *work, const struct frame *request)
     const uint8_t *bytes = (const void *)(request + 1);
     size_t done = 0;
     while (done < request->length) {
-        ssize_t count = pwrite(work->fd, bytes + done, request->length - done, request->offset + done);
+        ssize_t count = work->handle->append
+            ? write(work->fd, bytes + done, request->length - done)
+            : pwrite(work->fd, bytes + done, request->length - done, request->offset + done);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) return count < 0 ? errno : EIO;
         done += count;
@@ -622,8 +630,9 @@ static void *disk_work(void *opaque)
         int error = 0;
         if (work.mount) {
             char *body = (void *)(result + 1);
-            error = !admitted ? ETIMEDOUT : path_execute(&work.path, work.mount->root, work.fd, work.mount->writable,
-                work.mount->path, work.mount->device, work.mount->inode, body + sizeof(uint32_t), &path);
+            error = !admitted ? ETIMEDOUT : path_execute(&work.path, work.mount->root, work.fd, work.path.handle,
+                work.lock_owner, work.mount->writable, work.mount->path, work.mount->device, work.mount->inode,
+                body + sizeof(uint32_t), &path);
         } else if (!admitted) {
             result->error = ETIMEDOUT;
         } else if (result->op == op_close) {
@@ -714,8 +723,9 @@ static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned
                 if (command.operation == path_open) e->opening++;
                 lane->send[tx].used = true;
                 *job = (struct read_work){ .path = command, .handle = handle, .mount = mount, .fd = handle ? handle->fd : -1,
+                    .lock_owner = mount->lock_owner,
                     .waiting = true, .lane = index, .send_slot = tx, .receive_slot = rx, .received = arrived,
-                    .exclusive = command.operation == path_close };
+                    .exclusive = command.operation == path_close || command.operation == path_lock };
                 pthread_cond_broadcast(&e->disk_ready);
                 return request_handed;
             }
@@ -1111,6 +1121,7 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
             free_directory_page(&e->pages[j]);
         }
         if (mount->retiring) e->notify(e);
+        if (mount->lock_owner) peer_locks_release_handle(mount->lock_owner, 0);
     }
     return next;
 }
@@ -1196,7 +1207,10 @@ void link_release(struct engine *e)
     }
     for (unsigned i = 0; i < max_mounts; i++) {
         struct native_mount *mount = &e->mounts[i];
-        if (mount->scope && mount->root >= 0) close(mount->root);
+        if (mount->scope && mount->root >= 0) {
+            peer_locks_release_handle(mount->lock_owner, 0);
+            close(mount->root);
+        }
         mount->root = -1;
         free(mount->path);
         mount->path = NULL;

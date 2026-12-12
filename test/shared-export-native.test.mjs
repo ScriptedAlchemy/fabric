@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { probeNativeJob } from "@fabric/guest/native-job";
-import { buildMapwrite, spanBuildUnavailable } from "../scripts/build-span.mjs";
-import { matrixTable, nativeGuests, runMatrix } from "../scripts/shared-export-matrix.mjs";
+import { buildLockProof, buildMapwrite, spanBuildUnavailable } from "../scripts/build-span.mjs";
+import { matrixTable, nativeGuests, runAppendSemantics, runLockSemantics, runMatrix } from "../scripts/shared-export-matrix.mjs";
 
 const probe = await probeNativeJob();
 const skip = process.arch !== "arm64" ? "needs an ARM64 guest" : !probe.available ? probe.reason : spanBuildUnavailable() ?? false;
@@ -24,5 +24,34 @@ test("native guests see each other's finished changes, mapped writes and program
   for (const [writer, reader] of [[guests.writer, guests.reader], [guests.reader, guests.writer]]) {
     const cells = await runMatrix({ root, writer, reader, mapwrite });
     assert.deepEqual(cells.filter(cell => !cell.ok), [], matrixTable(cells));
+  }
+});
+
+test("native guests append complete records at the owner", { skip }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-shared-append-"));
+  let guests;
+  t.after(async () => {
+    await guests?.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  guests = await nativeGuests(root);
+  for (const [writer, reader] of [[guests.writer, guests.reader], [guests.reader, guests.writer]]) {
+    await runAppendSemantics({ root, writer, reader });
+  }
+});
+
+test("native guests coordinate advisory locks at the owner", { skip }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-shared-semantics-"));
+  const tools = await mkdtemp(join(tmpdir(), "fabric-shared-semantics-tools-"));
+  let guests;
+  t.after(async () => {
+    await guests?.close();
+    await Promise.all([rm(root, { recursive: true, force: true }), rm(tools, { recursive: true, force: true })]);
+  });
+  const lockproof = buildLockProof(tools);
+  guests = await nativeGuests(root);
+  for (const [first, second] of [[guests.writer, guests.reader], [guests.reader, guests.writer]]) {
+    const lock = await runLockSemantics({ root, writer: guests.writer, reader: guests.reader, lockproof, holder: first, contender: second });
+    assert.equal(lock.ok, true, JSON.stringify(lock));
   }
 });

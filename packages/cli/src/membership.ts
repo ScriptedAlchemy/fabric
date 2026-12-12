@@ -30,6 +30,7 @@ import { openPeerMount } from "@fabric/client/peer-mount";
 import { filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerHandler } from "@fabric/peer";
+import type { NativeFileLocks } from "@fabric/peer/native";
 import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
@@ -186,9 +187,11 @@ async function launch({ command, args, home }: Launch) {
     const current = await providers(signal);
     return new Set(current.map(provider => provider.id));
   }
+  let mountLocks: NativeFileLocks | undefined;
   const files = await createFileExports({
     exporter: id,
     home,
+    get nativeLocks() { return mountLocks; },
     origin() {
       if (address === undefined) throw new MembershipError(503, "The provider is not listening");
       return address.url;
@@ -286,6 +289,7 @@ async function launch({ command, args, home }: Launch) {
       rootRdmaHelper(nodeAssetBase, stop.signal),
       nativePeer(stop.signal),
     ]);
+    mountLocks = engine;
     const active = new Map(helper?.interfaces.map(link => [link.address, link.roce]));
     localLinks = links.map(link => {
       const roce = active.get(link.address);

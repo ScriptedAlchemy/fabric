@@ -112,7 +112,7 @@ test("filesystem client preserves errno, inode identity, and binary file data", 
   await fs.close();
   await assert.rejects(writer.read(0, 4), { code: "EBADF" });
   assert.deepEqual(requests, [
-    ["open", "/a", flags], ["create", "/b", 0o600], ["readdir", "/"], ["fileGetattr", "readonly"],
+    ["open", "/a", flags], ["create", "/b", 0o600, { append: false }], ["readdir", "/"], ["fileGetattr", "readonly"],
     ["read", "readonly", 2, 200_000], ["write", "writer", 4, [...bytes]], ["getattr", "/missing"],
     ["closeFile", "readonly"], ["closeFile", "writer"],
   ]);

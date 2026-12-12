@@ -1,5 +1,8 @@
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
+
+export interface FsLockRequest { type: 0 | 1 | 2; block: boolean; start: number; length: number; procId: number; clientId?: string }
+export interface FsGetLockResult { type: 0 | 1 | 2; start: number; length: number; procId: number; clientId: string }
 import { field, isRecord } from "@fabric/contract/wire";
 
 export interface FilesystemClientOptions {
@@ -73,6 +76,15 @@ export interface CompoundFs extends Fs {
 }
 
 function isNumber(value: unknown): value is number { return typeof value === "number"; }
+
+function isLockResult(value: unknown): value is { status: 0 | 1 } {
+  return isRecord(value) && (value.status === 0 || value.status === 1);
+}
+
+function isGetLock(value: unknown): value is FsGetLockResult {
+  return isRecord(value) && (value.type === 0 || value.type === 1 || value.type === 2) &&
+    [value.start, value.length, value.procId].every(number => typeof number === "number" && Number.isSafeInteger(number) && number >= 0) && typeof value.clientId === "string";
+}
 function isString(value: unknown): value is string { return typeof value === "string"; }
 function acknowledge(value: unknown): void {
   if (value != null) throw filesystemError("EPROTO", "Invalid filesystem provider result");
@@ -160,7 +172,7 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
     return request(op, args);
   }
 
-  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number]) {
+  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number, { append?: boolean }?]) {
     const pending = call(op, ...args).then(value => {
       const { handle, writable, attr: opened } = result(value, isHandle);
       // An open answers the attributes of the descriptor it opened; a create answers none.
@@ -195,6 +207,9 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
         getattr: async () => attr(await fileCall("fileGetattr")),
         setattr: async (attrs: FsSetAttr) => acknowledge(await fileCall("fileSetattr", attrs)),
         fsync: async () => acknowledge(await fileCall("fsync")),
+        lock: async (request: FsLockRequest) => result(await fileCall("lockFile", request), isLockResult),
+        getLock: async (request: Omit<FsLockRequest, "type" | "block"> & { type: 0 | 1 }) =>
+          result(await fileCall("getLock", request), isGetLock),
         close,
       };
       return { file, attr: attributes };
@@ -229,7 +244,8 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
       if (!attr) throw filesystemError("EPROTO", "Invalid filesystem provider result");
       return { file, attr };
     },
-    create: async (path: string, mode: number) => (await openFile("create", path, mode)).file,
+    create: async (path: string, mode: number, options?: { append?: boolean }) =>
+      (await openFile("create", path, mode, { append: options?.append === true })).file,
     mkdir: async (path: string, mode: number) => acknowledge(await call("mkdir", path, mode)),
     symlink: async (path: string, target: string) => acknowledge(await call("symlink", path, target)),
     readlink: async (path: string) => result(await call("readlink", path), isString),

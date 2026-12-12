@@ -10,6 +10,7 @@ import { decodeJsonText } from "@fabric/contract";
 import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
+import type { NativeFileLocks } from "@fabric/peer/native";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
@@ -175,6 +176,7 @@ export async function createFileExports(options: {
   origin(): string;
   liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>>;
   signal?: AbortSignal;
+  readonly nativeLocks?: NativeFileLocks | undefined;
 }) {
   const snapshots = await openExportSnapshots(options.home);
   type LiveExport = PublishedExport & {
@@ -535,7 +537,7 @@ export async function createFileExports(options: {
         const copy = await (id ? snapshots.copy(source, signal) : Promise.resolve(undefined)).finally(() => hold?.off("close", end));
         const description = { ...requested, exporter: options.exporter, url, ...(id && { snapshot: id.value }) };
         try {
-          const server = await createFilesystemOperations(copy?.directory ?? source);
+          const server = await createFilesystemOperations(copy?.directory ?? source, options.nativeLocks);
           if (signal.aborted || hold?.destroyed) {
             await server.close();
             throw new MembershipError(503, "The export publication ended");

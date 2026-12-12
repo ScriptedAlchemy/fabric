@@ -1,0 +1,186 @@
+From: ScriptedAlchemy <zackary.l.jackson@gmail.com>
+Subject: [PATCH] 9p: Keep direct append separate from writeback
+
+On a direct I/O mount, a 9P2000.L server can choose the real EOF for
+each unbuffered append write. A writeback fid still needs positional
+writes, including when the mapping was opened through an append fd.
+
+Keep an append companion for an O_APPEND open and select it only for
+direct requests carrying IOCB_APPEND. Keep the positional fid in the
+inode's open list and close both fids together. Verify that both opens
+reached the same file.
+
+---
+diff --git a/fs/9p/vfs_file.c b/fs/9p/vfs_file.c
+--- a/fs/9p/vfs_file.c
++++ b/fs/9p/vfs_file.c
+@@ -30,6 +30,29 @@
+ 
+ static const struct vm_operations_struct v9fs_mmap_file_vm_ops;
+ 
++/*
++ * Direct user writes on an append open need owner-chosen EOF. Keep that
++ * open separate from the fid on the inode list, which netfs can use for
++ * positional mmap writeback.
++ */
++int v9fs_open_append_fid(struct p9_fid *fid, struct p9_fid *unopened)
++{
++	struct p9_fid *append_fid = clone_fid(unopened);
++	int err;
++
++	if (IS_ERR(append_fid))
++		return PTR_ERR(append_fid);
++	err = p9_client_open(append_fid, P9_OWRITE | P9_DOTL_APPEND);
++	if (!err && append_fid->qid.path != fid->qid.path)
++		err = -ESTALE;
++	if (err) {
++		p9_fid_put(append_fid);
++		return err;
++	}
++	fid->append_fid = append_fid;
++	return 0;
++}
++
+ /**
+  * v9fs_file_open - open a file (or directory)
+  * @inode: inode to be opened
+@@ -61,6 +84,15 @@
+ 		if (IS_ERR(fid))
+ 			return PTR_ERR(fid);
+ 
++		if (v9fs_proto_dotl(v9ses) && (v9ses->flags & V9FS_DIRECT_IO) &&
++		    (omode & P9_DOTL_APPEND) && (file->f_mode & FMODE_WRITE)) {
++			err = v9fs_open_append_fid(fid, fid);
++			if (err) {
++				p9_fid_put(fid);
++				return err;
++			}
++			omode &= ~P9_DOTL_APPEND;
++		}
+ 		if ((v9ses->cache & CACHE_WRITEBACK) && (omode & P9_OWRITE)) {
+ 			int writeback_omode = (omode & ~(P9_OWRITE | o_append)) | P9_ORDWR;
+ 
+@@ -78,6 +110,10 @@
+ 		if (err < 0) {
+ 			p9_fid_put(fid);
+ 			return err;
++		}
++		if (fid->append_fid && fid->append_fid->qid.path != fid->qid.path) {
++			p9_fid_put(fid);
++			return -ESTALE;
+ 		}
+ 		if ((file->f_flags & O_APPEND) &&
+ 			(!v9fs_proto_dotu(v9ses) && !v9fs_proto_dotl(v9ses)))
+diff --git a/fs/9p/vfs_inode_dotl.c b/fs/9p/vfs_inode_dotl.c
+--- a/fs/9p/vfs_inode_dotl.c
++++ b/fs/9p/vfs_inode_dotl.c
+@@ -231,6 +231,7 @@
+ 	kgid_t gid;
+ 	umode_t mode;
+ 	int p9_omode = v9fs_open_to_dotl_flags(flags);
++	bool append;
+ 	const unsigned char *name = NULL;
+ 	struct p9_qid qid;
+ 	struct inode *inode;
+@@ -285,6 +286,10 @@
+ 		goto out;
+ 	}
+ 
++	append = (v9ses->flags & V9FS_DIRECT_IO) && (p9_omode & P9_DOTL_APPEND) &&
++		 (p9_omode & (P9_OWRITE | P9_ORDWR));
++	if (append)
++		p9_omode &= ~P9_DOTL_APPEND;
+ 	if ((v9ses->cache & CACHE_WRITEBACK) && (p9_omode & P9_OWRITE)) {
+ 		p9_omode = (p9_omode & ~(P9_OWRITE | P9_DOTL_APPEND)) | P9_ORDWR;
+ 		p9_debug(P9_DEBUG_CACHE,
+@@ -304,6 +309,11 @@
+ 		err = PTR_ERR(fid);
+ 		p9_debug(P9_DEBUG_VFS, "p9_client_walk failed %d\n", err);
+ 		goto out;
++	}
++	if (append && S_ISREG(mode)) {
++		err = v9fs_open_append_fid(ofid, fid);
++		if (err)
++			goto out;
+ 	}
+ 	inode = v9fs_get_new_inode_from_fid(v9ses, fid, dir->i_sb);
+ 	if (IS_ERR(inode)) {
+diff --git a/fs/9p/v9fs_vfs.h b/fs/9p/v9fs_vfs.h
+--- a/fs/9p/v9fs_vfs.h
++++ b/fs/9p/v9fs_vfs.h
+@@ -56,6 +56,7 @@
+ 			   unsigned int flags);
+ int v9fs_dir_release(struct inode *inode, struct file *filp);
+ int v9fs_file_open(struct inode *inode, struct file *file);
++int v9fs_open_append_fid(struct p9_fid *fid, struct p9_fid *unopened);
+ int v9fs_uflags2omode(int uflags, int extended);
+ 
+ void v9fs_blank_wstat(struct p9_wstat *wstat);
+diff --git a/fs/9p/vfs_addr.c b/fs/9p/vfs_addr.c
+--- a/fs/9p/vfs_addr.c
++++ b/fs/9p/vfs_addr.c
+@@ -58,6 +58,8 @@
+ 	struct netfs_inode *ictx = netfs_inode(inode);
+ 	int err, len;
+ 
++	if (fid->append_fid && test_bit(NETFS_RREQ_APPEND, &subreq->rreq->flags))
++		fid = fid->append_fid;
+ 	len = p9_client_write(fid, subreq->start, &subreq->io_iter, &err);
+ 	if (len > 0) {
+ 		unsigned long long end = subreq->start + len;
+@@ -132,6 +134,8 @@
+ 	rreq->wsize = fid->clnt->msize - P9_IOHDRSZ;
+ 	if (fid->iounit)
+ 		rreq->wsize = min(rreq->wsize, fid->iounit);
++	if (writing && fid->append_fid && fid->append_fid->iounit)
++		rreq->wsize = min(rreq->wsize, fid->append_fid->iounit);
+ 
+ 	/* we might need to read from a fid that was opened write-only
+ 	 * for read-modify-write of page cache, use the writeback fid
+diff --git a/include/net/9p/client.h b/include/net/9p/client.h
+--- a/include/net/9p/client.h
++++ b/include/net/9p/client.h
+@@ -249,6 +249,7 @@
+ 	struct p9_qid qid;
+ 	u32 iounit;
+ 	kuid_t uid;
++	struct p9_fid *append_fid; /* companion for direct append writes */
+ 
+ 	void *rdir;
+ 
+diff --git a/include/linux/netfs.h b/include/linux/netfs.h
+--- a/include/linux/netfs.h
++++ b/include/linux/netfs.h
+@@ -281,6 +281,7 @@
+ #define NETFS_RREQ_USE_IO_ITER		12	/* Use ->io_iter rather than ->i_pages */
+ #define NETFS_RREQ_ALL_QUEUED		13	/* All subreqs are now queued */
+ #define NETFS_RREQ_NEED_RETRY		14	/* Need to try retrying */
++#define NETFS_RREQ_APPEND		18	/* Append requested for this write */
+ #define NETFS_RREQ_USE_PGPRIV2		31	/* [DEPRECATED] Use PG_private_2 to mark
+ 						 * write to cache on read */
+ 	const struct netfs_request_ops *netfs_ops;
+diff --git a/net/9p/client.c b/net/9p/client.c
+--- a/net/9p/client.c
++++ b/net/9p/client.c
+@@ -1315,6 +1315,9 @@
+ 	struct p9_client *clnt;
+ 	struct p9_req_t *req;
+ 	int retries = 0;
++
++	if (fid->append_fid)
++		p9_fid_put(xchg(&fid->append_fid, NULL));
+ 
+ again:
+ 	p9_debug(P9_DEBUG_9P, ">>> TCLUNK fid %d (try %d)\n",
+diff --git a/fs/netfs/direct_write.c b/fs/netfs/direct_write.c
+--- a/fs/netfs/direct_write.c
++++ b/fs/netfs/direct_write.c
+@@ -57,6 +57,8 @@
+ 	if (IS_ERR(wreq))
+ 		return PTR_ERR(wreq);
+ 
++	if (iocb->ki_flags & IOCB_APPEND)
++		__set_bit(NETFS_RREQ_APPEND, &wreq->flags);
+ 	wreq->io_streams[0].avail = true;
+ 	trace_netfs_write(wreq, (iocb->ki_flags & IOCB_DIRECT ?
+ 				 netfs_write_trace_dio_write :

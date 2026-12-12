@@ -24,7 +24,7 @@ A batch line can carry the same mount:
 {"command":"/bin/sha256sum","args":["/work/input.bin"],"mounts":[{"export":"fixtures","at":"/work","mode":"ro"}]}
 ```
 
-A workspace command runs as a native process and cannot mount an export. File locks stay inside each guest.
+A workspace command runs as a native process and cannot mount an export. Fabric coordinates advisory record locks at the export owner.
 
 What the checks cover, and what they do not:
 

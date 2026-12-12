@@ -1,5 +1,6 @@
 #pragma once
 #include "protocol.h"
+#include "locks.h"
 #include <sys/stat.h>
 
 enum {
@@ -14,6 +15,7 @@ struct path_command {
     enum path_operation operation;
     uint32_t handle;
     unsigned flags;
+    struct path_lock lock;
     char path[peer_path_max + 1];
 };
 
@@ -22,6 +24,7 @@ struct path_result {
     unsigned length;
     int opened;
     bool writable;
+    bool append;
     /* What fstat said of the descriptor opened, after any truncation. */
     struct stat attributes;
 };
@@ -30,5 +33,5 @@ int path_command(const void *body, size_t size, struct path_command *command);
 int path_openat(int root, const char *path, uint64_t flags);
 unsigned path_failure(char *body, int error);
 unsigned path_opened(char *body, uint32_t handle, const struct path_result *result);
-int path_execute(const struct path_command *command, int root, int handle, bool writable,
-    const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result);
+int path_execute(const struct path_command *command, int root, int handle, uint32_t handle_id, uint64_t owner,
+    bool writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result);

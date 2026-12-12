@@ -32,6 +32,7 @@ export const rows = [
     host: { x: "#!/bin/sh\necho ran\n" } },
   { row: "replace", setup: { f: "old" }, names: ["f", ".f.new"], op: "printf new > .f.new && mv .f.new f", host: { f: "new", ".f.new": null } },
   { row: "mapped", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb", host: { f: "bbbbaaaa" } },
+  { row: "mapped-append", setup: { f: "aaaaaaaa" }, names: ["f"], op: "../.tools/mapwrite f bbbb tail", host: { f: "bbbbaaaatail" } },
 ];
 export const columns = ["op", "host", "stat", "read", "list", "run"];
 
@@ -76,6 +77,57 @@ async function hostView(root, row, names, run) {
  * `writer` and `reader` run a shell command and return its stdout; both mount `root` at `at`. `mapwrite` is the host
  * path of the static linux/arm64 mapwrite program.
  */
+
+async function copyTool(root, toolPath, name) {
+  await mkdir(join(root, ".tools"), { recursive: true });
+  await copyFile(toolPath, join(root, ".tools", name));
+  await chmod(join(root, ".tools", name), 0o755);
+}
+
+export async function runAppendSemantics({ root, writer, reader, at = "/work" }) {
+  for (const create of [false, true]) {
+    const dir = create ? "append-create" : "append-open";
+    const path = join(root, dir);
+    await rm(path, { recursive: true, force: true });
+    await mkdir(path);
+    if (!create) await writeFile(join(path, "records"), "original\n");
+    const command = member => {
+      const peer = member === "A" ? "B" : "A";
+      return `(set -e; cd ${at}/${dir}; ` +
+        (create && member === "B" ? "until [ -e A.ready ]; do sleep 0.025; done; " : "") +
+        `exec 3>> records; touch ${member}.ready; until [ -e ${peer}.ready ]; do sleep 0.025; done; ` +
+        `for i in $(seq 1 32); do printf '${member}:%04d\\n' "$i" >&3; done; echo appends-finished)`;
+    };
+    const outputs = await Promise.all([writer(command("A")), reader(command("B"))]);
+    const bytes = await readFile(join(path, "records"), "utf8");
+    const lines = bytes.split("\n");
+    const records = ["A", "B"].flatMap(member => Array.from({ length: 32 }, (_, i) => `${member}:${String(i + 1).padStart(4, "0")}`));
+    if (lines.pop() !== "" || (!create && lines.shift() !== "original") ||
+        outputs.some(output => !output.includes("appends-finished")) || lines.sort().join("\n") !== records.join("\n")) {
+      throw new Error(`Concurrent append failed for ${dir}: ${JSON.stringify({ outputs, bytes })}`);
+    }
+  }
+}
+
+/** One member's exclusive record lock is visible to the other; killing the holder releases it. */
+export async function runLockSemantics({ root, writer, reader, lockproof, at = "/work", holder = writer, contender = reader }) {
+  const dir = "lock-semantics";
+  await rm(join(root, dir), { recursive: true, force: true });
+  await mkdir(join(root, dir), { recursive: true });
+  await writeFile(join(root, dir, "lock"), "locked\n");
+  await copyTool(root, lockproof, "lockproof");
+  const tool = "../.tools/lockproof";
+  const command = `cd ${at}/${dir} && ${tool}`;
+  const held = await holder(`cd ${at}/${dir} && (${tool} hold lock > holder.out 2>&1 </dev/null & pid=$!; until grep -q LOCKED holder.out; do kill -0 "$pid" || exit 1; sleep 0.025; done; cat holder.out)`);
+  const pid = Number(/^LOCKED (\d+)$/m.exec(held)?.[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { ok: false, held };
+  // The holder acquires its lock before publishing its PID. The second guest checks both F_GETLK and F_SETLK.
+  const conflict = await contender(`${command} contend lock`);
+  await holder(`kill -9 ${pid}`);
+  const acquired = await contender(`${command} acquire lock`);
+  return { ok: /CONTENDED/.test(conflict) && /ACQUIRED/.test(acquired), held, conflict, acquired };
+}
+
 export async function runMatrix({ root, writer, reader, mapwrite, at = "/work" }) {
   await mkdir(join(root, ".tools"), { recursive: true });
   await copyFile(mapwrite, join(root, ".tools/mapwrite"));

@@ -93,4 +93,4 @@ For machines on the LAN, configure `bind` and `tls` with a key and certificate t
 
 [Physical Mac to Spark file exchange](../cluster/results/workspace-filesystem-mac-spark.json)
 
-The directory on the storage host is authoritative. Use separate worktrees for concurrent Git operations. The guest's 9P mount may cache metadata briefly, and POSIX file locks are local to each guest. Keep write-heavy build caches on the execution host. A native process on a different host needs a native filesystem bridge to mount the tree.
+The directory on the storage host is authoritative. Use separate worktrees for concurrent Git operations. The guest's 9P mount may cache metadata briefly. Fabric coordinates advisory POSIX record locks at the export owner. Keep write-heavy build caches on the execution host. A native process on a different host needs a native filesystem bridge to mount the tree.

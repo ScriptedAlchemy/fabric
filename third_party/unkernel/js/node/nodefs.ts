@@ -38,11 +38,12 @@
 // them).
 
 import { constants, realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
 import { FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsStatFs } from "../core/fs.ts";
 
-const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC } = constants;
+const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND } = constants;
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -155,8 +156,86 @@ async function realParents(root: string, rp: string, p: string): Promise<void> {
 	}
 }
 
+interface NodeLockRecord {
+	type: 0 | 1;
+	start: number;
+	end: number;
+	owner: string;
+	procId: number;
+}
+
+const nodeLocks = new Map<string, NodeLockRecord[]>();
+const appendChains = new Map<string, Promise<unknown>>();
+
+function lockOverlap(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
+	return a.start <= b.end && b.start <= a.end;
+}
+
+function lockRange(start: number, length: number) {
+	return { start, end: length === 0 ? Number.POSITIVE_INFINITY : start + length - 1 };
+}
+
+function nodeLockKey(st: BigStats): string {
+	return `${st.dev}:${st.ino}`;
+}
+
+function nodeLock(fileKey: string, owner: string, request: import("../core/fs.ts").FsLockRequest) {
+	if (request.type === 2) {
+		const range = lockRange(request.start, request.length);
+		const records = nodeLocks.get(fileKey);
+		if (records) {
+			const next = records.filter(record => !(record.owner === owner && record.procId === request.procId && lockOverlap(record, range)));
+			if (next.length) nodeLocks.set(fileKey, next);
+			else nodeLocks.delete(fileKey);
+		}
+		return { status: 0 as const };
+	}
+	const range = lockRange(request.start, request.length);
+	const records = nodeLocks.get(fileKey) ?? [];
+	const conflict = records.some(record =>
+		!(record.owner === owner && record.procId === request.procId) && lockOverlap(record, range) &&
+		(record.type === 1 || request.type === 1));
+	if (conflict) return { status: 1 as const };
+	const next = records.filter(record =>
+		!(record.owner === owner && record.procId === request.procId && lockOverlap(record, range)));
+	next.push({ ...range, type: request.type, owner, procId: request.procId });
+	nodeLocks.set(fileKey, next);
+	return { status: 0 as const };
+}
+
+function nodeGetLock(fileKey: string, owner: string, request: { type: 0 | 1; start: number; length: number; procId: number; clientId?: string }) {
+	const range = lockRange(request.start, request.length);
+	const conflict = nodeLocks.get(fileKey)?.find(record =>
+		!(record.owner === owner && record.procId === request.procId) && lockOverlap(record, range) && (record.type === 1 || request.type === 1));
+	if (!conflict) return { type: 2 as const, start: request.start, length: request.length, procId: request.procId, clientId: request.clientId ?? "" };
+	return {
+		type: conflict.type,
+		start: conflict.start,
+		length: Number.isFinite(conflict.end) ? conflict.end - conflict.start + 1 : 0,
+		procId: conflict.procId,
+		clientId: request.clientId ?? "",
+	};
+}
+
+async function appendWrite(fh: fsp.FileHandle, fileKey: string, data: Uint8Array): Promise<number> {
+	const previous = appendChains.get(fileKey) ?? Promise.resolve();
+	const run = previous.then(async () => {
+		let n = 0;
+		while (n < data.length) {
+			const { bytesWritten } = await fh.write(data, n, data.length - n);
+			if (!bytesWritten) throw new FsError("EIO", "a write wrote nothing");
+			n += bytesWritten;
+		}
+		return n;
+	});
+	const settled = run.catch(() => {});
+	appendChains.set(fileKey, settled);
+	try { return await run; }
+	finally { if (appendChains.get(fileKey) === settled) appendChains.delete(fileKey); }
+}
+
 /** An open host file for the guest: positional reads and writes on one FileHandle (it survives renames and unlink). */
-function openFile(fh: fsp.FileHandle, writable: boolean): FsFile {
+function openFile(fh: fsp.FileHandle, writable: boolean, owner: string, fileKey: string, append = false): FsFile {
 	return {
 		async read(offset, length) {
 			const buf = new Uint8Array(length);
@@ -169,6 +248,7 @@ function openFile(fh: fsp.FileHandle, writable: boolean): FsFile {
 			return n === length ? buf : buf.subarray(0, n);
 		},
 		write: writable ? async (offset, data) => {
+			if (append) return appendWrite(fh, fileKey, data);
 			let n = 0;
 			while (n < data.length) {
 				const { bytesWritten } = await fh.write(data, n, data.length - n, offset + n);
@@ -177,6 +257,8 @@ function openFile(fh: fsp.FileHandle, writable: boolean): FsFile {
 			}
 			return n;
 		} : undefined,
+		lock: request => nodeLock(fileKey, owner, request),
+		getLock: request => nodeGetLock(fileKey, owner, request),
 		getattr: async () => attrOf((await fh.stat({ bigint: true })) as BigStats),
 		async setattr(attr) {
 			if (attr.size !== undefined) {
@@ -190,17 +272,25 @@ function openFile(fh: fsp.FileHandle, writable: boolean): FsFile {
 			}
 		},
 		fsync: () => fh.sync(),
-		close: () => fh.close(),
+		close: async () => {
+			const records = nodeLocks.get(fileKey);
+			if (records) {
+				const next = records.filter(record => record.owner !== owner);
+				if (next.length) nodeLocks.set(fileKey, next);
+				else nodeLocks.delete(fileKey);
+			}
+			await fh.close();
+		},
 	};
 }
 
 /** Open `p` for the guest: never through a final symlink, never block, only regular files. */
-async function openRegular(p: string, flags: number, mode?: number): Promise<FsFile> {
+async function openRegular(p: string, flags: number, mode?: number, owner = randomUUID(), append = false): Promise<FsFile> {
 	const fh = await fsp.open(p, flags | O_NOFOLLOW | O_NONBLOCK, mode);
 	try {
-		const st = await fh.stat();
+		const st = await fh.stat({ bigint: true }) as BigStats;
 		if (!st.isFile()) throw new FsError(st.isDirectory() ? "EISDIR" : "EPERM", `${p}: not a regular file`);
-		return openFile(fh, (flags & 3) !== O_RDONLY);
+		return openFile(fh, (flags & 3) !== O_RDONLY, owner, nodeLockKey(st), append);
 	} catch (e) {
 		await fh.close().catch(() => {});
 		throw e;
@@ -210,6 +300,7 @@ async function openRegular(p: string, flags: number, mode?: number): Promise<FsF
 /** A host directory as an Fs (see the top of this file). Mount it with { readOnly: true } to refuse changes. */
 export function nodeFs(dir: string): Fs {
 	const root = path.resolve(dir);
+	const owner = randomUUID();
 	const lock = swapLockOf(root);
 	const real = (p: string): string => {
 		if (!p.startsWith("/") || p.includes("\0") || p.split("/").some((c) => c === ".." || c === ".")) throw new FsError("EINVAL", `bad path ${JSON.stringify(p)}`);
@@ -250,10 +341,10 @@ export function nodeFs(dir: string): Fs {
 		},
 		open(p, flags) {
 			const acc = flags.write ? (flags.read ? O_RDWR : O_WRONLY) : O_RDONLY;
-			return openRegular(real(p), acc | (flags.truncate ? O_TRUNC : 0));
+			return openRegular(real(p), acc | (flags.truncate ? O_TRUNC : 0) | (flags.append ? O_APPEND : 0), undefined, owner, flags.append);
 		},
-		create(p, mode) {
-			return openRegular(real(p), O_RDWR | O_CREAT | O_EXCL, mode);
+		create(p, mode, options) {
+			return openRegular(real(p), O_RDWR | O_CREAT | O_EXCL | (options?.append ? O_APPEND : 0), mode, owner, options?.append === true);
 		},
 		async mkdir(p, mode) {
 			await fsp.mkdir(real(p), { mode });

@@ -85,7 +85,7 @@ static uint32_t add_handle(struct engine *e, const char *path, uint32_t scope, b
     int fd = open(path, writable ? O_RDWR : O_RDONLY);
     assert(fd >= 0);
     uint32_t id = 1;
-    assert(!link_register(e, scope, &id, fd, writable, now() + 60ull * 1000000000, gate));
+    assert(!link_register(e, scope, &id, fd, writable, false, now() + 60ull * 1000000000, gate));
     return id;
 }
 

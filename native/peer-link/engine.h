@@ -14,7 +14,7 @@ struct handle {
     uint32_t id, scope;
     uint64_t last_used;
     unsigned active_reads;
-    bool writable, expired, gate_read, borrowed, notify_retirement;
+    bool writable, append, expired, gate_read, borrowed, notify_retirement;
     atomic_uint_fast64_t expires;
 };
 
@@ -43,6 +43,7 @@ struct native_mount {
     ino_t inode;
     uint64_t deadline;
     bool writable, retiring;
+    uint64_t lock_owner;
 };
 
 struct directory_page {
@@ -75,6 +76,7 @@ struct read_work {
     struct handle *handle;
     struct native_mount *mount;
     struct path_command path;
+    uint64_t lock_owner;
     bool waiting, done, cleanup, read, exclusive;
 };
 
@@ -147,5 +149,5 @@ int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
 bool link_return(struct engine *e, uint32_t scope, uint32_t id);
 int link_command_reply(struct engine *e, unsigned slot, uint64_t id, const void *data, unsigned bytes, unsigned error);
 struct native_mount *link_mount(struct engine *e, uint32_t scope);
-int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, uint64_t deadline, bool gate);
+int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, bool append, uint64_t deadline, bool gate);
 void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline);

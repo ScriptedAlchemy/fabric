@@ -49,7 +49,9 @@ test("native image provenance rejects changed sources with the same agent protoc
   const scratch = await mkdtemp(join(tmpdir(), "fabric-image-sources-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   await mkdir(join(scratch, "agent"));
-  const files = ["agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config"];
+  await mkdir(join(scratch, "patches"));
+  const patch = "patches/9p.patch";
+  const files = ["agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
   const sources = {};
   for (const file of files) {
     await writeFile(join(scratch, file), file);
@@ -59,6 +61,14 @@ test("native image provenance rejects changed sources with the same agent protoc
   const manifest = { architecture: "arm64", pageSize: 65536, agentProtocol: 3, sources };
   await writeFile(join(scratch, "manifest.json"), JSON.stringify(manifest));
   assert.deepEqual(readCurrentNativeImage(scratch, scratch), manifest);
+  await writeFile(join(scratch, patch), "changed patch");
+  assert.throws(() => readCurrentNativeImage(scratch, scratch), /patches\/9p\.patch changed/);
+  await rm(join(scratch, patch));
+  assert.throws(() => readCurrentNativeImage(scratch, scratch), /patches\/9p\.patch was removed/);
+  await writeFile(join(scratch, patch), patch);
+  await writeFile(join(scratch, "patches/new.patch"), "new patch");
+  assert.throws(() => readCurrentNativeImage(scratch, scratch), /no hash for patches\/new\.patch/);
+  await rm(join(scratch, "patches/new.patch"));
   await writeFile(join(scratch, "kernel.arm64-64k.config"), "changed config");
   assert.throws(() => readCurrentNativeImage(scratch, scratch),
     /kernel\.arm64-64k\.config changed\. Run scripts\/build-native-vm-image\.sh arm64-64k/);

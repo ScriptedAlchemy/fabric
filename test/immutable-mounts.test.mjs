@@ -19,9 +19,11 @@ import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { publishExport } from "../packages/cli/src/share.ts";
 import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { buildLockProof, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
+const lockProofAvailable = !spanBuildUnavailable();
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 
 for (const backend of ["wasm", "native-vm"]) {
@@ -35,6 +37,7 @@ for (const backend of ["wasm", "native-vm"]) {
     await fleet.join("fleet-2");
     const directory = join(fleet.directory, "input");
     await mkdir(directory);
+    if (lockProofAvailable) buildLockProof(directory);
     await Promise.all([writeFile(join(directory, "first"), "first-v1\n"), writeFile(join(directory, "later"), "later-v1\n")]);
 
     async function publish(name, snapshot) {
@@ -62,7 +65,8 @@ for (const backend of ["wasm", "native-vm"]) {
 
       await Promise.all([writeFile(join(directory, "first"), "first-v2\n"), writeFile(join(directory, "later"), "later-v2\n")]);
       const check = "cat /inputs/first /inputs/later /live/later; " +
-        "if (echo unexpected > /inputs/first) || (echo unexpected > /inputs/new); then exit 1; fi";
+        "if (echo unexpected >> /inputs/first) || (echo unexpected > /inputs/new); then exit 1; fi" +
+        (lockProofAvailable ? "; /inputs/lockproof readonly /inputs/first" : "");
       const changed = await span.run("/bin/sh", ["-ec", 'FABRIC_SPAN=local /bin/sh -ec "$1"; FABRIC_SPAN=remote /bin/sh -ec "$1"', "sh", check]);
       assert.equal(changed.exitCode, 0, changed.stderr);
       assert.equal(changed.stdout, "first-v1\nlater-v1\nlater-v2\n".repeat(2));
