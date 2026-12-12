@@ -43,6 +43,9 @@ cd "$scratch/project"`;
 const dependencies = `${project}
 tar -xf /opt/span/dependencies.tar`;
 
+export const stageBuildKernel = `mkdir -p build
+cp /opt/span/kernel/*.wasm build/`;
+
 const archive = "/opt/span/linux-6.12.120.tar";
 
 export const realScripts: Record<typeof realJobs[number]["id"], { setup?: string; body: string }> = {
@@ -50,8 +53,7 @@ export const realScripts: Record<typeof realJobs[number]["id"], { setup?: string
   install: { setup: project, body: `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --offline --cache /opt/span/npm-cache --logs-max=0 --no-audit --no-fund
 node /opt/span/check.mjs install > "$out/proof"` },
   "project-build": { setup: `${dependencies}
-mkdir -p build
-cp /opt/span/kernel/*.wasm build/`, body: `export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local
+${stageBuildKernel}`, body: `export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local
 npm run build
 node /opt/span/check.mjs build > "$out/proof"` },
   "project-test": { setup: dependencies, body: `node --test --test-reporter=tap $(cat /opt/span/test-files.txt) > "$scratch/tests.tap" || {

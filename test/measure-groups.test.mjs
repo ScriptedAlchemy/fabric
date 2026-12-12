@@ -86,7 +86,9 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { gzipSync, zstdCompressSync } from "node:zlib";
-const [verb, plan, imageFlag, image, outFlag, out, deadlineFlag, deadline, json] = process.argv.slice(2);
+const [verb, plan, imageFlag, image, outFlag, out, deadlineFlag, deadline, json, ...extra] = process.argv.slice(2);
+if (image.startsWith("workspace")) assert.deepEqual(extra, ["--workspace", ${JSON.stringify(join(root, "snapshot"))}]);
+else assert.deepEqual(extra, []);
 assert.deepEqual([verb, basename(plan), imageFlag, outFlag, basename(out), deadlineFlag, deadline, json],
   ["groups", "plan.json", "--image", "--out", "outputs", "--deadline", "12m", "--json"]);
 const { groups } = JSON.parse(await readFile(plan, "utf8"));
@@ -130,7 +132,8 @@ if (image === "cli-failure") {
   process.exitCode = 7;
   console.error("fixture guest failed");
 }
-console.log(JSON.stringify({ published: image === "missing-publication" ? undefined : image !== "cli-failure", groups: receipts }));
+console.log(JSON.stringify({ published: image === "missing-publication" ? undefined : image !== "cli-failure", groups: receipts,
+  workspaceSha256: image === "workspace" ? "d".repeat(64) : undefined }));
 `);
 
   const run = image => measureGroups({ image, out: join(root, image), providers }, { cli, fixture });
@@ -161,6 +164,13 @@ console.log(JSON.stringify({ published: image === "missing-publication" ? undefi
     }
   }
   await assert.rejects(run("success"), { code: "EEXIST" });
+  const workspace = join(root, "snapshot");
+  for (const image of ["workspace", "workspace-missing-digest"]) {
+    const result = await measureGroups({ image, workspace, out: join(root, image), providers }, { cli, fixture });
+    assert.equal(result.ok, image === "workspace", JSON.stringify(result.errors));
+    assert.equal(result.workspace, workspace);
+    if (!result.ok) assert.deepEqual(result.errors, ["Missing workspace digest"]);
+  }
   for (const [image, error] of [["bad-archive", /SHA-256 mismatch for pigz\/linux-1.tar.gz/],
     ["missing-receipt", /missing or mismatched native guest receipt/],
     ["changed-root", /Expected one immutable root/],
@@ -240,5 +250,58 @@ test("the 40-task capacity check uses the entire command and verifies both group
       assert.equal(receipt.outputs.find(output => output.path === "digests").sha256,
         group.outputs.find(output => output.path === "digests").sha256);
     }
+  }
+});
+
+test("workspace runs reuse the prepared project only for build and tests", async () => {
+  const providers = ["first", "second"];
+  const plain = createGroupsFixture(providers);
+  const prepared = createGroupsFixture(providers, false, "snapshot");
+  assert.deepEqual(prepared.expected, plain.expected);
+  assert.deepEqual(prepared.decoders, plain.decoders);
+  for (const [index, job] of prepared.plan.groups.entries()) {
+    const original = plain.plan.groups[index];
+    if (job.id !== "project-build" && job.id !== "project-test") {
+      assert.deepEqual(job, original);
+      continue;
+    }
+    const [sh, flag, script] = job.command;
+    await exec(sh, ["-n", flag, script]);
+    assert.deepEqual({ ...job, command: original.command }, original);
+    assert.match(script, /cd \/workspace\/project/);
+    assert.doesNotMatch(script, /tar -xf/);
+    assert.ok(script.includes(realScripts[job.id].body));
+    assert.equal(script.includes("cp /opt/span/kernel/"), job.id === "project-build");
+  }
+  assert.throws(() => createGroupsFixture(providers, true, "snapshot"), /Usage/);
+  assert.throws(() => createGroupsFixture(providers, false, ""), /Usage/);
+});
+
+test("the workspace comparison keeps the two warm-ups and every alternating verified pair", async () => {
+  const record = JSON.parse(await readFile(new URL("../demos/cluster/results/groups-workspace-2026-12-12.json", import.meta.url)));
+  const [origin, peer] = Object.keys(record.providers);
+  assert.equal(new Set(Object.values(record.providers)).size, 2);
+  assert.equal(record.isolation.length, 2);
+  assert.equal(new Set(record.isolation.map(r => r.filesSha256)).size, 1);
+  for (const run of record.isolation) assert.deepEqual(run.edits, [origin, peer]);
+  assert.deepEqual(record.warmups.map(r => r.arm), ["two", "one"]);
+  assert.deepEqual(record.runs.map(r => [r.round, r.arm]), [1, 2, 3, 4, 5].flatMap(round =>
+    (round % 2 ? ["one", "two"] : ["two", "one"]).map(arm => [round, arm])));
+  const expected = createGroupsFixture([origin, peer]).expected;
+  assert.deepEqual(record.expected, Object.fromEntries(expected));
+  for (const run of [...record.warmups, ...record.runs]) {
+    const providers = run.arm === "two" ? [origin, peer] : [origin];
+    assert.equal(run.proofs, expected.size);
+    assert.equal(run.probe.sampleCount, realProbeSamples);
+    for (const job of createGroupsFixture(providers).plan.groups) {
+      assert.equal(run.jobs[job.id].host, job.provider);
+    }
+    const build = run.jobs["project-build"], compress = run.jobs.pigz;
+    assert.ok(build.cpuSeconds > 0 && compress.cpuSeconds > 0);
+    assert.ok(Math.max(build.workAt, compress.workAt) < Math.min(build.endAt, compress.endAt));
+  }
+  for (const arm of ["one", "two"]) {
+    const times = record.runs.filter(r => r.arm === arm).map(r => r.elapsedMs).sort((a, b) => a - b);
+    assert.deepEqual(record.summary[arm], { minMs: times[0], medianMs: times[2], maxMs: times[4] });
   }
 });

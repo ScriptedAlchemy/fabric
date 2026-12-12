@@ -10,17 +10,20 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import { hash } from "../packages/bench/src/derive.ts";
 import { readMixObservation } from "../packages/bench/src/span-mix.ts";
-import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts } from "../packages/bench/src/span-mix-real.ts";
+import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts, stageBuildKernel } from "../packages/bench/src/span-mix-real.ts";
 
 const bundledCli = fileURLToPath(new URL("../packages/cli/dist/cli/main.mjs", import.meta.url));
-const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch]";
+const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch | --workspace DIR]";
 const originJobs = new Set(["pigz", "gzip", "c-build", "browser", "install", "probe"]);
 const phases = ["setup", "work", "end"];
 const statsFiles = ["boot-id", "clock-ticks", ...phases.map(phase => `stats-${phase}`)];
 const timingFiles = ["setup", "start", "result"];
 
-function groupCommand(id, sharedScratch) {
-  const { setup = "", body } = realScripts[id];
+function groupCommand(id, sharedScratch, workspace) {
+  const { setup: original = "", body } = realScripts[id];
+  const setup = workspace && (id === "project-build" || id === "project-test")
+    ? `cd /workspace/project\n${id === "project-build" ? stageBuildKernel : ""}`
+    : original;
   const work = id === "probe"
     ? `/opt/span/mix-work probe ${realProbeSamples} "$out/samples" "" > "$out/deadlines.txt"`
     : body;
@@ -58,7 +61,8 @@ trap - 0
 exit "$status"`];
 }
 
-export function createGroupsFixture(providers, sharedScratch = false) {
+export function createGroupsFixture(providers, sharedScratch = false, workspace) {
+  if (workspace !== undefined && (!workspace.trim() || sharedScratch)) throw new Error(usage);
   if (providers.length < 1 || providers.length > 2 || providers.some(name => !name.trim()) ||
       new Set(providers).size !== providers.length) {
     throw new Error("Pass one or two distinct --provider names.");
@@ -71,7 +75,7 @@ export function createGroupsFixture(providers, sharedScratch = false) {
       ? [{ path: key.slice(id.length + 1), ...(!realDecoders.has(key) && { sha256 }) }] : []);
     outputs.push(...[...timingFiles, ...statsFiles].map(path => ({ path })));
     if (id === "probe") outputs.push({ path: "samples" });
-    return { id, command: groupCommand(id, sharedScratch), cpus, memoryMiB: id === "gzip" ? 2048 : memoryMiB,
+    return { id, command: groupCommand(id, sharedScratch, workspace), cpus, memoryMiB: id === "gzip" ? 2048 : memoryMiB,
       provider: originJobs.has(id) ? origin : peer, outputs };
   });
   return { plan: { groups }, expected, decoders: realDecoders };
@@ -257,8 +261,8 @@ async function runCli([program, ...argv], stdio, signal) {
   });
 }
 
-export async function measureGroups({ image, out, providers, sharedScratch = false }, {
-  cli = bundledCli, signal, fixture = createGroupsFixture(providers, sharedScratch),
+export async function measureGroups({ image, out, providers, sharedScratch = false, workspace }, {
+  cli = bundledCli, signal, fixture = createGroupsFixture(providers, sharedScratch, workspace),
 } = {}) {
   const directory = resolve(out);
   await mkdir(directory);
@@ -266,6 +270,7 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
   const output = join(directory, "outputs");
   const stdoutPath = join(directory, "cli.stdout");
   const command = [process.execPath, cli, "groups", planPath, "--image", image, "--out", output, "--deadline", "12m", "--json"];
+  if (workspace) command.push("--workspace", resolve(workspace));
   await writeFile(planPath, JSON.stringify(fixture.plan, null, 2) + "\n");
   const errors = [];
   let cliExit = null, cliMs = null, receipts = null, groups = [];
@@ -285,6 +290,7 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     let actual = new Map();
     try {
       receipts = JSON.parse(await readFile(stdoutPath, "utf8"));
+      if (workspace && !/^[0-9a-f]{64}$/.test(receipts?.workspaceSha256 ?? "")) errors.push("Missing workspace digest");
       actual = checkReceipts(receipts, fixture.plan, errors);
     } catch (error) {
       errors.push(`Could not read Groups CLI JSON: ${error.message}`);
@@ -297,7 +303,7 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     await stdout.close();
   }
   const elapsedMs = start === undefined ? null : performance.now() - start;
-  const record = { image, providers, scratch: sharedScratch ? "shared-export" : "guest-private", command, startedAt,
+  const record = { image, providers, ...(workspace && { workspace: resolve(workspace) }), scratch: sharedScratch ? "shared-export" : "guest-private", command, startedAt,
     endedAt: new Date().toISOString(), cliMs, elapsedMs, ok: errors.length === 0, cliExit, receipts, groups, errors };
   await writeFile(join(directory, "result.json"), JSON.stringify(record, null, 2) + "\n");
   return record;
@@ -313,13 +319,13 @@ if (!isMainThread && import.meta.main) {
   try {
     const { values } = parseArgs({ options: {
       image: { type: "string" }, out: { type: "string" }, provider: { type: "string", multiple: true, default: [] },
-      "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
+      workspace: { type: "string" }, "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
     } });
     if (values.help) console.log(usage);
     else {
       if (!values.image?.trim() || !values.out?.trim()) throw new Error(usage);
       const record = await measureGroups({ image: values.image, out: values.out, providers: values.provider,
-        sharedScratch: values["shared-scratch"] }, { signal: controller.signal });
+        workspace: values.workspace, sharedScratch: values["shared-scratch"] }, { signal: controller.signal });
       const result = join(resolve(values.out), "result.json");
       if (!record.ok) {
         process.exitCode = 1;

@@ -91,3 +91,24 @@ fixed ten-second window. Its latency can only describe jobs active during
 that window. A successful invocation alone cannot establish scaling. Check
 physical host identity and concurrent guest CPU activity independently,
 separate cold and warm caches, and alternate repeated comparisons.
+
+### Reuse an unpacked project in Groups
+
+Prepare a directory containing `project/` from the same image used for the
+run. The build and test guests each get their own writable view of the
+project and its dependencies. The install job still starts with a fresh
+checkout. All eight jobs keep their original proof checks.
+
+```sh
+mkdir -p snapshot/project
+docker run --rm --network none fabric-groups:real cat /opt/span/project.tar | tar -xf - -C snapshot/project
+docker run --rm --network none fabric-groups:real cat /opt/span/dependencies.tar | tar -xf - -C snapshot/project
+node scripts/measure-groups.mjs --image fabric-groups:real --workspace snapshot --out cow-one --provider ALPHA
+node scripts/measure-groups.mjs --image fabric-groups:real --workspace snapshot --out cow-two --provider ALPHA --provider BETA
+```
+
+The initial extraction above is outside the measurement. Each run includes
+reading the snapshot, preparing the combined image and verifying the outputs.
+Compare `receipts.workspaceSha256` across runs and inspect each guest's
+root cache status before comparing times. Use separate invocations for the
+shared scratch control.

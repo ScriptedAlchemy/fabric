@@ -1,0 +1,1197 @@
+{
+  "scope": "Warm combined roots on two physical ARM64 KVM hosts. Five alternating pairs of the real eight-job Groups workload, with user and background work present. Placement and correctness are checked. These runs do not isolate the effect of CoW versus shared scratch, measure initial checkout creation or establish scaling for other workloads.",
+  "method": [
+    "Use the real Groups image and snapshot procedure in native/span/mix-work/README.md. Include message.txt containing original with no newline beside project/. Snapshot capture reads 12,365 regular project files plus the marker. Providers share one verified kernel, initramfs and CLI.",
+    "First run two pinned guests, 20 vCPUs and 4096 MiB each, twice using the isolation plan. Each guest hashes the project files, reads the marker and replaces it with its provider name. Verify the owner receives distinct edits with the same before hash, two boot IDs, identical tree digests and no changes to the source. Both hosts already cached the root from the earlier pilot.",
+    "Warm up two hosts then one. For the five measured pairs alternate one then two and two then one. Use node scripts/measure-groups.mjs --workspace snapshot --image REF --out NEW_DIR --provider node-alpha and add --provider node-gamma in the two-host case. All root receipts must be hits. Keep all attempts.",
+    "Each elapsedMs covers CLI invocation through owner verification of ten proofs including five decoded archives. Initial fixture extraction is excluded. Job setupMs and workMs come from guest uptime. workAt and endAt are owner file mtimes in milliseconds. cpuSeconds includes guest OS work. Probe percentiles cover its 200 deadlines only."
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "initramfsSha256": "63756070c68235b9257547e9c9d495cca5d5134ea68b38e17dbe50137d7f37c9",
+  "cliSha256": "a3d2b730ec798ed867572a0d72e5ed8550757d9fcfb4245893f6fc700e6751a0",
+  "harnessSha256": "de9cdf9ef1fdb662c5a9b12feca9f784ce3aab27732a12eb32963d4572f20b56",
+  "imageSha256": "sha256:1af9707d269c4dc83d0d3bd0c9691216a3f3ab1a6f19fd15c8bdd4aee5f123e5",
+  "nativeLinuxImage": "f2ae1bfb19e721c5bc588f00c4dd6180e25617a6ee5d34a09dd06afe32bb07ba",
+  "workspaceSha256": "044d90a572c9b4096614c349c5715e63f8e0cf8ad2285db654adfb9d4663ba3a",
+  "rootSha256": "9c071ef0a0cf8743be4c5ef874bcf91bceb411af6ac992a3930a703bdf2a3dc2",
+  "providers": {
+    "node-alpha": "SHA256:e447de85e4d2fecce622a473fc1c2901dbcaa0912be4e6644fcaa73b0335cb1a",
+    "node-gamma": "SHA256:3e36bbdab54caa983ed2ea1e067368ef4be27daa79416dd91810cac8180dbd17"
+  },
+  "isolationPlan": {
+    "groups": [
+      {
+        "id": "node-alpha",
+        "provider": "node-alpha",
+        "command": [
+          "bash",
+          "-ec",
+          "set -eu\ntest \"$(cat message.txt)\" = original\ntest \"$(find project -type f | wc -l)\" = 12365\ncat /proc/sys/kernel/random/boot_id >/out/boot\nprintf %s \"$1\" >message.txt\ncd project\nfind . -type f -print0 | LC_ALL=C sort -z | xargs -0 -P 1 sha256sum | sha256sum > /out/tree\ntest \"$(cat ../message.txt)\" = \"$1\"\n",
+          "bash",
+          "node-alpha"
+        ],
+        "cpus": 20,
+        "memoryMiB": 4096,
+        "changes": [
+          "message.txt"
+        ],
+        "outputs": [
+          {
+            "path": "boot"
+          },
+          {
+            "path": "tree"
+          }
+        ]
+      },
+      {
+        "id": "node-gamma",
+        "provider": "node-gamma",
+        "command": [
+          "bash",
+          "-ec",
+          "set -eu\ntest \"$(cat message.txt)\" = original\ntest \"$(find project -type f | wc -l)\" = 12365\ncat /proc/sys/kernel/random/boot_id >/out/boot\nprintf %s \"$1\" >message.txt\ncd project\nfind . -type f -print0 | LC_ALL=C sort -z | xargs -0 -P 1 sha256sum | sha256sum > /out/tree\ntest \"$(cat ../message.txt)\" = \"$1\"\n",
+          "bash",
+          "node-gamma"
+        ],
+        "cpus": 20,
+        "memoryMiB": 4096,
+        "changes": [
+          "message.txt"
+        ],
+        "outputs": [
+          {
+            "path": "boot"
+          },
+          {
+            "path": "tree"
+          }
+        ]
+      }
+    ]
+  },
+  "isolation": [
+    {
+      "elapsedMs": 12318.919415,
+      "filesSha256": "55cc2f6e5e74020442347b0688d8ae1900346d411c580caa366639f83daa09de",
+      "edits": [
+        "node-alpha",
+        "node-gamma"
+      ]
+    },
+    {
+      "elapsedMs": 12455.234531,
+      "filesSha256": "55cc2f6e5e74020442347b0688d8ae1900346d411c580caa366639f83daa09de",
+      "edits": [
+        "node-alpha",
+        "node-gamma"
+      ]
+    }
+  ],
+  "expected": {
+    "pigz/linux-1.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-2.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-3.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "project-build/proof": "bb3c98825440414ef1570b6a566176c015fdc42cd33fa0c6355c4c1170e52075",
+    "browser/proof": "548275f8925edcf524c7e460de626c8460698f3f381f07851e8595fc4bf37283",
+    "install/proof": "368a4c00b2a7d06678132f356110cf21b31753dde0f31805bcae8a8a8e3e7f69",
+    "project-test/proof": "b7d8f6f1e22acd5b737a41eb2c118b53e36a9439f501c9bcb0d81826524367df",
+    "c-build/linux.tar.zst": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "gzip/linux.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "probe/deadlines.txt": "943923f78d5b15f517eff1280798b5cb504330b1a3407435d32af48f32ac69cb"
+  },
+  "warmups": [
+    {
+      "arm": "two",
+      "startedAt": "2026-12-12T11:05:50.534Z",
+      "endedAt": "2026-12-12T11:06:30.962Z",
+      "elapsedMs": 40427.652085999995,
+      "cliMs": 38823.647621,
+      "proofs": 10,
+      "resultSha256": "10d8009b987494de101b922ff52b9e3552ec43fb8a4847188a300325afdcaa1c",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.585504,
+        "p95Ms": 1.086816,
+        "p99Ms": 1.186176
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 25670,
+          "cpuSeconds": 67.33,
+          "setupAt": 1797073561127.8083,
+          "workAt": 1797073561155.8083,
+          "endAt": 1797073586827.874
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "setupMs": 30,
+          "workMs": 8490,
+          "cpuSeconds": 21.93,
+          "setupAt": 1797073561206.8086,
+          "workAt": 1797073561237.8086,
+          "endAt": 1797073569726.8303
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 7450,
+          "cpuSeconds": 10.49,
+          "setupAt": 1797073561141.8083,
+          "workAt": 1797073561164.8083,
+          "endAt": 1797073568624.8274
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 2220,
+          "cpuSeconds": 2.72,
+          "setupAt": 1797073561133.8083,
+          "workAt": 1797073561199.8086,
+          "endAt": 1797073563418.8142
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "setupMs": 20,
+          "workMs": 4080,
+          "cpuSeconds": 14.38,
+          "setupAt": 1797073561182.8086,
+          "workAt": 1797073561199.8086,
+          "endAt": 1797073565280.8188
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7130,
+          "cpuSeconds": 24.92,
+          "setupAt": 1797073561165.8083,
+          "workAt": 1797073561232.8086,
+          "endAt": 1797073568362.8267
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 21480,
+          "cpuSeconds": 20.54,
+          "setupAt": 1797073561135.8083,
+          "workAt": 1797073561160.8083,
+          "endAt": 1797073582636.8633
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 10140,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073561128.8083,
+          "workAt": 1797073561151.8083,
+          "endAt": 1797073571289.8342
+        }
+      }
+    },
+    {
+      "arm": "one",
+      "startedAt": "2026-12-12T11:06:31.066Z",
+      "endedAt": "2026-12-12T11:07:12.477Z",
+      "elapsedMs": 41410.489701,
+      "cliMs": 39807.039575,
+      "proofs": 10,
+      "resultSha256": "e45082ab6048fe098b86256e5ad9346567393bc61c8c6f823e7e03993b7ce08d",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.618736,
+        "p95Ms": 1.111152,
+        "p99Ms": 1.6128
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 0,
+          "workMs": 26090,
+          "cpuSeconds": 67.66,
+          "setupAt": 1797073602333.3594,
+          "workAt": 1797073602341.098,
+          "endAt": 1797073628433.982
+        },
+        "project-build": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 8950,
+          "cpuSeconds": 23.67,
+          "setupAt": 1797073602354.914,
+          "workAt": 1797073602386.4329,
+          "endAt": 1797073611335.9375
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 6690,
+          "cpuSeconds": 9.41,
+          "setupAt": 1797073602304.914,
+          "workAt": 1797073602325.914,
+          "endAt": 1797073609019.9314
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 40,
+          "workMs": 1920,
+          "cpuSeconds": 2.35,
+          "setupAt": 1797073602308.914,
+          "workAt": 1797073602352.914,
+          "endAt": 1797073604272.919
+        },
+        "project-test": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 4260,
+          "cpuSeconds": 14.96,
+          "setupAt": 1797073611629.9382,
+          "workAt": 1797073611638.9382,
+          "endAt": 1797073615906.9492
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 80,
+          "workMs": 7150,
+          "cpuSeconds": 25.97,
+          "setupAt": 1797073612759.9412,
+          "workAt": 1797073612835.9414,
+          "endAt": 1797073619994.96
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 21910,
+          "cpuSeconds": 20.87,
+          "setupAt": 1797073602354.914,
+          "workAt": 1797073602365.914,
+          "endAt": 1797073624274.9712
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 10090,
+          "cpuSeconds": 0.02,
+          "setupAt": 1797073602303.914,
+          "workAt": 1797073602313.914,
+          "endAt": 1797073612405.9402
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "startedAt": "2026-12-12T11:07:31.198Z",
+      "endedAt": "2026-12-12T11:08:10.822Z",
+      "elapsedMs": 39622.454803,
+      "cliMs": 38005.702992,
+      "proofs": 10,
+      "resultSha256": "74ff2f76e7a4203580c9fa03b2ebfd38a20abf13f9c54b7b3c8bed0c3a8c704e",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.558912,
+        "p95Ms": 1.059648,
+        "p99Ms": 1.102688
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 25430,
+          "cpuSeconds": 67.72,
+          "setupAt": 1797073661914.0703,
+          "workAt": 1797073661942.0703,
+          "endAt": 1797073687377.1382
+        },
+        "project-build": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 8890,
+          "cpuSeconds": 23.31,
+          "setupAt": 1797073661943.0703,
+          "workAt": 1797073661994.0706,
+          "endAt": 1797073670882.0942
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 6610,
+          "cpuSeconds": 9.34,
+          "setupAt": 1797073661912.0703,
+          "workAt": 1797073661939.0703,
+          "endAt": 1797073668546.088
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 1940,
+          "cpuSeconds": 2.24,
+          "setupAt": 1797073661911.0703,
+          "workAt": 1797073661977.0706,
+          "endAt": 1797073663920.0757
+        },
+        "project-test": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 4190,
+          "cpuSeconds": 15.18,
+          "setupAt": 1797073671243.0952,
+          "workAt": 1797073671276.0952,
+          "endAt": 1797073675458.1064
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 6980,
+          "cpuSeconds": 25.86,
+          "setupAt": 1797073672395.0981,
+          "workAt": 1797073672465.0984,
+          "endAt": 1797073679447.117
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 21770,
+          "cpuSeconds": 20.97,
+          "setupAt": 1797073661911.0703,
+          "workAt": 1797073661935.0703,
+          "endAt": 1797073683706.1284
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 10140,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073661910.0703,
+          "workAt": 1797073661932.0703,
+          "endAt": 1797073672071.0974
+        }
+      }
+    },
+    {
+      "round": 1,
+      "arm": "two",
+      "startedAt": "2026-12-12T11:08:10.927Z",
+      "endedAt": "2026-12-12T11:08:53.198Z",
+      "elapsedMs": 42270.468558,
+      "cliMs": 40656.58141,
+      "proofs": 10,
+      "resultSha256": "6881a19fed68364f6ccf688d7d60d81a5634c5bc7b99b9734754f8ef902d3356",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.600576,
+        "p95Ms": 1.076368,
+        "p99Ms": 1.293968
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 25660,
+          "cpuSeconds": 66.88,
+          "setupAt": 1797073703713.1821,
+          "workAt": 1797073703729.1821,
+          "endAt": 1797073729390.2517
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "setupMs": 40,
+          "workMs": 8180,
+          "cpuSeconds": 21.27,
+          "setupAt": 1797073703779.1824,
+          "workAt": 1797073703816.1824,
+          "endAt": 1797073712003.2046
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 7630,
+          "cpuSeconds": 10.79,
+          "setupAt": 1797073703697.1821,
+          "workAt": 1797073703715.1821,
+          "endAt": 1797073711348.203
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 60,
+          "workMs": 2840,
+          "cpuSeconds": 3.45,
+          "setupAt": 1797073703670.1821,
+          "workAt": 1797073703732.1821,
+          "endAt": 1797073706565.19
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "setupMs": 20,
+          "workMs": 3560,
+          "cpuSeconds": 12.62,
+          "setupAt": 1797073703777.1824,
+          "workAt": 1797073703799.1824,
+          "endAt": 1797073707358.192
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7520,
+          "cpuSeconds": 26.21,
+          "setupAt": 1797073703714.1821,
+          "workAt": 1797073703788.1824,
+          "endAt": 1797073711303.2026
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 21690,
+          "cpuSeconds": 20.82,
+          "setupAt": 1797073703710.1821,
+          "workAt": 1797073703722.1821,
+          "endAt": 1797073725405.452
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 10150,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073703698.1821,
+          "workAt": 1797073703711.1821,
+          "endAt": 1797073713861.2095
+        }
+      }
+    },
+    {
+      "round": 2,
+      "arm": "two",
+      "startedAt": "2026-12-12T11:08:53.284Z",
+      "endedAt": "2026-12-12T11:09:32.561Z",
+      "elapsedMs": 39275.980478000005,
+      "cliMs": 37692.802735000005,
+      "proofs": 10,
+      "resultSha256": "5f81d7042e53a93feb0c01517cac813cedc5111423c609fd25b47468a1a25426",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.602768,
+        "p95Ms": 1.135216,
+        "p99Ms": 1.279952
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 24610,
+          "cpuSeconds": 66.32,
+          "setupAt": 1797073744397.2927,
+          "workAt": 1797073744416.2927,
+          "endAt": 1797073769028.3604
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "setupMs": 30,
+          "workMs": 8070,
+          "cpuSeconds": 21.65,
+          "setupAt": 1797073744420.2927,
+          "workAt": 1797073744455.2927,
+          "endAt": 1797073752525.315
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 7260,
+          "cpuSeconds": 10.21,
+          "setupAt": 1797073744399.2927,
+          "workAt": 1797073744418.2927,
+          "endAt": 1797073751670.3125
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 2060,
+          "cpuSeconds": 2.46,
+          "setupAt": 1797073744393.2927,
+          "workAt": 1797073744441.2927,
+          "endAt": 1797073746501.2983
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "setupMs": 10,
+          "workMs": 3520,
+          "cpuSeconds": 12.84,
+          "setupAt": 1797073744419.2927,
+          "workAt": 1797073744438.2927,
+          "endAt": 1797073747949.3025
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7200,
+          "cpuSeconds": 26.92,
+          "setupAt": 1797073744412.2927,
+          "workAt": 1797073744483.293,
+          "endAt": 1797073751678.3125
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 21410,
+          "cpuSeconds": 20.52,
+          "setupAt": 1797073744390.2927,
+          "workAt": 1797073744408.2927,
+          "endAt": 1797073765820.3516
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 10080,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073744401.2927,
+          "workAt": 1797073744416.2927,
+          "endAt": 1797073754494.3203
+        }
+      }
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "startedAt": "2026-12-12T11:09:32.672Z",
+      "endedAt": "2026-12-12T11:10:15.173Z",
+      "elapsedMs": 42500.929807,
+      "cliMs": 40862.118015,
+      "proofs": 10,
+      "resultSha256": "1a418c25c1f22cab03d396d68443cb1e1a116479ac787f84e4a373b7fc8eb5e1",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.629184,
+        "p95Ms": 1.079664,
+        "p99Ms": 1.167824
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 25900,
+          "cpuSeconds": 68.72,
+          "setupAt": 1797073785013.4045,
+          "workAt": 1797073785032.4045,
+          "endAt": 1797073810937.4766
+        },
+        "project-build": {
+          "host": "node-alpha",
+          "setupMs": 40,
+          "workMs": 9020,
+          "cpuSeconds": 23.51,
+          "setupAt": 1797073785027.4045,
+          "workAt": 1797073785075.4045,
+          "endAt": 1797073794097.4297
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 6810,
+          "cpuSeconds": 9.45,
+          "setupAt": 1797073785019.4045,
+          "workAt": 1797073785034.4045,
+          "endAt": 1797073791845.4233
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 60,
+          "workMs": 2050,
+          "cpuSeconds": 2.4,
+          "setupAt": 1797073784995.4043,
+          "workAt": 1797073785055.4045,
+          "endAt": 1797073787106.4102
+        },
+        "project-test": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 4290,
+          "cpuSeconds": 15.49,
+          "setupAt": 1797073794423.4307,
+          "workAt": 1797073794438.4307,
+          "endAt": 1797073798732.4426
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7110,
+          "cpuSeconds": 26.12,
+          "setupAt": 1797073795502.4336,
+          "workAt": 1797073795575.4338,
+          "endAt": 1797073802687.4536
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 22110,
+          "cpuSeconds": 21.28,
+          "setupAt": 1797073784985.4043,
+          "workAt": 1797073785002.4045,
+          "endAt": 1797073807107.4658
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 10110,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073785017.4045,
+          "workAt": 1797073785028.4045,
+          "endAt": 1797073795144.4326
+        }
+      }
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "startedAt": "2026-12-12T11:10:15.267Z",
+      "endedAt": "2026-12-12T11:10:56.761Z",
+      "elapsedMs": 41493.744342,
+      "cliMs": 39871.581186,
+      "proofs": 10,
+      "resultSha256": "f950c52d470518d875e242bec4edf0d134af256eb8918e404adebe573ac1cc4d",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.56144,
+        "p95Ms": 1.046432,
+        "p99Ms": 1.182768
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 26350,
+          "cpuSeconds": 69.73,
+          "setupAt": 1797073826722.5208,
+          "workAt": 1797073826733.5208,
+          "endAt": 1797073853081.5947
+        },
+        "project-build": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 9070,
+          "cpuSeconds": 24.22,
+          "setupAt": 1797073826768.5208,
+          "workAt": 1797073826807.521,
+          "endAt": 1797073835871.5464
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 6840,
+          "cpuSeconds": 9.55,
+          "setupAt": 1797073826686.5205,
+          "workAt": 1797073826700.5205,
+          "endAt": 1797073833550.5398
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 40,
+          "workMs": 2010,
+          "cpuSeconds": 2.52,
+          "setupAt": 1797073826713.5205,
+          "workAt": 1797073826756.5208,
+          "endAt": 1797073828765.5264
+        },
+        "project-test": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 4300,
+          "cpuSeconds": 15.64,
+          "setupAt": 1797073836239.5474,
+          "workAt": 1797073836255.5474,
+          "endAt": 1797073840558.5596
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 90,
+          "workMs": 7400,
+          "cpuSeconds": 26.88,
+          "setupAt": 1797073837160.55,
+          "workAt": 1797073837246.5503,
+          "endAt": 1797073844646.571
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 0,
+          "workMs": 22260,
+          "cpuSeconds": 21.5,
+          "setupAt": 1797073826755.3708,
+          "workAt": 1797073826761.5208,
+          "endAt": 1797073849018.5833
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 10110,
+          "cpuSeconds": 0.02,
+          "setupAt": 1797073826723.5208,
+          "workAt": 1797073826732.5208,
+          "endAt": 1797073836842.549
+        }
+      }
+    },
+    {
+      "round": 3,
+      "arm": "two",
+      "startedAt": "2026-12-12T11:10:56.851Z",
+      "endedAt": "2026-12-12T11:11:38.785Z",
+      "elapsedMs": 41932.750263,
+      "cliMs": 40320.369056,
+      "proofs": 10,
+      "resultSha256": "ab855b67ca9aab5765c87c1d3559093c6706665ac284cfb0180203a26ad2dd0f",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.58336,
+        "p95Ms": 1.081424,
+        "p99Ms": 1.972224
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 25470,
+          "cpuSeconds": 69.07,
+          "setupAt": 1797073869668.6416,
+          "workAt": 1797073869689.6416,
+          "endAt": 1797073895163.714
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "setupMs": 40,
+          "workMs": 8060,
+          "cpuSeconds": 21.44,
+          "setupAt": 1797073869723.6418,
+          "workAt": 1797073869755.6418,
+          "endAt": 1797073877825.6648
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 7900,
+          "cpuSeconds": 11.27,
+          "setupAt": 1797073869658.6416,
+          "workAt": 1797073869676.6416,
+          "endAt": 1797073877577.664
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 2750,
+          "cpuSeconds": 3.4,
+          "setupAt": 1797073869685.6416,
+          "workAt": 1797073869733.6418,
+          "endAt": 1797073872490.6497
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "setupMs": 20,
+          "workMs": 3490,
+          "cpuSeconds": 12.79,
+          "setupAt": 1797073869716.6418,
+          "workAt": 1797073869730.6418,
+          "endAt": 1797073873225.6519
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7240,
+          "cpuSeconds": 26.39,
+          "setupAt": 1797073869723.3462,
+          "workAt": 1797073869799.642,
+          "endAt": 1797073877043.6626
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 21930,
+          "cpuSeconds": 21.05,
+          "setupAt": 1797073869687.6416,
+          "workAt": 1797073869700.6418,
+          "endAt": 1797073891631.704
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 10130,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073869689.6416,
+          "workAt": 1797073869701.6418,
+          "endAt": 1797073879831.6704
+        }
+      }
+    },
+    {
+      "round": 4,
+      "arm": "two",
+      "startedAt": "2026-12-12T11:11:38.889Z",
+      "endedAt": "2026-12-12T11:12:19.892Z",
+      "elapsedMs": 41002.377178,
+      "cliMs": 39392.407041,
+      "proofs": 10,
+      "resultSha256": "03fca736d7af8c54d0e8763bb6e3fe72f5ae8b310ccf9c80eae87c6e83a4ed9d",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.549776,
+        "p95Ms": 1.041776,
+        "p99Ms": 1.148576
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 25230,
+          "cpuSeconds": 66.01,
+          "setupAt": 1797073911008.7593,
+          "workAt": 1797073911026.7595,
+          "endAt": 1797073936258.8318
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "setupMs": 30,
+          "workMs": 8220,
+          "cpuSeconds": 21.49,
+          "setupAt": 1797073911048.7595,
+          "workAt": 1797073911084.7595,
+          "endAt": 1797073919306.7832
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 7550,
+          "cpuSeconds": 10.61,
+          "setupAt": 1797073910974.7593,
+          "workAt": 1797073910991.7593,
+          "endAt": 1797073918539.781
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 2600,
+          "cpuSeconds": 3.04,
+          "setupAt": 1797073911000.7593,
+          "workAt": 1797073911045.7595,
+          "endAt": 1797073913645.7668
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "setupMs": 10,
+          "workMs": 3430,
+          "cpuSeconds": 12.63,
+          "setupAt": 1797073911037.7595,
+          "workAt": 1797073911049.7595,
+          "endAt": 1797073914485.7693
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7280,
+          "cpuSeconds": 26.28,
+          "setupAt": 1797073911024.7595,
+          "workAt": 1797073911093.7595,
+          "endAt": 1797073918374.7805
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 21630,
+          "cpuSeconds": 20.72,
+          "setupAt": 1797073910984.7593,
+          "workAt": 1797073911004.7593,
+          "endAt": 1797073932626.8213
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 10100,
+          "cpuSeconds": 0.02,
+          "setupAt": 1797073911000.7593,
+          "workAt": 1797073911015.7593,
+          "endAt": 1797073921118.7883
+        }
+      }
+    },
+    {
+      "round": 4,
+      "arm": "one",
+      "startedAt": "2026-12-12T11:12:19.983Z",
+      "endedAt": "2026-12-12T11:12:59.921Z",
+      "elapsedMs": 39936.955346999996,
+      "cliMs": 38336.936977,
+      "proofs": 10,
+      "resultSha256": "cb2d5f575bc1a0b74ad3278058afe52eb27b839f27045d4fc4265960109d0232",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.604816,
+        "p95Ms": 1.089568,
+        "p99Ms": 1.187744
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 26220,
+          "cpuSeconds": 69.11,
+          "setupAt": 1797073950417.8726,
+          "workAt": 1797073950440.8726,
+          "endAt": 1797073976652.9485
+        },
+        "project-build": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 9020,
+          "cpuSeconds": 23.7,
+          "setupAt": 1797073950431.8726,
+          "workAt": 1797073950474.8728,
+          "endAt": 1797073959490.8987
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 6680,
+          "cpuSeconds": 9.34,
+          "setupAt": 1797073950361.8723,
+          "workAt": 1797073950376.8726,
+          "endAt": 1797073957053.8918
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 60,
+          "workMs": 1900,
+          "cpuSeconds": 2.36,
+          "setupAt": 1797073950388.8726,
+          "workAt": 1797073950446.8726,
+          "endAt": 1797073952347.8782
+        },
+        "project-test": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 4200,
+          "cpuSeconds": 15.23,
+          "setupAt": 1797073959834.9,
+          "workAt": 1797073959852.9,
+          "endAt": 1797073964051.9119
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 70,
+          "workMs": 7060,
+          "cpuSeconds": 26.92,
+          "setupAt": 1797073960862.9028,
+          "workAt": 1797073960939.903,
+          "endAt": 1797073967998.9233
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 22010,
+          "cpuSeconds": 21.09,
+          "setupAt": 1797073950400.8726,
+          "workAt": 1797073950420.8726,
+          "endAt": 1797073972433.9363
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 10130,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797073950385.8726,
+          "workAt": 1797073950400.8726,
+          "endAt": 1797073960523.9019
+        }
+      }
+    },
+    {
+      "round": 5,
+      "arm": "one",
+      "startedAt": "2026-12-12T11:13:00.034Z",
+      "endedAt": "2026-12-12T11:13:47.468Z",
+      "elapsedMs": 47432.689886,
+      "cliMs": 45397.885306000004,
+      "proofs": 10,
+      "resultSha256": "cf5bd1de1a497b0cb8441a67c475bfc16b877611f30e2166640c6c6691c78cb9",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.624,
+        "p95Ms": 1.44128,
+        "p99Ms": 2.996928
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 36460,
+          "cpuSeconds": 78.86,
+          "setupAt": 1797073987827.981,
+          "workAt": 1797073987843.981,
+          "endAt": 1797074024303.0874
+        },
+        "project-build": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 11030,
+          "cpuSeconds": 25.57,
+          "setupAt": 1797073987839.981,
+          "workAt": 1797073987887.9812,
+          "endAt": 1797073998930.0132
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 8730,
+          "cpuSeconds": 11.12,
+          "setupAt": 1797073987776.9807,
+          "workAt": 1797073987789.9807,
+          "endAt": 1797073996526.0063
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 50,
+          "workMs": 2490,
+          "cpuSeconds": 2.75,
+          "setupAt": 1797073987773.9807,
+          "workAt": 1797073987826.981,
+          "endAt": 1797073990307.988
+        },
+        "project-test": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 5410,
+          "cpuSeconds": 18.32,
+          "setupAt": 1797073998405.0117,
+          "workAt": 1797073998429.0117,
+          "endAt": 1797074003843.0276
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 90,
+          "workMs": 9870,
+          "cpuSeconds": 30.52,
+          "setupAt": 1797073999415.0146,
+          "workAt": 1797073999491.106,
+          "endAt": 1797074009363.0437
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 25730,
+          "cpuSeconds": 22.72,
+          "setupAt": 1797073987771.9807,
+          "workAt": 1797073987785.9807,
+          "endAt": 1797074013516.1926
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 10270,
+          "cpuSeconds": 0.02,
+          "setupAt": 1797073987757.9807,
+          "workAt": 1797073987766.9807,
+          "endAt": 1797073998038.0107
+        }
+      }
+    },
+    {
+      "round": 5,
+      "arm": "two",
+      "startedAt": "2026-12-12T11:13:47.592Z",
+      "endedAt": "2026-12-12T11:14:29.070Z",
+      "elapsedMs": 41478.099267000005,
+      "cliMs": 39485.647666000004,
+      "proofs": 10,
+      "resultSha256": "1f38e83c2a4e9014b2bc92d01be68ce06deb71fbd1e1b1a45c38f24f4eb5fd0a",
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.6512,
+        "p95Ms": 1.863488,
+        "p99Ms": 2.856192
+      },
+      "jobs": {
+        "pigz": {
+          "host": "node-alpha",
+          "setupMs": 30,
+          "workMs": 33680,
+          "cpuSeconds": 78.64,
+          "setupAt": 1797074032300.1106,
+          "workAt": 1797074032338.1108,
+          "endAt": 1797074066015.2097
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "setupMs": 50,
+          "workMs": 7760,
+          "cpuSeconds": 21.18,
+          "setupAt": 1797074032311.1108,
+          "workAt": 1797074032363.1108,
+          "endAt": 1797074040127.631
+        },
+        "browser": {
+          "host": "node-alpha",
+          "setupMs": 10,
+          "workMs": 10550,
+          "cpuSeconds": 12.61,
+          "setupAt": 1797074032249.1106,
+          "workAt": 1797074032259.1106,
+          "endAt": 1797074042815.1416
+        },
+        "install": {
+          "host": "node-alpha",
+          "setupMs": 110,
+          "workMs": 3960,
+          "cpuSeconds": 3.71,
+          "setupAt": 1797074032297.1106,
+          "workAt": 1797074032402.111,
+          "endAt": 1797074036372.1226
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "setupMs": 20,
+          "workMs": 3520,
+          "cpuSeconds": 12.56,
+          "setupAt": 1797074032303.1108,
+          "workAt": 1797074032327.1108,
+          "endAt": 1797074035838.121
+        },
+        "c-build": {
+          "host": "node-alpha",
+          "setupMs": 90,
+          "workMs": 10670,
+          "cpuSeconds": 31.84,
+          "setupAt": 1797074032313.1108,
+          "workAt": 1797074032406.3245,
+          "endAt": 1797074043081.1423
+        },
+        "gzip": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 24930,
+          "cpuSeconds": 22.19,
+          "setupAt": 1797074032318.1108,
+          "workAt": 1797074032343.1108,
+          "endAt": 1797074057267.184
+        },
+        "probe": {
+          "host": "node-alpha",
+          "setupMs": 20,
+          "workMs": 10290,
+          "cpuSeconds": 0.07,
+          "setupAt": 1797074032337.1108,
+          "workAt": 1797074032373.1108,
+          "endAt": 1797074042658.141
+        }
+      }
+    }
+  ],
+  "summary": {
+    "one": {
+      "minMs": 39622.454803,
+      "medianMs": 41493.744342,
+      "maxMs": 47432.689886
+    },
+    "two": {
+      "minMs": 39275.980478000005,
+      "medianMs": 41478.099267000005,
+      "maxMs": 42270.468558
+    }
+  }
+}
