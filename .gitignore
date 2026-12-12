@@ -7,3 +7,5 @@ build/
 /build
 
 native/span/shim/*.bin
+# The Node remote publishes these during a federation build; scripts/sync-remote-types.mjs puts them here.
+test/rstest/@mf-types/

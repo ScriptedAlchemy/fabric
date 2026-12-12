@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkoutRoot, federationInputs, federationStamp, federationStatus } from "./federation-inputs.mjs";
 
@@ -20,5 +21,16 @@ if (status !== 0) process.exit(status ?? 1);
 const after = await federationInputs();
 if (before.digest !== after.digest || before.directory !== after.directory) {
   throw new Error("Federation inputs changed during the build. Run npm run build:federation again.");
+}
+// The remote's declarations are published by this build; syncing them is what lets an editor, an indexer and the
+// Rstest project resolve unkernel_remote/* from real files. Every federation build refreshes them, including the
+// one npm test runs for a stale build.
+// Only a build that published declarations has anything to sync, so a checkout without a Node remote, such as a
+// test fixture, never loads the sync or its dependencies.
+const manifest = join(after.directory, "node/mf-manifest.json");
+const published = await readFile(manifest, "utf8").then(text => JSON.parse(text).metaData?.types?.zip, () => undefined);
+if (published) {
+  const { syncRemoteTypes } = await import("./sync-remote-types.mjs");
+  console.log(`Remote declarations in ${await syncRemoteTypes(after.directory)}`);
 }
 writeFileSync(outputStamp, before.digest + "\n");

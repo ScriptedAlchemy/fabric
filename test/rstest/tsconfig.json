@@ -6,7 +6,9 @@
     "moduleResolution": "Bundler",
     "emitDeclarationOnly": false,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    // The Node remote's own declarations, put here by scripts/sync-remote-types.mjs after a federation build.
+    "paths": { "unkernel_remote/*": ["./@mf-types/unkernel_remote/*"] }
   },
   "include": ["**/*.ts"]
 }
