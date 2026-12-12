@@ -174,3 +174,18 @@ test("an interrupted group snapshot releases its base archive and can be retried
   assert.equal(result.prepared.cache, "miss");
   assert.deepEqual(result.baseline.get("link"), { kind: "symlink", target: "literal-target" });
 });
+
+test("a sticky-bit-only change invalidates the workspace root", async t => {
+  const { source, home, image } = await fixture(t);
+  const base = await image([{ path: "base", data: "base" }]);
+  const shared = join(source, "shared");
+  await mkdir(shared);
+  await chmod(shared, 0o1777);
+  const first = await prepareGroupRoot(base, source, t.signal, home);
+  await using lease = first.prepared;
+  assert.equal(first.baseline.get("shared").mode, 0o1777);
+  await chmod(shared, 0o777);
+  const second = await prepareGroupRoot(base, source, t.signal, home);
+  await using next = second.prepared;
+  assert.notEqual(first.digest, second.digest);
+});

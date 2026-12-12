@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -295,11 +295,13 @@ test("groups reuse a native workspace root and publish separate verified edits w
   const source = join(directory, "source");
   await mkdir(source);
   await writeFile(join(source, "base"), "original");
+  await mkdir(join(source, "shared"));
+  await chmod(join(source, "shared"), 0o1777);
   await writeFile(join(source, "same"), "same");
   await symlink("base", join(source, "link"));
   const groups = ["alpha", "beta"].map((id, i) => ({
-    id, provider: "fleet-" + (i + 1), cpus: 1, memoryMiB: 512, changes: ["base", "same", "link", "new"], outputs: [],
-    command: ["sh", "-ec", 'test "$PWD" = /workspace; test "$(cat link)" = "$1"; rm base; printf same >same; printf %s "$2" >new; rm link; /bin/busybox ln -s new link', "sh", "original", id],
+    id, provider: "fleet-" + (i + 1), cpus: 1, memoryMiB: 512, changes: ["base", "same", "link", "new", "shared"], outputs: [],
+    command: ["sh", "-ec", 'test "$PWD" = /workspace; test "$(cat link)" = "$1"; /bin/busybox chmod 0777 shared; rm base; printf same >same; printf %s "$2" >new; rm link; /bin/busybox ln -s new link', "sh", "original", id],
   }));
   const execute = async (out, expected) => {
     for (const group of groups) group.command[4] = expected;
@@ -312,10 +314,12 @@ test("groups reuse a native workspace root and publish separate verified edits w
     assert.equal(new Set(report.groups.map(g => g.provider.id)).size, 2);
     assert.equal(new Set(report.groups.map(g => g.outcome.receipt.root.sha256)).size, 1);
     for (const { id, changeCount } of report.groups) {
-      assert.equal(changeCount, 3);
+      assert.equal(changeCount, 4);
       const files = join(directory, out, id);
       const changes = JSON.parse(await readFile(join(files, ".fabric-changes.json"), "utf8"));
-      assert.deepEqual(changes.map(c => c.path), ["base", "link", "new"]);
+      assert.deepEqual(changes.map(c => c.path), ["base", "link", "new", "shared"]);
+      assert.equal(changes[3].before.mode, 0o1777);
+      assert.equal(changes[3].after.mode, 0o777);
       assert.equal(changes[0].after, null);
       assert.deepEqual(changes[1].after, { kind: "symlink", target: "new" });
       assert.equal(await readFile(join(files, ".fabric-changes.bin"), "utf8"), id);

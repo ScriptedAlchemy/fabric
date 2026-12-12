@@ -89,7 +89,7 @@ async function snapshotWorkspace(source: string, root: BigIntStats, archive: str
   async function* visit(path: string, before: BigIntStats, parent: string): AsyncGenerator<Buffer> {
     signal.throwIfAborted();
     observed.set(path, before);
-    const mode = Number(before.mode & 0o777n);
+    const mode = Number(before.mode & 0o1777n);
     const name = path ? `workspace/${path}` : "workspace";
     const file = path ? join(parent, basename(path)) : source;
     if (before.isDirectory()) {

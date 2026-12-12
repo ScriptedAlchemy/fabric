@@ -125,6 +125,7 @@ test("groups validates distinct safe IDs, argv, sizes and artifact paths, and fr
   assert.throws(() => plan.groups[0].outputs[0].path = "new", TypeError);
   for (const [groups, why] of [
     [[group("x"), group("x")], /Duplicate group id/],
+    [[group("Build"), group("build")], /Duplicate group id/],
     [[group("../unsafe")], /safe export name/],
     [[group("x", { command: [""] })], /command/],
     [[group("x", { cpus: 0 })], /cpus/],

@@ -59,7 +59,7 @@ func TestWorkspaceChangeBundle(t *testing.T) {
 	buffer := make([]byte, 64<<10)
 	before, err := captureWorkspace(root, selectors, buffer)
 	workspaceTestMust(t, err)
-	workspaceTestMust(t, os.Chmod(filepath.Join(dir, "tree"), 0750))
+	workspaceTestMust(t, os.Chmod(filepath.Join(dir, "tree"), os.ModeSticky|0750))
 	workspaceTestMust(t, os.Remove(filepath.Join(dir, "tree/drop")))
 	workspaceTestMust(t, os.Remove(filepath.Join(dir, "tree/link")))
 	workspaceTestMust(t, os.Symlink("../unselected", filepath.Join(dir, "tree/link")))
@@ -69,7 +69,7 @@ func TestWorkspaceChangeBundle(t *testing.T) {
 	setFile("unselected", "still private", 0600)
 	workspaceTestMust(t, writeWorkspaceChanges(root, output, selectors, before, buffer))
 
-	want := fmt.Sprintf(`[{"path":"tree","before":{"kind":"directory","mode":493},"after":{"kind":"directory","mode":488}},
+	want := fmt.Sprintf(`[{"path":"tree","before":{"kind":"directory","mode":493},"after":{"kind":"directory","mode":1000}},
 {"path":"tree-new","before":null,"after":{"kind":"file","mode":416,"sha256":"%x","size":5}},
 {"path":"tree/drop","before":{"kind":"file","mode":384,"sha256":"%x","size":4},"after":null},
 {"path":"tree/link","before":{"kind":"symlink","target":"/outside"},"after":{"kind":"symlink","target":"../unselected"}},

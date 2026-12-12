@@ -10,14 +10,14 @@ function file(content, mode = 0o644) {
   return { kind: "file", mode, size: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex") };
 }
 
-async function fixture(t) {
+async function fixture(t, selectors = ["tree"]) {
   const dir = await mkdtemp(join(tmpdir(), "group-changes-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const baseline = new Map([["tree", { kind: "directory", mode: 0o755 }], ["tree/old", file("old")]]);
+  const baseline = new Map([["tree", { kind: "directory", mode: 0o755 }], ["tree/old", file("old")], ["link", { kind: "symlink", target: "tree" }]]);
   return async (changes, blob = "") => {
     await writeFile(join(dir, ".fabric-changes.json"), JSON.stringify(changes));
     await writeFile(join(dir, ".fabric-changes.bin"), blob);
-    return verifyGroupChanges(dir, ["tree"], baseline, t.signal);
+    return verifyGroupChanges(dir, selectors, baseline, t.signal);
   };
 }
 
@@ -49,5 +49,14 @@ test("a change must match the checkout, stay in scope and leave a coherent subtr
   await assert.rejects(verify([{ ...change, after: { ...file("x"), mode: 0o4777 } }]), /entry/);
   for (const path of ["tree/../file", "tree-other", "/tree/file", "tree//file", "tree/."]) {
     await assert.rejects(verify([{ ...change, path }]), /path/);
+  }
+});
+
+test("exact selections may create missing ancestors but cannot cross a link or file", async t => {
+  for (const path of ["link/sub/file", "tree/old/child", "missing/sub/file"]) {
+    const verify = await fixture(t, [path]);
+    const result = verify([{ path, before: null, after: file("a") }], "a");
+    if (path.startsWith("missing/")) await result;
+    else await assert.rejects(result, /ancestor/);
   }
 });

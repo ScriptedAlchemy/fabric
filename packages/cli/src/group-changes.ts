@@ -22,7 +22,7 @@ function entry(value: unknown): WorkspaceEntry | null {
     const count = Object.keys(value).length;
     if (kind === "symlink" && count === 2 && typeof target === "string" && target &&
         !/[\0\uD800-\uDFFF]/u.test(target) && Buffer.byteLength(target) < 4096) return { kind, target };
-    if (typeof mode === "number" && Number.isInteger(mode) && mode >= 0 && mode <= 0o777) {
+    if (typeof mode === "number" && Number.isInteger(mode) && mode >= 0 && mode <= 0o1777) {
       if (kind === "directory" && count === 2) return { kind, mode };
       if (kind === "file" && count === 4 && typeof size === "number" && Number.isSafeInteger(size) && size >= 0) {
         const hash = parseSha256(value.sha256);
@@ -51,6 +51,12 @@ export async function verifyGroupChanges(directory: string, selectors: readonly 
   const text = new TextDecoder("utf-8", { fatal: true }).decode(await manifest.readFile({ signal }));
   const parsed = decodeJsonText(text, { maxNodes: 2_000_000 });
   if (!parsed.ok || !Array.isArray(parsed.value)) throw new Error("Invalid workspace change manifest.");
+  for (const selector of selectors) {
+    for (let parent = dirname(selector); parent !== "."; parent = dirname(parent)) {
+      const ancestor = baseline.get(parent);
+      if (ancestor && ancestor.kind !== "directory") throw new Error(`Non-directory ancestor ${parent} of ${selector}.`);
+    }
+  }
   const scope = new Set(selectors);
   const changes: WorkspaceChange[] = [];
   const final = new Map(baseline);

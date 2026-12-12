@@ -72,8 +72,9 @@ export function parseGroupPlan(text: string): GroupPlan {
     const { id, command, cpus, memoryMiB, provider, outputs, changes } = fields(raw, ["id", "command", "cpus", "memoryMiB", "provider", "outputs", "changes"], at);
     const name = parseExportName(id);
     if (!name.ok) throw new UsageError(`${at}.id. ${name.error.message}`);
-    if (ids.has(name.value)) throw new UsageError(`Duplicate group id ${name.value}.`);
-    ids.add(name.value);
+    const key = name.value.toLowerCase();
+    if (ids.has(key)) throw new UsageError(`Duplicate group id ${name.value}.`);
+    ids.add(key);
     if (!Array.isArray(command)) throw new UsageError(`${at}.command needs an argv array.`);
     const [file, ...args]: unknown[] = command;
     if (typeof file !== "string" || !args.every(arg => typeof arg === "string")) {

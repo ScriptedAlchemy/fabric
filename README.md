@@ -564,7 +564,7 @@ fabric groups groups.json --image debian:bookworm-slim --out results --deadline 
 cat results/first/proof results/second/proof
 ```
 
-Expect `0` and `1` on separate lines. Omit `provider` to let the fleet choose
+Group IDs must be unique ignoring case. Expect `0` and `1` on separate lines. Omit `provider` to let the fleet choose
 a compatible provider. The deadline bounds admission. The report lists each
 guest's provider, outcome, and timings in plan order.
 
@@ -616,7 +616,8 @@ Keep the source still during capture. The directory walk cannot take an atomic
 snapshot of concurrent edits. Use a directory suitable for sharing in full
 with every selected provider, including hidden files. Keep the output directory
 and `FABRIC_HOME` outside it. The image must leave `/workspace` unused.
-The snapshot preserves file contents, permission bits and symlink targets.
+The snapshot keeps file contents, read, write and execute permissions, the
+sticky bit and symlink targets. It drops setuid and setgid bits.
 It gives ownership to the image user, flattens hard links to separate files
 and normalizes timestamps. Special files such as sockets cannot be inputs.
 Create sockets inside the guest and keep them outside selected outputs.
@@ -629,7 +630,9 @@ Unchanged runs still read the source to identify it. Use `/out` for ordinary
 artifacts and leave short-lived build files in the private checkout.
 
 The optional `changes` list selects disjoint relative files or subtrees.
-Use literal paths. Fabric compares those entries before and after a successful
+Use literal paths. Each existing parent must be a directory. If a command
+replaces a parent with a file or symlink, collection fails. Select the parent
+itself to publish that replacement. Fabric compares those entries before and after a successful
 command. It publishes each group's changes separately under its ID. Two
 groups may edit the same path. Fabric never merges those edits or writes them
 back into the checkout. Omit `changes` to discard all private edits.

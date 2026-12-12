@@ -194,7 +194,7 @@ func readWorkspaceFile(parent int, name string, stat unix.Stat_t, buffer []byte,
 	if err := check(); err != nil {
 		return workspaceEntry{}, err
 	}
-	return workspaceEntry{kind: "file", mode: uint32(stat.Mode) & 0777, sha256: hex.EncodeToString(hash.Sum(nil)), size: n}, nil
+	return workspaceEntry{kind: "file", mode: uint32(stat.Mode) & 01777, sha256: hex.EncodeToString(hash.Sum(nil)), size: n}, nil
 }
 
 func recordWorkspaceTree(parent *os.File, name, path string, allowMissing bool, entries map[string]workspaceEntry, buffer []byte) error {
@@ -236,7 +236,7 @@ func recordWorkspaceTree(parent *os.File, name, path string, allowMissing bool, 
 		if !sameWorkspaceFile(stat, current) {
 			return errors.New("directory changed during capture")
 		}
-		entries[path] = workspaceEntry{kind: "directory", mode: uint32(stat.Mode) & 0777}
+		entries[path] = workspaceEntry{kind: "directory", mode: uint32(stat.Mode) & 01777}
 		for {
 			names, err := dir.Readdirnames(64)
 			for _, child := range names {
