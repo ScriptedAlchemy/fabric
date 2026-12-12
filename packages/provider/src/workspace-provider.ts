@@ -40,11 +40,23 @@ function contains(root: string, path: string) {
   return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
 }
 
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
-  if (child.pid === undefined) return false;
-  try { return process.kill(-child.pid, signal); }
-  catch (error) { if (field(error, "code") !== "ESRCH") throw error; }
-  return false;
+/**
+ * Signal the child's process group. This runs from an abort listener and from cleanup, so it never throws: a throw
+ * there would reach the process rather than the caller. `ESRCH` means no such group, so there is nothing of ours
+ * left to stop. `EPERM` means the kernel would deliver to no member of it, so the stop did not happen and the job
+ * cannot be reported as a clean exit either.
+ */
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): "sent" | "gone" | "refused" {
+  if (child.pid === undefined) return "gone";
+  try {
+    process.kill(-child.pid, signal);
+    return "sent";
+  } catch (error) {
+    const code = field(error, "code");
+    if (code === "ESRCH") return "gone";
+    if (code === "EPERM") return "refused";
+    throw error;
+  }
 }
 
 type Stream = "stdout" | "stderr";
@@ -76,16 +88,23 @@ export async function runInWorkspace(job: ProcessJob, { cwd, signal, env, output
 
   let escalation: ReturnType<typeof setTimeout> | undefined;
   let requestedStop = false;
+  // A group the kernel will not let this process signal keeps the output pipes open, so waiting for close would
+  // never return and the job would hold its slot and its RAM for good.
+  const unstoppable = Promise.withResolvers<never>();
+  void unstoppable.promise.catch(() => {});
   const cancel = () => {
     // Descendants can keep the output pipes open after the original process exits.
-    requestedStop = signalGroup(child, "SIGTERM");
-    escalation = setTimeout(() => signalGroup(child, "SIGKILL"), terminationGraceMs);
+    requestedStop = signalGroup(child, "SIGTERM") !== "gone";
+    escalation = setTimeout(() => {
+      if (signalGroup(child, "SIGKILL") !== "refused") return;
+      unstoppable.reject(new Error(`The kernel refused to stop workspace process group ${child.pid}`));
+    }, terminationGraceMs);
     escalation.unref();
   };
   signal.addEventListener("abort", cancel, { once: true });
   try {
     // The child process close event emits its exit code and terminating signal.
-    const [exit] = await Promise.all([closed, ...outputDrained] as const);
+    const [exit] = await Promise.race([Promise.all([closed, ...outputDrained] as const), unstoppable.promise]);
     const [code, exitSignal] = exit as [number, null] | [null, NodeJS.Signals];
     if (exitSignal || requestedStop) return { signal: exitSignal ?? "SIGTERM" } as const;
     return { code } as const;

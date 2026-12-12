@@ -71,3 +71,49 @@ test("cancellation after the root exits still reports killing its output-holding
   controller.abort();
   assert.deepEqual(await running, { signal: "SIGTERM" });
 });
+
+// A group the kernel refuses holds the output pipes open, so the run must end on its own rather than wait for them.
+test("a group signal the kernel refuses ends the run instead of waiting on pipes it cannot close", {
+  skip: process.platform === "win32",
+}, async t => {
+  const originalSpawn = childProcess.spawn;
+  let group: number | undefined;
+  t.mock.method(childProcess, "spawn", (...args: unknown[]) => {
+    const child: ChildProcess = Reflect.apply(originalSpawn, childProcess, args);
+    group = child.pid;
+    return child;
+  });
+  syncBuiltinESMExports();
+  const ready = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const command = "process.stdout.write('ready'); setInterval(() => {}, 1000);";
+  const running = runInWorkspace({ command: process.execPath, args: ["-e", command] } as never, {
+    cwd: process.cwd(), signal: controller.signal, env: process.env,
+    output: { async send(_stream: "stdout" | "stderr", data: Buffer) { if (data.includes("ready")) ready.resolve(); } },
+  });
+  await ready.promise;
+  assert.ok(group, "the run spawned a group leader");
+
+  // Refuse exactly the group signals this run sends. Keep the real kill, so this test can stop its own child after.
+  const kill = process.kill.bind(process);
+  let refusals = 0;
+  t.mock.method(process, "kill", (pid: number, signal?: NodeJS.Signals | number) => {
+    if (pid >= 0) return kill(pid, signal);
+    refusals++;
+    throw Object.assign(new Error("kill EPERM"), { code: "EPERM", errno: -1, syscall: "kill" });
+  });
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    // The product code was denied, so this test ends the group it spawned. No other process is signalled.
+    try { kill(-group!, "SIGKILL"); } catch { /* already gone */ }
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  controller.abort();
+  const settled = assert.rejects(running, /refused to stop workspace process group/);
+  t.mock.timers.tick(terminationGraceMs);
+  await settled;
+  // The stop, the escalation after the grace, and the cleanup in the run's own finally.
+  assert.equal(refusals, 3, "every group signal was refused and none of them threw");
+});
