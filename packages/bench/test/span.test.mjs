@@ -25,6 +25,9 @@ const executionFor = (providers, backend = "wasm") => ({
     limits: { cores: 10, capacitySlots: 10, maxGuestMemoryMiB: 4096, maxSeconds: 120 },
   })),
 });
+const memberAccounting = provider => ({ provider,
+  text: `fabric-span: member=${provider.name} spawned=0 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0`,
+});
 
 test("span benchmark rotates arms, verifies actual files and records every attempt", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-bench-"));
@@ -93,14 +96,14 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   assert.deepEqual(validSpan.memberReceipts.map(({ provider, processes }) => [provider.name, processes]), [["alpha", 1], ["beta", 1]]);
   assert.match(validSpan.agentDiagnostics[0].text, /exec-local=2/);
   const invalidSpan = record.runs.find(run => run.arm === "span" && run.errors.length);
-  assert.deepEqual(invalidSpan.errors, ["No process ran on beta"]);
+  assert.deepEqual(invalidSpan.errors, ["No successful workload ran on beta"]);
   assert.equal(invalidSpan.memberReceipts[1].processes, 1, "a refused dispatch does not prove placement");
   assert.equal(invalidSpan.hashes.length, 2);
   assert.deepEqual(record.summary.map(({ files, errors }) => [files, errors]), [[4, 0], [0, 2], [2, 1]]);
   assert.equal(record.summary[1].medianMs, null);
   assert.deepEqual(record.summary[2].rangeMs, [2, 2]);
-  assert.equal(record.summary[2].speedupOverOne, 2);
-  assert.match(formatSpanReport(record), /2\.00 ms work median · 2\.00 to 2\.00 ms range · 2\.00x over one/);
+  assert.equal(record.summary[2].speedupOverOne, null, "one failed round invalidates the comparison");
+  assert.doesNotMatch(formatSpanReport(record), /2\.00x over one/);
   assert.deepEqual(await readdir(root), []);
   const saved = membershipWire.document(await readFile(await writeSpanRecord(record, root)));
   assert.equal(saved.mode, "span");
@@ -165,7 +168,7 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
       // The warm-up span places nothing on another member.
       return { ...run,
         records: span === 1 ? [] : [{ id: "remote", provider: members[2], argv0: `${spanMount}/mix-input/threads`, label: "threads", exit: { status: 0 } }],
-        agentDiagnostics: members.map(provider => ({ provider, text: `fabric-span: member=${provider.name}` })),
+        agentDiagnostics: members.map(memberAccounting),
       };
     },
     async runBatch(requests) {
@@ -206,7 +209,7 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
   assert.equal(failed.jobs.find(job => job.id === "build").stderr, "shared program: cannot execute");
   assert.equal(failed.jobs.find(job => job.id === "build").outputCorrect, false);
   assert.ok(failed.jobs.filter(job => job.id !== "build").every(job => job.outputCorrect));
-  assert.ok(record.warmup.find(run => run.arm === "span").errors.includes("No process ran on b, c"));
+  assert.ok(record.warmup.find(run => run.arm === "span").errors.includes("No successful workload ran on b, c"));
   const batch = record.runs.find(run => run.arm === "batch");
   assert.deepEqual(batch.jobs.find(job => job.id === "build").providers, [providers[1]]);
   const spanSummary = record.summary.find(item => item.arm === "span").jobs;
@@ -218,6 +221,65 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
   assert.ok(record.doesNotShow.some(line => line.includes("supervised members share writable scratch and seal their root")));
   assert.ok(!record.method.some(line => line.startsWith("Temporary:")));
   assert.deepEqual(await readdir(root), []);
+});
+
+test("mixed Span timing requires a successful tagged workload and every member's final tally", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-mix-evidence-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["a", "b", "c"].map(id => ({ id, name: id }));
+  const physicalHosts = providers.map(({ id }) => hostIdentity(id));
+  const jobs = mixJobs.filter(({ id }) => id === "probe" || id === "threads");
+  const expected = new Map(jobs.map(({ id }) => [`${id}/proof`, digest(id)]));
+  const records = label => [{ id: "exec", provider: providers[1], argv0: "/bin/sha256sum", label, exit: { status: 0 } }];
+  const complete = [
+    { provider: providers[0], text: "fabric-span: member=a spawned=0 supervised=1 exec-local=3 exec-remote=1 reasons=agent:1,busy:1,free-cpu:2 outstanding=0" },
+    { provider: providers[1], text: "fabric-span: member=b spawned=1 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0" },
+    memberAccounting(providers[2]),
+  ];
+  const boot = { provider: providers[2], text: "fabric-span: boot-id=00000003-0000-0000-0000-000000000000" };
+  const missing = "Missing agent accounting from c";
+  const placement = "No successful workload ran on b, c";
+  const withoutLastTally = complete.slice(0, 2);
+  const partial = { ...complete[2], text: complete[2].text.split(" reasons=")[0] };
+  const cases = [
+    ["probe placement", records("probe"), complete, placement],
+    ["unselected job placement", records("build"), complete, placement],
+    ["unlabelled placement", records(undefined), complete, placement],
+    ["boot-only accounting", records("threads"), [...withoutLastTally, boot], missing],
+    ["partial accounting", records("threads"), [...withoutLastTally, partial], missing],
+    ["wrong provider accounting", records("threads"), [...withoutLastTally, { ...complete[2], provider: { ...providers[2], id: "foreign" } }], missing],
+    ["wrong member accounting", records("threads"), [...withoutLastTally, { ...complete[1], provider: providers[2] }], missing],
+    ["successful child and complete accounting", records("threads"), [boot, ...complete], undefined],
+  ];
+  for (const [name, processRecords, agentDiagnostics, error] of cases) await t.test(name, async () => {
+    const record = await runSpanBenchmark({
+      root, providers, physicalHosts, rounds: 1, cpus: 1, backend: "wasm", workload: "mix", only: ["span"], warmup: false,
+      execution: executionFor(providers),
+      work: { command: mixCommand(jobs), expected, output: "out", tier: "base", jobs,
+        inputHashes: { helper: digest("fixture"), scripts: digest("scripts"), tree: digest("inputs") } },
+      method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+      sampleLoad: async () => [], signal: t.signal,
+      async run({ env }) {
+        for (const { id } of jobs) {
+          const dir = join(root, env.FABRIC_SPAN_RUN.slice(spanMount.length + 1), id);
+          const out = join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), id);
+          await mkdir(dir);
+          await mkdir(out);
+          await writeFile(join(dir, "start"), "5.00 5.00\n");
+          await writeFile(join(dir, "result"), "7.00 0\n");
+          await writeFile(join(out, "proof"), id);
+          if (id === "probe") {
+            await writeFile(join(dir, "samples"), "count 100\n" + Array.from({ length: 100 }, (_, i) => `${(i + 1) * 50} 0\n`).join(""));
+          }
+        }
+        return { exit: { status: 0 }, records: processRecords, members: [], work: { start: 10, end: 20 }, agentDiagnostics };
+      },
+    });
+    assert.deepEqual(record.runs[0].errors, error ? [error] : []);
+    assert.deepEqual(record.runs[0].records, processRecords);
+    assert.deepEqual(record.runs[0].agentDiagnostics, agentDiagnostics);
+    assert.equal(record.summary.find(({ arm }) => arm === "span").medianMs, error ? null : 10);
+  });
 });
 
 test("mixed Span signals the concurrent probe only after the other jobs exit, also on failure", { timeout: 10_000 }, async t => {
@@ -330,10 +392,12 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   }
 
   const first = await session(3, ["span", "one"]);
+  assert.equal(first.record.summary[2].speedupOverOne, null, "the second reference round is missing");
   assert.deepEqual(first.written, [1, 2, 3], "the record on disk grows after every run");
   assert.deepEqual([first.record.complete, first.record.remaining], [false, 3]);
   assert.match(formatSpanReport(first.record), /3 planned runs remain/);
   const second = await session(undefined);
+  assert.equal(second.record.summary[2].speedupOverOne, 1, "both rounds have verified reference and Span work");
   assert.equal(second.path, first.path, "the rerun continues the same file");
   assert.deepEqual(second.written, [4, 5, 6]);
   assert.equal(arms.length, 6, "no run was measured twice");
@@ -381,7 +445,7 @@ test("mixed Span persists slowdown ratios when solo baselines arrive after the m
       return { exit: { status: failed ? 1 : 0 }, work: { start: 10, end: 20 },
         records: supervise ? [{ id: "remote", provider: members[1], argv0: `${spanMount}/mix-input/threads`,
           label: "threads", exit: { status: 0 } }] : [],
-        agentDiagnostics: members.map(provider => ({ provider, text: `fabric-span: member=${provider.name}` })),
+        agentDiagnostics: members.map(memberAccounting),
         members: members.map(provider => ({ provider, backend: { kind: "wasm", wasmKernel: "a".repeat(64) }, processes: 1 })) };
     },
   };
@@ -467,6 +531,50 @@ test("matched Span controls pair budgets and prove first and steady workloads in
   assert.ok(complete.runs.find(run => run.arm === "persistent-wide").errors.includes("Steady: SHA-256 mismatch for proof"));
   assert.equal(spanExitStatusFor({ ...complete, alone: [] }), 1);
   assert.deepEqual(await readdir(root), [], "both output trees are removed");
+});
+
+test("distributed Span phases count only successful exits on selected remote members", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-remote-evidence-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["a", "b"].map(id => ({ id, name: id }));
+  const physicalHosts = providers.map(({ id }) => hostIdentity(id));
+  const success = { provider: providers[1], exit: { status: 0 } };
+  const cases = [
+    ["nonzero exit", { ...success, exit: { status: 1 } }],
+    ["signal exit", { ...success, exit: { signal: 9 } }],
+    ["errored exit", { ...success, exit: { error: "refused" } }],
+    ["foreign provider", { ...success, provider: { ...providers[1], id: "foreign" } }],
+    ["selected provider", success],
+  ];
+  for (const [name, placed] of cases) await t.test(name, async () => {
+    const record = await runSpanBenchmark({
+      root, providers, physicalHosts, rounds: 1, cpus: 1, backend: "wasm", workload: "command",
+      execution: executionFor(providers), warmup: false, matchedControls: true, only: ["span", "persistent-span"],
+      work: { command: ["/bin/sh"], expected: new Map([["proof", digest("output")]]), output: "out" },
+      method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+      sampleLoad: async () => [], signal: t.signal,
+      async run({ env, repeat }) {
+        const proofPath = env => join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "proof");
+        await writeFile(proofPath(env), "output");
+        if (repeat) await writeFile(proofPath(repeat.env), "output");
+        const records = [{ provider: providers[0], exit: { status: 0 } }, placed];
+        return { exit: { status: 0 }, work: { start: 0, end: 5 }, records: repeat ? [success] : records,
+          members: providers.map(provider => ({ provider, onlineCpus: 1 })),
+          agentDiagnostics: providers.map((provider, i) => ({ provider,
+            text: `fabric-span: boot-id=0000000${i + 1}-0000-0000-0000-000000000000` })),
+          lifecycle: { openMs: 3, firstMs: 5, closeMs: 2,
+            ...(repeat && { steadyMs: 4, steady: { exit: { status: 0 }, records } }) } };
+      },
+    });
+    const valid = placed === success;
+    assert.deepEqual(record.runs.map(({ errors }) => errors), valid ? [[], []] : [
+      ["No successful workload ran on b"], ["Steady: No successful steady workload ran on another member"],
+    ]);
+    const byArm = Object.fromEntries(record.summary.map(row => [row.arm, row]));
+    assert.equal(byArm.span.medianMs, valid ? 5 : null);
+    assert.equal(byArm["persistent-span"].medianMs, valid ? 5 : null);
+    assert.equal(byArm["persistent-span"].medianSteadyMs, valid ? 4 : null);
+  });
 });
 
 test("Span preflights the reservations of only the selected missing steps", async t => {

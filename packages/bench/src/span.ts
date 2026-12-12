@@ -415,8 +415,11 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       if (missing.length) throw new Error(`Span benchmark arm ${arm} needs ${missing.join(" and ")} on provider ${provider.name}.`);
     }
   }
+  const verified = (run: SpanMeasurement) => run.exitCode === 0 && !run.errors.length &&
+    run.workMs !== null && Number.isFinite(run.workMs) && run.workMs >= 0;
   const baseline = new Map<string, number>();
   const learn = (run: SpanMeasurement) => {
+    if (!verified(run)) return;
     for (const job of run.jobs ?? []) if (!job.errors.length && job.durationMs !== null) baseline.set(job.id, job.durationMs);
   };
   done.alone.forEach(learn);
@@ -440,6 +443,10 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         ...(workload === "mix" && { FABRIC_SPAN_RUN: path, FABRIC_SPAN_PROBE_STOP: "" }) });
       const env = environment(guestDirectory);
       const { targets, count, memoryMiB } = allocation(arm);
+      const remoteTargets = targets.slice(1);
+      const hasRemoteWork = (records: SpanResult["records"]) => records.some(({ provider, exit, label }) =>
+        "status" in exit && exit.status === 0 && remoteTargets.some(target => target.id === provider.id) &&
+        (!mix || mix.jobs.some(({ id }) => id !== "probe" && id === label)));
       const reservation = options.matchedControls && arm !== "batch" && !solo ? {
         cpus: count * targets.length, memoryMiB: memoryMiB * targets.length,
         members: targets.map(provider => ({ provider, cpus: count, memoryMiB })),
@@ -493,12 +500,14 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const workMs = workIntervals.length === attempts.length
         ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
       if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
-      if (distributed && !records.some(record => record.provider.id !== origin.id && !("error" in record.exit))) {
-        errors.push(`No process ran on ${providers.slice(1).map(p => p.name).join(", ")}`);
+      if (distributed && !hasRemoteWork(records)) {
+        errors.push(`No successful workload ran on ${remoteTargets.map(p => p.name).join(", ")}`);
       }
       if (supervise && workload === "mix") {
+        const finalTallyLine = /^fabric-span: member=(.+) spawned=\d+ supervised=\d+ exec-local=\d+ exec-remote=\d+ reasons=\S* outstanding=\d+$/;
         for (const provider of targets) {
-          if (!agentDiagnostics.some(diagnostic => diagnostic.provider.id === provider.id)) {
+          if (!agentDiagnostics.some(diagnostic =>
+            diagnostic.provider.id === provider.id && finalTallyLine.exec(diagnostic.text)?.[1] === provider.name)) {
             errors.push(`Missing agent accounting from ${provider.name}`);
           }
         }
@@ -536,8 +545,8 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
             const verified = await verify(join(steady, work.output), { ...work, expected });
             const error = exitError(repeated.exit);
             const repeatedErrors = [...(error ? [error] : []), ...verified.issues.values()];
-            if (distributed && !repeated.records.some(record => record.provider.id !== origin.id && !("error" in record.exit))) {
-              repeatedErrors.push("No steady command process ran on another member");
+            if (distributed && !hasRemoteWork(repeated.records)) {
+              repeatedErrors.push("No successful steady workload ran on another member");
             }
             const jobs = mix && await Promise.all(mix.jobs.map(async ({ id }) => ({
               id, ...await readMixObservation(steady, id, mix.tier, true),
@@ -610,7 +619,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     });
     const counts = arms.map(arm => {
       const group = runs.filter(run => run.arm === arm);
-      const passed = group.filter(run => !run.errors.length);
+      const passed = group.filter(verified);
       const samples = passed.flatMap(run => run.workMs === null ? [] : [run.workMs]);
       const jobs = jobSummary(group);
       return { arm, medianMs: median(samples), rangeMs: range(samples),
@@ -619,9 +628,19 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         ...(options.matchedControls && { medianSteadyMs: median(passed.flatMap(run => run.reuse?.steadyMs ?? [])) }),
         ...(jobs && { jobs }) };
     });
-    const one = counts[0]!.medianMs;
-    const summary = counts.map(count => ({ ...count,
-      speedupOverOne: one === null || !count.medianMs ? null : one / count.medianMs }));
+    function comparison(arm: Arm) {
+      const count = arm === "batch" ? batchRounds! : rounds;
+      if (!count) return null;
+      function matchedMedian(target: Arm) {
+        if (warm && !done.warmup.some(run => run.arm === target && verified(run))) return null;
+        const paired = runs.filter(run => run.arm === target && Number.isInteger(run.round) && run.round >= 1 && run.round <= count);
+        if (paired.length !== count || new Set(paired.map(run => run.round)).size !== count || !paired.every(verified)) return null;
+        return median(paired.map(run => run.workMs!));
+      }
+      const reference = matchedMedian("one"), measured = matchedMedian(arm);
+      return reference && measured ? reference / measured : null;
+    }
+    const summary = counts.map(count => ({ ...count, speedupOverOne: comparison(count.arm) }));
     const distinct = new Set(physicalHosts.map(host => host.id)).size;
     const scope = `One ${backend} guest per span member on ${distinct} physical host${distinct === 1 ? "" : "s"}. The ${workload} workload writes and verifies ${work.expected.size} files through a shared Fabric export.`;
     const armMeasurements = {
@@ -647,7 +666,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         warm ? `One warm-up per arm precedes the rotated measured orders (${orders.map(order => order.join(", ")).join(" / ")}).`
           : `No warm-up. Measured orders rotate (${orders.map(order => order.join(", ")).join(" / ")}).`,
         ...(plan.batchRounds ? [`The batch arm runs in the first ${plan.batchRounds} of the ${rounds} measured rounds.`] : []),
-        "Work medians exclude the warm-up and invalid runs. Each speedup divides the one work median by the arm's work median.",
+        "Work medians exclude the warm-up and invalid runs. Speedup requires successful warm-ups when enabled and every planned round for the arm and its matching one-host reference. It divides the matching work medians.",
         "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
         ...(options.matchedControls ? [
           "Matched controls record requested per-member and aggregate CPU/RAM. Work durations use client timestamps, not clocks on different hosts.",
