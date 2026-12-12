@@ -100,6 +100,7 @@ This provider always receives grants for its own exports. --allow adds a recipie
 --allow-all-members issues grants to any member, including members that join later. Membership does not grant file access.
 fleet places a job with --mount only on a provider that receives grants for every export it mounts.
 --mode is rw by default for live exports. --snapshot publishes a read-only copy and prints its snapshot ID.
+Keep the source unchanged until the snapshot ID is printed. The copy is not atomic against writes.
 --ttl limits each job grant. The default is 10m, and the maximum is 24h.
 ${benchHelp}
 ${serviceNotes}

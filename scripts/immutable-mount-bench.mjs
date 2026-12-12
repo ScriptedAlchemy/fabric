@@ -28,9 +28,6 @@ await using lifetime = new AsyncDisposableStack();
 const dir = await mkdtemp(join(tmpdir(), "fabric-mount-bench-"));
 lifetime.defer(() => rm(dir, { recursive: true, force: true }));
 const source = join(dir, "source");
-const staging = join(dir, "staging");
-await mkdir(staging);
-process.env.TMPDIR = staging;
 const hashes = [];
 for (let d = 0; d < 16; d++) {
   const subdir = `dir-${String(d).padStart(2, "0")}`;
@@ -48,7 +45,8 @@ const name = parseExportName("input");
 const job = parseJobId(randomUUID());
 assert.ok(name.ok && job.ok);
 let address;
-const files = createFileExports({ exporter: owner.id, origin: () => address.url, liveMembers: async () => new Set([owner.id, reader.id]), signal });
+const home = join(dir, "owner");
+const files = await createFileExports({ exporter: owner.id, home, origin: () => address.url, liveMembers: async () => new Set([owner.id, reader.id]), signal });
 const counts = {};
 let frameBytes = 0, dataBytes = 0;
 const inbound = new PeerSessions({ key: owner, localLinks: [], admit: async id => id === reader.id,
@@ -86,7 +84,7 @@ const started = performance.now();
 const published = await files.publish({ name: name.value, mode: "ro", directory: source, allow: "enrolled", ttlMs: 120_000,
   ...(immutable && { snapshot: true }) });
 const stagingMs = performance.now() - started;
-const stagedDiskBytes = Number((await execute("du", ["-s", "-B1", staging])).stdout.split(/\s/)[0]);
+const stagedDiskBytes = Number((await execute("du", ["-s", "-B1", join(home, "export-snapshots")])).stdout.split(/\s/)[0]);
 const expectedGrant = { export: name.value, mode: "ro", job: job.value, ...(published.snapshot && { snapshot: published.snapshot }) };
 const grant = await requestFileGrant(address, reader, { ...expectedGrant, audience: reader.id }, signal);
 const fs = await openPeerMount(outbound, address, grant, expectedGrant, signal);

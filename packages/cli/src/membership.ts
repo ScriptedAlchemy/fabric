@@ -186,8 +186,9 @@ async function launch({ command, args, home }: Launch) {
     const current = await providers(signal);
     return new Set(current.map(provider => provider.id));
   }
-  const files = createFileExports({
+  const files = await createFileExports({
     exporter: id,
+    home,
     origin() {
       if (address === undefined) throw new MembershipError(503, "The provider is not listening");
       return address.url;
