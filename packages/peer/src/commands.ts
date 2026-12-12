@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { decodePeerFilesystemPage, peerBulkBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { decodePeerFilesystemPage, peerBulkBytes, peerOperation, peerPathCanPage, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import { PeerDispatchError } from "./frames.ts";
 import type { PeerCommandHeader, PeerFrames, PeerReply } from "./frames.ts";
@@ -56,11 +56,17 @@ export function peerCommands(frames: PeerFrames, native: PeerEngine | undefined,
     native.onCommand(callback);
   }
 
-  async function command(operation: PeerCommandOperation, stream: number, body: Buffer, signal: AbortSignal, handle = 0) {
-    if (!native) return frames.exchange({ operation, stream, handle, requested: peerSmallBytes, body }, signal);
-    const output = Buffer.allocUnsafe(peerSmallBytes);
+  async function postNative(operation: PeerCommandOperation, stream: number, body: Buffer, signal: AbortSignal, handle: number) {
+    if (!native) throw new Error("No native peer lane");
+    const output = operation === peerOperation.filesystemPageRelease ? empty : Buffer.allocUnsafe(peerSmallBytes);
     // A full send queue is the only case that can be retried. It has not posted a frame.
     const { reply } = await withCredit(() => ({ reply: native.command(operation, stream, handle, body, output) }), signal);
+    return { reply, output };
+  }
+
+  async function command(operation: PeerCommandOperation, stream: number, body: Buffer, signal: AbortSignal, handle = 0) {
+    if (!native) return frames.exchange({ operation, stream, handle, requested: peerSmallBytes, body }, signal);
+    const { reply, output } = await postNative(operation, stream, body, signal, handle);
     try {
       const bytes = await cancellable(reply, signal);
       return output.subarray(0, bytes);
@@ -75,18 +81,49 @@ export function peerCommands(frames: PeerFrames, native: PeerEngine | undefined,
     }
   }
 
-  async function filesystem(stream: number, request: Buffer, signal: AbortSignal, operation: 17 | 20 = peerOperation.filesystem) {
-    const chunks: Uint8Array[] = [];
-    let current = decodePeerFilesystemPage(await command(operation, stream, request, signal));
-    let size = 0;
-    for (;;) {
-      chunks.push(current.body);
-      size += current.body.byteLength;
-      if (size > peerBulkBytes) throw new Error("Peer filesystem reply exceeds its size limit");
-      if (!current.ticket) return chunks.length === 1
-        ? Buffer.from(current.body.buffer, current.body.byteOffset, current.body.byteLength) : Buffer.concat(chunks, size);
-      current = decodePeerFilesystemPage(await command(operation, stream, empty, signal, current.ticket));
+  function filesystem(stream: number, request: Buffer, signal: AbortSignal, operation: 17 | 20 = peerOperation.filesystem) {
+    const paged = operation === peerOperation.filesystem || peerPathCanPage(request);
+    async function collect() {
+      const chunks: Uint8Array[] = [];
+      let size = 0, ticket = 0;
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          const body = ticket ? empty : request;
+          let bytes: Buffer;
+          if (!paged) bytes = await command(operation, stream, body, signal, ticket);
+          else if (native) {
+            const { reply, output } = await postNative(operation, stream, body, signal, ticket);
+            // The engine can still write this buffer after the caller stops waiting.
+            try { bytes = output.subarray(0, await reply); }
+            catch (error) { throw new PeerDispatchError(error); }
+          } else {
+            // Cancelling an exchange would reset the whole mount, not just this listing.
+            bytes = await frames.exchange({ operation, stream, handle: ticket, requested: peerSmallBytes, body }, frames.signal);
+          }
+          const page = decodePeerFilesystemPage(bytes);
+          ticket = page.ticket;
+          signal.throwIfAborted();
+          chunks.push(page.body);
+          size += page.body.byteLength;
+          if (size > peerBulkBytes) throw new Error("Peer filesystem reply exceeds its size limit");
+          if (!ticket) return chunks.length === 1
+            ? Buffer.from(page.body.buffer, page.body.byteOffset, page.body.byteLength) : Buffer.concat(chunks, size);
+        }
+      } finally {
+        if (ticket && !frames.signal.aborted) {
+          const release = peerOperation.filesystemPageRelease;
+          if (native && operation === peerOperation.path) {
+            const { reply } = await postNative(release, stream, empty, frames.signal, ticket);
+            await reply;
+          } else {
+            await frames.exchange({ operation: release, stream, handle: ticket }, frames.signal);
+          }
+        }
+      }
     }
+    const work = collect();
+    return paged ? cancellable(work, signal) : work;
   }
   return { command, filesystem };
 }

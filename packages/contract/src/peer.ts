@@ -14,7 +14,8 @@ export const peerFilesystemPageBytes = peerSmallBytes - peerFilesystemPageHeader
 export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENOENT", "ENOSPC", "ETIMEDOUT", "ECANCELED"] as const;
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
-  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25 } as const;
+  mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25,
+  filesystemPageRelease: 26 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6 } as const;
@@ -25,6 +26,10 @@ export const peerWalkNames = 16;
 
 export function isPeerPathOperation(op: unknown): op is keyof typeof pathCodes {
   return typeof op === "string" && Object.hasOwn(pathCodes, op);
+}
+
+export function peerPathCanPage(body: Uint8Array) {
+  return body[0] === pathCodes.readdir;
 }
 
 /** A name a walk may resolve: one component, not `.` or `..`. */
@@ -201,12 +206,16 @@ export interface PeerHeader {
   readonly tag: Uint8Array;
 }
 
+export function isPeerFilesystemPageRelease(frame: Pick<PeerHeader, "stream" | "handle" | "offset" | "requested">, length: number) {
+  return frame.stream !== 0 && frame.handle !== 0 && frame.offset === 0n && frame.requested === 0 && length === 0;
+}
+
 const maxUint64 = (1n << 64n) - 1n;
 const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.jobEvent);
+    (value >= peerOperation.mount && value <= peerOperation.filesystemPageRelease);
 }
 
 function validate(header: PeerHeader) {
@@ -216,6 +225,7 @@ function validate(header: PeerHeader) {
       [header.stream, header.handle, header.error].some(value => !Number.isInteger(value) || value < 0 || value > 0xffffffff) ||
       [header.length, header.requested].some(value => !Number.isInteger(value) || value < 0 || value > peerBulkBytes) ||
       !operation(header.operation) || (header.direction !== 0 && header.direction !== 1) ||
+      (header.operation === peerOperation.filesystemPageRelease && !isPeerFilesystemPageRelease(header, header.length)) ||
       header.tag.byteLength !== peerHeaderBytes - peerTagOffset) throw new RangeError("Invalid peer frame header");
 }
 

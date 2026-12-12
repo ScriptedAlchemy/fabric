@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
 import { parseExportName, parseExportSnapshot, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
@@ -364,6 +364,12 @@ export async function createFileExports(options: {
     const pages = operation === peerOperation.path || operation === peerOperation.filesystem;
     let binding = state.mounts.get(stream);
     try {
+      if (operation === peerOperation.filesystemPageRelease) {
+        if (!isPeerFilesystemPageRelease(frame, body.byteLength)) return { error: peerFileErrors.indexOf("EINVAL") + 1 };
+        // Releasing data grants no access and is safe after the lease expires or the mount retires.
+        if (binding?.pages.delete(frame.handle)) state.pageCount--;
+        return {};
+      }
       if (operation === peerOperation.reset || operation === peerOperation.unmount) {
         if (binding) {
           await release(binding);
@@ -399,7 +405,11 @@ export async function createFileExports(options: {
           signal.throwIfAborted();
           const bytes = current.pages.get(frame.handle);
           if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
-          current.admit?.();
+          try { current.admit?.(); }
+          catch (error) {
+            if (current.pages.delete(frame.handle)) state.pageCount--;
+            throw error;
+          }
           return filesystemPage(current, bytes, frame.handle);
         }
       }
@@ -437,6 +447,7 @@ export async function createFileExports(options: {
       try {
         const value = await run;
         signal.throwIfAborted();
+        current.stop.signal.throwIfAborted();
         if (pages) return filesystemPage(current, reply(value));
         return { body: Buffer.isBuffer(value) ? value : reply(value) };
       } finally { current.pending.delete(run); }

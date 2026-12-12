@@ -12,7 +12,7 @@ import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-t
 import { PeerSessions } from "@fabric/peer";
 import { PeerFrames } from "@fabric/peer/frames";
 import { LeaseAdmissions } from "@fabric/peer/lease";
-import { encodePeerHeader, peerOperation } from "@fabric/contract/peer";
+import { decodePeerFilesystemPage, encodePeerHeader, encodePeerPath, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFileExports, mountTeardownMs } from "@fabric/provider/file-exports";
 import { computeMembership } from "@fabric/provider/membership-service";
@@ -20,6 +20,7 @@ import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { guestArchitecture } from "@fabric/contract";
+import { checkDirectoryCancellation } from "./fixtures/peer-directory-cancellation.mjs";
 
 const job = "job-one";
 
@@ -131,6 +132,45 @@ test("a sharing provider issues a job grant and serves the file to that recipien
       assert.deepEqual((await fs.readdir(`/${name}`)).map(entry => entry.name).sort(), names);
     }
   } finally { await fs.close(); }
+});
+
+test("an abandoned directory reply frees its JavaScript owner slot without unmounting", async t => {
+  const fabric = await openFabric(t);
+  const member = await fabric.enroll("paged-reader");
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: [member.id], ttlMs: 60_000 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "ro" });
+  assert.equal(grant.status, 200);
+  await mkdir(join(fabric.root, "many"));
+  await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(fabric.root, "many", `${i}-${"a".repeat(220)}`), "")));
+  const signal = t.signal;
+  const session = { peer: member.id, frames: { signal, retain: () => () => {} }, admissions: new LeaseAdmissions() };
+  const handle = (operation, stream, handle = 0, body = Buffer.alloc(0), requested = 0) =>
+    fabric.files.handlePeer(session, { operation, stream, handle, requested, offset: 0n }, body, signal);
+  for (const scope of [11, 12]) {
+    const mounted = await handle(peerOperation.mount, scope, 0, Buffer.from(JSON.stringify(grant.body)));
+    assert.deepEqual(JSON.parse(mounted.body.toString()), { result: null });
+  }
+  const post = async (operation, scope, ticket, body, output) => {
+    const reply = await handle(operation, scope, ticket, body,
+      operation === peerOperation.filesystemPageRelease ? 0 : peerSmallBytes);
+    assert.equal(reply.error, undefined);
+    if (reply.body) output.set(reply.body);
+    return reply.body?.byteLength ?? 0;
+  };
+  // Keep another mount's ticket occupied while exceeding the owner's eight slots with cancelled listings.
+  const request = Buffer.from(encodePeerPath("readdir", ["/many"]));
+  const output = Buffer.alloc(peerSmallBytes);
+  const length = await post(peerOperation.path, 12, 0, request, output);
+  const keeper = decodePeerFilesystemPage(output.subarray(0, length));
+  assert.ok(keeper.ticket);
+  for (let attempt = 0; attempt < 3; attempt++) await checkDirectoryCancellation(post, 11, 12);
+  assert.deepEqual(await handle(peerOperation.filesystemPageRelease, 11, keeper.ticket), {});
+  const continuation = await handle(peerOperation.path, 12, keeper.ticket, Buffer.alloc(0), peerSmallBytes);
+  assert.equal(decodePeerFilesystemPage(continuation.body).ticket, keeper.ticket);
+  await handle(peerOperation.unmount, 12);
+  const afterUnmount = await handle(peerOperation.path, 12, keeper.ticket, Buffer.alloc(0), peerSmallBytes);
+  assert.equal(decodePeerFilesystemPage(afterUnmount.body).ticket, 0);
+  await handle(peerOperation.unmount, 11);
 });
 
 test("a mount cancelled before its handler starts does not retain its peer session", async t => {
