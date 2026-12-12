@@ -12,6 +12,7 @@
   "scripts": {
     "pretest": "node scripts/check-installed-dependencies.mjs && npm run typecheck && npm run build:packages && npm run link:cli && node scripts/build-federation.mjs --when-built && node scripts/build-native.mjs --when-built",
     "test": "node scripts/test.mjs",
+    "test:container": "node scripts/test-container.mjs",
     "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b",
     "build:packages": "node scripts/build-packages.mjs",
