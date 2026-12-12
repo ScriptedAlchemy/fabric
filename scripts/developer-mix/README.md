@@ -30,6 +30,55 @@ For a mixed run to pass, the browser and Rspack must still be active during the 
 
 If the root command stops early, repeat `--t3-package` once per remaining directory, for example `--t3-package apps/web --t3-package apps/server`. This runs those packages' own `pnpm test` scripts sequentially in a fresh clone, continues after failures, and records the subset. Keep this follow-up separate from full-suite timings.
 
+## Solo Chromium interactions
+
+Run the interaction job on one native provider with 3 available cores and 4096 MiB of guest budget.
+
+```sh
+node scripts/developer-mix/run.mjs --image developer-mix:local --provider ALPHA --out interactions --only interact
+```
+
+The job verifies the SHA-256 of the pinned T3 Code README at `/work/README.md`. It renders the
+document without images in an offline context with a fresh Chromium profile and a 1200 × 720 viewport.
+It alternates five wheel inputs and five clicks on the **Trademarks and forks** link.
+Each action starts at the top of the document with no fragment. Reset, hit testing, and pointer
+positioning happen before dispatch. The wheel must scroll 380 CSS pixels. The click must navigate to
+`#trademarks-and-forks` and bring the matching heading into view. Confirmation requires a matching
+trusted input and the expected state on three successive animation frames.
+
+Read the JSON record in `interactions/outputs/interact/log`. It contains the Chromium version and
+executable hashes, warm frame timestamps, and one ordered record per scheduled action. Scheduled and
+actual dispatch times use the Node driver's monotonic clock. Frame and input timestamps use the
+page's monotonic clock. The confirmed duration runs from the driver's Playwright input call through
+receipt of the verified state, including protocol overhead. Chromium receives input through its
+debugging protocol, which bypasses OS input. Animation frames show that the browser reached the
+expected state. They cannot establish when pixels reached a display.
+
+A confirmed action has a duration. A timeout, wrong fragment, setup or driver error, or expired
+dispatch slot makes the workload exit nonzero. Failed or missed actions keep their reason and any
+observed state. Slots start 400 ms apart. The page allows 1.5 s from when it starts observing an
+action. Frame cadence is diagnostic. Chromium can start scrolling before the wheel listener runs,
+so the event records its own target alongside the pre-dispatch hit. The default contention run still
+uses the document batch.
+
+Run the failure controls directly in the image.
+
+```sh
+docker run --rm --network none -i developer-mix:local node - --self-check < scripts/developer-mix/interact.cjs
+```
+
+Self-check mode succeeds when the trusted wheel is prevented and times out at the original offset,
+and the trusted click lands on a missing fragment without scrolling. It emits a self-check record
+without confirmed durations. The solo runner accepts workload records.
+
+To reproduce either mode outside the image, use the retained README, the directory containing the
+installed Playwright and marked modules, and a local Chromium executable. Add `--self-check` to run
+the failure controls.
+
+```sh
+node scripts/developer-mix/interact.cjs --readme "$readme" --reader-modules "$modules" --executable "$chromium"
+```
+
 ## Hardware observations
 
 The [loaded-host record](../../demos/cluster/results/developer-mix-2026-12-12.json) includes one matched pair. The initial trial put T3 Code on a second provider. The next put all three jobs on one provider. Both used warm roots. The Rspack build and bundle check took 133 seconds with two hosts and 208 seconds with one. Chromium processed the same 89 documents in 59 and 48 seconds respectively. T3's root command stopped at the same OpenCode upgrade timeout in both runs. It reached 34 packages. The remaining packages ran separately. Varying background load, the single pair and the failed test command preclude a full-suite speedup claim.

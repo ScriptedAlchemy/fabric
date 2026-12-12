@@ -20,6 +20,7 @@ for directory in ${packages.join(" ")}; do
   (cd "$directory" && pnpm test) || failed=1
 done
 exit "$failed"` : "pnpm test";
+const browserJob = only === "interact" ? "interact" : "browser";
 const jobs = [
   ["rspack", 9, 32768, provider, `export PATH=/opt/rs-pm/node_modules/.bin:/root/.cargo/bin:$PATH
 cd /work/rspack
@@ -37,12 +38,12 @@ cat /proc/uptime > /out/clone
 tar -xf /opt/t3-deps.tar
 cat /proc/uptime > /out/tests
 ${testCommand}`],
-  ["browser", 3, 4096, provider, `node <<'BROWSER'
-${readFileSync(new URL("browser.cjs", import.meta.url), "utf8")}
+  [browserJob, 3, 4096, provider, `node <<'BROWSER'
+${readFileSync(new URL(browserJob + ".cjs", import.meta.url), "utf8")}
 BROWSER`],
 ];
 if (!image || !out || !provider || peer === provider || (only && !jobs.some(([id]) => id === only))) {
-  throw new Error("Use --image REF --out NEW_DIR --provider NAME [--peer NAME] [--only rspack|t3code|browser]");
+  throw new Error("Use --image REF --out NEW_DIR --provider NAME [--peer NAME] [--only rspack|t3code|browser|interact]");
 }
 const groups = jobs.filter(([id]) => !only || only === id).map(([id, cpus, memoryMiB, provider, work]) => ({
   id, cpus, memoryMiB, provider,
@@ -93,6 +94,11 @@ const runs = groups.map(({ id, provider, cpus }) => {
     run.firstRenderMs = pages[0].renderedMs;
     run.pageP95Ms = pages.map(page => page.pageMs).sort((a, b) => a - b)[Math.ceil(pages.length * 0.95) - 1];
   }
+  if (exit === 0 && id === "interact") {
+    const interaction = JSON.parse(log);
+    if (interaction.mode !== "workload" || interaction.ok !== true) throw new Error("Incomplete interaction workload");
+    run.actions = interaction.actions.length;
+  }
   if (id === "t3code" && read("tests")) {
     run.testsStartMs = statSync(file("tests")).mtimeMs;
     run.cloneSeconds = parseFloat(read("clone")) - start;
@@ -100,8 +106,10 @@ const runs = groups.map(({ id, provider, cpus }) => {
   }
   return run;
 });
-const overlapMs = Math.min(...runs.map(run => run.endMs)) - Math.max(...runs.map(run => run.startMs));
-const successful = runs.every(run => run.exit === 0) && new Set(runs.map(run => run.boot)).size === runs.length && overlapMs > 0;
+const overlapMs = only === "interact" ? undefined :
+  Math.min(...runs.map(run => run.endMs)) - Math.max(...runs.map(run => run.startMs));
+const successful = runs.every(run => run.exit === 0) && new Set(runs.map(run => run.boot)).size === runs.length &&
+  (overlapMs === undefined || overlapMs > 0);
 const testsStartMs = runs.find(run => run.id === "t3code")?.testsStartMs;
 const testOverlapMs = !only && testsStartMs ? Math.max(0, Math.min(...runs.map(run => run.endMs)) -
   Math.max(testsStartMs, ...runs.map(run => run.startMs))) : undefined;
