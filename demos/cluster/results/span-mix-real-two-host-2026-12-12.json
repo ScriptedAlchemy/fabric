@@ -1,0 +1,824 @@
+{
+  "scope": "One 20-vCPU guest on node-alpha followed by a 20-vCPU guest on each of node-alpha and node-gamma under Span. Only the reference warm-up passed. No measured rounds or speedup.",
+  "method": [
+    "fabric bench span --workload mix --image 'fabric-span-mix:real' --backend native-vm --cpus 20 --memory-mib 4096 --provider node-alpha --provider node-beta --rounds 3 --only 'one,span' --max-runs 1 --deadline 8m --timeout 20m --out /home/operator/fabric-hw/span-74-sol-87aa/real-span-b-2026-12-12/main",
+    "Read QEMU process and guest CPU counters from /proc/<pid>/stat immediately before exec and at process exit. Guest time is included in process time. The benchmark checks output digests and includes setup in work time.",
+    "After the 9P fix, start a separate series with a different peer. Run one warm-up for each selected arm and stop on invalid Span placement and output failures.",
+    "fabric bench span --workload mix --image 'fabric-span-mix:real' --backend native-vm --cpus 20 --memory-mib 4096 --provider node-alpha --provider node-gamma --rounds 3 --only one --max-runs 1 --deadline 12m --timeout 20m --out /home/operator/fabric-hw/fabric-173.wq39ARo0/pair/fixed",
+    "fabric bench span --workload mix --image 'fabric-span-mix:real' --backend native-vm --cpus 20 --memory-mib 4096 --provider node-alpha --provider node-gamma --rounds 3 --only span --max-runs 1 --deadline 12m --timeout 20m --out /home/operator/fabric-hw/fabric-173.wq39ARo0/pair/fixed"
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "kernelManifestSha256": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2",
+  "image": "sha256:fed5e1cbac44377ac9cd6bf115b9052f5bcb46b0f91391df62a79adb1623b076",
+  "workload": "The pinned Fabric checkout builds TypeScript and Go. The separate C build compiles zstd. The tests use Node, the offline install uses npm ci, and Chromium renders local documents. These jobs do not measure Cargo, pnpm or public web navigation.",
+  "beforeFix": {
+    "commit": "021edbbec7705f44f16c53f4219875315dc50685",
+    "pilot": "The earlier interrupted pilot produced no receipt or verified outputs. Its VM counters are excluded from benchmark timings.",
+    "pilotQemu": [
+      {
+        "event": "exit",
+        "pid": 966888,
+        "host": "node-alpha",
+        "atNs": "1797058996264545794",
+        "startedNs": "1797058986212801564",
+        "before": {
+          "state": "R",
+          "userTicks": 0,
+          "systemTicks": 1,
+          "startTicks": 2076018,
+          "guestTicks": 0
+        },
+        "after": {
+          "state": "Z",
+          "userTicks": 572,
+          "systemTicks": 1907,
+          "startTicks": 2076018,
+          "guestTicks": 466
+        },
+        "clockTicksPerSecond": 100,
+        "finalSample": "zombie",
+        "guestCpuMs": 4660,
+        "guestProcessCpuMs": 24780
+      },
+      {
+        "event": "exit",
+        "pid": 969497,
+        "host": "node-alpha",
+        "atNs": "1797059284842578730",
+        "startedNs": "1797058996706855566",
+        "before": {
+          "state": "R",
+          "userTicks": 1,
+          "systemTicks": 1,
+          "startTicks": 2077067,
+          "guestTicks": 0
+        },
+        "after": {
+          "state": "Z",
+          "userTicks": 30596,
+          "systemTicks": 82785,
+          "startTicks": 2077067,
+          "guestTicks": 27865
+        },
+        "clockTicksPerSecond": 100,
+        "finalSample": "zombie",
+        "guestCpuMs": 278650,
+        "guestProcessCpuMs": 1133790
+      }
+    ],
+    "startedAt": "2026-12-12T07:17:47.723Z",
+    "plan": {
+      "schema": 2,
+      "workload": "mix",
+      "tier": "real",
+      "backend": "native-vm",
+      "cpus": 20,
+      "providers": [
+        "node-alpha",
+        "node-beta"
+      ],
+      "rounds": 3,
+      "warmup": true,
+      "inputsSha256": "96f30ec63940e5a8ce4accf7981d8db50ca2218a91e72ab051f6544dd3e5d2b5",
+      "resumable": true
+    },
+    "loadBefore": [
+      {
+        "hostId": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180",
+        "loadAverage": [
+          2.69,
+          3.75,
+          4.58
+        ]
+      },
+      {
+        "hostId": "77e917be3e08c246dd97e9211a4adca178fdefd657da1b4eb7cb7dc1d8c61b42",
+        "loadAverage": [
+          26.83,
+          25.34,
+          20.2
+        ]
+      }
+    ],
+    "loadAfter": [
+      {
+        "hostId": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180",
+        "loadAverage": [
+          3.97,
+          5.63,
+          5.47
+        ]
+      },
+      {
+        "hostId": "77e917be3e08c246dd97e9211a4adca178fdefd657da1b4eb7cb7dc1d8c61b42",
+        "loadAverage": [
+          16.27,
+          25.64,
+          22.76
+        ]
+      }
+    ],
+    "phase": "warmup",
+    "arm": "one",
+    "round": 0,
+    "workMs": 396485.2490234375,
+    "wallMs": 397204.269065,
+    "errors": [
+      "Guest exit 1",
+      "project-build: Job exited 1",
+      "Missing output project-build/proof"
+    ],
+    "hashedFiles": 9,
+    "diagnostics": [],
+    "jobs": [
+      {
+        "id": "pigz",
+        "setupMs": 30,
+        "durationMs": 25360,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      },
+      {
+        "id": "project-build",
+        "setupMs": 270480,
+        "durationMs": 125770,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": false,
+        "errors": [
+          "Job exited 1",
+          "Missing output project-build/proof"
+        ]
+      },
+      {
+        "id": "browser",
+        "setupMs": 30,
+        "durationMs": 26370,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      },
+      {
+        "id": "install",
+        "setupMs": 52260,
+        "durationMs": 195210,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      },
+      {
+        "id": "project-test",
+        "setupMs": 270990,
+        "durationMs": 32910,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      },
+      {
+        "id": "c-build",
+        "setupMs": 13670,
+        "durationMs": 15980,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      },
+      {
+        "id": "gzip",
+        "setupMs": 40,
+        "durationMs": 26100,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      },
+      {
+        "id": "probe",
+        "setupMs": 30,
+        "durationMs": 396340,
+        "slowdown": null,
+        "providers": [
+          "node-alpha"
+        ],
+        "routed": 0,
+        "outputCorrect": true,
+        "errors": []
+      }
+    ],
+    "receipts": [
+      {
+        "member": "node-alpha",
+        "onlineCpus": 20,
+        "accountedProcessCount": 1,
+        "accountedProcessCpuMs": null,
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "10.203.0.2",
+                "receiver": "10.203.0.2"
+              }
+            ]
+          }
+        ],
+        "guestWallMs": 396485.249
+      }
+    ],
+    "qemu": [
+      {
+        "event": "exit",
+        "pid": 1563768,
+        "host": "node-alpha",
+        "atNs": "1797060264890514132",
+        "startedNs": "1797059867985077691",
+        "before": {
+          "state": "R",
+          "userTicks": 1,
+          "systemTicks": 1,
+          "startTicks": 2164194,
+          "guestTicks": 0
+        },
+        "after": {
+          "state": "Z",
+          "userTicks": 40196,
+          "systemTicks": 108604,
+          "startTicks": 2164194,
+          "guestTicks": 36525
+        },
+        "clockTicksPerSecond": 100,
+        "finalSample": "zombie",
+        "guestCpuMs": 365250,
+        "guestProcessCpuMs": 1487980,
+        "lifetimeMs": 396905,
+        "averageGuestVCpus": 0.92
+      }
+    ],
+    "failure": "go: RLock /span-bench/50dfa46c-31d0-4df1-b30b-46065277f595/project-build/project/native/span/go.mod: protocol error",
+    "diagnosis": "The 9P server read one byte of the four-byte Tlock flags field. A Linux-format shared lock with PID 3686 reproduced errno 71 before backend dispatch. Reading all four bytes passed the same test. No packet capture identifies the failing guest PID."
+  },
+  "afterFix": {
+    "fixCommit": "e0f0fba0469ebe1f654eaf99409248a7ab24e874",
+    "sourceBases": {
+      "node-alpha": "021edbbec7705f44f16c53f4219875315dc50685",
+      "node-gamma": "3a52426c048de022f72467e26bbf32c2b6e487d0"
+    },
+    "sourceNote": "Both bases used the same runtime sources with the four-byte Tlock flags fix applied. The CLI, guest helpers, kernel and initramfs matched across hosts.",
+    "startedAt": "2026-12-12T07:35:52.234Z",
+    "physicalHosts": [
+      {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180"
+      },
+      {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "Acer Veriton GN100",
+        "cores": 20,
+        "id": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857"
+      }
+    ],
+    "plan": {
+      "schema": 2,
+      "workload": "mix",
+      "tier": "real",
+      "backend": "native-vm",
+      "cpus": 20,
+      "providers": [
+        "node-alpha",
+        "node-gamma"
+      ],
+      "rounds": 3,
+      "warmup": true,
+      "inputsSha256": "024ee2d9d595341f43f43be9f41a68724ecc90796e6003bf8aae0cf9fddcf995",
+      "resumable": true
+    },
+    "root": {
+      "sha256": "17d0cb7d106ad7a998a773c82275f1482bea3010da1910034d2af906c9f9a9b9",
+      "archiveBytes": 3573613056,
+      "imageBytes": 4226732032
+    },
+    "hashes": {
+      "node-alpha": {
+        "third_party/unkernel/js/core/9p.ts": "3867c589454e904ecc98a869a2f6924c60014e63f2e1132d61874227f71c8881",
+        "packages/bench/src/span.ts": "c9f650328c5b209755d67c3f3705903e26fa6a29e952a81bb2498bf0ee999fc5",
+        "packages/cli/src/bench-span.ts": "561788a3aaf34d75473209962bcd24666d3d13babee91ab34faf978295099858",
+        "pair-provider.sh": "3cbc2eb77b773040d63a07a1760ab2a846b06c251a52b80a1c9fcb423875d10d",
+        "span-phase-qemu/qemu-system-aarch64": "841390a547cae0d72eed676c18dbfdf3bdcd9c9578c59076ee8b704dc4ac35bb",
+        "dist/span/linux-arm64/fabric-span": "fe8deb04f81e99cf93c8e59e7135cef62799a544e25423c2bb801e9f5bd3f845",
+        "dist/span/linux-arm64/mix-work": "f762fc6db02f122b83688ccdae070ebe83c4e4f00f8e39e45de2eda0f268d361",
+        "dist/span/linux-arm64/span-start": "ff9264184658834e18d30749a674fe1a6d4f1a126f444020ac0490301cc2bfb4",
+        "dist/span/linux-arm64/span-stub": "a510d5ef30a6260bad721bed9f0302241bdcbd322155de6da76182540e1db78f",
+        "packages/cli/dist/cli/main.mjs": "cbadf7795be1dd6f3677d76c597a53911e6628ac506ee602a61cba39f97ae20c",
+        "build/native-vm/arm64/Image": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+        "build/native-vm/arm64/initramfs.cpio.gz": "1629365835ddf72d198a969b695619395e4a5d3773fddccc088a759ba874536d",
+        "build/native-vm/arm64/manifest.json": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+      },
+      "node-gamma": {
+        "third_party/unkernel/js/core/9p.ts": "3867c589454e904ecc98a869a2f6924c60014e63f2e1132d61874227f71c8881",
+        "packages/bench/src/span.ts": "c9f650328c5b209755d67c3f3705903e26fa6a29e952a81bb2498bf0ee999fc5",
+        "packages/cli/src/bench-span.ts": "561788a3aaf34d75473209962bcd24666d3d13babee91ab34faf978295099858",
+        "pair-provider.sh": "3cbc2eb77b773040d63a07a1760ab2a846b06c251a52b80a1c9fcb423875d10d",
+        "span-phase-qemu/qemu-system-aarch64": "841390a547cae0d72eed676c18dbfdf3bdcd9c9578c59076ee8b704dc4ac35bb",
+        "dist/span/linux-arm64/fabric-span": "fe8deb04f81e99cf93c8e59e7135cef62799a544e25423c2bb801e9f5bd3f845",
+        "dist/span/linux-arm64/mix-work": "f762fc6db02f122b83688ccdae070ebe83c4e4f00f8e39e45de2eda0f268d361",
+        "dist/span/linux-arm64/span-start": "ff9264184658834e18d30749a674fe1a6d4f1a126f444020ac0490301cc2bfb4",
+        "dist/span/linux-arm64/span-stub": "a510d5ef30a6260bad721bed9f0302241bdcbd322155de6da76182540e1db78f",
+        "packages/cli/dist/cli/main.mjs": "cbadf7795be1dd6f3677d76c597a53911e6628ac506ee602a61cba39f97ae20c",
+        "build/native-vm/arm64/Image": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+        "build/native-vm/arm64/initramfs.cpio.gz": "1629365835ddf72d198a969b695619395e4a5d3773fddccc088a759ba874536d",
+        "build/native-vm/arm64/manifest.json": "ea34e633e917c224496d06427a080783806826f15f6c81166faed159dfc5aba2"
+      }
+    },
+    "warmup": [
+      {
+        "phase": "warmup",
+        "arm": "one",
+        "round": 0,
+        "workMs": 446962.72998046875,
+        "wallMs": 447695.222112,
+        "errors": [],
+        "qemu": [
+          {
+            "host": "node-alpha",
+            "pid": 2060875,
+            "guestMs": 383610,
+            "processMs": 1686430,
+            "sample": "zombie",
+            "lifetimeMs": 447332.17524,
+            "averageActiveVcpus": 0.858
+          }
+        ],
+        "remotePlacements": 0,
+        "diagnostics": [],
+        "jobs": [
+          {
+            "id": "pigz",
+            "setupMs": 40,
+            "durationMs": 30950,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "project-build",
+            "setupMs": 300300,
+            "durationMs": 146290,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "browser",
+            "setupMs": 30,
+            "durationMs": 30750,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "install",
+            "setupMs": 66760,
+            "durationMs": 211150,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "project-test",
+            "setupMs": 300030,
+            "durationMs": 38640,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "c-build",
+            "setupMs": 18050,
+            "durationMs": 18520,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "gzip",
+            "setupMs": 30,
+            "durationMs": 28210,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "probe",
+            "setupMs": 10,
+            "durationMs": 446900,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          }
+        ],
+        "hashes": [
+          {
+            "path": "browser/proof",
+            "sha256": "548275f8925edcf524c7e460de626c8460698f3f381f07851e8595fc4bf37283"
+          },
+          {
+            "path": "c-build/linux.tar.zst",
+            "sha256": "4aa15684e31b4392918d586dca2fc699fa4019a8a3bc0c7d28d189511ad7280d",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "gzip/linux.tar.gz",
+            "sha256": "3fddc1f40054fd888f41648af5847e279ed8e72684ea0ea87e95af4032a82cc7",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "install/proof",
+            "sha256": "368a4c00b2a7d06678132f356110cf21b31753dde0f31805bcae8a8a8e3e7f69"
+          },
+          {
+            "path": "pigz/linux-1.tar.gz",
+            "sha256": "23cf19984231b6d40e0b96316243f5084c80fcf04e986772f57bea1d1271d476",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "pigz/linux-2.tar.gz",
+            "sha256": "23cf19984231b6d40e0b96316243f5084c80fcf04e986772f57bea1d1271d476",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "pigz/linux-3.tar.gz",
+            "sha256": "23cf19984231b6d40e0b96316243f5084c80fcf04e986772f57bea1d1271d476",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "probe/deadlines.txt",
+            "sha256": "943923f78d5b15f517eff1280798b5cb504330b1a3407435d32af48f32ac69cb"
+          },
+          {
+            "path": "project-build/proof",
+            "sha256": "bb3c98825440414ef1570b6a566176c015fdc42cd33fa0c6355c4c1170e52075"
+          },
+          {
+            "path": "project-test/proof",
+            "sha256": "b7d8f6f1e22acd5b737a41eb2c118b53e36a9439f501c9bcb0d81826524367df"
+          }
+        ],
+        "correctHashes": 10,
+        "loadBefore": [
+          {
+            "hostId": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180",
+            "loadAverage": [
+              1.49,
+              1.74,
+              3.29
+            ]
+          },
+          {
+            "hostId": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857",
+            "loadAverage": [
+              5.17,
+              8.92,
+              8.73
+            ]
+          }
+        ],
+        "loadAfter": [
+          {
+            "hostId": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180",
+            "loadAverage": [
+              3.45,
+              3.93,
+              3.9
+            ]
+          },
+          {
+            "hostId": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857",
+            "loadAverage": [
+              2,
+              3.87,
+              6.3
+            ]
+          }
+        ],
+        "memberAccounting": [
+          {
+            "name": "node-alpha",
+            "processes": 1,
+            "cpuMs": null,
+            "onlineCpus": 20
+          }
+        ]
+      },
+      {
+        "phase": "warmup",
+        "arm": "span",
+        "round": 0,
+        "workMs": 463786.28759765625,
+        "wallMs": 477836.219399,
+        "errors": [
+          "Guest exit 1",
+          "No process ran on node-gamma",
+          "browser: Job exited 1",
+          "project-test: Job exited 1",
+          "SHA-256 mismatch for browser/proof",
+          "Missing output project-test/proof"
+        ],
+        "qemu": [
+          {
+            "host": "node-alpha",
+            "pid": 2184899,
+            "guestMs": 366990,
+            "processMs": 1662150,
+            "sample": "zombie",
+            "lifetimeMs": 477487.325908,
+            "averageActiveVcpus": 0.769
+          },
+          {
+            "host": "node-gamma",
+            "pid": 2289833,
+            "guestMs": 1220,
+            "processMs": 3160,
+            "sample": "zombie",
+            "lifetimeMs": 470249.552531,
+            "averageActiveVcpus": 0.003
+          }
+        ],
+        "remotePlacements": 0,
+        "diagnostics": [
+          "fabric-span: boot-id=ba0be21e-51d3-4dc4-b9b0-e92a1d3818fb",
+          "fabric-span: member=node-alpha spawned=0 supervised=1 exec-local=1110 exec-remote=0 reasons=agent:1,free-cpu:276,inherited-descriptor:455,opt-out:2,pipeline:362,stdin-local:14 outstanding=0",
+          "fabric-span: boot-id=0a742b31-14bd-473a-b247-e37cc58e1945",
+          "fabric-span: member=node-gamma spawned=0 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+        ],
+        "jobs": [
+          {
+            "id": "pigz",
+            "setupMs": 10,
+            "durationMs": 23930,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "project-build",
+            "setupMs": 298190,
+            "durationMs": 165150,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "browser",
+            "setupMs": 20,
+            "durationMs": 910,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": false,
+            "errors": [
+              "Job exited 1",
+              "SHA-256 mismatch for browser/proof"
+            ]
+          },
+          {
+            "id": "install",
+            "setupMs": 58840,
+            "durationMs": 220200,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "project-test",
+            "setupMs": 298080,
+            "durationMs": 40170,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": false,
+            "errors": [
+              "Job exited 1",
+              "Missing output project-test/proof"
+            ]
+          },
+          {
+            "id": "c-build",
+            "setupMs": 14870,
+            "durationMs": 67010,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "gzip",
+            "setupMs": 20,
+            "durationMs": 24830,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          },
+          {
+            "id": "probe",
+            "setupMs": 20,
+            "durationMs": 463690,
+            "slowdown": null,
+            "providers": [
+              "node-alpha"
+            ],
+            "routed": 0,
+            "outputCorrect": true,
+            "errors": []
+          }
+        ],
+        "hashes": [
+          {
+            "path": "browser/proof",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          {
+            "path": "c-build/linux.tar.zst",
+            "sha256": "4aa15684e31b4392918d586dca2fc699fa4019a8a3bc0c7d28d189511ad7280d",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "gzip/linux.tar.gz",
+            "sha256": "3fddc1f40054fd888f41648af5847e279ed8e72684ea0ea87e95af4032a82cc7",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "install/proof",
+            "sha256": "368a4c00b2a7d06678132f356110cf21b31753dde0f31805bcae8a8a8e3e7f69"
+          },
+          {
+            "path": "pigz/linux-1.tar.gz",
+            "sha256": "23cf19984231b6d40e0b96316243f5084c80fcf04e986772f57bea1d1271d476",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "pigz/linux-2.tar.gz",
+            "sha256": "23cf19984231b6d40e0b96316243f5084c80fcf04e986772f57bea1d1271d476",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "pigz/linux-3.tar.gz",
+            "sha256": "23cf19984231b6d40e0b96316243f5084c80fcf04e986772f57bea1d1271d476",
+            "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9"
+          },
+          {
+            "path": "probe/deadlines.txt",
+            "sha256": "943923f78d5b15f517eff1280798b5cb504330b1a3407435d32af48f32ac69cb"
+          },
+          {
+            "path": "project-build/proof",
+            "sha256": "bb3c98825440414ef1570b6a566176c015fdc42cd33fa0c6355c4c1170e52075"
+          }
+        ],
+        "correctHashes": 8,
+        "loadBefore": [
+          {
+            "hostId": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180",
+            "loadAverage": [
+              2.25,
+              3.46,
+              3.74
+            ]
+          },
+          {
+            "hostId": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857",
+            "loadAverage": [
+              1.81,
+              3.41,
+              5.95
+            ]
+          }
+        ],
+        "loadAfter": [
+          {
+            "hostId": "7958fe5c6c63d1bb00bc061d5b12ed923a7ff0fc863e7a27c586fdc0a4269180",
+            "loadAverage": [
+              3.82,
+              4.65,
+              4.33
+            ]
+          },
+          {
+            "hostId": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857",
+            "loadAverage": [
+              1.74,
+              2.2,
+              4.34
+            ]
+          }
+        ],
+        "memberAccounting": [
+          {
+            "name": "node-alpha",
+            "processes": 1,
+            "cpuMs": 266770.767,
+            "onlineCpus": 20
+          },
+          {
+            "name": "node-gamma",
+            "processes": 0,
+            "cpuMs": 0,
+            "onlineCpus": 20
+          }
+        ]
+      }
+    ],
+    "findings": [
+      "The project build passed on both arms. Its setup took about 300 seconds in each. Setup is included in the reported work interval.",
+      "Chromium could not bind SingletonSocket under shared /tmp. Linux returned errno 95 and the browser proof was empty.",
+      "The project test job failed 27 of 268 tests. Failures included owner-only cache checks under /tmp and a near-limit parser test that took 3015.2 ms of CPU. The project test proof was missing.",
+      "Both Span guests booted. The peer recorded no workload process. Its 1.22 guest CPU-seconds include VM startup. The agent counts supervised processes, while QEMU guest ticks cover the whole guest.",
+      "The 33 vCPUs declared by the jobs size the batch requests. They do not measure runnable work in the shared guest. The guest CPU averages do not resolve brief bursts."
+    ]
+  }
+}

@@ -1390,7 +1390,7 @@ class Session {
 		}
 		case Tlock: {
 			const f = this.#fid(r.u32());
-			const type = r.u8(), flags = r.u8();
+			const type = r.u8(), flags = r.u32();
 			if (type !== P9_LOCK_RDLCK && type !== P9_LOCK_WRLCK && type !== P9_LOCK_UNLCK) throw new FsError("EINVAL");
 			if (type === P9_LOCK_WRLCK && this.exp.readOnly) throw new FsError("EROFS");
 			const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();

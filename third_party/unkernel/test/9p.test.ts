@@ -31,7 +31,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 const T = {
 	statfs: 8, lopen: 12, lcreate: 14, symlink: 16, readlink: 22, getattr: 24, setattr: 26, xattrwalk: 30, readdir: 40, fsync: 50,
-	link: 70, mkdir: 72, renameat: 74, unlinkat: 76, version: 100, attach: 104, flush: 108, walk: 110, read: 116, write: 118, clunk: 120, remove: 122,
+	lock: 52, link: 70, mkdir: 72, renameat: 74, unlinkat: 76, version: 100, attach: 104, flush: 108, walk: 110, read: 116, write: 118, clunk: 120, remove: 122,
 } as const;
 const Rlerror = 7;
 const NOFID = 0xffffffff;
@@ -786,6 +786,27 @@ test("fids moved out of a directory stay good when it is then removed or renamed
 		}
 		await c.mkdir(sub, "x");
 		assert.ok(statSync(joinPath(dir, "b", `sub-${how}`, "x")).isDirectory());
+	}
+});
+
+test("9P2000.L Tlock reads four flag bytes before the range and owner", async () => {
+	const fs = new MemoryFs({ "go.mod": "module example" });
+	const requests: unknown[] = [];
+	const { c } = await setup().mount({
+		getattr: p => fs.getattr(p),
+		readdir: p => fs.readdir(p),
+		open: (p, flags) => ({
+			...fs.open(p, flags),
+			lock(request) { requests.push(request); return { status: 0 }; },
+		}),
+	});
+	const fid = await c.open("go.mod");
+	try {
+		const body = new Enc().u32(fid).u8(0).u32(1).u64(0).u64(0).u32(3686).str("guest");
+		assert.equal((await c.rpc(T.lock, body)).u8(), 0);
+		assert.deepEqual(requests, [{ type: 0, block: true, start: 0, length: 0, procId: 3686, clientId: "guest" }]);
+	} finally {
+		await c.clunk(fid);
 	}
 });
 
