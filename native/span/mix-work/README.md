@@ -112,3 +112,36 @@ reading the snapshot, preparing the combined image and verifying the outputs.
 Compare `receipts.workspaceSha256` across runs and inspect each guest's
 root cache status before comparing times. Use separate invocations for the
 shared scratch control.
+
+### Split the archive work and learn placement
+
+Use the same snapshot and image for all runs. Warm each arm once and keep
+its history fixed while alternating the order of measured pairs.
+
+```sh
+measure() {
+  node scripts/measure-groups.mjs --image fabric-groups:real --workspace snapshot \
+    --incremental --compression-parts 2 --provider ALPHA "$@"
+}
+measure --provider BETA --out warm-two
+measure --out warm-one
+measure --history warm-one/result.json --out one-1
+measure --history warm-two/result.json --provider BETA --out two-1
+```
+
+With 2 to 16 parts, each compressor reads contiguous ranges of the Linux tar.
+Each pigz guest uses six threads for three passes. Each gzip guest uses one
+thread for one pass. Each reserves 2 GiB. Both arms do the same work.
+The owner checks every part against its receipt, concatenates gzip members
+in source order and decodes all four archives against the original tar hash
+before publishing `assembled/`. A multi-member gzip reader is required.
+The compressed bytes can differ from a single-stream run. The timer includes
+assembly and verification. Inspect `assemblyMs`, `assembled` and `elapsedMs`.
+
+The planner assumes 20 cores per provider. It starts the probe on ALPHA,
+spreads each compressor across providers and schedules longer jobs first.
+It forecasts queueing from reservations and uses measured CPU seconds to
+balance ties. Repeat `--history` to take medians over several successful
+runs. Without history, split runs use estimates. The default unsplit run
+without history keeps the original fixed placement. Planning happens before
+the CLI timer starts. The planner does not migrate a running job.

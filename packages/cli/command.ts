@@ -39,7 +39,7 @@ const synopsis = `Usage
   fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
   fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
-  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR] [--deadline DURATION] [--json]
+  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]
   fabric doctor
   fabric open [--build-dir DIR] [--no-browser]
   ${shareUsage}
@@ -94,6 +94,7 @@ In input order, each job's status line is followed by its output, each line pref
 fabric groups runs each plan command in its own native fleet guest from one image.
 Each group declares id, command (argv), cpus, memoryMiB, and outputs with paths relative to /out.
 A group can also name a provider and include a sha256 for any output.
+--incremental reuses a cached workspace root for small file edits on a local filesystem.
 --workspace DIR starts each command in a private copy-on-write /workspace from a stable source directory.
 Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
 --deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.

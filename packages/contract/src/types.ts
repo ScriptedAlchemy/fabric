@@ -102,6 +102,7 @@ export interface GuestJob extends JobCommon {
   readonly user?: string | number;
   readonly mounts?: readonly Mount[];
   readonly root?: GuestRoot;
+  readonly workspaceEdits?: readonly { readonly path: string; readonly base64: string }[];
   readonly workspaceChanges?: readonly string[];
   /** Runs the job in a native VM on a provider of this instruction set. A root's programs run only on their own. */
   readonly architecture?: GuestArchitecture;

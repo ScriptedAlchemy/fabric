@@ -32,6 +32,7 @@ export interface GuestExecutionJob {
   cwd?: GuestJob["cwd"];
   user?: GuestJob["user"];
   backend?: GuestJob["backend"];
+  workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: GuestJob["workspaceChanges"];
   root?: { image: string };
   mounts?: readonly (Omit<Mount, "export"> & { grant: MountGrant })[];
@@ -546,7 +547,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
       return async (cpus, context, send, _member, root) => {
         send({ type: "accepted", job: id, provider: self });
-        const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }), ...(backend && { backend }), ...(mounts && { mounts }),
+        const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }), ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
           { ...context, onEvent: event => {
             if (event.type === "output" && (event.stream === "stdout" || event.stream === "stderr") && event.data instanceof Uint8Array) {

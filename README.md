@@ -629,6 +629,21 @@ A source change can require rebuilding and transferring the combined root.
 Unchanged runs still read the source to identify it. Use `/out` for ordinary
 artifacts and leave short-lived build files in the private checkout.
 
+For repeat builds, add `--incremental` to `--workspace DIR` on a local
+filesystem with reliable inode numbers and high-resolution change times.
+Keep the source still. The first capture saves a local index. Later runs
+check the tree twice and reuse file hashes when device, inode, mode, size,
+mtime and ctime match. The provider may receive the original cached contents
+as well as the edits. Only use this mode when both are suitable for sharing.
+
+Fabric sends up to 128 changed regular files with each job, at most 48 KiB
+per file and 256 KiB of encoded edits in total. The agent writes them into
+its private overlay before it captures the starting state for `changes`.
+Larger changes, new or removed paths, permission changes, symlink changes
+and evicted bases trigger a full capture. In this mode `workspaceSha256`
+identifies the effective tree and owner, while the root digest identifies
+the cached base. `workspaceEditCount` counts the files sent with each job.
+
 The optional `changes` list selects disjoint relative files or subtrees.
 Use literal paths. Each existing parent must be a directory. If a command
 replaces a parent with a file or symlink, collection fails. Select the parent

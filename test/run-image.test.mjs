@@ -303,10 +303,10 @@ test("groups reuse a native workspace root and publish separate verified edits w
     id, provider: "fleet-" + (i + 1), cpus: 1, memoryMiB: 512, changes: ["base", "same", "link", "new", "shared"], outputs: [],
     command: ["sh", "-ec", 'test "$PWD" = /workspace; test "$(cat link)" = "$1"; /bin/busybox chmod 0777 shared; rm base; printf same >same; printf %s "$2" >new; rm link; /bin/busybox ln -s new link', "sh", "original", id],
   }));
-  const execute = async (out, expected) => {
+  const execute = async (out, expected, incremental = true) => {
     for (const group of groups) group.command[4] = expected;
     await writeFile(join(directory, "plan.json"), JSON.stringify({ groups }));
-    const result = await run(["plan.json", "--image", image, "--workspace", source, "--out", out, "--deadline", "90s", "--json"],
+    const result = await run(["plan.json", "--image", image, "--workspace", source, ...(incremental ? ["--incremental"] : []), "--out", out, "--deadline", "90s", "--json"],
       { action: "groups", fleet: cluster.home });
     assert.equal(result.status, 0, result.stderr + result.stdout);
     const report = JSON.parse(result.stdout);
@@ -335,5 +335,11 @@ test("groups reuse a native workspace root and publish separate verified edits w
   await writeFile(join(source, "base"), "modified");
   const edited = await execute("edited", "modified");
   assert.notEqual(edited.workspaceSha256, first.workspaceSha256);
-  assert.notEqual(edited.groups[0].outcome.receipt.root.sha256, first.groups[0].outcome.receipt.root.sha256);
+  assert.equal(edited.workspaceEditCount, 1);
+  for (const group of edited.groups) {
+    assert.equal(group.outcome.receipt.root.sha256, first.groups[0].outcome.receipt.root.sha256);
+    assert.equal(group.outcome.receipt.root.cache, "hit");
+  }
+  const rebuilt = await execute("rebuilt", "modified", false);
+  assert.notEqual(rebuilt.groups[0].outcome.receipt.root.sha256, first.groups[0].outcome.receipt.root.sha256);
 });

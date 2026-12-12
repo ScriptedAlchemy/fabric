@@ -20,6 +20,7 @@ import type { Duplex, Readable, Writable } from "node:stream";
 import { field, isRecord } from "@fabric/contract/wire";
 import { decodeJsonText } from "@fabric/contract";
 import { jobInputError, jobInputWriter } from "@fabric/contract/peer";
+import type { GuestJob } from "@fabric/contract";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 
 type JobBytes = string | Uint8Array;
@@ -68,6 +69,7 @@ interface ProbeOptions {
 }
 
 interface PayloadOptions {
+  workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: readonly string[];
   env?: Record<string, JobBytes>;
   /** A path in the job's root. */
@@ -147,7 +149,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 7;
+export const nativeJobProtocol = 8;
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
@@ -286,7 +288,7 @@ function bytes(value: JobBytes, label: string) {
 
 const rootSerial = "fabric-root";
 
-export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
   const path = root ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/bin";
@@ -298,6 +300,7 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
     env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined || onStdin !== undefined, mounts,
     ...(root && { root: { serial: rootSerial } }),
+    ...(workspaceEdits && { workspaceEdits }),
     ...(workspaceChanges && { workspaceChanges }),
   }));
 }

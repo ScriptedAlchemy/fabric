@@ -1,0 +1,1603 @@
+{
+  "scope": "Five alternating pairs on two shared 20-core ARM64 KVM hosts. Both arms use the same split workload, edited workspace and warm roots. This comparison measures adding a host under the observed load. It cannot isolate the separate effects of splitting, incremental capture and learned placement.",
+  "method": [
+    "Use the real Groups image and snapshot procedure in native/span/mix-work/README.md. A separate pilot populated the root caches. Start with message.txt containing original with no newline beside project/. Both providers use identical CLI, kernel and initramfs builds.",
+    "Capture the 12,365-file project and marker with --incremental. Repeat, then change the marker to updated. Each of two pinned guests checks the input marker, hashes the tree and writes its host name. Check the change bundles and hash the source before and after guest execution. Each guest requests 20 vCPUs and 4096 MiB. The first capture builds a fresh index over a cached root.",
+    "Use node scripts/measure-groups.mjs --workspace snapshot --incremental --compression-parts 2 --image REF --out NEW_DIR --provider node-beta and add --provider node-gamma for two hosts. Warm two hosts then one. Use --history with each arm\u2019s fixed warm-up result. Alternate the starting arm, retaining every measured attempt.",
+    "Elapsed time starts at CLI launch and ends after all ten proofs including four concatenated archives and the zstd archive have been verified. Planning and initial extraction are excluded. Owner file mtimes approximate work intervals. Guest CPU includes the OS. Origin one-minute load was sampled before and after each run. Peer load was not recorded per run."
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "initramfsSha256": "c038abb04de4bff6238e597ae26468231cffb8f0385ef4919331bf829c3b2f82",
+  "cliSha256": "f1693312f0ca15bb3d7ae177295f20330f948207cec33873115c9884923696da",
+  "harnessSha256": "ec7e4bd112536e9ac5da5dd9e9748c52a347da3f9a274ce1f27093ecdd932767",
+  "compressionSha256": "87e37c9b27e48f766f4b9c7ccb8d96d37bb184b3ebfcf541e980c0f0d63f1708",
+  "placementSha256": "b966ae07a283cf4343c4221786e6addba1c1658e93993991f78435afd41978ed",
+  "imageSha256": "sha256:dbb8bcbbf55157ff36b658420f16778d6647bec0fd28b1dc67d0ce3d2d223726",
+  "nativeLinuxImage": "eaac668caaafa1dc18f4496d1aed38f562f9731a58c3c3b86c74c79b65e392cb",
+  "workspaceSha256": "1930034902a2a1952634fdcef7a50b9bc82c20e1d9a61901d9059e07d9027d82",
+  "rootSha256": "43b6296fb3309cc1fd3b1988177426eaebecc22828eaea48c7e05715ad2250c9",
+  "providers": {
+    "node-beta": "SHA256:0f1bd29dc3bf314b6453a9b99bb900af6e65918f6fe149329e26000e87315816",
+    "node-gamma": "SHA256:c1963c88c487ac7d08dfc37a28ec94c14ff440147587cb903b9aba1ffd1f8a37"
+  },
+  "captures": [
+    {
+      "case": "first",
+      "elapsedMs": 9753.720272,
+      "filesSha256": "55cc2f6e5e74020442347b0688d8ae1900346d411c580caa366639f83daa09de",
+      "edits": [
+        "node-beta",
+        "node-gamma"
+      ],
+      "bootIds": [
+        "36633320-be2a-4c4c-b54d-977e6c027508",
+        "2558cf1d-102a-4ec6-a262-72592802b346"
+      ],
+      "workspaceSha256": "55f761ef2aa09f0c91a94df5e7e171efa73b29e05660a7ec0555eec5433bcb76",
+      "workspaceEditCount": 0,
+      "beforeSha256": "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5"
+    },
+    {
+      "case": "repeat",
+      "elapsedMs": 2508.629867,
+      "filesSha256": "55cc2f6e5e74020442347b0688d8ae1900346d411c580caa366639f83daa09de",
+      "edits": [
+        "node-beta",
+        "node-gamma"
+      ],
+      "bootIds": [
+        "5faf7d6f-f4c8-46b6-917d-7f85236eebf2",
+        "e824dca0-6419-47fb-be66-0923910de38b"
+      ],
+      "workspaceSha256": "55f761ef2aa09f0c91a94df5e7e171efa73b29e05660a7ec0555eec5433bcb76",
+      "workspaceEditCount": 0,
+      "beforeSha256": "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5"
+    },
+    {
+      "case": "updated",
+      "elapsedMs": 2807.5408129999996,
+      "filesSha256": "55cc2f6e5e74020442347b0688d8ae1900346d411c580caa366639f83daa09de",
+      "edits": [
+        "node-beta",
+        "node-gamma"
+      ],
+      "bootIds": [
+        "45bb0587-d64a-40be-a0c5-86a8892168fa",
+        "4bc09074-d037-48c7-8732-09237b86e3bd"
+      ],
+      "workspaceSha256": "1930034902a2a1952634fdcef7a50b9bc82c20e1d9a61901d9059e07d9027d82",
+      "workspaceEditCount": 1,
+      "beforeSha256": "27eb5e51506c911f6fc4bb345c0d9db6f60415fceab7c18e1e9b862637415777"
+    }
+  ],
+  "expected": {
+    "pigz/linux-1.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-2.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-3.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "project-build/proof": "bb3c98825440414ef1570b6a566176c015fdc42cd33fa0c6355c4c1170e52075",
+    "browser/proof": "548275f8925edcf524c7e460de626c8460698f3f381f07851e8595fc4bf37283",
+    "install/proof": "368a4c00b2a7d06678132f356110cf21b31753dde0f31805bcae8a8a8e3e7f69",
+    "project-test/proof": "b7d8f6f1e22acd5b737a41eb2c118b53e36a9439f501c9bcb0d81826524367df",
+    "c-build/linux.tar.zst": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "gzip/linux.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "probe/deadlines.txt": "943923f78d5b15f517eff1280798b5cb504330b1a3407435d32af48f32ac69cb"
+  },
+  "archives": {
+    "pigz/linux-1.tar.gz": {
+      "key": "pigz/linux-1.tar.gz",
+      "sha256": "f07ebc8d43e56012be37f7759ed31484cb06b5f012b1799ff393192338ae1cf4",
+      "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+      "bytes": 246510489
+    },
+    "pigz/linux-2.tar.gz": {
+      "key": "pigz/linux-2.tar.gz",
+      "sha256": "f07ebc8d43e56012be37f7759ed31484cb06b5f012b1799ff393192338ae1cf4",
+      "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+      "bytes": 246510489
+    },
+    "pigz/linux-3.tar.gz": {
+      "key": "pigz/linux-3.tar.gz",
+      "sha256": "f07ebc8d43e56012be37f7759ed31484cb06b5f012b1799ff393192338ae1cf4",
+      "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+      "bytes": 246510489
+    },
+    "gzip/linux.tar.gz": {
+      "key": "gzip/linux.tar.gz",
+      "sha256": "8e99c5ccbb524b3d8aa6c712154d227471d2afc728bf85b94d2aa70b41598e4a",
+      "decodedSha256": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+      "bytes": 246721515
+    }
+  },
+  "warmups": [
+    {
+      "arm": "two",
+      "startedAt": "2026-12-12T17:13:04.464Z",
+      "endedAt": "2026-12-12T17:13:25.759Z",
+      "elapsedMs": 21294.908318,
+      "cliMs": 16153.799742,
+      "assemblyMs": 3395.281146000001,
+      "proofs": 10,
+      "resultSha256": "c1dc1611e16fca228fa1023fe4f34b976d87028fd29451f188812fe91e92bc11",
+      "originLoad1": [
+        6.41,
+        7.5
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.59992,
+        "p95Ms": 1.068848,
+        "p99Ms": 1.40264
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "b9392a6b-6d41-4243-87b3-acaea8de9081",
+          "setupMs": 20,
+          "workMs": 10100,
+          "cpuSeconds": 0.02,
+          "setupAt": 1797095585598.4033,
+          "workAt": 1797095585612.4033,
+          "endAt": 1797095595721.425
+        },
+        "pigz-0": {
+          "host": "node-gamma",
+          "bootId": "9cc7bfd7-496e-4994-a8eb-9d865c3551c0",
+          "setupMs": 30,
+          "workMs": 11130,
+          "cpuSeconds": 28.04,
+          "setupAt": 1797095585694.4036,
+          "workAt": 1797095585718.4036,
+          "endAt": 1797095596855.4275
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "b34f0001-7a71-4df3-b339-2b015cb65a5c",
+          "setupMs": 10,
+          "workMs": 13600,
+          "cpuSeconds": 39.91,
+          "setupAt": 1797095585618.4033,
+          "workAt": 1797095585630.1953,
+          "endAt": 1797095599224.4326
+        },
+        "gzip-0": {
+          "host": "node-gamma",
+          "bootId": "9ad2f131-bfdb-47c5-b26e-8c27a8e302b9",
+          "setupMs": 10,
+          "workMs": 8580,
+          "cpuSeconds": 8.19,
+          "setupAt": 1797095585700.4036,
+          "workAt": 1797095585717.4036,
+          "endAt": 1797095594292.4219
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "ee4086ae-929e-4698-99e3-e8a2bc497f5b",
+          "setupMs": 20,
+          "workMs": 12960,
+          "cpuSeconds": 12.45,
+          "setupAt": 1797095585592.4033,
+          "workAt": 1797095585608.4033,
+          "endAt": 1797095598569.4312
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "bootId": "d5160fb0-3faa-4b76-83ab-6865361cb37e",
+          "setupMs": 40,
+          "workMs": 9190,
+          "cpuSeconds": 23.76,
+          "setupAt": 1797095585703.4036,
+          "workAt": 1797095585743.4036,
+          "endAt": 1797095594924.4233
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "4dc0afb4-de7a-4ee1-89e9-13cfaacc5bab",
+          "setupMs": 60,
+          "workMs": 6910,
+          "cpuSeconds": 23.91,
+          "setupAt": 1797095585629.03,
+          "workAt": 1797095585693.4036,
+          "endAt": 1797095592605.4182
+        },
+        "browser": {
+          "host": "node-gamma",
+          "bootId": "c5404fa9-5288-469e-8d67-2571bba633d7",
+          "setupMs": 30,
+          "workMs": 7170,
+          "cpuSeconds": 10.07,
+          "setupAt": 1797095585689.4036,
+          "workAt": 1797095585713.4036,
+          "endAt": 1797095592880.419
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "75aafb0b-a1f4-4926-a372-b970500d58d4",
+          "setupMs": 10,
+          "workMs": 3540,
+          "cpuSeconds": 12.92,
+          "setupAt": 1797095592911.419,
+          "workAt": 1797095592921.419,
+          "endAt": 1797095596465.4265
+        },
+        "install": {
+          "host": "node-gamma",
+          "bootId": "e733fb8d-24d5-4c21-866b-a3139c5261e5",
+          "setupMs": 80,
+          "workMs": 2060,
+          "cpuSeconds": 2.45,
+          "setupAt": 1797095585689.4036,
+          "workAt": 1797095585765.4036,
+          "endAt": 1797095587834.408
+        }
+      }
+    },
+    {
+      "arm": "one",
+      "startedAt": "2026-12-12T17:13:25.854Z",
+      "endedAt": "2026-12-12T17:13:55.700Z",
+      "elapsedMs": 29845.634087000002,
+      "cliMs": 24708.938417,
+      "assemblyMs": 3366.426477000001,
+      "proofs": 10,
+      "resultSha256": "4c1691de0d7179c2c5d22b3721ee2b79d8994897ba600bdf2e5dc36ffd97e365",
+      "originLoad1": [
+        7.5,
+        7.87
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.611632,
+        "p95Ms": 1.085584,
+        "p99Ms": 1.761056
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "1a8ec080-db20-4e77-b900-ed90946ebc74",
+          "setupMs": 20,
+          "workMs": 10200,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797095607056.4495,
+          "workAt": 1797095607073.4495,
+          "endAt": 1797095617275.4712
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "235be87f-11e1-4e84-8814-612983be7775",
+          "setupMs": 30,
+          "workMs": 11570,
+          "cpuSeconds": 30.25,
+          "setupAt": 1797095607055.4492,
+          "workAt": 1797095607079.4495,
+          "endAt": 1797095618657.4744
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "f8dd26df-042e-4abc-9959-1289578f340f",
+          "setupMs": 20,
+          "workMs": 14560,
+          "cpuSeconds": 42.1,
+          "setupAt": 1797095607052.4492,
+          "workAt": 1797095607073.4495,
+          "endAt": 1797095621626.4807
+        },
+        "gzip-0": {
+          "host": "node-beta",
+          "bootId": "fc4b63d5-7fdf-44d0-9eeb-be89859453b9",
+          "setupMs": 20,
+          "workMs": 8400,
+          "cpuSeconds": 8.09,
+          "setupAt": 1797095607052.4492,
+          "workAt": 1797095607070.4495,
+          "endAt": 1797095615471.4675
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "d0bd57ad-9afb-479b-acd6-76dd2082adb1",
+          "setupMs": 20,
+          "workMs": 12950,
+          "cpuSeconds": 12.42,
+          "setupAt": 1797095607062.4495,
+          "workAt": 1797095607079.4495,
+          "endAt": 1797095620026.4773
+        },
+        "project-build": {
+          "host": "node-beta",
+          "bootId": "64c2d53c-55a4-4924-94bc-8a2e6b637fbd",
+          "setupMs": 40,
+          "workMs": 8060,
+          "cpuSeconds": 21.36,
+          "setupAt": 1797095618995.475,
+          "workAt": 1797095619027.475,
+          "endAt": 1797095627096.4924
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "79a41046-9289-44c7-87a9-cfa62395de79",
+          "setupMs": 80,
+          "workMs": 6940,
+          "cpuSeconds": 23.34,
+          "setupAt": 1797095621999.4814,
+          "workAt": 1797095622083.4817,
+          "endAt": 1797095629018.4966
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "14c531f1-1e08-4b7a-bd07-6a995a2c6a67",
+          "setupMs": 20,
+          "workMs": 6900,
+          "cpuSeconds": 9.72,
+          "setupAt": 1797095607050.4492,
+          "workAt": 1797095607072.4495,
+          "endAt": 1797095613969.464
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "aa41ec2b-e42e-44ef-aeaa-54596538299d",
+          "setupMs": 20,
+          "workMs": 3790,
+          "cpuSeconds": 13.19,
+          "setupAt": 1797095614313.4648,
+          "workAt": 1797095614332.4648,
+          "endAt": 1797095618129.4731
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "ecf3ec85-004f-4e98-85a0-795abac08203",
+          "setupMs": 70,
+          "workMs": 2100,
+          "cpuSeconds": 2.38,
+          "setupAt": 1797095607047.4492,
+          "workAt": 1797095607121.4495,
+          "endAt": 1797095609217.454
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "startedAt": "2026-12-12T17:13:55.805Z",
+      "endedAt": "2026-12-12T17:14:25.431Z",
+      "elapsedMs": 29626.108266,
+      "cliMs": 24371.233629,
+      "assemblyMs": 3367.5595939999985,
+      "proofs": 10,
+      "resultSha256": "9aea5e8e6675e74d1eaac54bb99c68c3fbca846c475dbd0b0f6a8cd78702d524",
+      "originLoad1": [
+        7.87,
+        9.19
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.593328,
+        "p95Ms": 1.098928,
+        "p99Ms": 3.397056
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "a15ecf89-068c-4630-a458-4ca122e0ee78",
+          "setupMs": 10,
+          "workMs": 10130,
+          "cpuSeconds": 0.04,
+          "setupAt": 1797095636799.5132,
+          "workAt": 1797095636813.5132,
+          "endAt": 1797095646945.535
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "f26d1e3f-2297-4ade-a452-de10d1d6dac5",
+          "setupMs": 20,
+          "workMs": 14870,
+          "cpuSeconds": 42.31,
+          "setupAt": 1797095636807.5132,
+          "workAt": 1797095636823.5132,
+          "endAt": 1797095651700.5452
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "32c265ef-72e0-487a-bb9d-11c617bbe9de",
+          "setupMs": 10,
+          "workMs": 12940,
+          "cpuSeconds": 12.45,
+          "setupAt": 1797095636799.5132,
+          "workAt": 1797095636811.5132,
+          "endAt": 1797095649754.541
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "a0064fa1-8df8-433f-9478-dc07fa531500",
+          "setupMs": 20,
+          "workMs": 11400,
+          "cpuSeconds": 30.37,
+          "setupAt": 1797095636807.5132,
+          "workAt": 1797095636823.5132,
+          "endAt": 1797095648225.5378
+        },
+        "gzip-0": {
+          "host": "node-beta",
+          "bootId": "164e1722-6f20-4903-ba27-740034ea71c2",
+          "setupMs": 10,
+          "workMs": 8480,
+          "cpuSeconds": 8.14,
+          "setupAt": 1797095636797.5132,
+          "workAt": 1797095636808.5132,
+          "endAt": 1797095645289.5315
+        },
+        "project-build": {
+          "host": "node-beta",
+          "bootId": "43927f98-7596-4b9a-887e-cd19b0cc59c7",
+          "setupMs": 50,
+          "workMs": 8100,
+          "cpuSeconds": 21.36,
+          "setupAt": 1797095648547.5383,
+          "workAt": 1797095648587.5386,
+          "endAt": 1797095656692.556
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "1112e77f-931f-4534-90aa-60fc164345fd",
+          "setupMs": 50,
+          "workMs": 6580,
+          "cpuSeconds": 23.32,
+          "setupAt": 1797095652039.546,
+          "workAt": 1797095652100.5461,
+          "endAt": 1797095658677.5605
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "840c7121-1143-4f51-9851-979eb07ac70b",
+          "setupMs": 20,
+          "workMs": 6950,
+          "cpuSeconds": 9.81,
+          "setupAt": 1797095636806.5132,
+          "workAt": 1797095636821.5132,
+          "endAt": 1797095643766.528
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "d35f0b43-0697-45be-8c00-20c121625efa",
+          "setupMs": 20,
+          "workMs": 3660,
+          "cpuSeconds": 13.15,
+          "setupAt": 1797095644084.5288,
+          "workAt": 1797095644099.5288,
+          "endAt": 1797095647763.5369
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "8a277f2d-fd14-41c6-a5e5-da398adbb27c",
+          "setupMs": 50,
+          "workMs": 2150,
+          "cpuSeconds": 2.52,
+          "setupAt": 1797095636806.5132,
+          "workAt": 1797095636852.5134,
+          "endAt": 1797095639002.5178
+        }
+      }
+    },
+    {
+      "round": 1,
+      "arm": "two",
+      "startedAt": "2026-12-12T17:14:25.526Z",
+      "endedAt": "2026-12-12T17:14:47.266Z",
+      "elapsedMs": 21739.175623,
+      "cliMs": 16773.495239,
+      "assemblyMs": 3331.5481309999996,
+      "proofs": 10,
+      "resultSha256": "bd2f9e611765d70fe6907ac608549ddbed935fe85b2ed11db185955ad70bb4b1",
+      "originLoad1": [
+        9.19,
+        8.87
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.571744,
+        "p95Ms": 1.043792,
+        "p99Ms": 1.131664
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "e9fffda7-dc5a-43c8-9e41-5b1b1316cc3b",
+          "setupMs": 0,
+          "workMs": 10100,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797095666524.5796,
+          "workAt": 1797095666531.5796,
+          "endAt": 1797095676628.604
+        },
+        "pigz-1": {
+          "host": "node-gamma",
+          "bootId": "8e810b01-2306-460c-9ee2-dd09746675c7",
+          "setupMs": 20,
+          "workMs": 14450,
+          "cpuSeconds": 39.66,
+          "setupAt": 1797095666625.5798,
+          "workAt": 1797095666645.5798,
+          "endAt": 1797095681095.615
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "94aa817e-0b04-45dd-9f49-934b17308e3a",
+          "setupMs": 10,
+          "workMs": 13350,
+          "cpuSeconds": 12.76,
+          "setupAt": 1797095666525.5796,
+          "workAt": 1797095666535.5796,
+          "endAt": 1797095679895.612
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "79ec9403-6f73-4c09-a5bc-8d32a13dd333",
+          "setupMs": 10,
+          "workMs": 10780,
+          "cpuSeconds": 28.34,
+          "setupAt": 1797095666581.5796,
+          "workAt": 1797095666591.5798,
+          "endAt": 1797095677372.606
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "bootId": "d0aee199-ce3e-415d-a9b4-2b5f33b348b1",
+          "setupMs": 40,
+          "workMs": 8980,
+          "cpuSeconds": 22.8,
+          "setupAt": 1797095666636.5798,
+          "workAt": 1797095666677.5798,
+          "endAt": 1797095675660.1667
+        },
+        "gzip-0": {
+          "host": "node-gamma",
+          "bootId": "a41723c3-3192-42bb-890e-322845272b6a",
+          "setupMs": 20,
+          "workMs": 8690,
+          "cpuSeconds": 8.21,
+          "setupAt": 1797095666614.5798,
+          "workAt": 1797095666634.5798,
+          "endAt": 1797095675322.9705
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "ade93fc0-8980-4440-9a0c-6ab56a1dcb91",
+          "setupMs": 10,
+          "workMs": 7550,
+          "cpuSeconds": 10.65,
+          "setupAt": 1797095666535.5796,
+          "workAt": 1797095666543.5796,
+          "endAt": 1797095674097.598
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "6a392727-8455-47a5-a431-fe7f92d6a3a3",
+          "setupMs": 60,
+          "workMs": 7260,
+          "cpuSeconds": 24.87,
+          "setupAt": 1797095666587.5796,
+          "workAt": 1797095666648.5798,
+          "endAt": 1797095673906.5974
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "bootId": "97fd14f7-3a40-46d4-85bd-d0917ffc4df3",
+          "setupMs": 20,
+          "workMs": 3770,
+          "cpuSeconds": 13.36,
+          "setupAt": 1797095666627.5798,
+          "workAt": 1797095666644.5798,
+          "endAt": 1797095670419.589
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "36bb55b6-f50f-452f-9ded-324f33c3c5e4",
+          "setupMs": 50,
+          "workMs": 2560,
+          "cpuSeconds": 3.02,
+          "setupAt": 1797095666562.5796,
+          "workAt": 1797095666608.5798,
+          "endAt": 1797095669171.586
+        }
+      }
+    },
+    {
+      "round": 2,
+      "arm": "two",
+      "startedAt": "2026-12-12T17:14:47.374Z",
+      "endedAt": "2026-12-12T17:15:10.175Z",
+      "elapsedMs": 22799.715556,
+      "cliMs": 17827.570581,
+      "assemblyMs": 3347.073977,
+      "proofs": 10,
+      "resultSha256": "f9c3c4e0c5c80c24b6030aa1f0506ce153552945873b34c9c996f7628040c145",
+      "originLoad1": [
+        8.87,
+        11.08
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.616896,
+        "p95Ms": 2.197984,
+        "p99Ms": 4.21344
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "8e042589-ed31-4794-ac07-eae28264fb30",
+          "setupMs": 20,
+          "workMs": 10110,
+          "cpuSeconds": 0.04,
+          "setupAt": 1797095688552.633,
+          "workAt": 1797095688567.633,
+          "endAt": 1797095698678.6575
+        },
+        "pigz-1": {
+          "host": "node-gamma",
+          "bootId": "a3a320ee-07df-44d8-89f8-41ea3f54b303",
+          "setupMs": 30,
+          "workMs": 15730,
+          "cpuSeconds": 40.61,
+          "setupAt": 1797095688526.633,
+          "workAt": 1797095688553.633,
+          "endAt": 1797095704280.6711
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "d76a7572-d685-4437-90c3-835cbe78d76e",
+          "setupMs": 20,
+          "workMs": 15180,
+          "cpuSeconds": 12.86,
+          "setupAt": 1797095688494.6328,
+          "workAt": 1797095688513.6328,
+          "endAt": 1797095703693.6697
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "aa913ec5-4261-480d-b243-f99f78c4bc37",
+          "setupMs": 20,
+          "workMs": 13850,
+          "cpuSeconds": 28.9,
+          "setupAt": 1797095688549.633,
+          "workAt": 1797095688570.633,
+          "endAt": 1797095702423.6667
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "bootId": "3b518654-62d9-4ebd-8164-d1c9556bd483",
+          "setupMs": 50,
+          "workMs": 8850,
+          "cpuSeconds": 22.61,
+          "setupAt": 1797095688529.633,
+          "workAt": 1797095688577.633,
+          "endAt": 1797095697429.6545
+        },
+        "gzip-0": {
+          "host": "node-gamma",
+          "bootId": "0ea80c62-b70c-4cfe-adda-f03a8f2496c8",
+          "setupMs": 20,
+          "workMs": 8970,
+          "cpuSeconds": 8.27,
+          "setupAt": 1797095688521.6328,
+          "workAt": 1797095688549.633,
+          "endAt": 1797095697519.6548
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "409c4904-ba9d-412d-ba72-0720e39b416d",
+          "setupMs": 20,
+          "workMs": 9750,
+          "cpuSeconds": 11,
+          "setupAt": 1797095688502.6328,
+          "workAt": 1797095688527.633,
+          "endAt": 1797095698276.6565
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "4bd9c92c-9089-4652-9b08-220529254087",
+          "setupMs": 70,
+          "workMs": 9770,
+          "cpuSeconds": 27.91,
+          "setupAt": 1797095688590.633,
+          "workAt": 1797095688660.6333,
+          "endAt": 1797095698437.657
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "bootId": "a5e05eda-00e9-4d2e-a353-be9403633a0c",
+          "setupMs": 30,
+          "workMs": 3830,
+          "cpuSeconds": 13.16,
+          "setupAt": 1797095688529.633,
+          "workAt": 1797095688562.633,
+          "endAt": 1797095692391.6423
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "d6751a39-dbad-4d14-9b05-08e4fb1786d3",
+          "setupMs": 90,
+          "workMs": 5050,
+          "cpuSeconds": 3.61,
+          "setupAt": 1797095688504.6328,
+          "workAt": 1797095688593.633,
+          "endAt": 1797095693646.6453
+        }
+      }
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "startedAt": "2026-12-12T17:15:10.275Z",
+      "endedAt": "2026-12-12T17:15:40.357Z",
+      "elapsedMs": 30081.750950999998,
+      "cliMs": 25057.81673,
+      "assemblyMs": 3348.810029,
+      "proofs": 10,
+      "resultSha256": "ff5e9332970f55ee556f83b1b3d532861de9940cefc85665c347f2e832e9cb8a",
+      "originLoad1": [
+        11.08,
+        12.35
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.591392,
+        "p95Ms": 1.37576,
+        "p99Ms": 2.490064
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "82d1b170-1296-4674-a84c-98a1d4f1e2ce",
+          "setupMs": 20,
+          "workMs": 10170,
+          "cpuSeconds": 0.04,
+          "setupAt": 1797095711428.6885,
+          "workAt": 1797095711455.6885,
+          "endAt": 1797095721620.7131
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "a630d595-79a8-43c5-936d-434d570e7f6f",
+          "setupMs": 20,
+          "workMs": 15090,
+          "cpuSeconds": 41.47,
+          "setupAt": 1797095711458.6885,
+          "workAt": 1797095711473.6887,
+          "endAt": 1797095726561.725
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "68ba06e0-2342-4b55-817d-1cfe25e05b37",
+          "setupMs": 10,
+          "workMs": 13230,
+          "cpuSeconds": 12.43,
+          "setupAt": 1797095711397.6885,
+          "workAt": 1797095711407.1953,
+          "endAt": 1797095724641.7205
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "1451ccea-4396-48c0-8b56-177a96aa69c9",
+          "setupMs": 20,
+          "workMs": 12310,
+          "cpuSeconds": 30.4,
+          "setupAt": 1797095711447.6885,
+          "workAt": 1797095711463.6885,
+          "endAt": 1797095723779.7185
+        },
+        "gzip-0": {
+          "host": "node-beta",
+          "bootId": "2b2341a2-cade-410d-9233-1c699282609d",
+          "setupMs": 20,
+          "workMs": 8560,
+          "cpuSeconds": 8.17,
+          "setupAt": 1797095711424.6885,
+          "workAt": 1797095711446.6885,
+          "endAt": 1797095720003.7092
+        },
+        "project-build": {
+          "host": "node-beta",
+          "bootId": "fb21ce3f-cf4c-4457-a089-09068a409f42",
+          "setupMs": 40,
+          "workMs": 8230,
+          "cpuSeconds": 21.55,
+          "setupAt": 1797095724127.7192,
+          "workAt": 1797095724168.7195,
+          "endAt": 1797095732394.7393
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "2b8f011c-f5aa-40f1-ba8d-420bb2d3f59a",
+          "setupMs": 90,
+          "workMs": 7090,
+          "cpuSeconds": 23.42,
+          "setupAt": 1797095726939.726,
+          "workAt": 1797095727022.7263,
+          "endAt": 1797095734115.7437
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "78397475-92f0-4091-bc91-8423a90459e7",
+          "setupMs": 30,
+          "workMs": 7350,
+          "cpuSeconds": 9.85,
+          "setupAt": 1797095711419.6885,
+          "workAt": 1797095711446.6885,
+          "endAt": 1797095718800.7063
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "95d0beff-ff11-41cb-b316-defb91ca32af",
+          "setupMs": 20,
+          "workMs": 3790,
+          "cpuSeconds": 13.38,
+          "setupAt": 1797095719164.7073,
+          "workAt": 1797095719183.7073,
+          "endAt": 1797095722968.7166
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "478e6549-2d1d-42a1-9904-796157a44a2c",
+          "setupMs": 60,
+          "workMs": 2300,
+          "cpuSeconds": 2.56,
+          "setupAt": 1797095711447.6885,
+          "workAt": 1797095711503.6887,
+          "endAt": 1797095713810.6943
+        }
+      }
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "startedAt": "2026-12-12T17:15:40.452Z",
+      "endedAt": "2026-12-12T17:16:17.801Z",
+      "elapsedMs": 37347.965988,
+      "cliMs": 31601.856287000002,
+      "assemblyMs": 3941.261498,
+      "proofs": 10,
+      "resultSha256": "77bdd84dd44dce5d44af9ad8256838d71a6ee987b319988035ac4c7473bc06f0",
+      "originLoad1": [
+        12.35,
+        14.45
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.623856,
+        "p95Ms": 1.16432,
+        "p99Ms": 2.852592
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "f7fe0e35-dd7a-4b8b-81f4-ebf331eacc17",
+          "setupMs": 10,
+          "workMs": 10170,
+          "cpuSeconds": 0.06,
+          "setupAt": 1797095741503.7615,
+          "workAt": 1797095741514.7615,
+          "endAt": 1797095751685.7861
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "6d892029-53fe-4f66-b86c-1123088e017b",
+          "setupMs": 10,
+          "workMs": 18290,
+          "cpuSeconds": 43.03,
+          "setupAt": 1797095741513.7615,
+          "workAt": 1797095741523.7615,
+          "endAt": 1797095759810.9832
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "0c8c4ae9-25f9-4bec-8ceb-8d889ec801a6",
+          "setupMs": 10,
+          "workMs": 14260,
+          "cpuSeconds": 12.72,
+          "setupAt": 1797095741477.7615,
+          "workAt": 1797095741491.7615,
+          "endAt": 1797095755749.7961
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "b955f0df-9962-4acc-b1c0-c3af3f3d1df0",
+          "setupMs": 10,
+          "workMs": 15050,
+          "cpuSeconds": 31.73,
+          "setupAt": 1797095741510.7615,
+          "workAt": 1797095741522.9053,
+          "endAt": 1797095756581.798
+        },
+        "gzip-0": {
+          "host": "node-beta",
+          "bootId": "22876f88-0292-471a-b748-794dd91f9f4c",
+          "setupMs": 10,
+          "workMs": 9050,
+          "cpuSeconds": 8.2,
+          "setupAt": 1797095741494.7615,
+          "workAt": 1797095741506.7615,
+          "endAt": 1797095750554.7834
+        },
+        "project-build": {
+          "host": "node-beta",
+          "bootId": "031c728d-7ade-4c71-82c4-c9349f997c02",
+          "setupMs": 80,
+          "workMs": 11150,
+          "cpuSeconds": 23.51,
+          "setupAt": 1797095756145.7969,
+          "workAt": 1797095756229.797,
+          "endAt": 1797095767376.8242
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "5ba4faf4-a4b8-40f5-980f-935a4fc0fee5",
+          "setupMs": 70,
+          "workMs": 9450,
+          "cpuSeconds": 24.92,
+          "setupAt": 1797095760226.807,
+          "workAt": 1797095760298.2615,
+          "endAt": 1797095769758.83
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "d7207df1-5c19-48d8-bcc0-bdf36e38cef4",
+          "setupMs": 20,
+          "workMs": 7560,
+          "cpuSeconds": 9.83,
+          "setupAt": 1797095741490.7615,
+          "workAt": 1797095741503.7615,
+          "endAt": 1797095749068.7798
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "ec668a24-9f56-40b9-8004-6033a987d362",
+          "setupMs": 30,
+          "workMs": 4480,
+          "cpuSeconds": 14.04,
+          "setupAt": 1797095749417.7808,
+          "workAt": 1797095749441.7808,
+          "endAt": 1797095753927.7915
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "d7d5fcfd-5148-496a-8fd5-682d329d6974",
+          "setupMs": 60,
+          "workMs": 2160,
+          "cpuSeconds": 2.48,
+          "setupAt": 1797095741508.7615,
+          "workAt": 1797095741572.7617,
+          "endAt": 1797095743731.7668
+        }
+      }
+    },
+    {
+      "round": 3,
+      "arm": "two",
+      "startedAt": "2026-12-12T17:16:17.921Z",
+      "endedAt": "2026-12-12T17:16:40.803Z",
+      "elapsedMs": 22880.913177000002,
+      "cliMs": 17259.821459,
+      "assemblyMs": 3840.6983260000015,
+      "proofs": 10,
+      "resultSha256": "74bcb209ace3cfad5d8588babb61d47fefd591189d3d8b42fae5881dd8160fc1",
+      "originLoad1": [
+        14.45,
+        14.74
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.626416,
+        "p95Ms": 1.178752,
+        "p99Ms": 1.469648
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "6b45ce7b-25fc-4cc3-9786-6a9cf294d2da",
+          "setupMs": 20,
+          "workMs": 10070,
+          "cpuSeconds": 0.01,
+          "setupAt": 1797095779157.8528,
+          "workAt": 1797095779171.8528,
+          "endAt": 1797095789241.8772
+        },
+        "pigz-1": {
+          "host": "node-gamma",
+          "bootId": "4885d2b0-4192-4977-9805-8ecbbef4c95f",
+          "setupMs": 20,
+          "workMs": 14880,
+          "cpuSeconds": 40.35,
+          "setupAt": 1797095779254.853,
+          "workAt": 1797095779272.853,
+          "endAt": 1797095794157.8892
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "047d44fe-7c5f-4448-89d2-a0ecf0701e2b",
+          "setupMs": 10,
+          "workMs": 14270,
+          "cpuSeconds": 13.3,
+          "setupAt": 1797095779186.8528,
+          "workAt": 1797095779195.853,
+          "endAt": 1797095793472.8875
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "1ebab8df-ccae-418a-b4b3-a625c1983150",
+          "setupMs": 20,
+          "workMs": 13240,
+          "cpuSeconds": 30.09,
+          "setupAt": 1797095779177.8528,
+          "workAt": 1797095779190.8528,
+          "endAt": 1797095792438.885
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "bootId": "9ea3e43d-635a-4849-b32b-ceda86eca63d",
+          "setupMs": 50,
+          "workMs": 8880,
+          "cpuSeconds": 23,
+          "setupAt": 1797095779247.853,
+          "workAt": 1797095779291.853,
+          "endAt": 1797095788178.8748
+        },
+        "gzip-0": {
+          "host": "node-gamma",
+          "bootId": "9d71cbef-80c7-419d-bc89-7ee453b3f2b8",
+          "setupMs": 20,
+          "workMs": 8660,
+          "cpuSeconds": 8.19,
+          "setupAt": 1797095779233.853,
+          "workAt": 1797095779254.853,
+          "endAt": 1797095787912.874
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "b3d5ce06-e4b2-4153-9606-e2393265309d",
+          "setupMs": 20,
+          "workMs": 8900,
+          "cpuSeconds": 11.69,
+          "setupAt": 1797095779158.8528,
+          "workAt": 1797095779174.8528,
+          "endAt": 1797095788079.8745
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "05849688-2aaf-466c-9d26-149afaf72316",
+          "setupMs": 80,
+          "workMs": 8850,
+          "cpuSeconds": 27.66,
+          "setupAt": 1797095779226.853,
+          "workAt": 1797095779302.8533,
+          "endAt": 1797095788155.8748
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "bootId": "36c9cd89-aa0a-439a-ac20-bc23b36270f4",
+          "setupMs": 20,
+          "workMs": 3670,
+          "cpuSeconds": 13.17,
+          "setupAt": 1797095779258.853,
+          "workAt": 1797095779276.853,
+          "endAt": 1797095782952.862
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "cef61b47-19dd-4d04-8653-ebd4ac1f5d4c",
+          "setupMs": 50,
+          "workMs": 3650,
+          "cpuSeconds": 3.98,
+          "setupAt": 1797095779168.8528,
+          "workAt": 1797095779214.853,
+          "endAt": 1797095782866.8618
+        }
+      }
+    },
+    {
+      "round": 4,
+      "arm": "two",
+      "startedAt": "2026-12-12T17:16:40.945Z",
+      "endedAt": "2026-12-12T17:17:04.299Z",
+      "elapsedMs": 23352.928066,
+      "cliMs": 17751.231899,
+      "assemblyMs": 3829.052857999999,
+      "proofs": 10,
+      "resultSha256": "b46025424f5f1c441d7f820cf4c7103e6b68b0736d05cef96cd37e4f127f36be",
+      "originLoad1": [
+        14.74,
+        15.47
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.582784,
+        "p95Ms": 1.493088,
+        "p99Ms": 2.433712
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "27298651-bef0-4a69-9e0f-923c7ff855a6",
+          "setupMs": 40,
+          "workMs": 10080,
+          "cpuSeconds": 0.04,
+          "setupAt": 1797095802304.909,
+          "workAt": 1797095802318.909,
+          "endAt": 1797095812398.1338
+        },
+        "pigz-1": {
+          "host": "node-gamma",
+          "bootId": "b3e52e11-bbf6-4d07-bdd4-f5f9c5ff5896",
+          "setupMs": 30,
+          "workMs": 15180,
+          "cpuSeconds": 40.68,
+          "setupAt": 1797095802314.909,
+          "workAt": 1797095802338.9092,
+          "endAt": 1797095817522.9458
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "c8434a9a-033d-445e-aa15-88eba29aaee9",
+          "setupMs": 20,
+          "workMs": 14140,
+          "cpuSeconds": 12.88,
+          "setupAt": 1797095802324.909,
+          "workAt": 1797095802344.9092,
+          "endAt": 1797095816490.9434
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "26493e9f-49c8-4e53-93e9-f5f209623f4f",
+          "setupMs": 30,
+          "workMs": 13200,
+          "cpuSeconds": 28.38,
+          "setupAt": 1797095802327.909,
+          "workAt": 1797095802354.9092,
+          "endAt": 1797095815558.9412
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "bootId": "e6f44a46-dd6d-450d-b906-fce866050460",
+          "setupMs": 50,
+          "workMs": 8740,
+          "cpuSeconds": 22.7,
+          "setupAt": 1797095802325.909,
+          "workAt": 1797095802367.9092,
+          "endAt": 1797095811110.9304
+        },
+        "gzip-0": {
+          "host": "node-gamma",
+          "bootId": "f0580a63-1a96-4e2c-b25d-666a79178df8",
+          "setupMs": 50,
+          "workMs": 8770,
+          "cpuSeconds": 8.27,
+          "setupAt": 1797095802262.909,
+          "workAt": 1797095802312.909,
+          "endAt": 1797095811087.9302
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "ebccaa7d-9ed7-4469-848d-59c842ac3eca",
+          "setupMs": 30,
+          "workMs": 8780,
+          "cpuSeconds": 10.96,
+          "setupAt": 1797095802324.909,
+          "workAt": 1797095802352.9092,
+          "endAt": 1797095811138.9304
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "1aa88bc9-99e3-47bc-8b1f-9cfc6a262d24",
+          "setupMs": 60,
+          "workMs": 9150,
+          "cpuSeconds": 26.23,
+          "setupAt": 1797095802342.9092,
+          "workAt": 1797095802405.9092,
+          "endAt": 1797095811555.9314
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "bootId": "2692febe-8686-48ed-82e0-0aee95d1f423",
+          "setupMs": 20,
+          "workMs": 4180,
+          "cpuSeconds": 15.07,
+          "setupAt": 1797095802322.909,
+          "workAt": 1797095802348.9092,
+          "endAt": 1797095806530.9192
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "e34c82d5-cba1-4c21-89ab-efe01174dd0d",
+          "setupMs": 50,
+          "workMs": 3180,
+          "cpuSeconds": 3.09,
+          "setupAt": 1797095802327.909,
+          "workAt": 1797095802377.9092,
+          "endAt": 1797095805558.917
+        }
+      }
+    },
+    {
+      "round": 4,
+      "arm": "one",
+      "startedAt": "2026-12-12T17:17:04.435Z",
+      "endedAt": "2026-12-12T17:17:40.605Z",
+      "elapsedMs": 36168.29151,
+      "cliMs": 30903.677729,
+      "assemblyMs": 3412.6333989999985,
+      "proofs": 10,
+      "resultSha256": "e7351b829aa02aa6013970b1915f981d53a6904948080740e05da89a64fd69a5",
+      "originLoad1": [
+        15.47,
+        16.82
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.53224,
+        "p95Ms": 1.88344,
+        "p99Ms": 2.820208
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "861cee28-2302-482e-89d4-33eaac174679",
+          "setupMs": 20,
+          "workMs": 10250,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797095825382.965,
+          "workAt": 1797095825396.965,
+          "endAt": 1797095835649.99
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "f450f743-ec00-4719-95f7-5cc7b89ca7cf",
+          "setupMs": 20,
+          "workMs": 21070,
+          "cpuSeconds": 44.41,
+          "setupAt": 1797095825398.965,
+          "workAt": 1797095825412.965,
+          "endAt": 1797095846484.016
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "e3b07ff7-57b1-494e-8bb9-bffc563cac8d",
+          "setupMs": 10,
+          "workMs": 15310,
+          "cpuSeconds": 12.91,
+          "setupAt": 1797095825357.9648,
+          "workAt": 1797095825366.9648,
+          "endAt": 1797095840678.0022
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "6817a2cc-0e83-47db-b1d3-266859251cd0",
+          "setupMs": 10,
+          "workMs": 18520,
+          "cpuSeconds": 33.2,
+          "setupAt": 1797095825400.965,
+          "workAt": 1797095825413.965,
+          "endAt": 1797095843931.01
+        },
+        "gzip-0": {
+          "host": "node-beta",
+          "bootId": "f78ece98-442e-4bbc-b51f-ffb5bd3d1495",
+          "setupMs": 10,
+          "workMs": 9150,
+          "cpuSeconds": 8.31,
+          "setupAt": 1797095825370.9648,
+          "workAt": 1797095825382.965,
+          "endAt": 1797095834539.9873
+        },
+        "project-build": {
+          "host": "node-beta",
+          "bootId": "eab28aa2-ef75-47b7-b5bd-c11e12dbcbc5",
+          "setupMs": 50,
+          "workMs": 11800,
+          "cpuSeconds": 23.9,
+          "setupAt": 1797095841104.0032,
+          "workAt": 1797095841153.0032,
+          "endAt": 1797095852946.0317
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "dbf14934-81ef-46ca-9f2e-72e79a8cb470",
+          "setupMs": 60,
+          "workMs": 7400,
+          "cpuSeconds": 26.52,
+          "setupAt": 1797095846837.017,
+          "workAt": 1797095846901.017,
+          "endAt": 1797095854294.0352
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "2f66d36c-4a16-4ff3-9c02-e92ec16e6e0f",
+          "setupMs": 10,
+          "workMs": 7870,
+          "cpuSeconds": 10.11,
+          "setupAt": 1797095825384.965,
+          "workAt": 1797095825399.965,
+          "endAt": 1797095833267.9841
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "ee65ed2b-071f-45d6-a09b-c8f4fe58cb42",
+          "setupMs": 20,
+          "workMs": 4970,
+          "cpuSeconds": 14.08,
+          "setupAt": 1797095833628.9849,
+          "workAt": 1797095833644.985,
+          "endAt": 1797095838626.997
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "be9bff0e-4191-4c32-bf9a-a8cc8d6b088d",
+          "setupMs": 50,
+          "workMs": 2620,
+          "cpuSeconds": 2.75,
+          "setupAt": 1797095825402.965,
+          "workAt": 1797095825462.965,
+          "endAt": 1797095828074.9714
+        }
+      }
+    },
+    {
+      "round": 5,
+      "arm": "one",
+      "startedAt": "2026-12-12T17:17:40.711Z",
+      "endedAt": "2026-12-12T17:18:14.444Z",
+      "elapsedMs": 33731.873854,
+      "cliMs": 28795.359989,
+      "assemblyMs": 3356.8489120000013,
+      "proofs": 10,
+      "resultSha256": "cf9919c327a6e99879eeeee0af84bffee596e1efd942efc851e49f7f158b5e29",
+      "originLoad1": [
+        16.82,
+        18.2
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.698864,
+        "p95Ms": 1.743248,
+        "p99Ms": 3.686016
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "a2603786-51ca-46ef-af84-4d60d73388fd",
+          "setupMs": 10,
+          "workMs": 10250,
+          "cpuSeconds": 0.03,
+          "setupAt": 1797095861621.053,
+          "workAt": 1797095861635.053,
+          "endAt": 1797095871891.078
+        },
+        "pigz-1": {
+          "host": "node-beta",
+          "bootId": "d6da46c0-a6d0-431f-a4fb-8c507a5ff3cc",
+          "setupMs": 20,
+          "workMs": 19960,
+          "cpuSeconds": 43.5,
+          "setupAt": 1797095861635.053,
+          "workAt": 1797095861653.053,
+          "endAt": 1797095881610.1013
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "01774f2c-1e99-43c7-96ba-af9c25f12956",
+          "setupMs": 20,
+          "workMs": 15450,
+          "cpuSeconds": 12.77,
+          "setupAt": 1797095861581.0527,
+          "workAt": 1797095861598.0527,
+          "endAt": 1797095877051.0903
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "4ec122df-482e-4c02-83f8-af443b23c36a",
+          "setupMs": 20,
+          "workMs": 17960,
+          "cpuSeconds": 32.32,
+          "setupAt": 1797095861618.053,
+          "workAt": 1797095861636.053,
+          "endAt": 1797095879590.0964
+        },
+        "gzip-0": {
+          "host": "node-beta",
+          "bootId": "27ee1078-f99d-4cb2-a15a-2444b16dd83e",
+          "setupMs": 20,
+          "workMs": 10150,
+          "cpuSeconds": 8.37,
+          "setupAt": 1797095861613.053,
+          "workAt": 1797095861631.053,
+          "endAt": 1797095871794.0776
+        },
+        "project-build": {
+          "host": "node-beta",
+          "bootId": "fb388a28-48d0-4157-9ab9-c33bb7a91f01",
+          "setupMs": 60,
+          "workMs": 8620,
+          "cpuSeconds": 22.54,
+          "setupAt": 1797095877430.0913,
+          "workAt": 1797095877481.0913,
+          "endAt": 1797095886110.1123
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "fb11b367-8115-4976-9514-536c22c6230b",
+          "setupMs": 50,
+          "workMs": 6240,
+          "cpuSeconds": 23.73,
+          "setupAt": 1797095881921.0994,
+          "workAt": 1797095881980.1023,
+          "endAt": 1797095888213.8645
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "86017819-4cb7-4d9a-abe7-d3ac2b6a9c60",
+          "setupMs": 20,
+          "workMs": 9650,
+          "cpuSeconds": 11.37,
+          "setupAt": 1797095861588.0527,
+          "workAt": 1797095861613.053,
+          "endAt": 1797095871275.0764
+        },
+        "project-test": {
+          "host": "node-beta",
+          "bootId": "317ea317-1675-4d3a-bfc4-ca337e50b656",
+          "setupMs": 20,
+          "workMs": 4460,
+          "cpuSeconds": 14.04,
+          "setupAt": 1797095871953.078,
+          "workAt": 1797095871976.0781,
+          "endAt": 1797095876429.0889
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "7df3c468-d894-4934-8b7c-2ce8710fbd67",
+          "setupMs": 60,
+          "workMs": 2730,
+          "cpuSeconds": 2.73,
+          "setupAt": 1797095861611.053,
+          "workAt": 1797095861680.053,
+          "endAt": 1797095864409.0596
+        }
+      }
+    },
+    {
+      "round": 5,
+      "arm": "two",
+      "startedAt": "2026-12-12T17:18:14.573Z",
+      "endedAt": "2026-12-12T17:18:36.896Z",
+      "elapsedMs": 22322.179964000003,
+      "cliMs": 16932.715577000003,
+      "assemblyMs": 3757.1788750000014,
+      "proofs": 10,
+      "resultSha256": "2113f87cb7afc12041094e8efe302e55019fedd9489b2e45bd51ed1d852ba707",
+      "originLoad1": [
+        18.2,
+        17.61
+      ],
+      "probe": {
+        "sampleCount": 200,
+        "p50Ms": 0.584592,
+        "p95Ms": 1.350784,
+        "p99Ms": 3.645008
+      },
+      "jobs": {
+        "probe": {
+          "host": "node-beta",
+          "bootId": "5a3386dc-0484-4b61-b57e-122d00f05342",
+          "setupMs": 10,
+          "workMs": 10090,
+          "cpuSeconds": 0.08,
+          "setupAt": 1797095895618.1353,
+          "workAt": 1797095895626.1355,
+          "endAt": 1797095905715.16
+        },
+        "pigz-1": {
+          "host": "node-gamma",
+          "bootId": "e7b88c11-7e46-4a5b-9594-ea483a525dae",
+          "setupMs": 20,
+          "workMs": 14580,
+          "cpuSeconds": 40.09,
+          "setupAt": 1797095895706.1355,
+          "workAt": 1797095895726.1357,
+          "endAt": 1797095910314.1711
+        },
+        "gzip-1": {
+          "host": "node-beta",
+          "bootId": "19cde730-9d5f-4659-9bca-e34ee73239f7",
+          "setupMs": 10,
+          "workMs": 13630,
+          "cpuSeconds": 12.8,
+          "setupAt": 1797095895658.1355,
+          "workAt": 1797095895668.1355,
+          "endAt": 1797095909296.1685
+        },
+        "pigz-0": {
+          "host": "node-beta",
+          "bootId": "892213db-8b5b-4c7a-a107-6bc9752cbd9b",
+          "setupMs": 10,
+          "workMs": 11610,
+          "cpuSeconds": 28.81,
+          "setupAt": 1797095895634.0164,
+          "workAt": 1797095895646.1355,
+          "endAt": 1797095907253.1636
+        },
+        "project-build": {
+          "host": "node-gamma",
+          "bootId": "7455f9e3-b1a1-4823-8a3d-c34027df78e6",
+          "setupMs": 40,
+          "workMs": 9190,
+          "cpuSeconds": 23.33,
+          "setupAt": 1797095895705.1355,
+          "workAt": 1797095895747.1357,
+          "endAt": 1797095904934.158
+        },
+        "gzip-0": {
+          "host": "node-gamma",
+          "bootId": "719f519b-a341-4e1b-ac6e-8cecb09078af",
+          "setupMs": 10,
+          "workMs": 8620,
+          "cpuSeconds": 8.13,
+          "setupAt": 1797095895697.1355,
+          "workAt": 1797095895715.1355,
+          "endAt": 1797095904333.1565
+        },
+        "browser": {
+          "host": "node-beta",
+          "bootId": "f4d1328d-87d8-4146-b1a6-375ba7369fe5",
+          "setupMs": 10,
+          "workMs": 8370,
+          "cpuSeconds": 11.12,
+          "setupAt": 1797095895625.2402,
+          "workAt": 1797095895636.1355,
+          "endAt": 1797095904012.1558
+        },
+        "c-build": {
+          "host": "node-beta",
+          "bootId": "9e6dfdbb-6d9a-4b12-8d1e-edea5b9a3199",
+          "setupMs": 60,
+          "workMs": 8390,
+          "cpuSeconds": 25.65,
+          "setupAt": 1797095895648.1355,
+          "workAt": 1797095895710.1355,
+          "endAt": 1797095904100.156
+        },
+        "project-test": {
+          "host": "node-gamma",
+          "bootId": "f97e7721-c098-40ef-bc63-a97e634394fe",
+          "setupMs": 20,
+          "workMs": 3740,
+          "cpuSeconds": 13.3,
+          "setupAt": 1797095895702.1355,
+          "workAt": 1797095895721.1357,
+          "endAt": 1797095899465.1448
+        },
+        "install": {
+          "host": "node-beta",
+          "bootId": "453e2ded-ea03-4b6f-9864-f16df4bb27c4",
+          "setupMs": 40,
+          "workMs": 2810,
+          "cpuSeconds": 3.27,
+          "setupAt": 1797095895633.1355,
+          "workAt": 1797095895675.1355,
+          "endAt": 1797095898482.1423
+        }
+      }
+    }
+  ],
+  "summary": {
+    "one": {
+      "minMs": 29626.108266,
+      "medianMs": 33731.873854,
+      "maxMs": 37347.965988,
+      "assemblyMedianMs": 3367.5595939999985
+    },
+    "two": {
+      "minMs": 21739.175623,
+      "medianMs": 22799.715556,
+      "maxMs": 23352.928066,
+      "assemblyMedianMs": 3757.1788750000014
+    }
+  }
+}

@@ -113,6 +113,10 @@ for (const [index, group] of groups.entries()) {
     if (busy !== undefined) bytes = "cpu  " + busy + " 0 11 1355 0 2 3 0 5 0\\ncpu0 1 0 1 2 0 0 0 0 0 0\\n" +
       "MemTotal: 2048000 kB\\nMemAvailable: 1216000 kB\\nShmem: 882 kB\\n";
     if (image === "bad-samples" && path === "samples") bytes = "count 1\\n50 0\\n";
+    if (path.endsWith(".gz") && group.id.includes("-") && /^(pigz|gzip)-/.test(group.id)) {
+      bytes = group.id.endsWith("-0") ? group.id.split("-")[0] + "/" : path;
+      if (image === "corrupt-part") bytes = "wrong";
+    }
     if (path.endsWith(".gz")) bytes = gzipSync(image === "bad-archive" && group.id === "pigz" ? "wrong" : bytes);
     if (path.endsWith(".zst")) bytes = zstdCompressSync(bytes);
     if (image === "cli-failure" && group.id === "project-test" && path === "proof") continue;
@@ -137,6 +141,19 @@ console.log(JSON.stringify({ published: image === "missing-publication" ? undefi
 `);
 
   const run = image => measureGroups({ image, out: join(root, image), providers }, { cli, fixture });
+  const split = createGroupsFixture(providers, false, undefined, 2);
+  split.expected = fixture.expected;
+  const measureSplit = (image, out, history = []) => measureGroups({ image, out: join(root, out), providers,
+    compressionParts: 2, history }, { cli, fixture: split });
+  const sharded = await measureSplit("split", "split");
+  assert.equal(sharded.ok, true, sharded.errors.join(", "));
+  assert.equal(sharded.assembled.length, 4);
+  for (const archive of sharded.assembled) assert.equal(archive.decodedSha256, hash(archive.key));
+  const history = [join(root, "split/result.json")];
+  assert.equal((await measureSplit("split", "learned", history)).ok, true);
+  await assert.rejects(measureSplit("different", "different", history), /Incompatible/);
+  assert.equal((await measureSplit("corrupt-part", "corrupt")).ok, false);
+  await assert.rejects(readdir(join(root, "corrupt/assembled")), { code: "ENOENT" });
   const success = await run("success");
   assert.equal(success.ok, true, JSON.stringify(success.errors));
   assert.deepEqual(success.cliExit, { code: 0, signal: null, error: undefined });
@@ -304,4 +321,57 @@ test("the workspace comparison keeps the two warm-ups and every alternating veri
     const times = record.runs.filter(r => r.arm === arm).map(r => r.elapsedMs).sort((a, b) => a - b);
     assert.deepEqual(record.summary[arm], { minMs: times[0], medianMs: times[2], maxMs: times[4] });
   }
+});
+
+test("the split comparison retains the edited base, learned placements and decoded archive proofs", async () => {
+  const record = JSON.parse(await readFile(new URL("../demos/cluster/results/groups-split-2026-12-12.json", import.meta.url)));
+  const providers = Object.keys(record.providers);
+  assert.equal(new Set(Object.values(record.providers)).size, 2);
+  const [initial, repeat, edited] = record.captures;
+  assert.deepEqual(record.captures.map(run => run.workspaceEditCount), [0, 0, 1]);
+  assert.equal(initial.workspaceSha256, repeat.workspaceSha256);
+  assert.notEqual(edited.workspaceSha256, initial.workspaceSha256);
+  assert.equal(record.workspaceSha256, edited.workspaceSha256);
+  assert.equal(edited.beforeSha256, hash("updated"));
+  assert.equal(new Set(record.captures.map(run => run.filesSha256)).size, 1);
+  assert.deepEqual(record.expected, Object.fromEntries(createGroupsFixture(providers).expected));
+  assert.equal(Object.keys(record.archives).length, 4);
+  for (const [key, proof] of Object.entries(record.archives)) {
+    assert.equal(realDecoders.get(key), "gzip");
+    assert.equal(proof.decodedSha256, realExpected.get(key));
+    assert.match(proof.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(proof.bytes > 0);
+  }
+  assert.deepEqual(record.runs.map(run => [run.round, run.arm]), [1, 2, 3, 4, 5].flatMap(round =>
+    (round % 2 ? ["one", "two"] : ["two", "one"]).map(arm => [round, arm])));
+  const boots = record.captures.flatMap(run => run.bootIds);
+  for (const arm of ["one", "two"]) {
+    const hosts = arm === "one" ? providers.slice(0, 1) : providers;
+    const warm = record.warmups.find(run => run.arm === arm);
+    const groups = Object.entries(warm.jobs).map(([id, job]) => ({ id, observation: {
+      status: 0, durationMs: job.workMs, setupMs: job.setupMs }, guest: { workCpuSeconds: job.cpuSeconds } }));
+    const history = [{ ok: true, errors: [], groups, receipts: { published: true,
+      groups: groups.map(({ id }) => ({ id, outcome: { status: "done", exitCode: 0 } })) } }];
+    const runs = record.runs.filter(run => run.arm === arm);
+    for (const run of [warm, ...runs]) {
+      const fixture = createGroupsFixture(hosts, false, "snapshot", 2, run === warm ? [] : history);
+      assert.equal(run.proofs, fixture.expected.size);
+      assert.equal(run.probe.sampleCount, realProbeSamples);
+      assert.deepEqual(Object.keys(run.jobs), fixture.plan.groups.map(group => group.id));
+      for (const group of fixture.plan.groups) {
+        const job = run.jobs[group.id];
+        assert.equal(job.host, group.provider);
+        boots.push(job.bootId);
+      }
+      for (const family of ["pigz", "gzip"]) {
+        const parts = [run.jobs[family + "-0"], run.jobs[family + "-1"]];
+        assert.deepEqual(new Set(parts.map(part => part.host)), new Set(hosts));
+        if (arm === "two") assert.ok(Math.max(...parts.map(part => part.workAt)) < Math.min(...parts.map(part => part.endAt)));
+      }
+    }
+    const times = runs.map(run => run.elapsedMs).sort((a, b) => a - b);
+    const assembly = runs.map(run => run.assemblyMs).sort((a, b) => a - b);
+    assert.deepEqual(record.summary[arm], { minMs: times[0], medianMs: times[2], maxMs: times[4], assemblyMedianMs: assembly[2] });
+  }
+  assert.equal(new Set(boots).size, 126);
 });

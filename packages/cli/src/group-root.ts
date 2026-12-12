@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, createWriteStream, lstatSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdtemp, open, readdir, readlink, realpath, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -159,7 +159,7 @@ async function snapshotWorkspace(source: string, root: BigIntStats, archive: str
   }
 
   await pipeline(entries(), createWriteStream(archive, { flags: "wx", mode: 0o600 }), { signal });
-  return { baseline, digest: digest.digest("hex") };
+  return { baseline, digest: digest.digest("hex"), observed };
 }
 
 async function prospectivePath(path: string): Promise<string> {
@@ -191,7 +191,91 @@ async function workspaceOwner(archive: string, user: string | undefined, signal:
   return owner;
 }
 
-export async function prepareGroupRoot(image: ContainerImage, source: string, signal: AbortSignal, home: string): Promise<{
+type FileEdit = { path: string; base64: string };
+type WorkspaceIndex = {
+  digest: string;
+  entries: [string, WorkspaceEntry][];
+  rootMode: number;
+  stamps: [string, string][];
+};
+
+function stamp(info: BigIntStats) {
+  return [info.dev, info.ino, info.mode, info.size, info.ctimeNs, info.mtimeNs].join(":");
+}
+
+function snapshotDigest(root: BigIntStats, owner: Owner, entries: ReadonlyMap<string, WorkspaceEntry>) {
+  return createHash("sha256").update(JSON.stringify([Number(root.mode & 0o1777n), owner, [...entries]])).digest("hex");
+}
+
+async function loadIndex(path: string): Promise<WorkspaceIndex | undefined> {
+  const raw = await readFile(path, "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!raw || createHash("sha256").update(raw.slice(64)).digest("hex") !== raw.slice(0, 64)) return;
+  return JSON.parse(raw.slice(64));
+}
+
+async function saveIndex(path: string, index: WorkspaceIndex) {
+  const data = JSON.stringify(index);
+  const temp = path + "." + randomUUID();
+  try {
+    await writeFile(temp, createHash("sha256").update(data).digest("hex") + data, { flag: "wx", mode: 0o600 });
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+async function reuseWorkspace(source: string, root: BigIntStats, index: WorkspaceIndex, signal: AbortSignal) {
+  const baseline = new Map(index.entries);
+  const stamps = new Map(index.stamps);
+  const observed = new Map<string, BigIntStats>();
+  const edits: FileEdit[] = [];
+  let bytes = 0;
+  async function visit(path: string, info: BigIntStats, parent: string): Promise<boolean> {
+    signal.throwIfAborted();
+    const previous = baseline.get(path);
+    const file = path ? join(parent, basename(path)) : source;
+    observed.set(path, info);
+    if (info.isDirectory()) {
+      if (path ? previous?.kind !== "directory" || previous.mode !== Number(info.mode & 0o1777n)
+        : index.rootMode !== Number(info.mode & 0o1777n)) return false;
+      await using directory = await open(file, noFollow | constants.O_DIRECTORY);
+      if (!sameEntry(info, await directory.stat({ bigint: true }))) throw changed(path);
+      const anchor = directoryListingPath(file, directory.fd);
+      for (const bytes of (await readdir(anchor, { encoding: "buffer" })).sort(Buffer.compare)) {
+        const child = decodePath(bytes, path);
+        const name = path ? path + "/" + child : child;
+        if (!baseline.has(name) || !await visit(name, lstatSync(join(anchor, child), { bigint: true }), anchor)) return false;
+      }
+      return true;
+    }
+    if (stamp(info) === stamps.get(path)) return true;
+    if (!info.isFile() || previous?.kind !== "file" || previous.mode !== Number(info.mode & 0o1777n) ||
+        info.size > 48n * 1024n || info.size > BigInt(192 * 1024 - bytes) || edits.length === 128) return false;
+    await using fd = await open(file, noFollow);
+    if (!sameEntry(info, await fd.stat({ bigint: true }))) throw changed(path);
+    const data = await fd.readFile({ signal });
+    if (BigInt(data.length) !== info.size || !sameEntry(info, await fd.stat({ bigint: true }))) throw changed(path);
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    if (previous.sha256 !== sha256) {
+      bytes += data.length;
+      baseline.set(path, { ...previous, sha256, size: data.length });
+      edits.push({ path, base64: data.toString("base64") });
+    }
+    return true;
+  }
+  if (!await visit("", root, source) || observed.size !== baseline.size + 1 ||
+      Buffer.byteLength(JSON.stringify(edits)) > 256 * 1024) return;
+  for (const [path, info] of observed) {
+    signal.throwIfAborted();
+    if (!sameEntry(info, lstatSync(join(source, path), { bigint: true }))) throw changed(path);
+  }
+  return { baseline, ...(edits.length && { edits }) };
+}
+
+export async function prepareGroupRoot(image: ContainerImage, source: string, signal: AbortSignal, home: string, incremental = false): Promise<{
+  edits?: FileEdit[];
   prepared: PreparedArchive;
   baseline: ReadonlyMap<string, WorkspaceEntry>;
   digest: string;
@@ -213,17 +297,38 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
     {
       await using base = await prepareImageArchive(image, signal, home);
       const owner = await workspaceOwner(base.archive, image.user, signal);
-      const staging = await mkdtemp(join(temp, "fabric-group-workspace-"));
-      try {
-        const workspace = join(staging, "workspace.tar");
-        snapshot = await snapshotWorkspace(directory, root, workspace, owner, signal);
-        if (await realpath(input) !== directory) throw changed(source);
-        const identity = `fabric-group-root-v1:${image.identity}:${base.root.sha256}:${snapshot.digest}`;
-        prepared = await prepareContainerArchive(identity, image.platform, `${image.reference} with workspace ${directory}`,
-          archive => composeWorkspaceArchive(base.archive, workspace, archive, signal), { cacheDir, signal });
-      } finally {
-        await rm(staging, { recursive: true, force: true });
+      const identity = (digest: string) => `fabric-group-root-v1:${image.identity}:${base.root.sha256}:${digest}`;
+      const reference = `${image.reference} with workspace ${directory}`;
+      const key = createHash("sha256").update(JSON.stringify(["workspace-index-v1", directory, identity(""), owner, image.platform])).digest("hex");
+      const path = join(cacheDir, key + ".index");
+      const index = incremental ? await loadIndex(path) : undefined;
+      if (index) {
+        const reuse = await reuseWorkspace(directory, root, index, signal);
+        if (reuse) {
+          const missing = new Error("Workspace base was evicted");
+          prepared = await prepareContainerArchive(identity(index.digest), image.platform, reference,
+            async () => { throw missing; }, { cacheDir, signal }).catch(error => {
+              if (error !== missing) throw error;
+              return undefined;
+            });
+          if (prepared) snapshot = { ...reuse, digest: snapshotDigest(root, owner, reuse.baseline) };
+        }
       }
+      if (!prepared) {
+        const staging = await mkdtemp(join(temp, "fabric-group-workspace-"));
+        try {
+          const workspace = join(staging, "workspace.tar");
+          const { digest, baseline, observed } = await snapshotWorkspace(directory, root, workspace, owner, signal);
+          prepared = await prepareContainerArchive(identity(digest), image.platform, reference,
+            archive => composeWorkspaceArchive(base.archive, workspace, archive, signal), { cacheDir, signal });
+          if (incremental) await saveIndex(path, { digest, rootMode: Number(root.mode & 0o1777n), entries: [...baseline],
+            stamps: Array.from(observed, ([name, info]) => [name, stamp(info)]) });
+          snapshot = { baseline, digest: incremental ? snapshotDigest(root, owner, baseline) : digest };
+        } finally {
+          await rm(staging, { recursive: true, force: true });
+        }
+      }
+      if (!snapshot || await realpath(input) !== directory) throw changed(source);
     }
     signal.throwIfAborted();
     return { prepared, ...snapshot };

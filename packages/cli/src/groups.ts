@@ -228,9 +228,9 @@ function inside(directory: string, path: string) {
   return suffix !== ".." && !suffix.startsWith("../");
 }
 
-type GroupRunOptions = { readonly workspace?: string; readonly signal: AbortSignal; readonly image: string; readonly out: string; readonly deadlineMs: number };
+type GroupRunOptions = { readonly incremental?: boolean; readonly workspace?: string; readonly signal: AbortSignal; readonly image: string; readonly out: string; readonly deadlineMs: number };
 
-async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, workspace }: GroupRunOptions) {
+async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, workspace, incremental }: GroupRunOptions) {
   const started = performance.now();
   await requireUnused(out);
   const parent = await realpath(dirname(out));
@@ -240,13 +240,14 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
   await using fleet = await openFleet({ roots: true, signal });
   if (workspace && inside(workspace, await realpath(fleet.home))) throw new UsageError("Keep FABRIC_HOME outside the source workspace.");
   const { named, eligible, native } = await resolveProviders(fleet, plan, signal);
-  const attached = await attachImage(fleet, { size: {}, command: plan.groups[0]!.command }, image, undefined, signal, eligible, workspace);
+  const attached = await attachImage(fleet, { size: {}, command: plan.groups[0]!.command }, image, undefined, signal, eligible, workspace, incremental);
   const imageReceipt: ContainerImageReceipt = { reference: attached.image.reference, identity: attached.image.identity, platform: attached.image.platform };
   const audience = native.filter(view => view.capabilities.architecture === fleet.architecture).map(view => view.capabilities.id);
   const reports: GroupResult[] = [];
   let published = false;
   let failure: string | undefined;
   const report = (error?: string) => ({ groups: reports, image: imageReceipt, out, published, deadlineMs,
+    ...(incremental && { workspaceEditCount: attached.snapshot?.edits?.length ?? 0 }),
     ...(attached.snapshot && { workspaceSha256: attached.snapshot.digest }),
     elapsedMs: performance.now() - started, ...(error !== undefined && { error }) });
   const guestWritable = 0o777, ownerOnly = 0o700;
@@ -270,6 +271,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
         allow: provider ? [provider] : audience, ttlMs: 86_400_000 });
       exports.push({ name: name.value, response });
       requests.push({ ...attached.request, command: group.command, size: { cpus: group.cpus, memoryMiB: group.memoryMiB },
+        ...(attached.snapshot?.edits && { workspaceEdits: attached.snapshot.edits }),
         ...(workspace && { cwd: "/workspace", workspaceChanges: group.changes ?? [] }),
         ...(provider && { provider }), mounts: [{ export: name.value, at: "/out", mode: "rw" }] as const });
     }
@@ -325,10 +327,10 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
 
 export async function groupsCommand(args: string[], signal: AbortSignal) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    workspace: { type: "string" }, image: { type: "string" }, out: { type: "string" }, deadline: { type: "string", default: "60s" }, json: { type: "boolean" },
+    incremental: { type: "boolean", default: false }, workspace: { type: "string" }, image: { type: "string" }, out: { type: "string" }, deadline: { type: "string", default: "60s" }, json: { type: "boolean" },
   } });
-  if (positionals.length !== 1 || !positionals[0] || !values.image || !values.out || values.workspace === "" || /[\s\0]/.test(values.image) || values.out.includes("\0")) {
-    throw new UsageError("Use fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR] [--deadline DURATION] [--json].");
+  if ((values.incremental && !values.workspace) || positionals.length !== 1 || !positionals[0] || !values.image || !values.out || values.workspace === "" || /[\s\0]/.test(values.image) || values.out.includes("\0")) {
+    throw new UsageError("Use fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json].");
   }
   const deadlineMs = duration("deadline", values.deadline);
   const out = resolve(values.out);
@@ -339,7 +341,7 @@ export async function groupsCommand(args: string[], signal: AbortSignal) {
   const plan = parseGroupPlan(text);
   if (!values.workspace && plan.groups.some(group => group.changes)) throw new UsageError("Group changes require --workspace DIR.");
   const workspace = values.workspace && await realpath(values.workspace);
-  const result = await runGroups(plan, { signal, image: values.image, out, deadlineMs, ...(workspace && { workspace }) });
+  const result = await runGroups(plan, { signal, image: values.image, out, deadlineMs, incremental: values.incremental, ...(workspace && { workspace }) });
   if (values.json) process.stdout.write(JSON.stringify(result) + "\n");
   else {
     for (const group of result.groups) {

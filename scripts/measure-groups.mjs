@@ -8,25 +8,27 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { createGunzip, createZstdDecompress } from "node:zlib";
+import { compressionScript, assembleCompression } from "./group-compression.mjs";
+import { placeGroups } from "./group-placement.mjs";
 import { hash } from "../packages/bench/src/derive.ts";
 import { readMixObservation } from "../packages/bench/src/span-mix.ts";
 import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts, stageBuildKernel } from "../packages/bench/src/span-mix-real.ts";
 
 const bundledCli = fileURLToPath(new URL("../packages/cli/dist/cli/main.mjs", import.meta.url));
-const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch | --workspace DIR]";
+const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch | --workspace DIR [--incremental]] [--compression-parts N] [--history RESULT.json ...]";
 const originJobs = new Set(["pigz", "gzip", "c-build", "browser", "install", "probe"]);
 const phases = ["setup", "work", "end"];
 const statsFiles = ["boot-id", "clock-ticks", ...phases.map(phase => `stats-${phase}`)];
 const timingFiles = ["setup", "start", "result"];
 
-function groupCommand(id, sharedScratch, workspace) {
+function groupCommand(id, sharedScratch, workspace, override) {
   const { setup: original = "", body } = realScripts[id];
   const setup = workspace && (id === "project-build" || id === "project-test")
     ? `cd /workspace/project\n${id === "project-build" ? stageBuildKernel : ""}`
     : original;
   const work = id === "probe"
     ? `/opt/span/mix-work probe ${realProbeSamples} "$out/samples" "" > "$out/deadlines.txt"`
-    : body;
+    : override ?? body;
   const scratchPattern = sharedScratch ? '"$out/.scratch.XXXXXXXX"' : "/tmp/fabric-groups.XXXXXXXX";
   return ["/bin/sh", "-c", `set -eu
 unset FABRIC_SPAN
@@ -61,7 +63,8 @@ trap - 0
 exit "$status"`];
 }
 
-export function createGroupsFixture(providers, sharedScratch = false, workspace) {
+export function createGroupsFixture(providers, sharedScratch = false, workspace, compressionParts = 1, history = []) {
+  if (!Number.isInteger(compressionParts) || compressionParts < 1 || compressionParts > 16) throw new Error("Expected 1 to 16 compression parts.");
   if (workspace !== undefined && (!workspace.trim() || sharedScratch)) throw new Error(usage);
   if (providers.length < 1 || providers.length > 2 || providers.some(name => !name.trim()) ||
       new Set(providers).size !== providers.length) {
@@ -78,7 +81,18 @@ export function createGroupsFixture(providers, sharedScratch = false, workspace)
     return { id, command: groupCommand(id, sharedScratch, workspace), cpus, memoryMiB: id === "gzip" ? 2048 : memoryMiB,
       provider: originJobs.has(id) ? origin : peer, outputs };
   });
-  return { plan: { groups }, expected, decoders: realDecoders };
+  const parts = [];
+  const jobs = groups.flatMap(group => {
+    if (compressionParts === 1 || !["pigz", "gzip"].includes(group.id)) return [group];
+    return Array.from({ length: compressionParts }, (_, index) => {
+      const id = group.id + "-" + index;
+      parts.push({ id, job: group.id, index, count: compressionParts });
+      const body = compressionScript(group.id, index, compressionParts, group.cpus);
+      return { ...group, id, memoryMiB: 2048, command: groupCommand(group.id, sharedScratch, workspace, body) };
+    });
+  });
+  const plan = { groups: parts.length || history.length ? placeGroups(jobs, providers, history) : jobs };
+  return { plan, expected, decoders: realDecoders, parts };
 }
 
 async function fileHashes(file, decode, signal) {
@@ -261,9 +275,30 @@ async function runCli([program, ...argv], stdio, signal) {
   });
 }
 
-export async function measureGroups({ image, out, providers, sharedScratch = false, workspace }, {
-  cli = bundledCli, signal, fixture = createGroupsFixture(providers, sharedScratch, workspace),
+export async function measureGroups({ image, out, providers, sharedScratch = false, workspace, incremental = false, compressionParts = 1, history = [] }, {
+  cli = bundledCli, signal, fixture,
 } = {}) {
+  if (incremental && !workspace) throw new Error(usage);
+  const scratch = sharedScratch ? "shared-export" : "guest-private";
+  const samples = await Promise.all(history.map(async path => {
+    const run = JSON.parse(await readFile(path, "utf8"));
+    if (run?.ok !== true || !Array.isArray(run.errors) || run.errors.length !== 0 || run.image !== image || run.scratch !== scratch ||
+        (run.incremental ?? false) !== incremental || run.workspace !== (workspace ? resolve(workspace) : undefined) || run.receipts?.published !== true ||
+        (run.compressionParts ?? 1) !== compressionParts || !Array.isArray(run.groups)) {
+      throw new Error("Incompatible Groups history: " + path);
+    }
+    return run;
+  }));
+  fixture ??= createGroupsFixture(providers, sharedScratch, workspace, compressionParts, samples);
+  for (const sample of samples) {
+    const ids = new Set(sample.groups.map(group => group?.id));
+    if (ids.size !== sample.groups.length || ids.size !== fixture.plan.groups.length ||
+        fixture.plan.groups.some(group => !ids.has(group.id))) throw new Error("History jobs differ from the plan");
+    const errors = [];
+    const prior = new Map(sample.receipts.groups?.map(group => [group.id, group.provider?.name]));
+    checkReceipts(sample.receipts, { groups: fixture.plan.groups.map(group => ({ ...group, provider: prior.get(group.id) })) }, errors);
+    if (errors.length) throw new Error("Invalid history receipts: " + errors.join(", "));
+  }
   const directory = resolve(out);
   await mkdir(directory);
   const planPath = join(directory, "plan.json");
@@ -271,8 +306,10 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
   const stdoutPath = join(directory, "cli.stdout");
   const command = [process.execPath, cli, "groups", planPath, "--image", image, "--out", output, "--deadline", "12m", "--json"];
   if (workspace) command.push("--workspace", resolve(workspace));
+  if (incremental) command.push("--incremental");
   await writeFile(planPath, JSON.stringify(fixture.plan, null, 2) + "\n");
   const errors = [];
+  let assembled, assemblyMs;
   let cliExit = null, cliMs = null, receipts = null, groups = [];
   const stdout = await open(stdoutPath, "wx");
   const startedAt = new Date().toISOString();
@@ -295,7 +332,20 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     } catch (error) {
       errors.push(`Could not read Groups CLI JSON: ${error.message}`);
     }
+    for (const sample of samples) {
+      if (sample.receipts.workspaceSha256 !== receipts?.workspaceSha256 ||
+          sample.receipts.image?.identity !== receipts?.image?.identity) errors.push("History input digest changed");
+    }
     groups = await verifyOutputs(output, fixture, actual, errors, signal);
+    if (!errors.length && fixture.parts?.length) {
+      const begin = performance.now();
+      try {
+        assembled = await assembleCompression({ output, parts: fixture.parts, destination: join(directory, "assembled"),
+          expected: fixture.expected, signal });
+      } finally {
+        assemblyMs = performance.now() - begin;
+      }
+    }
     signal?.throwIfAborted();
   } catch (error) {
     errors.push(error.message);
@@ -303,7 +353,8 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     await stdout.close();
   }
   const elapsedMs = start === undefined ? null : performance.now() - start;
-  const record = { image, providers, ...(workspace && { workspace: resolve(workspace) }), scratch: sharedScratch ? "shared-export" : "guest-private", command, startedAt,
+  const record = { image, providers, ...(workspace && { workspace: resolve(workspace) }), scratch, compressionParts,
+    history, incremental, ...(assemblyMs !== undefined && { assemblyMs }), ...(assembled && { assembled }), command, startedAt,
     endedAt: new Date().toISOString(), cliMs, elapsedMs, ok: errors.length === 0, cliExit, receipts, groups, errors };
   await writeFile(join(directory, "result.json"), JSON.stringify(record, null, 2) + "\n");
   return record;
@@ -319,12 +370,14 @@ if (!isMainThread && import.meta.main) {
   try {
     const { values } = parseArgs({ options: {
       image: { type: "string" }, out: { type: "string" }, provider: { type: "string", multiple: true, default: [] },
-      workspace: { type: "string" }, "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
+      "compression-parts": { type: "string", default: "1" }, history: { type: "string", multiple: true },
+      incremental: { type: "boolean" }, workspace: { type: "string" }, "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
     } });
     if (values.help) console.log(usage);
     else {
       if (!values.image?.trim() || !values.out?.trim()) throw new Error(usage);
       const record = await measureGroups({ image: values.image, out: values.out, providers: values.provider,
+        compressionParts: Number(values["compression-parts"]), history: values.history, incremental: values.incremental,
         workspace: values.workspace, sharedScratch: values["shared-scratch"] }, { signal: controller.signal });
       const result = join(resolve(values.out), "result.json");
       if (!record.ok) {

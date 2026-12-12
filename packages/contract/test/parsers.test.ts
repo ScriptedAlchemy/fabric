@@ -318,6 +318,17 @@ test("workspace change collection requires an isolated root and disjoint relativ
   workspaceChanges[0] = "changed";
   assert.deepEqual(parsed.value.workspaceChanges, ["src", "bin/tool"]);
   assert.ok(parseJob({ ...job, workspaceChanges: [] }).ok);
+  const edit = { path: "src/file", base64: "YQ==" };
+  const changed = parseJob({ ...job, workspaceEdits: [edit] });
+  assert.ok(changed.ok && changed.value.isolation === "guest");
+  edit.base64 = "";
+  assert.equal(changed.value.workspaceEdits?.[0]?.base64, "YQ==");
+  for (const workspaceEdits of [[], [edit, edit], [{ ...edit, path: "../file" }], [{ ...edit, base64: "_" }],
+    [{ ...edit, base64: "YWFh".repeat(65536) }], [{ ...edit, mode: 1 }]]) {
+    assert.equal(parseJob({ ...job, workspaceEdits }).ok, false);
+  }
+  const { workspaceChanges: ignored, ...ordinary } = job;
+  assert.equal(parseJob({ ...ordinary, workspaceEdits: [edit] }).ok, false);
   for (const invalid of [["a", "a"], ["d/x", "d"], ["."], ["../x"], ["a//b"], ["x/."], ["/root"],
     ["x\u0000"], ["a\\b"], ["\ud800"], ["e\u0301"], ["é".repeat(128)], [1]]) {
     assert.equal(parseJob({ ...job, workspaceChanges: invalid }).ok, false);

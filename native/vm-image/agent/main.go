@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 7
+	protocol    = 8
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -57,14 +57,15 @@ type rootSpec struct {
 
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
-	WorkspaceChanges []string  `json:"workspaceChanges"`
-	Argv             [][]byte  `json:"argv"`
-	Env              [][]byte  `json:"env"`
-	Cwd              []byte    `json:"cwd"`
-	Stdin            bool      `json:"stdin"`
-	User             string    `json:"user"`
-	Mounts           []mount   `json:"mounts"`
-	Root             *rootSpec `json:"root"`
+	WorkspaceEdits   []workspaceEdit `json:"workspaceEdits"`
+	WorkspaceChanges []string        `json:"workspaceChanges"`
+	Argv             [][]byte        `json:"argv"`
+	Env              [][]byte        `json:"env"`
+	Cwd              []byte          `json:"cwd"`
+	Stdin            bool            `json:"stdin"`
+	User             string          `json:"user"`
+	Mounts           []mount         `json:"mounts"`
+	Root             *rootSpec       `json:"root"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -604,6 +605,10 @@ func run(control *port, work job) {
 		fail("job", errors.New("the job names no command"))
 		return
 	}
+	if work.WorkspaceEdits != nil && work.WorkspaceChanges == nil {
+		fail("job", errors.New("workspace edits require a workspace job"))
+		return
+	}
 	collectChanges := len(work.WorkspaceChanges) != 0
 	if work.WorkspaceChanges != nil {
 		if work.Root == nil || string(work.Cwd) != workspaceDirectory || len(work.Mounts) != 1 ||
@@ -639,6 +644,18 @@ func run(control *port, work job) {
 		release()
 		fail("mount", err)
 		return
+	}
+	if len(work.WorkspaceEdits) > 0 {
+		root, err := openWorkspaceDirectory(workspaceDirectory)
+		if err == nil {
+			err = applyWorkspaceEdits(root, work.WorkspaceEdits)
+			root.Close()
+		}
+		if err != nil {
+			release()
+			fail("workspace-edits", err)
+			return
+		}
 	}
 	args := make([]string, len(work.Argv))
 	for i, arg := range work.Argv {

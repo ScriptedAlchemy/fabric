@@ -52,6 +52,7 @@ const guestJobFields = [
   "user",
   "mounts",
   "workspaceChanges",
+  "workspaceEdits",
   "root",
   "architecture",
 ] as const;
@@ -381,6 +382,33 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     const changes = parseWorkspaceChanges(record.workspaceChanges, at);
     if (!changes.ok) return changes;
     job.workspaceChanges = changes.value;
+  }
+  if (Object.hasOwn(record, "workspaceEdits")) {
+    const at = child(path, "workspaceEdits");
+    const items = arrayAt(record.workspaceEdits, at);
+    if (!items.ok) return items;
+    if (!job.workspaceChanges || !items.value.length || items.value.length > 128) {
+      return fail(at, "invalid-value", "Expected 1 to 128 file edits on a workspace job.");
+    }
+    const edits = [];
+    for (const [i, item] of items.value.entries()) {
+      const where = child(at, i);
+      const entry = recordAt(item, where);
+      if (!entry.ok) return entry;
+      const extra = onlyFields(entry.value, ["path", "base64"], where);
+      if (extra) return extra;
+      const name = stringAt(entry.value.path, child(where, "path"));
+      if (!name.ok) return name;
+      const data = binaryInputAt({ base64: entry.value.base64 }, where);
+      if (!data.ok) return data;
+      edits.push({ path: name.value, base64: data.value.base64 });
+    }
+    const names = parseWorkspaceChanges(edits.map(edit => edit.path), at);
+    if (!names.ok) return names;
+    if (new TextEncoder().encode(JSON.stringify(edits)).length > 256 * 1024) {
+      return fail(at, "invalid-value", "Workspace edits exceed 256 KiB.");
+    }
+    job.workspaceEdits = edits;
   }
   if (Object.hasOwn(record, "architecture")) {
     if (where.kind === "here" || job.backend === "wasm") {

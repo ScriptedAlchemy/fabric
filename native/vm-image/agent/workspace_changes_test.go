@@ -149,3 +149,26 @@ func TestWorkspaceSelectorValidation(t *testing.T) {
 	}
 	workspaceTestMust(t, validateWorkspaceSelectors([]string{"one", "one-child", "é/x"}))
 }
+
+func TestWorkspaceEdits(t *testing.T) {
+	dir := t.TempDir()
+	root := workspaceTestDirectory(t, dir)
+	path := filepath.Join(dir, "file")
+	workspaceTestMust(t, os.WriteFile(path, []byte("previous"), 0755))
+	workspaceTestMust(t, os.Symlink("file", filepath.Join(dir, "link")))
+	workspaceTestMust(t, os.Symlink(".", filepath.Join(dir, "parent")))
+	for _, name := range []string{"link", "parent/file", "missing/file", "../file", "missing", "file/child"} {
+		if applyWorkspaceEdits(root, []workspaceEdit{{Path: name}}) == nil {
+			t.Fatal(name)
+		}
+	}
+	if workspaceTestRead(t, path) != "previous" {
+		t.Fatal("modified file through link")
+	}
+	for _, data := range []string{"new\x00", ""} {
+		workspaceTestMust(t, applyWorkspaceEdits(root, []workspaceEdit{{Path: "file", Data: []byte(data)}}))
+		if workspaceTestRead(t, path) != data {
+			t.Fatal("wrong file contents")
+		}
+	}
+}

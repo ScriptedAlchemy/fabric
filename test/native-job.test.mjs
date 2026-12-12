@@ -416,9 +416,11 @@ test("the host expects the protocol the agent source declares, and the image rec
 
 test("the native payload keeps workspace selections separate from the guest argv and environment", () => {
   const workspaceChanges = ["src", "dist/a b"];
-  const options = { cwd: "/workspace", workspaceChanges, root: { image: "root.img" } };
+  const workspaceEdits = [{ path: "src/a", base64: "YQ==" }];
+  const options = { cwd: "/workspace", workspaceChanges, workspaceEdits, root: { image: "root.img" } };
   const payload = JSON.parse(jobPayload("make", ["test"], options));
   assert.deepEqual(payload.workspaceChanges, workspaceChanges);
+  assert.deepEqual(payload.workspaceEdits, workspaceEdits);
   assert.deepEqual(payload.argv.map(item => Buffer.from(item, "base64").toString()), ["make", "test"]);
   assert.ok(!Object.hasOwn(JSON.parse(jobPayload("make", [])), "workspaceChanges"));
 });

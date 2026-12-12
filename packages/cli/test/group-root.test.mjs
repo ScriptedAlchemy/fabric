@@ -189,3 +189,82 @@ test("a sticky-bit-only change invalidates the workspace root", async t => {
   await using next = second.prepared;
   assert.notEqual(first.digest, second.digest);
 });
+
+test("incremental roots reuse only matching local files and rebase structural or large edits", async t => {
+  const { source, home, image } = await fixture(t);
+  const base = await image([{ path: "base", data: "base" }]);
+  const file = join(source, "input");
+  await writeFile(file, "one");
+  const capture = async () => {
+    const result = await prepareGroupRoot(base, source, t.signal, home, true);
+    await result.prepared[Symbol.asyncDispose]();
+    return result;
+  };
+  const first = await capture();
+  const warm = await capture();
+  assert.equal(warm.digest, first.digest);
+  assert.equal(warm.edits, undefined);
+  await writeFile(file, "two");
+  const next = await capture();
+  assert.equal(next.prepared.root.sha256, first.prepared.root.sha256);
+  assert.equal(next.prepared.cache, "hit");
+  assert.notEqual(next.digest, first.digest);
+  assert.deepEqual(next.edits, [{ path: "input", base64: "dHdv" }]);
+  assert.equal(next.baseline.get("input").sha256, sha256("two"));
+  await writeFile(file, "");
+  assert.deepEqual((await capture()).edits, [{ path: "input", base64: "" }]);
+  await writeFile(file, "one");
+  assert.equal((await capture()).digest, first.digest);
+  await writeFile(file, Buffer.alloc(48 * 1024 + 1));
+  const large = await capture();
+  assert.equal(large.edits, undefined);
+  assert.notEqual(large.prepared.root.sha256, first.prepared.root.sha256);
+  await chmod(file, 0o751);
+  assert.equal((await capture()).baseline.get("input").mode, 0o751);
+  await rm(file);
+  await symlink("other", file);
+  assert.equal((await capture()).baseline.get("input").kind, "symlink");
+  await rm(file);
+  assert.equal((await capture()).baseline.size, 0);
+});
+
+test("incremental capture tolerates cache eviction and never rereads unchanged file contents", async t => {
+  const { source, home, image } = await fixture(t);
+  const base = await image([{ path: "base", data: "base" }]);
+  const stable = join(source, "stable");
+  const file = join(source, "edit");
+  await writeFile(stable, "keep");
+  await writeFile(file, "before");
+  const capture = async () => {
+    const snapshot = await prepareGroupRoot(base, source, t.signal, home, true);
+    await snapshot.prepared[Symbol.asyncDispose]();
+    return snapshot;
+  };
+  await capture();
+  const original = fs.open;
+  const opened = [];
+  t.mock.method(fs, "open", (path, ...args) => {
+    opened.push(path);
+    return original(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const saved = (await lstat(file)).mtime;
+  await writeFile(file, "edited");
+  await utimes(file, saved, saved);
+  const edited = await capture();
+  assert.equal(edited.edits[0].base64, Buffer.from("edited").toString("base64"));
+  assert.equal(opened.some(path => path.endsWith("/stable")), false);
+  const cache = join(home, "group-archives");
+  for (const name of await readdir(cache)) {
+    if (/^[0-9a-f]{64}$/.test(name)) await rm(join(cache, name), { recursive: true });
+  }
+  const rebuilt = await capture();
+  assert.equal(rebuilt.edits, undefined);
+  assert.equal(rebuilt.digest, edited.digest);
+  assert.equal(rebuilt.prepared.cache, "miss");
+  assert.ok(opened.some(path => path.endsWith("/stable")));
+  const index = (await readdir(cache)).find(name => name.endsWith(".index"));
+  await writeFile(join(cache, index), "incomplete");
+  assert.equal((await capture()).digest, edited.digest);
+});

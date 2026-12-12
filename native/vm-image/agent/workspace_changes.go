@@ -405,3 +405,50 @@ func writeWorkspaceChanges(root *os.File, output *os.File, selectors []string, b
 	}
 	return errors.Join(manifest.Sync(), blob.Sync())
 }
+
+type workspaceEdit struct {
+	Path string `json:"path"`
+	Data []byte `json:"base64"`
+}
+
+func applyWorkspaceEdits(root *os.File, edits []workspaceEdit) error {
+	paths := make([]string, len(edits))
+	for i, edit := range edits {
+		paths[i] = edit.Path
+	}
+	if err := validateWorkspaceSelectors(paths); err != nil {
+		return err
+	}
+	for _, edit := range edits {
+		applied := false
+		err := visitIfParentExistsNoFollow(root, edit.Path, func(parent *os.File, name string) error {
+			file, err := openWorkspaceFile(int(parent.Fd()), name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			info, err := file.Stat()
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				return errors.New("expected regular workspace file")
+			}
+			if err := file.Truncate(0); err != nil {
+				return err
+			}
+			if _, err := file.Write(edit.Data); err != nil {
+				return err
+			}
+			applied = true
+			return file.Close()
+		})
+		if err != nil {
+			return fmt.Errorf("edit %q: %w", edit.Path, err)
+		}
+		if !applied {
+			return fmt.Errorf("missing parent of %q", edit.Path)
+		}
+	}
+	return nil
+}
