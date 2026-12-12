@@ -183,9 +183,13 @@ build_toolchain() {
 		fi
 	done
 	[ ${#missing[@]} = 0 ] || git_am "$src" "${missing[@]}"
-	if [ ! -f "$out/build.ninja" ]; then
+	# git am gives identical patches different committer dates on each host.
+	# Do not embed those local commit IDs in LLD's version or the kernel banner.
+	if [ ! -f "$out/build.ninja" ] ||
+		! grep -qx 'LLVM_APPEND_VC_REV:BOOL=OFF' "$out/CMakeCache.txt"; then
 		cmake -G Ninja -S "$src/llvm" -B "$out" -DCMAKE_BUILD_TYPE=Release \
 			-DLLVM_ENABLE_PROJECTS=lld -DLLVM_TARGETS_TO_BUILD=WebAssembly \
+			-DLLVM_APPEND_VC_REV:BOOL=OFF \
 			-DLLVM_ENABLE_ASSERTIONS=ON -DCMAKE_C_COMPILER="$(real_bin clang)" -DCMAKE_CXX_COMPILER="$(real_bin clang++)" \
 			-DLLVM_USE_LINKER=lld -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
 			-DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
@@ -196,13 +200,13 @@ build_toolchain() {
 		ln -sf "$(real_bin $t)" "$toolchain/$t"
 	done
 	ln -sf "$out/bin/lld" "$toolchain/wasm-ld"
-	llvm_patches_sum > "$toolchain/.llvm-patches"
+	llvm_toolchain_stamp > "$toolchain/.llvm-patches"
 }
 
-# The wasm-ld patches a toolchain was built with (build_toolchain's stamp):
-# a kernel build rebuilds one from before a patch was added or changed,
-# instead of linking with a wasm-ld that lacks it.
-llvm_patches_sum() {
+# A kernel build must not reuse a linker from before a patch changed or from
+# before the local revision was removed from the version string.
+llvm_toolchain_stamp() {
+	echo "LLVM_APPEND_VC_REV=OFF"
 	cat "$root"/kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1
 }
 
@@ -360,7 +364,7 @@ build_kernel() {
 		out="$kout_smp"
 		frags+=(kw_smp.config)
 	fi
-	[ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_patches_sum)" ] ||
+	[ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_toolchain_stamp)" ] ||
 		build_toolchain
 	prepare_kernel_tree
 	kernel_stamps
