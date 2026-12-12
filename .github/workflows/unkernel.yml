@@ -96,7 +96,7 @@ jobs:
   preview:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [checks, smoke]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
