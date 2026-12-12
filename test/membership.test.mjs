@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSecureContext } from "node:tls";
@@ -40,31 +41,35 @@ async function directory(t) {
 }
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
-  readAvailableMemoryMiB = () => 8192, staleGuestOffer = false,
+  readAvailableMemoryMiB = () => 8192, staleGuestOffer = false, roots, cpus = roots ? 8 : 1,
 } = {}) {
   const { id } = key;
   let address;
   const hash = "a".repeat(64);
   const guestBackend = { kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false };
+  const nativeBackend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: hash };
+  const guestBackends = roots ? [guestBackend, nativeBackend] : [guestBackend];
+  const maxMemoryMiB = roots ? 2048 : 64;
   const runs = [];
   const gate = new EventEmitter();
   let server;
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: guestArchitecture(process.arch), architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, freeCores: 1, freeSlots: 1, freeMemoryMiB: staleGuestOffer ? 128 : Math.min(64, server.freeMemoryMiB()),
-      freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
+    offer: () => ({ provider: id, freeCores: cpus, freeSlots: cpus,
+      freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
+      freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
       schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
-      backends: [guestBackend, { kind: "process", cost: "host-user", user: "fixture" }],
-      unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },
+      backends: [...guestBackends, { kind: "process", cost: "host-user", user: "fixture" }],
+      unavailable: [], limits: { cores: cpus, capacitySlots: cpus, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds: 10 },
     }),
   });
-  server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus: 1, guestBackends: [guestBackend],
+  server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus, concurrency: cpus, guestBackends, roots,
     memoryFloorMiB: 1024, readAvailableMemoryMiB,
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
-    async startGuest({ command, args }, { signal, onEvent }) {
+    async startGuest({ command, args, backend }, { signal, onEvent }) {
       assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));
       if (command === "/bin/sh") assert.deepEqual(args, ["-c", "echo fixture"]);
       runs.push(command);
@@ -74,6 +79,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       }
       if (command === "hold") await once(gate, "release", { signal });
       return { exitCode: args[0] === "fail" ? 7 : 0,
+        ...(backend === "native-vm" && { backend: nativeBackend }),
         stdout: args[0] === "output" ? "guest first\n\nguest last" : "guest fixture",
         stderr: args[0] === "output" ? "guest diagnostic\ncontinued\n" : "",
         placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
@@ -101,24 +107,24 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   return { address, server, close, runs, starts, release: () => gate.emit("release") };
 }
 
-async function enrollment(t, seedMemory) {
+async function enrollment(t, seedOptions) {
   const dir = await directory(t);
   // The seed's home is this directory, so an installed CLI pointed at it holds the seed's TLS key.
   const seedKey = await providerIdentity(dir);
   const authority = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
   const seed = await provider(t, "seed", seedKey, { work: dir }, (token, scope) => authority.verify(token, seedKey.id, scope),
-    authority, undefined, seedMemory);
+    authority, undefined, seedOptions);
   const reader = membershipClient({ fabricName: "fixture", seed: seed.address, access: authority.self }, direct);
   readerKeys.set(reader, seedKey);
 
-  async function member(name, scopes, workspaces = {}) {
+  async function member(name, scopes, workspaces = {}, options) {
     const key = await providerIdentity(join(dir, name));
     const localScopes = await LocalMemberScopes.open(join(dir, name, "local-scopes.json"));
     let client;
     const peer = await provider(t, name, key, workspaces, (token, scope) => {
       if (!token) throw new MembershipError(401, "A grant is required");
       return client.check(token, scope).catch(error => { throw new MembershipError(error.status ?? 503, "Authority refused grant"); });
-    }, undefined, localScopes);
+    }, undefined, localScopes, options);
     const invite = { seed: seed.address, fabricName: "fixture", code: await authority.invite(scopes) };
     const access = await redeemInvite(invite, seed.address, peer.address, name, key);
     client = membershipClient(access, direct, key);
@@ -545,6 +551,121 @@ const guest = (command = "fixture", provider, resources = {}) => ({ isolation: "
 
 function pool(reader) {
   return new EnrolledProviderPool(new ProviderRegistry({ client: reader }), reader, readerKeys.get(reader));
+}
+
+const fleetRoot = digit => ({ sha256: digit.repeat(64), archiveBytes: 1, imageBytes: 4096 });
+const rootArchive = () => Readable.from([Buffer.from("x")]);
+
+function rootStorage(cached = [], prepare = () => {}) {
+  const images = new Set(cached.map(root => root.sha256));
+  return {
+    offer: () => ({ cached: [...images], stagingBytes: 65_536 }),
+    pinnedMiB: () => 0,
+    has: sha256 => images.has(sha256),
+    acquire: sha256 => images.has(sha256) ? { image: sha256, receipt: { sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} } : undefined,
+    async stage(request, root, id, _member, _signal, receive) {
+      const refusal = await prepare(root, id, request);
+      if (refusal) return refusal;
+      receive();
+      const chunks = await Array.fromAsync(request);
+      assert.deepEqual(Buffer.concat(chunks), Buffer.from("x"));
+      images.add(root.sha256);
+      return { transferMs: 0, buildMs: 0 };
+    },
+  };
+}
+
+test("fleet root preparation leaves cached and independent jobs eligible", async t => {
+  const [first, movable, cached, next] = ["1", "2", "3", "4"].map(fleetRoot);
+  const preparing = Promise.withResolvers();
+  const releasePreparation = Promise.withResolvers();
+  const duplicate = Promise.withResolvers();
+  const running = Promise.withResolvers();
+  let staging = true;
+  const roots = rootStorage([cached], async root => {
+    if (root.sha256 === first.sha256) {
+      preparing.resolve();
+      await releasePreparation.promise;
+      staging = false;
+    } else if (staging) {
+      await preparing.promise;
+      duplicate.resolve(root.sha256);
+      return "Another root is already being staged";
+    } else if (root.sha256 === next.sha256) {
+      await running.promise;
+    }
+  });
+  const { seed, reader, member } = await enrollment(t, { roots });
+  const beta = await member("beta", ["guest-jobs"], {}, { roots: rootStorage(), cpus: 2 });
+  const stop = new AbortController();
+  const settled = Array.from({ length: 5 }, () => Promise.withResolvers());
+  const pinned = seed.address.id;
+  const batch = pool(reader).schedule([
+    guest("hold", pinned, { root: first, memoryMiB: 128 }),
+    guest("fixture", undefined, { root: movable, memoryMiB: 128 }),
+    guest("fixture", pinned, { root: cached, memoryMiB: 128 }),
+    guest("fixture", pinned, { memoryMiB: 64 }),
+    guest("fixture", pinned, { root: next, memoryMiB: 128 }),
+  ], {
+    signal: stop.signal, rootArchive,
+    onEvent(index, event) { if (index === 0 && event.type === "accepted") running.resolve(); },
+    onSettled(job) { settled[job.index].resolve(job); },
+  });
+  const whileHeld = work => Promise.race([
+    work,
+    duplicate.promise.then(sha256 => assert.fail(`Seed received another cold preparation while its first was held: ${sha256}`)),
+    batch.then(() => assert.fail("The batch settled before the held guest was released")),
+  ]);
+  try {
+    await whileHeld(preparing.promise);
+    const independent = await whileHeld(Promise.all([1, 2, 3].map(index => settled[index].promise)));
+    assert.deepEqual(independent.map(job => [job.provider?.id, job.outcome.status]),
+      [[beta.key.id, "done"], [pinned, "done"], [pinned, "done"]]);
+    assert.deepEqual(independent.map(job => job.refusals), [[], [], []]);
+    assert.equal(independent[1].outcome.receipt.root.sha256, cached.sha256);
+    releasePreparation.resolve();
+    const later = await whileHeld(settled[4].promise);
+    assert.equal(later.outcome.status, "done", JSON.stringify(later.outcome));
+    assert.equal(later.outcome.receipt.root.sha256, next.sha256);
+    assert.deepEqual(later.refusals, []);
+    seed.release();
+    const [held] = await batch;
+    assert.equal(held.outcome.status, "done", JSON.stringify(held.outcome));
+    assert.deepEqual(held.refusals, []);
+  } finally {
+    stop.abort();
+    preparing.resolve();
+    releasePreparation.resolve();
+    running.resolve();
+    await batch.catch(() => {});
+  }
+});
+
+for (const busy of [true, false]) {
+  test(`fleet releases root preparation after a ${busy ? "busy refusal" : "failed request"}`, async t => {
+    const [first, next] = ["1", "2"].map(fleetRoot);
+    const attempts = [];
+    const roots = rootStorage([], (root, id, request) => {
+      const previous = attempts.some(attempt => attempt.root === root.sha256);
+      attempts.push({ root: root.sha256, id });
+      if (root.sha256 !== first.sha256 || previous) return;
+      if (busy) return "Another root is already being staged";
+      request.socket.destroy();
+      throw new Error("Root upload connection closed");
+    });
+    const { seed, reader } = await enrollment(t, { roots });
+    const results = await pool(reader).schedule([first, next].map(root => guest("fixture", seed.address.id, { root, memoryMiB: 128 })),
+      { signal: t.signal, rootArchive });
+    assert.deepEqual(results.map(job => job.outcome.status), [busy ? "done" : "refused", "done"]);
+    assert.equal(results[1].outcome.receipt.root.sha256, next.sha256);
+    assert.deepEqual(results[1].refusals, []);
+    const firstAttempts = attempts.filter(attempt => attempt.root === first.sha256);
+    assert.equal(firstAttempts.length, busy ? 2 : 1);
+    if (busy) {
+      assert.equal(firstAttempts[1].id, firstAttempts[0].id);
+      assert.deepEqual(results[0].refusals.map(refusal => refusal.state), ["root staging"]);
+    }
+  });
 }
 
 test("fleet placement uses slots, cores, aggregate memory, per-guest limits and pinning", () => {

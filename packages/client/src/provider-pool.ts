@@ -30,6 +30,7 @@ interface Reservation {
   cpus: number;
   memoryMiB: number;
   accepted: boolean;
+  preparingRoot?: boolean;
 }
 
 export interface FleetDiagnostic {
@@ -145,12 +146,14 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (
 }
 
 export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderView[],
-  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
+  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   return providers.flatMap(view => {
     const { id } = view.capabilities;
     if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
-    const offer = reserved.filter(reservation => reservation.provider === id).reduce((offer, job) => {
+    const reservations = reserved.filter(reservation => reservation.provider === id);
+    if (job.root && !holdsRoot(job, view.offer) && reservations.some(reservation => reservation.preparingRoot)) return [];
+    const offer = reservations.reduce((offer, job) => {
       const freeGuestBudgetMiB = offer.freeGuestBudgetMiB - job.memoryMiB;
       return { ...offer, freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus,
         freeMemoryMiB: Math.min(freeGuestBudgetMiB, offer.freeMemoryMiB - guestWorkingSetMiB(job.memoryMiB)),
@@ -382,6 +385,7 @@ export class EnrolledProviderPool {
             outcome: { status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } } });
           return;
         }
+        reservation.preparingRoot = false;
         if (prepared.transfer) {
           try { onRootTransfer?.({ provider: provider.name, ...prepared.transfer }); }
           catch { /* Observers do not control admission. */ }
@@ -436,8 +440,9 @@ export class EnrolledProviderPool {
               const placement = placeFleetJob(work.job, mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers,
                 reservations, coolingDown, imageOnly);
               if (!placement) continue;
-              const { view, cpus, memoryMiB } = placement;
-              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false };
+              const { view, offer, cpus, memoryMiB } = placement;
+              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false,
+                preparingRoot: work.job.root !== undefined && !holdsRoot(work.job, offer) };
               pending.delete(index);
               reservations.push(reservation);
               reserved.add(reservation);
