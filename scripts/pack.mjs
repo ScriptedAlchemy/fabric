@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 import { federationDirectory } from "./federation-inputs.mjs";
 
 import { root, published, selectedPackages } from "./package-scope.mjs";
-export { root, published, selectedPackages } from "./package-scope.mjs";
 
 const source = /^\.\/src\/(.*)\.ts$/;
 

@@ -595,7 +595,6 @@ export async function createFilesystemServer({ root, token, allowOrigins = [], t
   const disposeServer = server[Symbol.asyncDispose].bind(server);
   let closed: Promise<void> | undefined;
   return Object.assign(server, {
-    async handleRequest(request: IncomingMessage, response: ServerResponse) { await handle(request, response); },
     [Symbol.asyncDispose]() {
       return closed ??= Promise.all([files.close(), ...(server.listening ? [disposeServer()] : [])]).then(() => {});
     },

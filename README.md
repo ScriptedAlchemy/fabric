@@ -483,10 +483,10 @@ Service handles report their host, release digest and contract version. Detachin
 
 ## Benchmarks
 
-Two experiments on December 13, 2026 illustrate when another machine helped. The Span experiment used an experimental scheduler that estimates setup time before the first remote worker finishes.
+Two workloads on December 13, 2026 illustrate when another machine helped.
 
-- **Automatic Span placement** split 80 workers evenly between a GX10 and a GN100. Each worker hashed 1 GiB. Median command time after guest readiness fell from 92.43 s on the GX10 to 46.71 s across the two machines. Adding a Mac Studio raised the median to 54.57 s. Each guest added five vCPUs and 1 GiB of RAM. The six rounds per configuration used `FABRIC_SPAN_COST=cpu:5s` under varying host load.
-- **Paired Groups runs** moved two of eight jobs, the build and Node tests, to the GN100. The GX10 guest running three successive compression passes finished last in every measured run. Across five pairs, median time from CLI startup through output verification was 27.16 s on one host and 27.34 s on two. The ranges overlapped.
+- **[Automatic Span placement](demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines)** split 80 workers evenly between a GX10 and a GN100. Each worker hashed 1 GiB. Median command time after guest readiness fell from 92.43 s on the GX10 to 46.71 s across the two machines. Adding a Mac Studio raised the median to 54.57 s. Each guest added five vCPUs and 1 GiB of RAM. The six rounds per configuration used `FABRIC_SPAN_COST=cpu:5s` under varying host load.
+- **[Paired Groups runs](demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts)** moved two of eight jobs, the build and Node tests, to the GN100. The GX10 guest running three successive compression passes finished last in every measured run. Across five pairs, median time from CLI startup through output verification was 27.16 s on one host and 27.34 s on two. The ranges overlapped.
 
 ### One machine versus two
 

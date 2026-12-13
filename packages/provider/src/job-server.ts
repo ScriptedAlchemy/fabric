@@ -92,7 +92,7 @@ export interface ProviderLimits {
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
 type ExecuteJob = (cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent,
-  member: ProviderId, root?: GuestRootImage) => Promise<ContractOutcome>;
+  root?: GuestRootImage) => Promise<ContractOutcome>;
 
 interface WorkspaceStream {
   prepare(job: ProcessJob, id: JobId, provider: ProviderId, transfer: JobTransfer): Promise<
@@ -545,7 +545,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
         env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
       const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
-      return async (cpus, context, send, _member, root) => {
+      return async (cpus, context, send, root) => {
         send({ type: "accepted", job: id, provider: self });
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }), ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }) },
@@ -597,8 +597,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
   }
 
-  async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId, scope: JobScope,
-    run: Awaited<ReturnType<typeof prepareRun>>, member: ProviderId, admitted: ReturnType<typeof admit>,
+  async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId,
+    run: Awaited<ReturnType<typeof prepareRun>>, admitted: ReturnType<typeof admit>,
     input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined) {
     await using pinnedRoot = root;
     const { cpus, controller, release } = admitted;
@@ -618,7 +618,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     let outcome: ContractOutcome;
     try {
       signal.throwIfAborted();
-      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), member, pinnedRoot);
+      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), pinnedRoot);
     } catch (error) {
       outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
@@ -686,7 +686,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
-      setImmediate(() => void streamPeerJob(session, frame.stream, id, scope, run, member, admitted, input, root)
+      setImmediate(() => void streamPeerJob(session, frame.stream, id, run, admitted, input, root)
         .finally(() => jobs.delete(frame.stream)));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {

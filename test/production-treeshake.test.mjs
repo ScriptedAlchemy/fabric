@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { copyCompiled, publishedManifest, root } from "../scripts/pack.mjs";
+import { copyCompiled, publishedManifest } from "../scripts/pack.mjs";
+import { root } from "../scripts/package-scope.mjs";
 import { productionShared } from "../scripts/production-shared.mjs";
 
 const require = createRequire(import.meta.url);

@@ -9,7 +9,7 @@ import { bytesPerMiB, minimumFreeMiB, minimumMemoryMiB } from "@fabric/bench/spe
 import type { SpeedHost, SpeedRow } from "@fabric/bench/speed";
 import { readHostAvailableMemoryMiB } from "@fabric/provider/host-memory";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { rootRdmaHelper } from "@fabric/guest/rdma";
+import { detectRdma } from "@fabric/guest/rdma";
 import { nodeAssetBase } from "./build-dir.ts";
 
 const exec = promisify(execFile);
@@ -57,9 +57,9 @@ export async function guardHost(directory = fabricHome()) {
 }
 
 export async function sampleSpeedHost() {
-  const [resources, sample, swap, page, helper] = await Promise.all([
+  const [resources, sample, swap, page, { helper }] = await Promise.all([
     hostResources(), sampleFleetHost(), swapUsedMiB(),
-    exec("/usr/bin/getconf", ["PAGESIZE"], { timeout: 3000 }), rootRdmaHelper(nodeAssetBase),
+    exec("/usr/bin/getconf", ["PAGESIZE"], { timeout: 3000 }), detectRdma(nodeAssetBase),
   ]);
   const interfaces = Object.values(networkInterfaces()).flatMap(entries => (entries ?? []).flatMap(entry =>
     entry.family === "IPv4" ? [{ address: entry.address, netmask: entry.netmask }] : []));

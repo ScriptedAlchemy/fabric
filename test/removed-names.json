@@ -414,6 +414,8 @@
     {"name": "/v1/jobs", "pattern": "/v1/jobs(?![\\w-])", "kind": "route", "commit": "peer-jobs", "why": "Enrolled guest jobs and workspace commands are job calls on the peer session."},
     {"name": "x-fabric-mount-grants", "pattern": "[Xx]-[Ff]abric-[Mm]ount-[Gg]rants", "kind": "header", "commit": "peer-jobs", "why": "Mount grants travel in the peer job submission."},
     {"name": "chunk.base64", "pattern": "chunk\\.base64", "kind": "field", "commit": "peer-jobs", "why": "Job output travels as raw bytes in peer job records; an output event carries `data`."},
+    {"name": "encodePeerJobRecords", "pattern": "\\bencodePeerJobRecords\\b", "kind": "encoder", "commit": "peer-job-pieces", "why": "Peer job records are split into pieces before the provider batches them into frames."},
+    {"name": "decodePeerJobRecords", "pattern": "\\bdecodePeerJobRecords\\b", "kind": "parser", "commit": "peer-job-pieces", "why": "The peer job reader keeps one job's outcome pieces across frames."},
     {"name": "parseSpanFrame", "pattern": "(?<![\\w$])parseSpanFrame(?![\\w$])", "kind": "parser", "commit": "span-binary-data", "why": "Span reads binary data and JSON control in a single stream reader."},
     {"name": "spanDataSize", "pattern": "(?<![\\w$])spanDataSize(?![\\w$])", "kind": "parser", "commit": "span-binary-data", "why": "Span data carries an explicit binary payload length."},
     {"name": "JobStdinBusy", "pattern": "(?<![\\w$])JobStdinBusy(?![\\w$])", "kind": "wire error", "commit": "span-input-window", "why": "Peer stdin accepts concurrent input within its byte window and returns a window limit error when full."},

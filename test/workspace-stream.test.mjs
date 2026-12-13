@@ -11,7 +11,7 @@ import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { MembershipError } from "@fabric/provider/membership-store";
 import { parseJobOutcome } from "@fabric/contract";
-import { encodePeerJobRecords, encodePeerJobReply, parsePeerJobStart, peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
+import { encodePeerJobPieces, encodePeerJobReply, parsePeerJobStart, peerJobControl, peerJobPieces, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
 import { PeerSessions } from "@fabric/peer";
 import { doneOutcome, guestReceipt, processReceipt } from "../packages/contract/test/fixtures.ts";
 
@@ -89,7 +89,7 @@ async function scripted(t, script, { cancel = () => ({}) } = {}) {
     assert.ok(start.ok);
     const raw = body => session.frames.exchange({ operation: peerOperation.jobEvent, stream: session.frames.newStream(),
       handle: frame.stream, body }, session.frames.signal);
-    return script({ start: start.value, send: records => raw(encodePeerJobRecords(records)), raw, session });
+    return script({ start: start.value, send: records => raw(encodePeerJobPieces(records.flatMap(peerJobPieces))), raw, session });
   });
   return { ...connection, identity };
 }

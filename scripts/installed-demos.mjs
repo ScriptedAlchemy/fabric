@@ -5,7 +5,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { packPackages, root, selectedPackages } from "./pack.mjs";
+import { packPackages } from "./pack.mjs";
+import { root, selectedPackages } from "./package-scope.mjs";
 
 const demoFiles = {
   hello: ["README.md"],

@@ -97,7 +97,7 @@ per-job placement. A probe alone cannot qualify a distributed result.
 The local demo at the top of this page checks local behavior. Two providers
 on one machine cannot pass the distributed benchmark's host check.
 
-In the [one-to-three-machine experiment](../../README.md#benchmarks),
+In the [one-to-three-machine experiment](../cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines),
 all three guests ran workers, yet the two-machine median was lower. That
 experiment used 1 GiB per worker and recorded each worker’s guest boot ID.
 The 64 MiB example above uses the standard CLI.

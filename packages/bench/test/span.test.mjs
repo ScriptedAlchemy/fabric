@@ -11,7 +11,7 @@ import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
 import { fingerprintDirectory } from "../src/fingerprint.ts";
 import { mixCommand, mixJobCommand, mixProbeOverlap, readMixObservation } from "../src/span-mix.ts";
-import { findSpanRecord, formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanExitStatusFor, spanMount, spanPlan, writeSpanRecord } from "@fabric/bench/span";
+import { formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanExitStatusFor, spanMount, spanPlan } from "@fabric/bench/span";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 const exec = promisify(execFile);
@@ -106,7 +106,8 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   assert.equal(record.comparisons, undefined);
   assert.doesNotMatch(formatSpanReport(record), /2\.00x over one/);
   assert.deepEqual(await readdir(root), []);
-  const saved = membershipWire.document(await readFile(await writeSpanRecord(record, root)));
+  const opened = await openSpanRecord(root, record.plan);
+  const saved = membershipWire.document(await readFile(await opened.write(record)));
   assert.equal(saved.mode, "span");
   assert.ok(saved.scope);
   assert.deepEqual(saved.method, record.method);
@@ -424,10 +425,11 @@ test("a span benchmark writes each run as it ends, and a rerun with the same pla
   assert.equal(second.record.startedAt, first.record.startedAt);
   assert.deepEqual([second.record.complete, second.record.remaining], [true, 0]);
   assert.match(second.record.method[1], /^No warm-up/);
-  assert.equal((await findSpanRecord(out, plan)).complete, true);
-  assert.equal((await openSpanRecord(out, plan)).exitStatus, 0);
+  const completed = await openSpanRecord(out, plan);
+  assert.equal(completed.complete, true);
+  assert.equal(completed.exitStatus, 0);
   await assert.rejects(session(1, ["batch"]), /Unknown arm batch\. This benchmark has one, wide, span\./);
-  assert.equal(await findSpanRecord(out, { ...plan, rounds: 3 }), undefined, "another plan starts its own record");
+  assert.equal((await openSpanRecord(out, { ...plan, rounds: 3 })).previous, undefined, "another plan starts its own record");
   assert.deepEqual((await readdir(out)).filter(name => name.endsWith(".json")).length, 1);
 });
 
@@ -598,7 +600,7 @@ test("matched Span comparisons use complete verified cold, first and steady seri
   const initialSteady = initial.comparisons.find(row => row.reference === "persistent-one" && row.phase === "steady");
   assert.deepEqual(initialSteady, { reference: "persistent-one", arm: "persistent-span", phase: "steady",
     referenceMs: null, measuredMs: 5, speedup: null });
-  await writeSpanRecord(initial, out);
+  await (await openSpanRecord(out, initial.plan)).write(initial);
   const { previous } = await openSpanRecord(out, initial.plan);
   const complete = await runSpanBenchmark({ ...options, previous });
   assert.equal(complete.complete, true);
@@ -728,7 +730,7 @@ test("Span medians require actual placement on a different physical host", async
     if (coldPass) assert.equal(persistent.reuse.steady.errors.length, pairPass ? 0 : 1);
 
     const out = await mkdtemp(join(root, "record-"));
-    await writeSpanRecord(initial, out);
+    await (await openSpanRecord(out, initial.plan)).write(initial);
     const opened = await openSpanRecord(out, initial.plan);
     assert.equal(opened.exitStatus, pairPass ? 0 : 1);
     const resumed = await runSpanBenchmark({ ...options, only: ["span", "persistent-span", "one"], previous: opened.previous,
@@ -804,10 +806,11 @@ test("completed span records preserve warm-up, solo and measured failures on eve
   const failure = { ...passed, errors: ["output digest differs"] };
   const record = { schema: 1, mode: "span", startedAt: new Date().toISOString(), plan, complete: true, kernels: [],
     warmup: [passed], runs: [passed], mix: { alone: [passed] } };
-  let path;
+  const writer = await openSpanRecord(out, plan);
+  const path = await writer.write(record);
   for (const phase of ["warmup", "runs", "alone"]) {
     const changed = phase === "alone" ? { ...record, mix: { alone: [failure] } } : { ...record, [phase]: [failure] };
-    path = await writeSpanRecord(changed, out, path);
+    assert.equal(await writer.write(changed), path);
     for (let repeat = 0; repeat < 2; repeat++) {
       const reopened = await openSpanRecord(out, plan);
       assert.equal(reopened.complete, true);
@@ -815,7 +818,7 @@ test("completed span records preserve warm-up, solo and measured failures on eve
       assert.equal(reopened.exitStatus, 1, `${phase} failures survive repeat ${repeat}`);
     }
   }
-  await writeSpanRecord(record, out, path);
+  await writer.write(record);
   assert.equal((await openSpanRecord(out, plan)).exitStatus, 0);
 });
 
@@ -844,17 +847,18 @@ test("span resume binds resolved workload, resources, host identities and builds
   const record = await runSpanBenchmark({ ...configuration, ...adapter });
   assert.equal(record.complete, false);
   assert.deepEqual(record.runs[0].errors, []);
-  const path = await writeSpanRecord(record, out);
-  const matched = await findSpanRecord(out, record.plan);
-  assert.equal(matched.path, path);
-  assert.equal(matched.progress.runs.length, 1);
+  const writer = await openSpanRecord(out, record.plan);
+  const path = await writer.write(record);
+  const matched = await openSpanRecord(out, record.plan);
+  assert.equal(matched.path(), path);
+  assert.equal(matched.previous.runs.length, 1);
 
   const same = spanPlan({ ...configuration,
     work: { ...configuration.work, expected: new Map([...configuration.work.expected].reverse()) },
     execution: { ...execution, env: { MODE: "fixture", LANG: "C" } },
   });
   assert.deepEqual(same, record.plan, "dictionary and manifest insertion order do not change the work");
-  assert.equal((await findSpanRecord(out, same)).path, path);
+  assert.equal((await openSpanRecord(out, same)).path(), path);
 
   const changedBuild = changes => ({ ...execution, providers: execution.providers.map((item, index) => index === 0 ? { ...item, ...changes } : item) });
   const changedProvider = providers.map((provider, index) => index === 0 ? { ...provider, id: "replacement" } : provider);
@@ -882,24 +886,23 @@ test("span resume binds resolved workload, resources, host identities and builds
   for (const [name, change] of changes) {
     const changed = { ...configuration, ...change };
     const plan = spanPlan(changed);
-    assert.equal(await findSpanRecord(out, plan), undefined, name);
-    await assert.rejects(runSpanBenchmark({ ...changed, ...adapter, previous: matched.progress }), /Cannot resume/, name);
+    assert.equal((await openSpanRecord(out, plan)).previous, undefined, name);
+    await assert.rejects(runSpanBenchmark({ ...changed, ...adapter, previous: matched.previous }), /Cannot resume/, name);
     assert.equal(calls, 1, `${name} must be refused before any new run`);
   }
-  const writer = await openSpanRecord(out, record.plan);
   await assert.rejects(writer.write({ ...record, plan: spanPlan({ ...configuration, execution: { ...execution, memoryMiB: 512 } }) }), /different benchmark plan/);
 
   const small = spanPlan({ ...configuration, workload: "hash", work: prepareSpanHashes(1) });
   const large = spanPlan({ ...configuration, workload: "hash", work: prepareSpanHashes(2) });
-  await writeSpanRecord({ ...record, plan: small }, out);
-  assert.equal(await findSpanRecord(out, large), undefined, "a different --job-mib cannot reuse the smaller hash workload");
+  await (await openSpanRecord(out, small)).write({ ...record, plan: small });
+  assert.equal((await openSpanRecord(out, large)).previous, undefined, "a different --job-mib cannot reuse the smaller hash workload");
 
   const live = spanPlan({ ...configuration, execution: { ...execution, mounts: [{ export: "source", at: "/source", mode: "ro" }] } });
-  await writeSpanRecord({ ...record, plan: live }, out);
-  assert.equal(await findSpanRecord(out, live), undefined, "unchanged live mount names do not prove immutable contents");
-  const legacy = { workload: "command", backend: "wasm", cpus: 1, providers: ["alpha", "beta"], rounds: 1, warmup: false };
-  await writeSpanRecord({ ...record, plan: legacy, complete: true }, out);
-  assert.equal(await findSpanRecord(out, legacy), undefined, "legacy records lack a safe resume identity");
+  await (await openSpanRecord(out, live)).write({ ...record, plan: live });
+  assert.equal((await openSpanRecord(out, live)).previous, undefined, "unchanged live mount names do not prove immutable contents");
+  const { schema, inputsSha256, resumable, ...legacy } = record.plan;
+  await writeFile(path, JSON.stringify({ ...record, plan: legacy, complete: true }));
+  assert.equal((await openSpanRecord(out, record.plan)).previous, undefined, "legacy records lack a safe resume identity");
 });
 
 test("prepared mix inputs have stable archive bytes and include the generated scripts", async t => {

@@ -11,7 +11,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { peerOperation } from "@fabric/contract/peer";
 import { hostLinks } from "@fabric/contract/transports";
-import { rootRdmaHelper, probeTransports } from "@fabric/guest/rdma";
+import { detectRdma, probeTransports } from "@fabric/guest/rdma";
 import { PeerSessions } from "@fabric/peer";
 import { loadPeerEngine } from "@fabric/peer/native";
 import { providerIdentity } from "@fabric/provider/provider-identity";
@@ -49,7 +49,7 @@ function availableMiB() {
 const key = await providerIdentity(values.home);
 const rawEngine = loadPeerEngine(values.addon);
 const nodeAssetBase = pathToFileURL(`${resolve(dirname(values.addon), "../..")}/`);
-const helper = await rootRdmaHelper(nodeAssetBase);
+const { helper } = await detectRdma(nodeAssetBase);
 const engineModule = typeof rawEngine.laneBytes === "number" ? rawEngine : { laneBytes: 35913728, start: (...args) => rawEngine.start(...args) };
 const localLinks = (helper?.interfaces ?? hostLinks()).filter(link => link.address === values.local);
 const sessions = new PeerSessions({

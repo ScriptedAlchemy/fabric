@@ -177,7 +177,7 @@ const pathAttributeDecimals = ["size", "nlink", "atimeMs", "mtimeMs", "ctimeMs"]
 
 // Native and JavaScript decimal printers can spell the same binary64 value differently.
 // The strict JSON decoder checks the spelling of number tokens, so these fields carry text.
-export function encodePeerPathAttributes(attributes: Record<string, unknown>) {
+function encodePeerPathAttributes(attributes: Record<string, unknown>) {
   const { version: _version, ...record } = attributes;
   for (const name of pathAttributeDecimals) record[name] = String(record[name]);
   return record;
@@ -652,10 +652,6 @@ export function encodePeerJobPieces(pieces: readonly PeerJobPiece[]) {
   return bytes;
 }
 
-export function encodePeerJobRecords(records: readonly PeerJobRecord[]) {
-  return encodePeerJobPieces(records.flatMap(peerJobPieces));
-}
-
 /** Reads one job's jobEvent bodies in order, joining an outcome that spans several. */
 export function peerJobRecordReader() {
   let parts: Uint8Array[] = [];
@@ -710,8 +706,4 @@ export function peerJobRecordReader() {
     }
     return ok(records);
   };
-}
-
-export function decodePeerJobRecords(bytes: Uint8Array) {
-  return peerJobRecordReader()(bytes);
 }

@@ -107,6 +107,13 @@ conditions, it can probe again when the shared probe budget allows. Starting
 the probe resets the count even if it fails. A successful probe replaces the
 stale CPU estimate with the new observation.
 
+Before the first remote exit, a burst of CPU-intensive commands can arrive
+while the origin still has no overhead measurement. For CPU hints above
+150 ms, Span uses 150 ms as the initial overhead estimate. This rounds up
+the high end of the [Wasm pilot observations](../../demos/cluster/results/span-placement-cost-2026-12-11.json).
+Hints of 150 ms or less and commands without hints still use the probe budget.
+The first positive overhead measurement replaces the estimate.
+
 The projected saving must exceed estimated overhead by 25% to start automatically
 placing a known family. A family that has cleared that threshold keeps placing above
 a 10% margin until it falls below it. Span reports `break-even` when the cost

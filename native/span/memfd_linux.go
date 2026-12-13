@@ -9,7 +9,7 @@ import (
 	"unsafe"
 )
 
-// All credential starts in a member share the same sealed executable for the member's lifetime.
+// All static credential starts on ARM64 share the same sealed executable for the member's lifetime.
 var startShimFile = sync.OnceValues(func() (*os.File, error) {
 	const (
 		mfdCloexec      = 1
@@ -18,7 +18,7 @@ var startShimFile = sync.OnceValues(func() (*os.File, error) {
 		sealAll         = 15 // F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE
 	)
 	name := []byte("fabric-span-start\x00")
-	fd, _, errno := syscall.Syscall(syscall.SYS_MEMFD_CREATE, uintptr(unsafe.Pointer(&name[0])), mfdCloexec|mfdAllowSealing, 0)
+	fd, _, errno := syscall.Syscall(sysMemfdCreate, uintptr(unsafe.Pointer(&name[0])), mfdCloexec|mfdAllowSealing, 0)
 	if errno != 0 {
 		return nil, errno
 	}

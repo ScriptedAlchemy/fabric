@@ -51,6 +51,13 @@ func (c execCost) worthwhile(local, cpus, outstanding, capacity int) bool {
 		return false
 	}
 	cpu, known := c.estimate()
+	// A burst can precede the first remote exit. Use the high end of the
+	// Wasm forced-exec observations (49 to 148 ms) as a provisional budget
+	// only for CPU hints that exceed it, even under extreme local load.
+	const coldSetup = 150 * time.Millisecond
+	if c.setup == 0 && c.hint.cpu > coldSetup {
+		c.setup = coldSetup
+	}
 	if !known || c.setup <= 0 {
 		return false
 	}

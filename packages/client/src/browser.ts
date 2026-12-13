@@ -96,10 +96,11 @@ export function browserMachine(source: BrowserRemoteSource, options: MachineBoot
 
 /** Directory assets remain available for this page's lifetime, or until signal aborts. */
 export async function loadBrowserRemote<T = unknown>(source: BrowserRemoteSource, expose: string, { signal }: { signal?: AbortSignal } = {}) {
-  if (typeof source === "string" || source instanceof URL) return untilAbort(() => createRemote(source).load<T>(expose), signal);
+  signal?.throwIfAborted();
+  if (typeof source === "string" || source instanceof URL) return createRemote(source, signal).load<T>(expose);
   const mount = await mountDirectory(source, signal);
   try {
-    return await untilAbort(() => createRemote(mount.url).load<T>(expose), signal);
+    return await createRemote(mount.url, signal).load<T>(expose);
   } catch (error) {
     mount.close();
     throw error;

@@ -126,7 +126,7 @@ published outputs. The first pair counts. Later runs reuse image and root
 caches.
 
 Before moving more jobs, check which guest finishes last. In the
-[paired GB10 runs](../../../README.md#benchmarks),
+[paired GB10 runs](../../../demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts),
 the second machine ran the project build and tests. The first still ran
 three successive compression passes and finished last in every measured
 run. Groups places each command as a unit. To spread compression across

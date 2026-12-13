@@ -7,7 +7,7 @@ import { requestFileGrant } from "@fabric/client/file-grants";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { hostLinks } from "@fabric/contract/transports";
-import { probeTransports, rootRdmaHelper } from "@fabric/guest/rdma";
+import { detectRdma, probeTransports } from "@fabric/guest/rdma";
 import { PeerSessions } from "@fabric/peer";
 import { hostMemorySampler } from "@fabric/provider/host-memory";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
@@ -50,7 +50,7 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
   if (!exportName.ok) throw new Error(exportName.error.message);
   const nameValue = exportName.value;
 
-  const helper = rdma ? await rootRdmaHelper(nodeAssetBase, signal) : undefined;
+  const helper = rdma ? (await detectRdma(nodeAssetBase, signal)).helper : undefined;
   const engine = helper ? await nativePeer(signal) : undefined;
   const bound = helper?.interfaces.filter(link => link.address === local);
   if (rdma && (!bound?.length || !engine)) return { reason: "needs RDMA: Fabric peer engine or active RoCEv2 interface unavailable" };

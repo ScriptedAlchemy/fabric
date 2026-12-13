@@ -48,7 +48,7 @@
     "dist/src"
   ],
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node ../../scripts/test.mjs packages/bench/test",
     "typecheck": "tsc -b"
   },
   "engines": {

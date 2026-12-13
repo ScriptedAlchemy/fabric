@@ -1,0 +1,114 @@
+{
+  "scope": "December 13, 2026 UTC. Two physical GB10 hosts under changing load, before the Span setup estimate changed. This synthetic KVM workload does not establish a repeatable advantage at equal capacity.",
+  "method": [
+    "fabric bench span --workload hash --backend native-vm --matched-controls --provider GX10 --provider GN100 --cpus 3 --memory-mib 512 --rounds 3 --job-mib 32 --env FABRIC_SPAN_COST=cpu:160ms --deadline 120s --timeout 180s --out \"$OUT\"",
+    "Substitute enrolled provider names. The GN100 exported the workspace. The GX10 ran the origin and both single-guest controls. The wide guest reserved 6 vCPUs and 1024 MiB. Each distributed guest reserved 3 vCPUs and 512 MiB.",
+    "After a separate calibration, warm all eight arms once and rotate their order for three rounds. Only the six supervised arms enter these comparisons. Exclude the earlier grouped series in full after persistent-one timed out with one missing file.",
+    "Time cold and first commands from readiness to settlement. Steady measures the next command on the same guests. Exclude boot, close and verification. Divide reference median by distributed median.",
+    "Each command generated 80 indexed inputs of 32 MiB each. Check the SHA-256 of each output file against the independent manifest. Count successful remote shell exits and infer origin workers by subtraction."
+  ],
+  "sourceCommit": "fa2bcc8ba193ccaa2f5100371d8f764629faf213",
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "nativeImageManifestSha256": "eaac668caaafa1dc18f4496d1aed38f562f9731a58c3c3b86c74c79b65e392cb",
+  "spanAgentSha256": "20371eecfc98b0e27ba8489a6edf6d1598855c10b24099dc42034b0188750595",
+  "sourceRecordSha256": "4e1a43a304cffd426988b08d0c93e2a001e2907ea2f55f86ae0b2492a8e5ac97",
+  "outputManifestSha256": "c765ef546abf13169b793010fac844e2412d76b54a8af585ed19d32bedd45206",
+  "verifiedFiles": 3520,
+  "kvmReceipts": 40,
+  "load": "One-minute load moved from 7.53 to 3.76 on GX10 and 11.59 to 18.99 on GN100. Only five of 18 measured supervised sessions retained the same observed competing processes across both hosts. No complete comparison survived that screen.",
+  "comparisons": [
+    {
+      "reference": "supervised",
+      "arm": "span",
+      "phase": "cold",
+      "referenceMs": 4552.871826171875,
+      "measuredMs": 4689.34375,
+      "speedup": 0.9708974365916073
+    },
+    {
+      "reference": "supervised-wide",
+      "arm": "span",
+      "phase": "cold",
+      "referenceMs": 2296.532470703125,
+      "measuredMs": 4689.34375,
+      "speedup": 0.48973429825935133
+    },
+    {
+      "reference": "persistent-one",
+      "arm": "persistent-span",
+      "phase": "first",
+      "referenceMs": 4508.522216796875,
+      "measuredMs": 4570.744384765625,
+      "speedup": 0.9863868633354038
+    },
+    {
+      "reference": "persistent-wide",
+      "arm": "persistent-span",
+      "phase": "first",
+      "referenceMs": 2269.5146484375,
+      "measuredMs": 4570.744384765625,
+      "speedup": 0.49653064301776184
+    },
+    {
+      "reference": "persistent-one",
+      "arm": "persistent-span",
+      "phase": "steady",
+      "referenceMs": 4565.950927734375,
+      "measuredMs": 2355.75634765625,
+      "speedup": 1.9382101770741507
+    },
+    {
+      "reference": "persistent-wide",
+      "arm": "persistent-span",
+      "phase": "steady",
+      "referenceMs": 2321.6962890625,
+      "measuredMs": 2355.75634765625,
+      "speedup": 0.9855417736101458
+    }
+  ],
+  "sampleColumns": [
+    "round (0 is warm-up)",
+    "arm",
+    "phase",
+    "workMs",
+    "GN100 workers"
+  ],
+  "samples": [
+    [0, "span", "cold", 4525.226318359375, 1],
+    [0, "supervised", "cold", 4610.62451171875, 0],
+    [0, "supervised-wide", "cold", 2413.95654296875, 0],
+    [0, "persistent-one", "first", 4572.61474609375, 0],
+    [0, "persistent-one", "steady", 4587.890380859375, 0],
+    [0, "persistent-wide", "first", 2245.06005859375, 0],
+    [0, "persistent-wide", "steady", 2286.0615234375, 0],
+    [0, "persistent-span", "first", 4619.907470703125, 1],
+    [0, "persistent-span", "steady", 2413.45166015625, 40],
+    [1, "span", "cold", 4513.28369140625, 1],
+    [1, "supervised", "cold", 4485.353271484375, 0],
+    [1, "supervised-wide", "cold", 2296.532470703125, 0],
+    [1, "persistent-one", "first", 4508.522216796875, 0],
+    [1, "persistent-one", "steady", 4565.950927734375, 0],
+    [1, "persistent-wide", "first", 2269.5146484375, 0],
+    [1, "persistent-wide", "steady", 2325.2412109375, 0],
+    [1, "persistent-span", "first", 4570.744384765625, 1],
+    [1, "persistent-span", "steady", 2316.594482421875, 40],
+    [2, "span", "cold", 4689.34375, 1],
+    [2, "supervised", "cold", 4570.373779296875, 0],
+    [2, "supervised-wide", "cold", 2362.727294921875, 0],
+    [2, "persistent-one", "first", 4573.58837890625, 0],
+    [2, "persistent-one", "steady", 4917.365966796875, 0],
+    [2, "persistent-wide", "first", 2259.94775390625, 0],
+    [2, "persistent-wide", "steady", 2321.6962890625, 0],
+    [2, "persistent-span", "first", 4680.551025390625, 1],
+    [2, "persistent-span", "steady", 2446.26611328125, 40],
+    [3, "supervised", "cold", 4552.871826171875, 0],
+    [3, "supervised-wide", "cold", 2258.23095703125, 0],
+    [3, "persistent-one", "first", 4491.70654296875, 0],
+    [3, "persistent-one", "steady", 4531.971923828125, 0],
+    [3, "persistent-wide", "first", 2320.774169921875, 0],
+    [3, "persistent-wide", "steady", 2289.314697265625, 0],
+    [3, "persistent-span", "first", 4566.679931640625, 1],
+    [3, "persistent-span", "steady", 2355.75634765625, 40],
+    [3, "span", "cold", 4711.456787109375, 1]
+  ]
+}

@@ -43,7 +43,7 @@ type redirect struct {
 	tid, tgid int
 	pidfd     int
 	watch     int32 // the exit watch on pidfd
-	mem       taskMemory
+	mem       *os.File
 	addr      uint64
 	saved     []byte
 	spawn     Spawn // the original exec; the id is assigned when the stub checks in
@@ -526,7 +526,8 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 			mem.Close()
 		}
 	}()
-	file, err := mem.cString(pathArg)
+	pageSize := os.Getpagesize()
+	file, err := newExecMemory(mem, pageSize).cString(pathArg)
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
@@ -540,7 +541,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		return local(ReasonNproc)
 	}
 	facts.PathLen = len(file)
-	env, err := mem.stringArray(envArg)
+	env, err := newExecMemory(mem, pageSize).stringArray(envArg)
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
@@ -558,7 +559,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	if stdin == "" {
 		return local(ReasonStdin)
 	}
-	argvMem := newExecMemory(mem.f, os.Getpagesize())
+	argvMem := newExecMemory(mem, pageSize)
 	r.family = execFamily(s.familySeed, file, argvMem, argvArg)
 	hint := costHintFromEnv(env)
 	m.mu.Lock()
@@ -628,7 +629,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		return nil, d, tgid
 	}
 	r.saved = make([]byte, len(stubPath)+1)
-	if _, err := mem.f.ReadAt(r.saved, int64(pathArg)); err != nil {
+	if _, err := mem.ReadAt(r.saved, int64(pathArg)); err != nil {
 		syscall.Close(r.pidfd)
 		return local(ReasonUnreadable)
 	}
@@ -636,7 +637,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		syscall.Close(r.pidfd)
 		return local(ReasonUnreadable)
 	}
-	if _, err := mem.f.WriteAt(append([]byte(stubPath), 0), int64(pathArg)); err != nil {
+	if _, err := mem.WriteAt(append([]byte(stubPath), 0), int64(pathArg)); err != nil {
 		syscall.Close(r.pidfd)
 		return local(ReasonUnreadable)
 	}
@@ -767,7 +768,7 @@ func (s *supervisor) opened(tid int) {
 		return
 	}
 	// The thread is alive and blocked in this open, so its memory is the memory the exec read.
-	r.mem.f.WriteAt(r.saved, int64(r.addr))
+	r.mem.WriteAt(r.saved, int64(r.addr))
 	r.mem.Close()
 	delete(s.rewritten, tid)
 	s.forget(r.watch)
