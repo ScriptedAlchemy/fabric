@@ -4,6 +4,43 @@ Sections marked **Historical** record removed modes. The two-host trials used tw
 
 In the two-Spark trials both hosts used NVIDIA GB10, AArch64 Linux with 64 KiB host pages and Node v26.13.1. The initial cold-read tests used a private SSH-forwarded paging stream over the direct link. The later RDMA tests identify their transport in each section. Timings include existing machine activity. Payload counts cover page contents and the compressed length prefix. SSH, control frames and packet headers add overhead.
 
+## Interpret the developer workload
+
+The [developer workload](../../scripts/developer-mix/README.md) runs three independent
+native guests. Check placement and capacity before comparing one host with two.
+
+| Guest | vCPUs | Guest RAM | Work |
+| --- | ---: | ---: | --- |
+| Rspack | 9 | 32 GiB | Build the compiler and run its basic example. |
+| T3 Code | 8 | 24 GiB | Clone the pinned repository, restore dependencies, and run `pnpm test`. |
+| Chromium | 3 | 4 GiB | Render documentation, take screenshots, and check the printed text. |
+
+With `--peer`, only T3 Code moves to the second provider. Warm the same image on
+both providers. In `result.json`, check the provider names for placement.
+Distinct boot IDs confirm that each job ran in a separate VM.
+
+1. Check `ok` and each entry in `runs`. A guest can publish diagnostics after its workload fails.
+   Read `outputs/t3code/log` for the upstream test summary. A failed dependency can prevent
+   later packages from starting. Keep separate package runs out of the root result.
+2. Check `testOverlapMs`. This is the common time after T3 starts its tests and before
+   the first job finishes. The broader `overlapMs` includes checkout and dependency restoration.
+   Both use file timestamps on the output owner. Neither proves that all three guests used
+   CPU at the same instant.
+3. Use `pageP95Ms` for document processing. For input response, run
+   [the solo interaction check](../../scripts/developer-mix/README.md#solo-chromium-interactions).
+   It records whether a trusted input produced the expected page state over three frames.
+   A missed input has no confirmed duration. Keep it in the failure count.
+
+If a web test fails in a guest with only loopback access, check for requests to
+external services. The pinned T3 Code browser suite can request a speech rules file
+from a CDN and a public favicon from Google. To isolate the effect of network access,
+run the same checkout and image in fresh Docker containers with `--network none`
+and `--network bridge`. Keep the test user, loopback aliases, npm settings and
+resource limits identical. Fabric's native guests have only loopback access.
+Check the final HTTP status after redirects. The favicon test checks the image
+element before the request necessarily finishes. It can pass even if the server
+later returns HTTP 404.
+
 ## Reading the results
 
 These are separate experiments with different kernel images, CPU counts, transports, cache states and host load. Compare the matched arms within a record. A result from two local processes measures that setup, even when it exercises the same coherence protocol as the physical hosts. Ranges below are observed minima and maxima, not confidence intervals; overlapping ranges alone do not establish equivalence.

@@ -26,21 +26,16 @@ git("-c", "user.name=T3 fixture", "-c", "user.email=t3@example.invalid", "-c", "
   "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture");
 const head = git("rev-parse", "HEAD").trim();
 const trial = process.env.T3_TRIAL;
-const online = ["ipv4-egress", "ipv6-egress"].includes(trial);
+const attached = trial === "attached-default-route";
 const initialHosts = "127.0.0.1 localhost\n::1 localhost\n";
-create(bind("/etc/hosts"), initialHosts + (trial === "ipv6-egress" ? "127.0.0.1 localhost.\n" : ""));
+create(bind("/etc/hosts"), initialHosts + (attached ? "127.0.0.1 localhost.\n" : ""));
 create(bind("/proc/sys/kernel/random/boot_id"), "fixture-boot\n");
 create(bind("/proc/uptime"), "10.00 0.00\n");
 create(bind("/sys/class/virtio-ports/vport1p1/name"), trial === "non-guest" ? "other.control\n" : "fabric.control\n");
-const attached = online || trial === "other-interface" || trial === "down-interface";
 create(bind("/sys/class/net/lo/operstate"), "unknown\n");
-if (attached) create(bind("/sys/class/net/eth0/operstate"), trial === "down-interface" ? "down\n" : "up\n");
+if (attached) create(bind("/sys/class/net/eth0/operstate"), "up\n");
 create(bind("/proc/net/route"), "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
-  (["ipv4-egress", "down-interface"].includes(trial) ? "eth0 00000000 0202000A 0003 0 0 0 00000000 0 0 0\n" : ""));
-const zero = "0".repeat(32);
-create(bind("/proc/net/ipv6_route"), trial === "ipv6-egress"
-  ? `${zero} 00 ${zero} 00 fe800000000000000000000000000001 00000100 00000000 00000000 00000003 eth0\n`
-  : `${zero} 00 ${zero} 00 ${zero} ffffffff 00000000 00000000 00200200 lo\n`);
+  (attached ? "eth0 00000000 0202000A 0003 0 0 0 00000000 0 0 0\n" : ""));
 create(bind("/root/.cache/ms-playwright/pinned-shell"), "fixture browser\n");
 if (trial !== "restore-failure") {
   create(bind("/opt/dependencies/pinned-dependency"), "fixture dependency\n");
@@ -83,7 +78,7 @@ case "\${0##*/}" in
   pnpm)
     test "$#:$1" = 1:test
     test "$T3_UID" = 1000
-    test "\${npm_config_offline-unset}" = "$T3_EXPECT_NPM_OFFLINE"
+    test "$npm_config_offline" = true
     test "$HOME:$TMPDIR" = "$T3_GUEST/work/home:$T3_GUEST/work/tmp"
     test -d "$TMPDIR"
     test "$(cat "$HOME/.cache/ms-playwright/pinned-shell")" = 'fixture browser'
@@ -103,8 +98,7 @@ const isolated = script.replace(/\/(?:etc\/hosts|sys\/class\/(?:net|virtio-ports
   .replace("1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d", head);
 execFileSync(shell, [flag, isolated, ...args], { env: {
   PATH: `${bin}:${process.env.PATH}`, T3_GUEST: guest, T3_TRIAL: trial,
-  T3_UID: trial === "non-root" ? "1000" : "0", T3_EXPECT_NPM_OFFLINE: online ? "unset" : "true",
-  ...(online && { npm_config_offline: "true" }),
+  T3_UID: trial === "non-root" ? "1000" : "0", npm_config_offline: "false",
   T3_GIT: executable("git"), T3_TAR: executable("tar"),
 } });
 assert.deepEqual(group.outputs.map(({ path }) => path).sort(), ["boot", "clone", "end", "log", "start", "tests"]);

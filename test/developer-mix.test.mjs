@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-test("the T3 guest chooses npm mode from its routes and publishes the real workload status", t => {
+test("the T3 guest keeps npm offline and publishes the workload status", t => {
   const root = mkdtempSync(join(tmpdir(), "fabric-developer-mix-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runner = join(root, "scripts/developer-mix/run.mjs");
@@ -35,18 +35,16 @@ test("the T3 guest chooses npm mode from its routes and publishes the real workl
   }
 
   const initialHosts = "127.0.0.1 localhost\n::1 localhost\n";
-  for (const [trial, exit, packages, executed, npmOffline = "true"] of [
+  for (const [trial, exit, packages, executed, interfaces = ["lo"]] of [
     ["loopback-only", 0, [], ["t3code"]],
-    ["other-interface", 0, [], ["t3code"]],
-    ["down-interface", 0, [], ["t3code"]],
-    ["ipv4-egress", 0, [], ["t3code"], "unset"],
-    ["ipv6-egress", 0, [], ["t3code"], "unset"],
+    ["attached-default-route", 0, [], ["t3code"], ["eth0", "lo"]],
     ["failed-root", 23, [], ["t3code"]],
     ["failed-package", 1, ["apps/first", "apps/second"], ["first", "second"]],
   ]) {
     const finished = run(trial, exit, packages);
     assert.match(finished.log, /uid=1000/);
-    assert.ok(finished.log.includes("npm_config_offline=" + npmOffline + "\n"), finished.log);
+    assert.match(finished.log, /npm_config_offline=true$/m);
+    assert.deepEqual([...finished.log.matchAll(/^T3 network interface=(.+)$/gm)].map(([, name]) => name).sort(), interfaces);
     assert.match(finished.log, new RegExp(`T3 stage=tests exit=${exit}\\b`));
     assert.deepEqual([...finished.log.matchAll(/^ran pnpm test in (.+)$/gm)].map(([, directory]) => directory), executed);
     assert.equal(finished.hosts, initialHosts + "127.0.0.1 localhost.\n");

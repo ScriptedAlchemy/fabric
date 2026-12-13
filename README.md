@@ -11,6 +11,8 @@ Use Node.js 24.20 or newer. Choose the example that matches what you want to bui
 | Keep application state across calls | [Run the counter service](#run-the-counter-service) | Node and a checkout |
 | Run a Linux command from Node | [Install Fabric](#install-fabric), then [load the machine](#the-library) | Node and the compiled packages |
 | Distribute jobs across providers | [Follow the two-provider walkthrough](#ways-to-drive-it) | The installed CLI or a built checkout |
+| Run a build and tests in isolated guests | [Run independent commands across hosts](#run-independent-commands-across-hosts) | A built CLI, a local Docker image, and native providers |
+| Check Chromium input responsiveness | [Run the solo interaction check](scripts/developer-mix/README.md#solo-chromium-interactions) | The developer image and one native provider |
 | Change Fabric itself | [Build from source](#build-from-source) | Node, Docker with ARM64 support, and a checkout |
 
 ### Run the counter service
@@ -451,6 +453,17 @@ Service handles report their host, release digest and contract version. Detachin
 
 ## Benchmarks
 
+Choose the workload by the question you want to answer.
+
+| Question | Run | Check |
+| --- | --- | --- |
+| Can more providers finish a batch sooner? | [Fleet benchmark](demos/fleet/README.md) | Compare the same jobs on one provider and on the fleet. |
+| Do the Rspack build and Chromium document processing overlap T3 Code tests? | [Developer contention run](scripts/developer-mix/README.md) | Check `ok`, each job's exit, and `testOverlapMs` in `result.json`. |
+| Did a scroll or click change the page? | [Solo Chromium interactions](scripts/developer-mix/README.md#solo-chromium-interactions) | Inspect each scheduled action in `outputs/interact/log`, including missed inputs. |
+
+The mixed run measures document processing. The solo interaction check measures input response.
+See [how to interpret the developer workload](demos/cluster/BENCHMARKS.md#interpret-the-developer-workload) before comparing runs.
+
 `fabric bench MODE --rounds N --out DIR` measures one mode and writes a record. `local` compares the native VM with Wasm on this host. `portable` and `browser` measure Wasm only. `fleet`, `workspace` and `mount --across` compare one placement with another on enrolled machines. `fleet` and `workspace` take `--local-providers 2` to run on two providers started on this machine, and `mount` without `--across` does the same. `fleet` requests Wasm guests unless given `--backend native-vm`. Every record says where it ran and what it does not show, and a loopback record is labelled `local-socket`, not a hardware result. The records below are the measured ones.
 
 `fabric bench speed --out DIR` records host ceilings, link streams, Fabric reads and root transfers, and measurements inside ordinary native and Wasm guests, including native local directory mounts and Wasm fleet exports. Give each participating provider a workspace named `speed-NAME` pointing at its built checkout, and approve the invoking member for workspace commands on those providers. For example, a provider named `worker` starts with `--workspace speed-worker=/path/to/checkout`. Use `fabric bench speed --local-providers 2 --size-mib 1` for a loopback trial.
@@ -573,9 +586,10 @@ guest's provider, outcome, and timings in plan order.
 Declare every file under `/out`. Fabric computes each file's SHA-256 and checks
 any digest you supply. It publishes the directory only after every command
 succeeds and every output passes. Linux clients need GNU `mv` with `--no-copy`.
-See the [mixed workload comparison](native/span/mix-work/README.md#compare-independent-fleet-guests)
-for a build, browser, install, and test example. The [developer workload](scripts/developer-mix/README.md)
-runs an upstream Rspack build, a T3 Code clone and test run, and Chromium together.
+See [how the fleet prepares images](demos/fleet/README.md#when-a-job-waits-for-an-image)
+if a group waits even though the provider has spare cores.
+The [mixed workload comparison](native/span/mix-work/README.md#compare-independent-fleet-guests)
+includes a build, browser, install, and test example.
 
 In [five warm comparisons](demos/cluster/results/groups-mix-real-two-host-2026-12-12.json),
 the median time through output verification was 30.47 seconds on one host and
@@ -688,7 +702,16 @@ const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >
 console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());   // 7 out err
 ```
 
-Options: `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, `mounts: [{ host, guest, readOnly }]`, `disks: [{ host, serial, readOnly }]` and `root`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. `timeoutMs` defaults to 60 s, which `fabric run` raises to one hour. The result's `observed` holds the online CPUs and `MemTotal` the guest's own agent read. The image is Linux 6.12 from a pinned kernel.org tarball with BusyBox, and each job has no network. The guest has an IPv6 loopback address and cgroup v2 mounted at `/sys/fs/cgroup`, and its init reaps the processes a command orphans. A command that is missing exits 127.
+Options: `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `signal`, `timeoutMs`, `maxOutputBytes`, `onStdout`, `onStderr`, `mounts: [{ host, guest, readOnly }]`, `disks: [{ host, serial, readOnly }]` and `root`. `maxOutputBytes` defaults to 8 MiB per stream, and the result flags a truncated stream. `timeoutMs` defaults to 60 s, which `fabric run` raises to one hour. The result's `observed` holds the online CPUs and `MemTotal` the guest's own agent read.
+
+The native image uses Linux 6.12 from a pinned kernel.org tarball and BusyBox.
+Loopback is the native guest's only network interface. Processes in the same guest can
+reach each other, but they cannot reach the internet.
+Build dependencies into the image before you submit a job. Enrolling a provider connects Fabric
+to that provider and leaves the guest's network unchanged.
+
+The guest mounts cgroup v2 at `/sys/fs/cgroup`. Its init process reaps orphaned processes.
+A missing command exits 127.
 
 A job can run in your own root filesystem in place of BusyBox. `prepareRoot()` from `@fabric/guest/root-image` turns an uncompressed tar into a read-only image and caches it, and `runNativeJob()` takes the result as `root`:
 
