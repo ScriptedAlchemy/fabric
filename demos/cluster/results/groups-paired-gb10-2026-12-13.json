@@ -1,0 +1,103 @@
+{
+  "scope": "December 13, 2026 UTC. Eight native KVM guests on the GX10 alone or split across the GX10 and GN100. Competing Python processes varied on the GN100. Ranges overlap and the five pairs show no consistent improvement.",
+  "method": [
+    "node scripts/measure-groups.mjs --compare --provider node-beta --provider node-gamma --image \"$GROUPS_IMAGE_ID\" --rounds 5 --out \"$OUT\"",
+    "First run one warm-up pair separately. Retain caches. GX10 exported and ran every job except project-build and project-test in the split configuration. Keep 8 slots and 14592 MiB of guest RAM per host. Verify 75 files per arm, including five decoded archives. Identify both physical hosts independently and tie all 96 guest boots to receipts.",
+    "Run scripts/measure-groups.mjs --compare with two named providers. Pin the one-host arm to the first and split the two-host arm across both.",
+    "Run one then two in odd rounds and two then one in even rounds. Use a fresh directory for each arm.",
+    "Time Groups CLI startup through owner-side proof verification, including assembly when requested.",
+    "Match published outputs, receipt identities, root and image digests across all runs. Compare decoded archives.",
+    "Divide the one-host median elapsed time by the two-host median elapsed time."
+  ],
+  "sourceCommit": "f7464a368de4f0bc3163e15a14219465aa41ca83",
+  "guestProject": "a6f3ccece6b9124b180f3de42f290733d30870d2",
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "inputs": {
+    "imageIdentity": "sha256:64821816cec01731006c65ec48977357b7434bad72e1e5caf0d6efcfea180474",
+    "platform": "linux/arm64",
+    "rootSha256": "e427c4249a0070f949b868169dcb4f00b9c50719f2bc07137527e958d8f04dbb",
+    "nativeLinuxImage": "eaac668caaafa1dc18f4496d1aed38f562f9731a58c3c3b86c74c79b65e392cb"
+  },
+  "workloadSha256": "e34e4a1bbb7967d6c4bdfc53c42bcc9d4f7b13cfd88812e2860ead71a666c5d2",
+  "proofs": {
+    "browser/proof": "548275f8925edcf524c7e460de626c8460698f3f381f07851e8595fc4bf37283",
+    "install/proof": "368a4c00b2a7d06678132f356110cf21b31753dde0f31805bcae8a8a8e3e7f69",
+    "project-build/proof": "bb3c98825440414ef1570b6a566176c015fdc42cd33fa0c6355c4c1170e52075",
+    "project-test/proof": "b7d8f6f1e22acd5b737a41eb2c118b53e36a9439f501c9bcb0d81826524367df",
+    "c-build/linux.tar.zst": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "gzip/linux.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-1.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-2.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "pigz/linux-3.tar.gz": "13204dafdd4631d707c91818842da5e1b515047bdd1a2a4147d0e7cee03d73e9",
+    "probe/deadlines.txt": "943923f78d5b15f517eff1280798b5cb504330b1a3407435d32af48f32ac69cb"
+  },
+  "summary": {
+    "one": {
+      "minMs": 27098.684557999994,
+      "medianMs": 27155.039505999997,
+      "maxMs": 27620.914560999983
+    },
+    "two": {
+      "minMs": 26368.956298999998,
+      "medianMs": 27339.931410000005,
+      "maxMs": 27708.589921999985
+    },
+    "ratioOfMedians": 0.9932372945188743
+  },
+  "hostOrder": [
+    "GX10",
+    "GN100"
+  ],
+  "jobOrder": [
+    "pigz",
+    "project-build",
+    "browser",
+    "install",
+    "project-test",
+    "c-build",
+    "gzip",
+    "probe"
+  ],
+  "requestedVcpus": [
+    6,
+    8,
+    2,
+    2,
+    5,
+    8,
+    1,
+    1
+  ],
+  "requestedMiB": [
+    512,
+    4096,
+    1536,
+    1024,
+    3072,
+    2048,
+    2048,
+    256
+  ],
+  "sampleColumns": [
+    "round",
+    "arm",
+    "elapsedMs",
+    "cliMs",
+    "pigz and project-build overlapMs from output markers",
+    "load1 before",
+    "load1 after",
+    "work CPU seconds by job"
+  ],
+  "samples": [
+    [1, "one", 27155.039505999997, 25548.1888, 8657.012939453125, [2.37, 45.91], [4.05, 33.88], [66.91, 23.4, 9.41, 2.57, 14.95, 24.73, 20.74, 0.1]],
+    [1, "two", 26368.956298999998, 24748.711284999998, 8758.012939453125, [4.05, 33.88], [5.71, 25.64], [66.38, 22.94, 10.87, 2.88, 13.37, 24.71, 20.39, 0.03]],
+    [2, "two", 27339.931410000005, 25817.489612999998, 9194.013671875, [5.71, 25.64], [8.37, 20.51], [65.98, 23.43, 10.34, 2.79, 13.44, 24.82, 20.27, 0.05]],
+    [2, "one", 27132.050944000002, 25577.931788, 8772.012939453125, [8.37, 20.51], [8.45, 19.71], [66.95, 23.7, 9.35, 2.47, 14.75, 24.88, 20.64, 0.04]],
+    [3, "one", 27098.684557999994, 25526.07316700001, 8791.012939453125, [8.45, 19.71], [10.77, 32.13], [66.47, 23.55, 9.42, 2.46, 14.66, 25.38, 20.58, 0.02]],
+    [3, "two", 27292.476347999997, 25757.148371999996, 16892.02490234375, [10.77, 32.13], [9.32, 40.79], [66.85, 30.22, 10.35, 2.78, 20.65, 25.85, 20.45, 0.06]],
+    [4, "two", 27660.681243999978, 26119.301001999993, 17592.02587890625, [9.32, 40.79], [9.34, 39.76], [65.83, 34.36, 10.59, 3.24, 20.32, 24.74, 20.66, 0.03]],
+    [4, "one", 27505.118086000002, 25926.09068600001, 8625.0126953125, [9.34, 39.76], [9.03, 38.49], [65.89, 23.5, 9.55, 2.47, 14.72, 24.63, 20.68, 0.02]],
+    [5, "one", 27620.914560999983, 26023.396364999993, 8769.012939453125, [9.03, 38.49], [10.15, 38.92], [66.95, 23.44, 9.44, 2.39, 14.73, 24.81, 20.69, 0.04]],
+    [5, "two", 27708.589921999985, 26136.629795999994, 18519.027099609375, [10.15, 38.92], [9.23, 39.98], [65.52, 33.78, 10.79, 3.25, 18.49, 24.91, 20.73, 0.09]]
+  ]
+}

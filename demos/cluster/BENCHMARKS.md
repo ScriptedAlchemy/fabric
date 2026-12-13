@@ -95,6 +95,43 @@ A separate native Span comparison stopped during warm-up. The Acer had
 warm-up verified all 80 outputs, with 79 workers on the GX10 and one on
 the Acer. No measured round finished, so this run has no Span ratio.
 
+## Paired Groups workload on two GB10 hosts
+
+Moving the project build and Node tests to the GN100 made little difference
+to the elapsed time for eight guest jobs. The GX10 still ran the three
+successive pigz compression passes. Its pigz guest finished last in all ten
+measured runs, even when compression overlapped the build.
+
+| Placement | Median | Range over five pairs |
+| --- | ---: | ---: |
+| All eight guests on GX10 | 27.16 s | 27.10–27.62 s |
+| Six on GX10, two on GN100 | 27.34 s | 26.37–27.71 s |
+
+The [December 13 Groups record](results/groups-paired-gb10-2026-12-13.json)
+includes CLI startup through output verification. After one warm-up pair,
+the benchmark alternated which configuration ran first. The GN100’s one-minute
+load ranged from 19.71 to 45.91 at the start of measured runs. The two-host
+configuration took less time in one of five pairs.
+
+## Automatic Span placement on one to three machines
+
+With the new setup estimate, Span split 80 hash workers evenly across the two
+GB10s. Adding the M1 Ultra Mac Studio gave it 26 workers in every round.
+The two GB10s together had the shortest median command time.
+
+| Guests in placement order | Workers | Median | Range over six rounds |
+| --- | --- | ---: | ---: |
+| GX10 | 80 | 92.43 s | 91.24–98.21 s |
+| GX10, GN100 | 40, 40 | 46.71 s | 45.70–54.27 s |
+| GX10, GN100, Studio | 27, 27, 26 | 54.57 s | 48.06–107.20 s |
+
+Each guest added five vCPUs and 1 GiB of RAM. The Studio exported the
+workspace throughout. Each worker hashed 1 GiB. The timer ran from guest
+readiness to command completion. The [December 13 record](results/span-automatic-scaling-2026-12-13.json)
+includes all rounds and the load on each host. The Studio’s one-minute load
+was 50.57 before the slowest round and 50.28 before a 52.22 s round.
+Those samples alone cannot explain the difference.
+
 ## Matched Span commands on two GB10 hosts
 
 On December 13, 2026 UTC, the GX10 ran 79 of 80 hash workers on each first
