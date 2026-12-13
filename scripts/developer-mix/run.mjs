@@ -31,8 +31,8 @@ pnpm run build
 node dist/index.js | grep -Fx 'Debugging Rspack'`],
   ["t3code", 8, 24576, peer ?? provider, `stage=setup
 trap 'printf "T3 stage=%s exit=%s\\n" "$stage" "$?"' EXIT
-if [[ $(id -u) != 0 || $(ls /sys/class/net) != lo ]]; then
-  echo 'T3 setup requires a root guest with loopback only'
+if [[ $(id -u) != 0 ]] || ! grep -Fxqs 'fabric.control' /sys/class/virtio-ports/*/name; then
+  echo 'T3 setup requires root in a native Fabric guest'
   exit 1
 fi
 grep -Fxq '127.0.0.1 localhost.' /etc/hosts || printf '127.0.0.1 localhost.\\n' >>/etc/hosts
@@ -45,14 +45,41 @@ test "$(git rev-parse HEAD)" = ${t3code}
 cat /proc/uptime > /out/clone
 
 stage=restore
-export HOME=/work/home TMPDIR=/work/tmp npm_config_offline=true
+export HOME=/work/home TMPDIR=/work/tmp
+npm_mode=$(node <<'ROUTES'
+const { readFileSync } = require('node:fs');
+function read(path) {
+  try { return readFileSync(path, 'utf8').trim(); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  }
+}
+const rows = path => read(path).split('\\n').map(line => line.trim().split(/\\s+/));
+function usable(device, flags) {
+  const bits = parseInt(flags, 16);
+  if (device === 'lo' || !(bits & 1) || (bits & 0x200)) return false; // RTF_UP, RTF_REJECT
+  return ['up', 'unknown'].includes(read('/sys/class/net/' + device + '/operstate'));
+}
+const ipv4 = rows('/proc/net/route').some(([device, destination, , flags, , , , mask]) =>
+  destination === '00000000' && mask === '00000000' && usable(device, flags));
+const ipv6 = rows('/proc/net/ipv6_route').some(([destination, prefix, , , , , , , flags, device]) =>
+  destination === '0'.repeat(32) && prefix === '00' && usable(device, flags));
+console.log(ipv4 || ipv6 ? 'online' : 'offline');
+ROUTES
+)
+if [[ $npm_mode == offline ]]; then
+  export npm_config_offline=true
+else
+  unset npm_config_offline
+fi
 mkdir -m 0700 "$HOME" "$TMPDIR" "$HOME/.cache"
 cp -a /root/.cache/ms-playwright "$HOME/.cache/"
 chown -Rh 1000:1000 "$HOME" "$TMPDIR" /work/t3code
 run_as_t3=(setpriv --reuid 1000 --regid 1000 --clear-groups)
 "\${run_as_t3[@]}" /bin/bash -ec '
   id
-  printf "HOME=%s TMPDIR=%s npm_config_offline=%s\\n" "$HOME" "$TMPDIR" "$npm_config_offline"
+  printf "HOME=%s TMPDIR=%s npm_config_offline=%s\\n" "$HOME" "$TMPDIR" "\${npm_config_offline-unset}"
   exec tar -xf /opt/t3-deps.tar
 '
 
