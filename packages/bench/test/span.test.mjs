@@ -103,6 +103,7 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   assert.equal(record.summary[1].medianMs, null);
   assert.deepEqual(record.summary[2].rangeMs, [2, 2]);
   assert.equal(record.summary[2].speedupOverOne, null, "one failed round invalidates the comparison");
+  assert.equal(record.comparisons, undefined);
   assert.doesNotMatch(formatSpanReport(record), /2\.00x over one/);
   assert.deepEqual(await readdir(root), []);
   const saved = membershipWire.document(await readFile(await writeSpanRecord(record, root)));
@@ -508,7 +509,7 @@ test("matched Span controls pair budgets and prove first and steady workloads in
     await writeFile(join(work(env), "proof"), "hello");
     if (repeat) {
       assert.equal(dirname(work(repeat.env)), `${dirname(work(env))}-steady`);
-      await writeFile(join(work(repeat.env), "proof"), members.length === 1 ? "wrong" : "hello");
+      await writeFile(join(work(repeat.env), "proof"), members.length === 1 && cpus === 4 ? "wrong" : "hello");
     }
     const boot = index => `fabric-span: boot-id=0000000${index}-0000-0000-0000-000000000000`;
     const records = members.length > 1 ? [{ provider: members[1], exit: { status: 0 } }] : [];
@@ -519,18 +520,19 @@ test("matched Span controls pair budgets and prove first and steady workloads in
         ...(repeat && { steadyMs: 4, steady: { exit: { status: 0 }, records } }) } }),
     };
   }
-  const first = await runSpanBenchmark({ ...options, run, maxRuns: 2, only: ["persistent-span"] });
+  const first = await runSpanBenchmark({ ...options, run, maxRuns: 3, only: ["persistent-span", "persistent-wide"] });
   assert.equal(first.plan.matchedControls, true);
-  assert.equal(first.runs.length, 2);
-  assert.equal(first.remaining, 12);
+  assert.equal(first.runs.length, 3);
+  assert.equal(first.remaining, 13);
   assert.deepEqual(first.runs[0].reuse.bootIds.map(({ provider }) => provider.id), ["a", "b"]);
   assert.deepEqual(first.runs[0].reuse.steady.hashes, [{ path: "proof", sha256: digest("hello") }]);
+  assert.deepEqual(first.runs[2].errors, ["Steady: SHA-256 mismatch for proof"]);
   const complete = await runSpanBenchmark({ ...options, run, previous: {
     plan: first.plan, startedAt: first.startedAt, kernels: first.kernels, alone: [], warmup: first.warmup, runs: first.runs,
   } });
   assert.equal(complete.complete, true);
-  assert.equal(observations.length, 14);
-  assert.equal(observations.filter(item => item.repeat).length, 4, "resuming does not rerun completed pairs");
+  assert.equal(observations.length, 16);
+  assert.equal(observations.filter(item => item.repeat).length, 6, "resuming does not rerun completed pairs");
   const steady = complete.runs.find(run => run.arm === "persistent-span");
   for (const arm of ["wide", "supervised-wide", "persistent-wide"]) {
     const { reservation } = complete.runs.find(run => run.arm === arm);
@@ -538,12 +540,101 @@ test("matched Span controls pair budgets and prove first and steady workloads in
     assert.equal(reservation.members.length, 1);
   }
   const byArm = Object.fromEntries(complete.summary.map(row => [row.arm, row]));
+  assert.deepEqual(complete.runs.find(run => run.arm === "persistent-one").reservation,
+    { cpus: 2, memoryMiB: 256, members: [{ provider: providers[0], cpus: 2, memoryMiB: 256 }] });
   assert.equal(byArm["persistent-span"].medianSteadyMs, 4);
   assert.equal(byArm["persistent-span"].files, 4);
   assert.equal(byArm["persistent-wide"].medianSteadyMs, null);
   assert.ok(complete.runs.find(run => run.arm === "persistent-wide").errors.includes("Steady: SHA-256 mismatch for proof"));
+  assert.deepEqual(complete.comparisons.filter(row => row.reference === "persistent-wide").map(row => row.speedup), [null, null]);
   assert.equal(spanExitStatusFor({ ...complete, alone: [] }), 1);
   assert.deepEqual(await readdir(root), [], "both output trees are removed");
+});
+
+test("matched Span comparisons use complete verified cold, first and steady series with their own references", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-comparisons-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const out = join(root, "records");
+  const providers = ["a", "b"].map(id => ({ id, name: id }));
+  const physicalHosts = ["A", "B"].map(hostIdentity);
+  const timings = {
+    one: [[120, 40, 80]], wide: [[100, 30, 50]],
+    supervised: [[100, 24, 56]], "supervised-wide": [[100, 16, 24]], span: [[100, 8, 16]],
+    "persistent-one": [[100, 30, 50], [60, 12, 28]], "persistent-wide": [[100, 20, 36], [60, 8, 12]],
+    "persistent-span": [[100, 10, 18], [60, 4, 6]],
+  };
+  const calls = new Map();
+  const options = {
+    root, providers, physicalHosts, rounds: 2, cpus: 2, backend: "wasm", workload: "command",
+    execution: executionFor(providers), matchedControls: true,
+    work: { command: ["/bin/sh"], expected: new Map([["proof", digest("output")]]), output: "out" },
+    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+    sampleLoad: async () => [], signal: t.signal,
+    async run({ providers: members, cpus, memoryMiB, supervise, repeat, env }) {
+      const size = members.length > 1 ? "span" : cpus === 4 ? "wide" : "one";
+      const coldArm = { one: "supervised", wide: "supervised-wide", span: "span" }[size];
+      const arm = repeat ? `persistent-${size}` : supervise ? coldArm : size;
+      assert.equal(memoryMiB, size === "wide" ? 512 : 256);
+      const index = calls.get(arm) ?? 0;
+      calls.set(arm, index + 1);
+      const [first, steady] = timings[arm];
+      const proof = env => writeFile(join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "proof"), "output");
+      await proof(env);
+      if (repeat) await proof(repeat.env);
+      const records = members.slice(1).map(provider => ({ provider, exit: { status: 0 } }));
+      return { exit: { status: 0 }, records, work: { start: 0, end: first[index] },
+        members: members.map(provider => ({ provider, onlineCpus: cpus })),
+        agentDiagnostics: members.map((provider, i) => ({ provider,
+          text: `fabric-span: boot-id=0000000${i + 1}-0000-0000-0000-000000000000` })),
+        ...(supervise && { lifecycle: { openMs: 3, firstMs: first[index], closeMs: 2,
+          ...(repeat && { steadyMs: steady[index], steady: { exit: { status: 0 }, records } }) } }),
+      };
+    },
+  };
+  const initial = await runSpanBenchmark({ ...options, only: ["persistent-span", "persistent-one"], maxRuns: 5 });
+  const initialSteady = initial.comparisons.find(row => row.reference === "persistent-one" && row.phase === "steady");
+  assert.deepEqual(initialSteady, { reference: "persistent-one", arm: "persistent-span", phase: "steady",
+    referenceMs: null, measuredMs: 5, speedup: null });
+  await writeSpanRecord(initial, out);
+  const { previous } = await openSpanRecord(out, initial.plan);
+  const complete = await runSpanBenchmark({ ...options, previous });
+  assert.equal(complete.complete, true);
+  assert.deepEqual([...calls.values()], Array(8).fill(3), "resume fills only the missing measurements and warm-ups");
+  assert.deepEqual(complete.comparisons.map(row => [row.reference, row.arm, row.phase, row.referenceMs, row.measuredMs, row.speedup]), [
+    ["supervised", "span", "cold", 40, 12, 40 / 12],
+    ["supervised-wide", "span", "cold", 20, 12, 20 / 12],
+    ["persistent-one", "persistent-span", "first", 40, 14, 40 / 14],
+    ["persistent-wide", "persistent-span", "first", 28, 14, 2],
+    ["persistent-one", "persistent-span", "steady", 20, 5, 4],
+    ["persistent-wide", "persistent-span", "steady", 10, 5, 2],
+  ]);
+  assert.equal(complete.summary.find(row => row.arm === "persistent-span").speedupOverOne, 60 / 14);
+  const report = formatSpanReport(complete);
+  assert.match(report, /4\.29x over one \(ordinary guest first command\)/);
+  assert.match(report, /cold supervised vs span · increased aggregate CPU and RAM · 40\.00 ms vs 12\.00 ms · 3\.33x speedup/);
+  assert.match(report, /steady persistent-wide vs persistent-span · equal aggregate CPU and RAM · 10\.00 ms vs 5\.00 ms · 2\.00x speedup/);
+
+  const progress = { ...complete, alone: [] };
+  const changeSpan = (runs, round, change) => runs.map(run => run.arm === "persistent-span" && run.round === round ? change(run) : run);
+  for (const [name, changed] of [
+    ["wrong round ID", { runs: changeSpan(progress.runs, 2, run => ({ ...run, round: 3 })) }],
+    ["duplicate round ID", { runs: changeSpan(progress.runs, 2, run => ({ ...run, round: 1 })) }],
+    ["failed warm-up", { warmup: changeSpan(progress.warmup, 0, run => ({ ...run, errors: ["failed"] })) }],
+    ["missing warm-up", { warmup: progress.warmup.filter(run => run.arm !== "persistent-span") }],
+    ["zero first time", { runs: changeSpan(progress.runs, 2, run => ({ ...run, reuse: { ...run.reuse, firstMs: 0 } })) }],
+    ["nonfinite steady time", { runs: changeSpan(progress.runs, 2, run => ({ ...run, reuse: { ...run.reuse, steadyMs: Infinity } })) }],
+    ["missing first hash", { runs: changeSpan(progress.runs, 2, run => ({ ...run, hashes: [] })) }],
+    ["missing first placement", { runs: changeSpan(progress.runs, 2, run => ({ ...run, records: [] })) }],
+    ["missing steady hash", { runs: changeSpan(progress.runs, 2, run => ({ ...run,
+      reuse: { ...run.reuse, steady: { ...run.reuse.steady, hashes: [] } } })) }],
+    ["missing steady placement", { runs: changeSpan(progress.runs, 2, run => ({ ...run,
+      reuse: { ...run.reuse, steady: { ...run.reuse.steady, records: [] } } })) }],
+  ]) {
+    const incomplete = await runSpanBenchmark({ ...options, previous: { ...progress, ...changed }, maxRuns: 0 });
+    assert.deepEqual(incomplete.comparisons.filter(row => row.arm === "persistent-span").map(row => row.speedup),
+      [null, null, null, null], name);
+    assert.deepEqual(incomplete.comparisons.filter(row => row.arm === "span"), complete.comparisons.slice(0, 2), name);
+  }
 });
 
 test("distributed Span phases count only successful exits on selected remote members", async t => {
@@ -667,7 +758,7 @@ test("Span preflights the reservations of only the selected missing steps", asyn
   };
   let previous;
   for (const [arm, ids, repeat] of [
-    ["one", ["a"], false], ["supervised", ["a"], false], ["span", ["a", "b"], false],
+    ["one", ["a"], false], ["supervised", ["a"], false], ["persistent-one", ["a"], true], ["span", ["a", "b"], false],
     ["persistent-span", ["a", "b"], true],
   ]) {
     const record = await runSpanBenchmark({ ...options, only: [arm], previous });

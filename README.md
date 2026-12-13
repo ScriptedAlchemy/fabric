@@ -295,8 +295,9 @@ same time. The [tools image recipe](native/span/mix-work/README.md) pins the Fab
 checkout, compilers, browsers and data. Project files, `node_modules` and build
 outputs live on the same shared Fabric export. You can also supply the image as
 an uncompressed export with `--root ARCHIVE.tar`. Real workloads run in native
-ARM64 guests. Run `--workload mix --tier base --local-providers 2` to smoke-test the
-record and mixed workload harness with BusyBox on Wasm or native guests.
+ARM64 guests. Use `--workload mix --tier base --local-providers 2 --only alone,one,wide`
+for a local correctness check with BusyBox. A distributed sample needs work on
+another physical host.
 
 The mix measures each job alone first. It compares one guest with five vCPUs, one
 with ten, a span of five plus five, and independent guest jobs dispatched in one
@@ -335,7 +336,14 @@ runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
 
 Use `--matched-controls` to add supervised single-member arms (`supervised`,
-`supervised-wide`) and paired-command arms (`persistent-wide`, `persistent-span`).
+`supervised-wide`) and paired-command arms (`persistent-one`, `persistent-wide`,
+`persistent-span`). The `comparisons` rows divide the single-machine median by
+the distributed median. A value above 1 means the distributed command finished
+sooner. Compare `supervised` with `span` to see what adding a machine buys at
+the same per-guest size. Compare `supervised-wide` with `span` to keep the total
+resources fixed. Cold command timing starts once guests are ready. Persistent
+comparisons report the first and second commands separately. Check the recorded
+host loads and placement before attributing a difference to distribution.
 The wide arms reserve the same total CPU and RAM as the distributed arms. A
 persistent run opens a Span once, runs a first and a steady command against
 separate output directories, checks both sets of digests and then closes the span.
@@ -452,6 +460,19 @@ This needs only `npm ci --ignore-scripts`, with no kernel or Docker build. The d
 Service handles report their host, release digest and contract version. Detaching an observer leaves the service alive. Closing its owning coordinator tears down its service graph. Persistence lasts for the host process; placement is explicit, and uncertain calls are never replayed. Application-host authorization is separate from job enrollment. [Application API and trust boundaries](packages/application/README.md) · [Complete demo](demos/application/README.md) · [Pack the application runtime without kernels](RELEASING.md#application-packages-without-kernels)
 
 ## Benchmarks
+
+To compare one machine with two, set `ORIGIN` and `PEER` to enrolled provider
+names on distinct physical hosts. The first provider runs the single-machine
+reference. The wide control below needs 10 vCPUs and 2 GiB on that host.
+Run the same command with `--backend wasm` and a fresh output directory to
+measure portable guests. See [the Span comparisons](#one-command-across-guests)
+for timing boundaries and how to read the ratios.
+
+```sh
+fabric bench span --workload hash --backend native-vm --job-mib 64 \
+  --provider "$ORIGIN" --provider "$PEER" --cpus 5 --memory-mib 1024 \
+  --matched-controls --rounds 3 --out ./span-native
+```
 
 Choose the workload by the question you want to answer.
 
