@@ -55,6 +55,10 @@ The more recent workload records help distinguish demonstrated gains from unreso
 
 Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy jiffies also include time when a vCPU waits for a remote page or its host thread is not scheduled; they are not a measurement of physical host CPU consumption. Separating file caches can reduce fetches without proving that disk I/O is local to each host or that a workload finishes sooner.
 
+## Physical Span placement
+
+On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. The GX10 and GN100 split the two-host run 40/40. With Mac Studio enrolled on a newer build, automatic placement split the work 79/1/0 and explicit placement split it 27/27/26 in GX10, GN100, Studio order. The runs establish placement and output correctness. [Physical Span placement record](results/span-physical-placement-2026-12-13.json)
+
 ## Historical: Last shared-guest trials
 
 These trials closed the question of one Linux guest spanning hosts. The guest was the emulated Wasm guest with software page coherence between hosts, run from a historical stage because its runtime and pager are no longer in this tree. The harnesses were deleted after these records.

@@ -96,7 +96,7 @@ test("span benchmark rotates arms, verifies actual files and records every attem
   assert.deepEqual(validSpan.memberReceipts.map(({ provider, processes }) => [provider.name, processes]), [["alpha", 1], ["beta", 1]]);
   assert.match(validSpan.agentDiagnostics[0].text, /exec-local=2/);
   const invalidSpan = record.runs.find(run => run.arm === "span" && run.errors.length);
-  assert.deepEqual(invalidSpan.errors, ["No successful workload ran on a different physical host"]);
+  assert.deepEqual(invalidSpan.errors, ["Expected successful work on every remote physical host"]);
   assert.equal(invalidSpan.memberReceipts[1].processes, 1, "a refused dispatch does not prove placement");
   assert.equal(invalidSpan.hashes.length, 2);
   assert.deepEqual(record.summary.map(({ files, errors }) => [files, errors]), [[4, 0], [0, 2], [2, 1]]);
@@ -168,7 +168,10 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
       if (!supervise) return run;
       // The warm-up span places nothing on another member.
       return { ...run,
-        records: span === 1 ? [] : [{ id: "remote", provider: members[2], argv0: `${spanMount}/mix-input/threads`, label: "threads", exit: { status: 0 } }],
+        records: span === 1 ? [] : [
+          { id: "remote", provider: members[2], argv0: `${spanMount}/mix-input/threads`, label: "threads", exit: { status: 0 } },
+          { id: "peer", provider: members[1], argv0: `${spanMount}/mix-input/package`, label: "package", exit: { status: 0 } },
+        ],
         agentDiagnostics: members.map(memberAccounting),
       };
     },
@@ -210,7 +213,7 @@ for (const backend of ["wasm", "native-vm"]) test(`mixed span keeps job evidence
   assert.equal(failed.jobs.find(job => job.id === "build").stderr, "shared program: cannot execute");
   assert.equal(failed.jobs.find(job => job.id === "build").outputCorrect, false);
   assert.ok(failed.jobs.filter(job => job.id !== "build").every(job => job.outputCorrect));
-  assert.ok(record.warmup.find(run => run.arm === "span").errors.includes("No successful workload ran on a different physical host"));
+  assert.ok(record.warmup.find(run => run.arm === "span").errors.includes("Expected successful work on every remote physical host"));
   const batch = record.runs.find(run => run.arm === "batch");
   assert.deepEqual(batch.jobs.find(job => job.id === "build").providers, [providers[1]]);
   const spanSummary = record.summary.find(item => item.arm === "span").jobs;
@@ -239,7 +242,7 @@ test("mixed Span timing requires a successful tagged workload and every member's
   ];
   const boot = { provider: providers[2], text: "fabric-span: boot-id=00000003-0000-0000-0000-000000000000" };
   const missing = "Missing agent accounting from c";
-  const placement = "No successful workload ran on a different physical host";
+  const placement = "Expected successful work on every remote physical host";
   const withoutLastTally = complete.slice(0, 2);
   const partial = { ...complete[2], text: complete[2].text.split(" reasons=")[0] };
   const cases = [
@@ -608,10 +611,10 @@ test("matched Span comparisons use complete verified cold, first and steady seri
     ["persistent-one", "persistent-span", "steady", 20, 5, 4],
     ["persistent-wide", "persistent-span", "steady", 10, 5, 2],
   ]);
-  assert.equal(complete.summary.find(row => row.arm === "persistent-span").speedupOverOne, 60 / 14);
+  assert.equal(complete.summary.find(row => row.arm === "persistent-span").speedupOverOne, null);
   const report = formatSpanReport(complete);
-  assert.match(report, /4\.29x over one \(ordinary guest first command\)/);
-  assert.match(report, /cold supervised vs span · increased aggregate CPU and RAM · 40\.00 ms vs 12\.00 ms · 3\.33x speedup/);
+  assert.doesNotMatch(report, /4\.29x over one \(ordinary guest first command\)/);
+  assert.match(report, /cold supervised vs span · span has 2x aggregate CPU and RAM · 40\.00 ms vs 12\.00 ms · 3\.33x speedup/);
   assert.match(report, /steady persistent-wide vs persistent-span · equal aggregate CPU and RAM · 10\.00 ms vs 5\.00 ms · 2\.00x speedup/);
 
   const progress = { ...complete, alone: [] };
@@ -672,7 +675,7 @@ test("distributed Span phases count only successful exits on selected remote mem
     });
     const valid = placed === success;
     assert.deepEqual(record.runs.map(({ errors }) => errors), valid ? [[], []] : [
-      ["No successful workload ran on a different physical host"], ["Steady: No successful steady workload ran on a different physical host"],
+      ["Expected successful work on every remote physical host"], ["Steady: Expected successful steady work on every remote physical host"],
     ]);
     const byArm = Object.fromEntries(record.summary.map(row => [row.arm, row]));
     assert.equal(byArm.span.medianMs, valid ? 5 : null);
@@ -685,12 +688,15 @@ test("Span medians require actual placement on a different physical host", async
   const root = await mkdtemp(join(tmpdir(), "test-span-physical-placement-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cases = [
-    { name: "two providers on one host", hosts: ["A", "A"], first: 1, steady: 1, coldPass: false, pairPass: false },
-    { name: "a distinct host is selected but idle", hosts: ["A", "A", "B"], first: 1, steady: 1, coldPass: false, pairPass: false },
-    { name: "only the first command crosses hosts", hosts: ["A", "A", "B"], first: 2, steady: 1, coldPass: true, pairPass: false },
-    { name: "only the steady command crosses hosts", hosts: ["A", "A", "B"], first: 1, steady: 2, coldPass: false, pairPass: false },
-    { name: "both commands cross hosts with an alias selected", hosts: ["A", "A", "B"], first: 2, steady: 2, coldPass: true, pairPass: true },
-    { name: "two distinct hosts", hosts: ["A", "B"], first: 1, steady: 1, coldPass: true, pairPass: true },
+    { name: "two providers on one host", hosts: ["A", "A"], first: [1], steady: [1], coldPass: false, pairPass: false },
+    { name: "a distinct host is selected but idle", hosts: ["A", "A", "B"], first: [1], steady: [1], coldPass: false, pairPass: false },
+    { name: "only the first command crosses hosts", hosts: ["A", "A", "B"], first: [2], steady: [1], coldPass: true, pairPass: false },
+    { name: "only the steady command crosses hosts", hosts: ["A", "A", "B"], first: [1], steady: [2], coldPass: false, pairPass: false },
+    { name: "both commands cross hosts with an alias selected", hosts: ["A", "A", "B"], first: [2], steady: [2], coldPass: true, pairPass: true },
+    { name: "third machine idle on first command", hosts: ["A", "B", "C"], first: [1], steady: [1, 2], coldPass: false, pairPass: false },
+    { name: "third machine idle on repeat", hosts: ["A", "B", "C"], first: [1, 2], steady: [1], coldPass: true, pairPass: false },
+    { name: "both peers work on both commands", hosts: ["A", "B", "C"], first: [1, 2], steady: [2, 1], coldPass: true, pairPass: true },
+    { name: "two distinct hosts", hosts: ["A", "B"], first: [1], steady: [1], coldPass: true, pairPass: true },
   ];
   for (const { name, hosts, first, steady, coldPass, pairPass } of cases) await t.test(name, async () => {
     const providers = hosts.map((_, index) => ({ id: String(index), name: `provider-${index}` }));
@@ -705,7 +711,7 @@ test("Span medians require actual placement on a different physical host", async
         const proofPath = env => join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "proof");
         await writeFile(proofPath(env), "output");
         if (repeat) await writeFile(proofPath(repeat.env), "output");
-        const placement = index => [{ provider: providers[index], exit: { status: 0 } }];
+        const placement = indices => indices.map(index => ({ provider: providers[index], exit: { status: 0 } }));
         return { exit: { status: 0 }, work: { start: 0, end: 5 }, records: members.length > 1 ? placement(first) : [],
           members: members.map(provider => ({ provider, onlineCpus: 1 })),
           agentDiagnostics: members.map((provider, i) => ({ provider,
@@ -717,9 +723,9 @@ test("Span medians require actual placement on a different physical host", async
     const initial = await runSpanBenchmark({ ...options, only: ["span", "persistent-span"] });
     assert.equal(initial.summary.find(row => row.arm === "span").medianMs, coldPass ? 5 : null);
     const persistent = initial.runs.find(run => run.arm === "persistent-span");
-    assert.deepEqual(persistent.records.map(({ provider }) => provider.id), [providers[first].id]);
-    assert.deepEqual(persistent.reuse.steady.records.map(({ provider }) => provider.id), [providers[steady].id]);
-    assert.equal(persistent.reuse.steady.errors.length, hosts[steady] === hosts[0] ? 1 : 0);
+    assert.deepEqual(persistent.records.map(({ provider }) => provider.id), first.map(i => providers[i].id));
+    assert.deepEqual(persistent.reuse.steady.records.map(({ provider }) => provider.id), steady.map(i => providers[i].id));
+    if (coldPass) assert.equal(persistent.reuse.steady.errors.length, pairPass ? 0 : 1);
 
     const out = await mkdtemp(join(root, "record-"));
     await writeSpanRecord(initial, out);
@@ -731,8 +737,8 @@ test("Span medians require actual placement on a different physical host", async
         return options.run(request);
       } });
     const byArm = Object.fromEntries(resumed.summary.map(row => [row.arm, row]));
-    assert.equal(byArm.span.speedupOverOne, coldPass ? 1 : null);
-    assert.equal(byArm["persistent-span"].speedupOverOne, pairPass ? 1 : null);
+    assert.equal(byArm.span.speedupOverOne, null);
+    assert.equal(byArm["persistent-span"].speedupOverOne, null);
     assert.equal(byArm["persistent-span"].medianSteadyMs, pairPass ? 4 : null);
   });
 });

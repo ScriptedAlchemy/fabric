@@ -92,6 +92,37 @@ that window. A successful invocation alone cannot establish scaling. Check
 physical host identity and concurrent guest CPU activity independently,
 separate cold and warm caches, and alternate repeated comparisons.
 
+### Run a paired placement comparison
+
+Pass `--compare` and name two enrolled providers on different physical hosts.
+The first provider runs every job in the one-host arm. Both providers run
+the same workload in the two-host arm.
+
+```sh
+node scripts/measure-groups.mjs --image fabric-groups:real --out paired-placement \
+  --provider ALPHA --provider BETA --compare --rounds 5
+```
+
+The comparison defaults to five rounds. It starts odd rounds on the first
+provider and even rounds on both providers. Each arm has a fresh directory
+with its plan, CLI logs, outputs and receipt checks. Keep enough disk space
+for every arm's outputs. You can use the same workspace, compression and
+placement options as for a single arm.
+
+The top-level `result.json` records the selected hosts' identities and load,
+verified guest counts by physical host, and elapsed times through output
+verification. The comparison requires successful workload on each host in
+the two-host arm and matching workload proofs, workspace, root, container
+and native Linux images across all runs. It compares compressed archives
+by their decoded hashes and retains the compressed hashes in each arm's
+record. A failed or incomplete comparison has no timing summary. A complete
+comparison reports the one-host median elapsed time divided by the two-host
+median elapsed time, with each arm's range.
+
+The first pair counts toward the summary. Image and root caches carry across
+arms, and the load samples cover the points before and after each run. The
+elapsed time includes publication and verification on the benchmark client.
+
 ### Reuse an unpacked project in Groups
 
 Prepare a directory containing `project/` from the same image used for the

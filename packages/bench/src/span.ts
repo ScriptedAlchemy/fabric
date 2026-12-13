@@ -380,11 +380,20 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
   if (previous && (!plan.resumable || !sameSpanPlan(previous.plan, plan))) {
     throw new Error("Cannot resume span runs with different or mutable workload and execution inputs.");
   }
-  const crossHostProviders = new Set(providers.flatMap(({ id }, index) =>
-    physicalHosts[index]!.id !== physicalHosts[0]!.id ? [id] : []));
-  const hasCrossHostWork = (records: SpanResult["records"]) => records.some(({ provider, exit, label }) =>
-    crossHostProviders.has(provider.id) && "status" in exit && exit.status === 0 &&
-    (!mix || mix.jobs.some(({ id }) => id !== "probe" && id === label)));
+  const hostByProvider = new Map(providers.map(({ id }, index) => [id, physicalHosts[index]!.id]));
+  const remoteHosts = new Set(hostByProvider.values());
+  remoteHosts.delete(physicalHosts[0]!.id);
+  function hasCrossHostWork(records: SpanResult["records"]) {
+    if (!remoteHosts.size) return false;
+    const idle = new Set(remoteHosts);
+    for (const { provider, exit, label } of records) {
+      const host = hostByProvider.get(provider.id);
+      if (!host || !("status" in exit) || exit.status !== 0) continue;
+      if (mix && !mix.jobs.some(({ id }) => id !== "probe" && id === label)) continue;
+      idle.delete(host);
+    }
+    return idle.size === 0;
+  }
   const startedAt = previous?.startedAt ?? new Date().toISOString();
   const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2)
     .filter(arm => arm !== "batch" || index < batchRounds!));
@@ -520,7 +529,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
       if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
       if (distributed && !hasCrossHostWork(records)) {
-        errors.push("No successful workload ran on a different physical host");
+        errors.push("Expected successful work on every remote physical host");
       }
       if (supervise && workload === "mix") {
         const finalTallyLine = /^fabric-span: member=(.+) spawned=\d+ supervised=\d+ exec-local=\d+ exec-remote=\d+ reasons=\S* outstanding=\d+$/;
@@ -565,7 +574,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
             const error = exitError(repeated.exit);
             const repeatedErrors = [...(error ? [error] : []), ...verified.issues.values()];
             if (distributed && !hasCrossHostWork(repeated.records)) {
-              repeatedErrors.push("No successful steady workload ran on a different physical host");
+              repeatedErrors.push("Expected successful steady work on every remote physical host");
             }
             const jobs = mix && await Promise.all(mix.jobs.map(async ({ id }) => ({
               id, ...await readMixObservation(steady, id, mix.tier, true),
@@ -648,6 +657,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         ...(jobs && { jobs }) };
     });
     function comparison(arm: Arm) {
+      if (options.matchedControls && arm !== "wide") return null;
       const count = arm === "batch" ? batchRounds! : rounds;
       if (!count) return null;
       function matchedMedian(target: Arm) {
@@ -724,7 +734,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         warm ? `One warm-up per arm precedes the rotated measured orders (${orders.map(order => order.join(", ")).join(" / ")}).`
           : `No warm-up. Measured orders rotate (${orders.map(order => order.join(", ")).join(" / ")}).`,
         ...(plan.batchRounds ? [`The batch arm runs in the first ${plan.batchRounds} of the ${rounds} measured rounds.`] : []),
-        "The span and persistent-span arms require each command to run a successful workload process on a selected physical host other than the origin.",
+        "The span and persistent-span arms require each command to run a successful workload process on every selected physical host other than the origin.",
         "Work medians exclude the warm-up and invalid runs. Speedup over one divides the ordinary one-guest work median by the arm's work median. Both medians require successful warm-ups when enabled and all planned matching rounds.",
         "wallMs measures submission through receipt collection. Member timings include admission and boot observations, span agent delivery through hello, and provider timings.",
         ...(options.matchedControls ? [
@@ -828,7 +838,7 @@ export function formatSpanReport(record: SpanBenchmarkRecord) {
   if (record.comparisons) {
     const time = (ms: number | null) => ms === null ? "unavailable" : `${ms.toFixed(2)} ms`;
     for (const { reference, arm, phase, referenceMs, measuredMs, speedup } of record.comparisons) {
-      const capacity = reference.endsWith("-wide") ? "equal aggregate CPU and RAM" : "increased aggregate CPU and RAM";
+      const capacity = reference.endsWith("-wide") ? "equal aggregate CPU and RAM" : `span has ${record.providers.length}x aggregate CPU and RAM`;
       const ratio = speedup === null ? "speedup unavailable" : `${speedup.toFixed(2)}x speedup`;
       arms.push(`${phase} ${reference} vs ${arm} · ${capacity} · ${time(referenceMs)} vs ${time(measuredMs)} · ${ratio}`);
     }
