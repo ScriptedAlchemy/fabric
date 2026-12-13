@@ -57,7 +57,7 @@ Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy 
 
 ## Physical Span placement
 
-On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. The GX10 and GN100 split the two-host run 40/40. With Mac Studio enrolled on a newer build, automatic placement split the work 79/1/0 and explicit placement split it 27/27/26 in GX10, GN100, Studio order. The runs establish placement and output correctness. [Physical Span placement record](results/span-physical-placement-2026-12-13.json)
+On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. In the two-host run, automatic placement put 40 workers on the GX10 and 40 on the GN100. A newer build added Mac Studio as a third member. There, automatic placement put 79 workers on the GX10, 1 on the GN100 and none on Mac Studio, and explicit placement put 27, 27 and 26 on the same three. Each configuration ran once. The runs establish placement and output correctness. They do not measure speedup or repeatability. [Physical Span placement record](results/span-physical-placement-2026-12-13.json)
 
 ## Historical: Last shared-guest trials
 

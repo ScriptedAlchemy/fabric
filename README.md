@@ -340,27 +340,27 @@ names the solo jobs. The record keeps its full plan, so later runs fill in the r
 
 Use `--matched-controls` to add supervised single-member arms (`supervised`,
 `supervised-wide`) and paired-command arms (`persistent-one`, `persistent-wide`,
-`persistent-span`). The `comparisons` rows divide the single-machine median by
+`persistent-span`). The `comparisons` rows divide the one-machine median by
 the distributed median. A value above 1 means the distributed command finished
-sooner. Compare `supervised` with `span` to see what adding a machine buys at
-the same per-guest size. Compare `supervised-wide` with `span` to keep the total
+sooner. Compare `supervised` with `span` to measure an added machine at the
+same per-guest size. Compare `supervised-wide` with `span` to keep the total
 resources fixed. Cold command timing starts once guests are ready. Persistent
 comparisons report the first and second commands separately. Check the recorded
 host loads and placement before attributing a difference to distribution.
 The wide arms reserve the same total CPU and RAM as the distributed arms. A
-persistent run opens a Span once, runs a first and a steady command against
+persistent run opens one span, runs a first and a steady command against
 separate output directories, checks both sets of digests and then closes the span.
 The record keeps member boot IDs, per-member reservations, and separate open,
 first-command, steady-command and close timings. These arms retain the regular
-cold controls. Plain guests still have private writable scratch, while supervised
-arms use Span's shared scratch and sealed roots; the controls do not isolate the
-filesystem policy from supervision alone. Resume happens between measured
-samples, never between the two commands on one open Span.
+cold controls. Plain guests keep private writable scratch. Supervised arms use
+Span's shared scratch and sealed roots, so the controls do not separate the
+filesystem policy from supervision. A resumed series continues between measured
+samples and never splits the two commands of one persistent sample.
 `--batch-rounds N` keeps the batch arm to the first N measured rounds.
 
-The mix is the measurement. `--workload hash` is a quick check that placement works,
-not a result: it runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
-verifies their 80 files in each of its three arms in seconds.
+`--workload hash` runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
+verifies their 80 files in each arm. Its short CPU-bound jobs check placement and
+output. The mix adds builds, compression, rendering and a wake probe.
 For a build benchmark, use `--workload command --image REF --output-dir DIR --manifest FILE`
 and pass the command after `--`. Set DIR relative to the benchmark export mounted at `/span-bench`.
 The manifest maps paths relative to the output directory to
@@ -467,9 +467,9 @@ Service handles report their host, release digest and contract version. Detachin
 ### One machine versus two
 
 Each row compares the same workload on one physical machine and on two. Times are medians.
-Divide the one-machine median by the two-machine median to get the ratio, using unrounded times.
-A ratio above 1 means the two-machine median was lower. Compare within a row because the workloads,
-timing boundaries and host loads differ. Follow a mode link for the raw measurements.
+The ratio is the one-machine median divided by the two-machine median, computed from unrounded times.
+A ratio above 1 means the two-machine median was lower. Rows differ in workload, timing boundaries
+and host load, so compare within a row. Each mode links to its raw measurements.
 
 | Mode | Workload | One machine | Two machines | Ratio | Runs per setup |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -482,29 +482,35 @@ timing boundaries and host loads differ. Follow a mode link for the raw measurem
 | [Groups · native VM](demos/cluster/results/groups-mix-real-two-host-2026-12-12.json) | Mixed workload with private scratch | 30.47 s | 29.41 s | 1.04× | 5 retained |
 | [Span · native VM](demos/cluster/results/span-matched-controls-two-host-2026-12-12.json) | One command, 80 SHA-256 workers × 1 GiB | 35.43 s | 26.99 s | 1.31× | 3 |
 
-**Fleet and Batch** used two GX10s on December 6, 2026. Fleet timed the whole queue of 1–24 MiB jobs,
-including placement, boot and teardown. Batch timed the CLI for 64–256 MiB jobs with one guest at a time
+The Fleet and Batch rows used two GX10s on December 6, 2026. Fleet timed the whole queue of jobs sized 1, 8 or 24 MiB,
+including placement, boot and teardown. Batch timed the CLI for jobs sized 64, 128 or 256 MiB with one guest at a time
 per host. Both use the same scheduler. [Admission settings and host load](demos/cluster/BENCHMARKS.md#concurrent-admission)
 
-**Groups** timed CLI launch through output verification on a GX10 and an Acer GN100 on December 12.
+The Groups rows ran on a GX10 and an Acer GN100 on December 12 and timed CLI launch through output verification.
 The split workload used warm roots and learned placement on both sides. The private-scratch result was
-inconclusive. Its five retained pairs out of ten had overlapping ranges (30.20–30.69 s and 27.98–30.51 s).
+inconclusive. The five retained pairs out of ten had overlapping ranges. One machine took 30.20 to 30.69 s
+and two took 27.98 to 30.51 s.
 
-**Span** timed the command after guest startup on December 12. Adding a GX10 doubled the allocation
+The Span row timed the command after guest startup on December 12. Adding a GX10 doubled the allocation
 from 20 to 40 vCPUs. Other tenants were busy during every two-machine run, and those runs ranged from
-21.41 to 37.43 s. The observed ratio does not establish a repeatable gain.
+21.41 to 37.43 s. This ratio does not establish a repeatable gain.
 
 A [separate placement check](demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
 verified all 80 hashes. Automatic placement gave the two GB10s and Mac Studio 79, 1 and 0 workers.
-Explicit placement gave them 27, 27 and 26. There was no one-machine control for that check.
-Span places new processes. The [archived Popcorn Linux experiment](demos/cluster/results/popcorn-arm64-kvm-2026-12-08.json)
+Explicit placement gave them 27, 27 and 26. That check had no one-machine control.
+Span chooses a member for a process at exec and does not move it afterward. The
+[archived Popcorn Linux experiment](demos/cluster/results/popcorn-arm64-kvm-2026-12-08.json)
 tested migration of running threads.
 
 ### Run a comparison
 
 To compare one machine with two, set `ORIGIN` and `PEER` to enrolled provider
-names on distinct physical hosts. The first provider runs the single-machine
-reference. The wide control below needs 10 vCPUs and 2 GiB on that host.
+names on distinct physical hosts. The first provider runs the one-machine
+baseline. The wide control below needs 10 vCPUs and 2 GiB on that host.
+This example uses 64 MiB per worker and five vCPUs per guest. The Span row
+above used the [scale driver](scripts/measure-span/bench74/scale.mjs) with
+1 GiB per worker and 20 vCPUs per guest.
+
 Run the same command with `--backend wasm` and a fresh output directory to
 measure portable guests. See [the Span comparisons](#one-command-across-guests)
 for timing boundaries and how to read the ratios.
@@ -516,8 +522,9 @@ fabric bench span --workload hash --backend native-vm --job-mib 64 \
 ```
 
 For Fleet, use a fleet with exactly two ready providers on different machines. The provider with the most advertised cores runs the
-baseline, with ties broken by name. Check the job counts by host in the report. For Groups, build the
-[tools image](native/span/mix-work/README.md) and set `IMAGE` to its tag. Use fresh output directories.
+baseline, with ties broken by name. Check `jobsByHost` for each arm in the saved record. For Groups, build
+[the image with the probe](native/span/mix-work/README.md#compare-independent-fleet-guests)
+and set `IMAGE` to `fabric-groups:real`. Use fresh output directories.
 
 ```sh
 fabric bench fleet --backend native-vm --rounds 3 --out ./fleet-native

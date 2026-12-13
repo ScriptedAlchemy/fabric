@@ -7,8 +7,8 @@ guest can place eligible child processes on other members. The program checks ev
 prints how many jobs started on each other member and runs a second command on the same booted guests. Then it
 closes the span and prints each member's report.
 
-The demo checks process placement inside one supervised command. Use
-[`fabric bench span`](#compare-one-machine-with-two) for repeated cold and steady measurements.
+The demo checks where the processes of a supervised command run. For repeated cold and steady
+measurements, use [`fabric bench span`](#compare-one-machine-with-two).
 
 Build the checkout, then run the loopback smoke from the repository root.
 
@@ -29,16 +29,15 @@ Keep the same `FABRIC_HOME` as the provider.
 node demos/span/span.mjs "$FABRIC_ORIGIN/node/mf-manifest.json"
 ```
 
-`PROVIDERS=alpha,beta` selects members,
-the first being the origin. `BACKEND=native-vm` pins the backend. `JOBS` and `JOB_MIB` set the work size. A
-program needs a provider running on its own machine, because members are submitted with that provider's
-enrollment. A browser page cannot open a span.
+`PROVIDERS=alpha,beta` selects members, and the first is the origin. `BACKEND=native-vm` pins the backend.
+`JOBS` and `JOB_MIB` set the work size. A program needs a provider running on its own machine, because
+members are submitted with that provider's enrollment. A browser page cannot open a span.
 
 ## Compare one machine with two
 
 Use two [enrolled providers](../fabric/MEMBERSHIP.md) on distinct physical
-machines, for example `alpha` and `beta`. Keep the same backend and work size throughout. Native Span members require ARM64 guests and the
-built Span agent.
+machines, for example `alpha` and `beta`. Keep the same backend and work size
+throughout. Native Span members require ARM64 guests and the built Span agent.
 The matched wide control runs one ten-vCPU, 2048 MiB guest on `alpha`, so that
 host needs those resources even though the distributed arm uses five vCPUs and
 1024 MiB on each machine.
@@ -55,13 +54,13 @@ on `alpha`. `supervised` uses one Span member with the same per-guest size. `sup
 the aggregate ten vCPUs and 2048 MiB. `span` uses five vCPUs and 1024 MiB on each of two members. Compare `span`
 with `supervised` to add capacity or with `supervised-wide` to hold total resources fixed.
 
-The ordinary one-guest work interval starts at the client booted event and ends
-after command execution. Its wall time also includes admission, boot and receipt
-collection. The cold supervised controls start after all Span members are ready
-and time the first command. Persistent comparisons open one Span, run a first
-command and then a steady command, and report those phases separately. The
-benchmark warms each arm once unless you pass `--no-warmup`. Compare the
-record's medians and ranges, not a single console line.
+The ordinary one-guest work interval runs from the client's booted event until the
+client receives the job result, so it can include command startup. Its wall time
+runs from submission through receipt collection. The cold supervised controls
+start after all Span members are ready and time the first command. Persistent
+comparisons open one Span, run a first command and then a steady command, and
+report those phases separately. Unless you pass `--no-warmup`, the benchmark
+warms each arm once. Compare the medians and ranges in the saved record.
 
 Open the `span-*.json` record in `./span-native`. Check `complete`, the
 `comparisons` rows and the host load before and after each run. Verify that
@@ -71,7 +70,7 @@ the second command in a persistent run. For the mixed workload, inspect
 per-job placement. A probe alone cannot qualify a distributed result.
 
 The loopback smoke at the top of this page checks local behavior. Two providers
-on one machine cannot pass the distributed benchmark’s host check.
+on one machine cannot pass the distributed benchmark's host check.
 
 See [measured comparisons](../../README.md#one-machine-versus-two) and
 [Span controls and timing](../../README.md#one-command-across-guests).

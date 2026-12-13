@@ -22,10 +22,10 @@ fabric bench fleet --rounds 3
 
 ## Compare one machine with two
 
-Run from an enrolled machine using its provider’s `FABRIC_HOME`. Choose a fleet
-with exactly two ready providers on different physical machines. Fleet uses
-every ready provider. The provider with the most advertised cores runs the
-one-machine baseline, with ties broken by name.
+Run the benchmark on an enrolled machine with its provider's `FABRIC_HOME`.
+The benchmark uses every ready provider, so the fleet needs exactly two ready
+providers on different physical machines. The provider with the most advertised
+cores runs the one-machine baseline, with ties broken by name.
 
 ```sh
 fabric bench fleet --backend native-vm --rounds 3 --out ./fleet-native
@@ -38,11 +38,12 @@ on one provider and across the fleet. Jobs alternate between one and two
 vCPUs. Timing includes placement, admission, boot, execution and teardown.
 
 Read `fleetComparison` in the saved JSON. When its status is `available`,
-compare `one.medianMs` with `all.medianMs` and check `jobsByHost` on each side.
-The ratio requires complete rounds, matching digests and guest images, and
-verified jobs on each selected host in every distributed round. An
-`unavailable` comparison gives the reason. The `network` field alone describes
-the selected hosts and cannot establish where jobs finished.
+compare `one.medianMs` with `all.medianMs` and check `jobsByHost` for both arms.
+The comparison is available only when every round is complete, every digest
+matches, every job used the same backend and guest image, and each selected
+host finished jobs in every distributed round. An `unavailable` comparison
+gives the reason. The `network` field describes the selected hosts. It does
+not show where jobs finished.
 
 For a local correctness check, use the loopback smoke above. See the
 [measured comparisons](../../README.md#one-machine-versus-two) for hardware results.
@@ -51,7 +52,7 @@ For a local correctness check, use the loopback smoke above. See the
 
 A text line runs under the guest's `/bin/sh -c`. Empty lines and lines starting with `#` are skipped. A line starting with `{` is a JSON job object. Use `command` and optional `args`, `cwd`, `env`, `cpus`, `memoryMiB`, `input`, `timeoutMs`, and `backend`. A job can pin a provider by setting `"where":{"kind":"provider","id":"SHA256:…"}`.
 
-By default, the provider uses a native VM when available and Wasm otherwise.
+By default, the provider uses a native VM when its probe passes and Wasm otherwise.
 Guests below 128 MiB use Wasm. Both backends support mounted exports. A Wasm
 receipt can include `"fallback":{"from":"native-vm","why":"…"}`. Setting
 `"backend":"wasm"` or `"backend":"native-vm"` pins the backend. A provider

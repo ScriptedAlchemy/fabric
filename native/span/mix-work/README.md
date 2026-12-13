@@ -94,34 +94,36 @@ separate cold and warm caches, and alternate repeated comparisons.
 
 ### Run a paired placement comparison
 
-Pass `--compare` and name two enrolled providers on different physical hosts.
-The first provider runs every job in the one-host arm. Both providers run
-the same workload in the two-host arm.
+Build `fabric-groups:real` with the probe as shown above. Pass `--compare`
+and name two enrolled providers on different physical machines. In each
+round, ALPHA runs all the jobs once. For the other run, ALPHA and BETA
+split the same jobs between them.
 
 ```sh
 node scripts/measure-groups.mjs --image fabric-groups:real --out paired-placement \
   --provider ALPHA --provider BETA --compare --rounds 5
 ```
 
-The comparison defaults to five rounds. It starts odd rounds on the first
-provider and even rounds on both providers. Each arm has a fresh directory
-with its plan, CLI logs, outputs and receipt checks. Keep enough disk space
-for every arm's outputs. You can use the same workspace, compression and
-placement options as for a single arm.
+The default is five rounds. Odd rounds start with one machine. Even rounds
+start with two. Each run gets a fresh directory for its plan, CLI logs,
+outputs and receipts. Allow space for all ten runs. You can use the same
+workspace, compression and placement options as for a single run.
 
-The top-level `result.json` records the selected hosts' identities and load,
-verified guest counts by physical host, and elapsed times through output
-verification. The comparison requires successful workload on each host in
-the two-host arm and matching workload proofs, workspace, root, container
-and native Linux images across all runs. It compares compressed archives
-by their decoded hashes and retains the compressed hashes in each arm's
-record. A failed or incomplete comparison has no timing summary. A complete
-comparison reports the one-host median elapsed time divided by the two-host
-median elapsed time, with each arm's range.
+Read `paired-placement/result.json` before comparing times.
 
-The first pair counts toward the summary. Image and root caches carry across
-arms, and the load samples cover the points before and after each run. The
-elapsed time includes publication and verification on the benchmark client.
+- Check `ok` and `errors`. A failed or incomplete comparison has no summary.
+- Check `runs[].groupsByHost` for completed work on both machines in each
+  two-machine run. Compare the host identities and load samples in
+  `before` and `after`. These samples can miss changes during a run.
+- Check `inputs` and `proofs`. The workspace, root, container image, native
+  Linux image and verified outputs must match across runs. Groups compares
+  decoded archive hashes and saves the compressed hashes in each run's record.
+
+`summary.ratioOfMedians` divides the one-machine median by the two-machine
+median. Read it alongside the ranges in `summary.one` and `summary.two`.
+The clock starts at CLI launch and stops after the client verifies the
+published outputs. The first pair counts. Later runs reuse image and root
+caches.
 
 ### Reuse an unpacked project in Groups
 
