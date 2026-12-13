@@ -1,25 +1,38 @@
 # One command across machines from a program
 
-[`span.mjs`](span.mjs) is a Node program that imports `unkernel_remote/span` from the Fabric remote, as
-[the consumer demo](../consumer/README.md) imports `unkernel_remote/machine`. It opens a span of one guest per
-provider with five vCPUs each and runs one command that starts 40 hashing jobs as separate processes. The origin
-guest can place eligible child processes on other members. The program checks every digest,
-prints how many jobs started on each other member and runs a second command on the same booted guests. Then it
-closes the span and prints each member's report.
+Use Span when one command already starts parallel processes. For example,
+a build tool can launch several compiler processes and wait for them. Span
+starts the build tool in the origin guest and can start eligible children on
+other members. Each process stays where it starts. A single process with
+many threads still runs in one guest.
 
-The demo checks where the processes of a supervised command run. For repeated cold and steady
-measurements, use [`fabric bench span`](#compare-one-machine-with-two).
+## Try Span locally
 
-Build the checkout, then run the loopback smoke from the repository root.
+[Build the checkout](../../README.md#build-from-source), then run the demo from the repository root.
 
 ```sh
 node demos/span/smoke.mjs
 ```
 
-The smoke starts two providers on this machine, serves the remotes over HTTP and runs the program against the Node
-remote's manifest URL. It leaves the backend to `openSpan`, which uses native VM guests on an ARM64 provider that
-offers them and Wasm guests otherwise. The program loads the span agent from `span/` beside the remote and checks it against
-`span/manifest.json`.
+The demo starts two providers on this machine and runs [`span.mjs`](span.mjs)
+against the Node remote over HTTP. One shell launches 40 hash workers.
+Look for three things in the output.
+
+1. `40 digests verified` means the Node program checked each result independently.
+2. A positive count beside `fleet-2` means the second guest started work.
+   Both guests are on this machine, so this checks placement only.
+3. `second command on the same guests` shows that the program reused the open
+   span. The final report lists CPU time and process counts for each member.
+
+The number of workers placed on the second guest varies. For short jobs,
+starting a process remotely can cost more than running it on the origin.
+
+The program imports `unkernel_remote/span` through Module Federation.
+`openSpan` uses native VM guests on ARM64 providers that offer them and Wasm
+guests otherwise. It loads the agent from `span/` beside the remote and checks
+it against `span/manifest.json`.
+
+## Run across machines
 
 On an enrolled machine with a running provider, start `fabric open --no-browser`.
 In another terminal, set `FABRIC_ORIGIN` to the printed URL without `/?guest`.
@@ -32,6 +45,18 @@ node demos/span/span.mjs "$FABRIC_ORIGIN/node/mf-manifest.json"
 `PROVIDERS=alpha,beta` selects members, and the first is the origin. `BACKEND=native-vm` pins the backend.
 `JOBS` and `JOB_MIB` set the work size. A program needs a provider running on its own machine, because
 members are submitted with that provider's enrollment. A browser page cannot open a span.
+
+## When to use Groups instead
+
+If two builds both write to `dist/` and need separate copies of the same
+checkout, use [Groups with a private workspace](../../README.md#give-each-group-a-private-checkout).
+Each group can have its own CPU and memory budget. Fabric checks the declared
+outputs and publishes them together after all groups succeed.
+
+If a compiler and linker need to exchange files during one build, keep the
+build command in Span and mount the same [export](../../README.md#share-a-directory)
+on every member. Processes can exchange files there. They cannot share a
+memory address space across machines.
 
 ## Compare one machine with two
 
@@ -69,8 +94,13 @@ matches. Check that both machines did useful work on each command, including
 the second command in a persistent run. For the mixed workload, inspect
 per-job placement. A probe alone cannot qualify a distributed result.
 
-The loopback smoke at the top of this page checks local behavior. Two providers
+The local demo at the top of this page checks local behavior. Two providers
 on one machine cannot pass the distributed benchmark's host check.
+
+In the [one-to-three-machine experiment](../cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines),
+all three guests ran workers, yet the two-machine median was lower. That
+experiment used 1 GiB per worker and recorded each worker’s guest boot ID.
+The 64 MiB example above uses the standard CLI.
 
 See [measured comparisons](../../README.md#one-machine-versus-two) and
 [Span controls and timing](../../README.md#one-command-across-guests).
