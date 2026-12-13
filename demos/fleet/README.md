@@ -20,11 +20,42 @@ fabric run --preset fleet -- uname -sm
 fabric bench fleet --rounds 3
 ```
 
+## Compare one machine with two
+
+Run from an enrolled machine using its provider’s `FABRIC_HOME`. Choose a fleet
+with exactly two ready providers on different physical machines. Fleet uses
+every ready provider. The provider with the most advertised cores runs the
+one-machine baseline, with ties broken by name.
+
+```sh
+fabric bench fleet --backend native-vm --rounds 3 --out ./fleet-native
+fabric bench fleet --backend wasm --rounds 3 --out ./fleet-wasm
+```
+
+Both providers need the selected backend and room for 256 MiB guests. The
+baseline provider needs at least two cores. Each round runs the same 24 jobs
+on one provider and across the fleet. Jobs alternate between one and two
+vCPUs. Timing includes placement, admission, boot, execution and teardown.
+
+Read `fleetComparison` in the saved JSON. When its status is `available`,
+compare `one.medianMs` with `all.medianMs` and check `jobsByHost` on each side.
+The ratio requires complete rounds, matching digests and guest images, and
+verified jobs on each selected host in every distributed round. An
+`unavailable` comparison gives the reason. The `network` field alone describes
+the selected hosts and cannot establish where jobs finished.
+
+For a local correctness check, use the loopback smoke above. See the
+[measured comparisons](../../README.md#one-machine-versus-two) for hardware results.
+
 ## Write the job file
 
 A text line runs under the guest's `/bin/sh -c`. Empty lines and lines starting with `#` are skipped. A line starting with `{` is a JSON job object. Use `command` and optional `args`, `cwd`, `env`, `cpus`, `memoryMiB`, `input`, `timeoutMs`, and `backend`. A job can pin a provider by setting `"where":{"kind":"provider","id":"SHA256:…"}`.
 
-The provider that admits a job picks its backend. It uses its own native VM when `fabric doctor` on that machine reports native-vm ready, and the Wasm guest otherwise. A job with a mount, or one that asks for less than 128 MiB, also runs in Wasm. A Wasm receipt then carries `"fallback":{"from":"native-vm","why":"…"}`. A job with `"backend":"wasm"` or `"backend":"native-vm"` never falls back. A provider that cannot run the pinned backend refuses the job before it starts.
+By default, the provider uses a native VM when available and Wasm otherwise.
+Guests below 128 MiB use Wasm. Both backends support mounted exports. A Wasm
+receipt can include `"fallback":{"from":"native-vm","why":"…"}`. Setting
+`"backend":"wasm"` or `"backend":"native-vm"` pins the backend. A provider
+that cannot run it refuses the job before it starts.
 
 ```text
 uname -sm
