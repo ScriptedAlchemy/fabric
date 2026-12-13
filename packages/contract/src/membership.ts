@@ -255,7 +255,7 @@ function revoked(value: unknown) {
   return parsed;
 }
 
-export function membershipDecoder<T>(parse: (value: unknown) => T) {
+function membershipDecoder<T>(parse: (value: unknown) => T) {
   return (source: Uint8Array): T => {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(source);
     const decoded = decodeJsonText(text);

@@ -19,7 +19,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 const { prepareRoot } = await import("@fabric/guest/root-image");
-const { prepareFleetGuest, scheduleFleetGuest } = await import("../src/fleet.ts");
+const { openFleet, runFleet } = await import("../src/fleet.ts");
 const { openSpan } = await import("../src/span-open.ts");
 hooks.deregister();
 
@@ -53,7 +53,8 @@ function transfer() {
     assert.ok(source);
     const sent = await source.send([1234], "fixture-secret", options.signal);
     if ("reason" in sent) throw new Error(sent.reason);
-    return [{ outcome: { status: "done", exitCode: 0 } }];
+    return [{ outcome: { status: "done", exitCode: 0, stdout: "", stderr: "", truncated: { stdout: false, stderr: false },
+      receipt: { kind: "guest", provider: { id: target.id, name: "fixture" } } }, refusals: [] }];
   };
   return { entered, resume };
 }
@@ -61,8 +62,9 @@ function transfer() {
 test("disposing a prepared fleet waits for its pending cached-image transfer", async t => {
   const { home, archive, cacheDir, sha256, replace } = await fixture(t);
   const { entered, resume } = transfer();
-  t.after(() => resume.resolve());
-  const fleet = await prepareFleetGuest(archive, { home, signal: t.signal });
+  const fleet = await openFleet({ home, signal: t.signal, roots: true });
+  t.after(() => { resume.resolve(); return fleet[Symbol.asyncDispose](); });
+  await fleet.attach({ archive });
   const running = fleet.schedule({ command: ["true"], size: {} }, { signal: t.signal });
   const image = await entered.promise;
   let closed = false;
@@ -84,7 +86,9 @@ for (const fail of [false, true]) {
     const { entered, resume } = transfer();
     t.after(() => resume.resolve());
     const reason = new Error("controlled transfer failure");
-    const running = scheduleFleetGuest({ root: archive, command: ["true"], size: {} }, { home, signal: t.signal });
+    t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+    const running = runFleet({ root: archive, command: ["true"], size: {} }, undefined, undefined,
+      { signal: t.signal, stdout: async () => {}, stderr: async () => {}, report: () => {} }, { mounts: [], deadlineMs: 60_000 });
     const outcome = fail ? assert.rejects(running, error => error === reason) : running;
     const image = await entered.promise;
     await replace();
@@ -92,7 +96,7 @@ for (const fail of [false, true]) {
     assert.equal(await stamp(image), sha256);
     if (fail) resume.reject(reason);
     else resume.resolve();
-    await outcome;
+    assert.equal(await outcome, fail ? undefined : 0);
     await assert.rejects(stat(image), { code: "ENOENT" });
   });
 }

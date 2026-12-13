@@ -8,10 +8,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { launchChromium } from "../consumer/chromium.mjs";
 import { startBrowserUi } from "@fabric/cli/open";
-import { mainModule } from "../../packages/cli/src/build-dir.ts";
+import { buildDir as directory, mainModule } from "../../packages/cli/src/build-dir.ts";
 import { localMembership } from "../../packages/cli/src/local-membership.ts";
-
-const directory = process.env.UNKERNEL_BUILD_DIR ?? "dist";
 
 // Two loopback providers: alpha is the seed and this machine, beta owns /workspace/beta and approves alpha.
 // fabric open runs with alpha's FABRIC_HOME, so the page submits as alpha.

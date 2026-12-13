@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { probeTransports, rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
+import { detectRdma, probeTransports, startRootRdma } from "@fabric/guest/rdma";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { parseArgs } from "node:util";
@@ -172,7 +172,7 @@ function describeArchitectures(byArchitecture: Map<GuestArchitecture, readonly R
  * once. assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given.
  */
 export async function openFleet({ home, signal, assetBase, roots: withRoots }: { home?: string; signal: AbortSignal; assetBase?: URL; roots: boolean }) {
-  const helper = withRoots ? await rootRdmaHelper(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal) : undefined;
+  const helper = withRoots ? (await detectRdma(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal)).helper : undefined;
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
   const fleetHome = home ?? fabricHome();
@@ -264,18 +264,6 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
 
 export type Fleet = Awaited<ReturnType<typeof openFleet>>;
 
-/** Open the fleet with a root archive, or with none. */
-export async function prepareFleetGuest(source: string | FleetRoot | undefined, options: { home?: string; signal: AbortSignal; assetBase?: URL }) {
-  const fleet = await openFleet({ ...options, roots: source !== undefined });
-  try {
-    if (source !== undefined) await fleet.attach(typeof source === "string" ? { archive: source } : source);
-    return fleet;
-  } catch (error) {
-    await fleet[Symbol.asyncDispose]();
-    throw error;
-  }
-}
-
 /**
  * Resolve a request's Docker image for the platform of the native providers it may run on, every ready one unless
  * `among` names them, apply the image's defaults, and attach its retained archive to the fleet. Nothing is pulled or
@@ -296,12 +284,6 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
     throw error;
   }
   return { request, image: image!, snapshot };
-}
-
-/** Schedules one guest job with this machine's enrollment, as fabric run --preset fleet does. */
-export async function scheduleFleetGuest(request: GuestRequest, options: FleetGuestOptions & { home?: string }) {
-  await using fleet = await prepareFleetGuest(request.root, options);
-  return await fleet.schedule(request, options);
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,

@@ -23,6 +23,7 @@ func TestPlaceBreakEven(t *testing.T) {
 		{"other member loaded", 4, 0, 4, execCost{hint: costHint{cpu: time.Second}, setup: ms}, Decision{Local, ReasonLessLoaded}},
 		{"near threshold stays local", 4, 0, 0, execCost{cpu: 48 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
 		{"above lower threshold stays remote", 4, 0, 0, execCost{cpu: 48 * ms, known: true, warm: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
+		{"cold hint with little saving", 4, 0, 0, execCost{hint: costHint{cpu: 250 * ms}}, Decision{Local, ReasonBreakEven}},
 		{"explicit CPU hint", 4, 0, 0, execCost{hint: costHint{cpu: 90 * ms}, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
 		{"unmeasured family", 4, 0, 0, execCost{setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
 	} {
@@ -120,5 +121,83 @@ func TestCostHintFromEnv(t *testing.T) {
 	}
 	if got := costHintFromEnv([]string{"FABRIC_SPAN_COST=bogus", "FABRIC_SPAN_COST=io"}); got != (costHint{}) {
 		t.Fatalf("invalid first hint got %+v", got)
+	}
+}
+
+func TestPlaceColdBurst(t *testing.T) {
+	for _, c := range []struct {
+		name                  string
+		remote                int
+		hint                  string
+		wantLocal, wantRemote int
+	}{
+		{"two peers", 10, "cpu:5s", 27, 53},
+		{"one peer", 5, "cpu:1s", 40, 40},
+		{"short CPU", 10, "cpu:1ms", 79, 1},
+		{"unknown", 10, "", 79, 1},
+		{"shared data", 10, "io", 80, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const family = 1
+			var p placementCosts
+			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: c.remote}
+			hint := costHintFromEnv([]string{"FABRIC_SPAN_COST=" + c.hint})
+			reasons := make(map[Reason]int)
+			// All execs arrive before the first remote exit supplies a setup sample.
+			for range 80 {
+				d, probe := p.decide(f, family, hint, true)
+				if d.Where == Remote {
+					d, probe = p.decide(f, family, hint, false)
+				}
+				reasons[d.Reason]++
+				if d.Where == Remote {
+					f.Outstanding++
+					if probe {
+						p.startProbe(family)
+					} else {
+						p.update(family, func(c *familyCost) { c.warm = true })
+					}
+				} else if countsAsLoad(d.Reason) {
+					f.Local++
+				}
+			}
+			if f.Local != c.wantLocal || f.Outstanding != c.wantRemote {
+				t.Fatalf("got %d local and %d remote, want %d and %d: %v", f.Local, f.Outstanding, c.wantLocal, c.wantRemote, reasons)
+			}
+		})
+	}
+}
+
+func TestPlaceHintUsesFirstMeasuredSetup(t *testing.T) {
+	var p placementCosts
+	hint := costHint{cpu: time.Second}
+	f := busyProbeFacts()
+	if d, probe := p.decide(f, 1, hint, true); d.Where != Remote || probe {
+		t.Fatalf("first CPU hint needs no probe: %+v, probe %v", d, probe)
+	}
+	p.observeRemote(1, 1300*time.Millisecond, time.Second, time.Second, false)
+	if d, probe := p.decide(f, 2, hint, true); d.Reason != ReasonBreakEven || probe {
+		t.Fatalf("250ms saved cannot cover measured 300ms setup: %+v, probe %v", d, probe)
+	}
+}
+
+func TestPlaceColdHintWithProbeInFlight(t *testing.T) {
+	var p placementCosts
+	p.startProbe(1)
+	f := busyProbeFacts()
+	f.Local = 1000
+	for _, c := range []struct {
+		hint time.Duration
+		want Reason
+	}{
+		{time.Millisecond, ReasonBreakEven},
+		{150 * time.Millisecond, ReasonBreakEven},
+		{151 * time.Millisecond, ReasonBusy},
+		{time.Second, ReasonBusy},
+	} {
+		d, probe := p.decide(f, 2, costHint{cpu: c.hint}, true)
+		if d.Reason != c.want || probe {
+			t.Errorf("hint %v got %+v, probe %v, want %s", c.hint, d, probe, c.want)
+		}
 	}
 }

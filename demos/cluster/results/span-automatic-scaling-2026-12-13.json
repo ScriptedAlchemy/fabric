@@ -1,0 +1,127 @@
+{
+  "scope": "December 13, 2026 UTC. Automatic Span placement under changing load. GX10 and GN100 used KVM. Mac Studio used Apple Virtualization and exported the workspace in every configuration. Each added guest increased total CPU and RAM.",
+  "method": [
+    "Automatic worker placement with cpu:5s. One warm-up and six rotated rounds per size. Ratio of medians of client command times after readiness. Five vCPUs and 1024 MiB per guest. Aggregate resources grow with host count.",
+    "The GX10 ran the supervised control. Add GN100 for two guests and M1 Ultra Mac Studio for three. Each fresh session ran one command. Start timing at readiness and stop at result delivery. Wall time includes guest setup and receipt collection. Both omit CLI preparation and output checks.",
+    "Use fabric bench span --backend native-vm --workload hash --matched-controls --job-mib 1024 --cpus 5 --memory-mib 1024 --rounds 6 --env FABRIC_SPAN_COST=cpu:5s --max-runs 1 with separate output directories by size. Select supervised for one guest and span otherwise. Rotate in sample order.",
+    "Private benchmark instrumentation recorded each worker index, boot ID and digest. Only subprocesses inside the assigned worker were pinned locally. The stock CLI lacks that instrumentation. Verify every index against the independent output manifest, bind guest boots to physical hosts and check CPU use, exits and cleanup.",
+    "An earlier attempt stopped during warm-up when GN100 available memory fell below 28 GiB. All samples here come from a fresh run. Retain all six rounds including the 107 s three-guest command. Varying load and different processor types limit generalization."
+  ],
+  "sourceCommit": "eeec94b53faa76850678c748ccfa270352d0068b",
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "imageManifestSha256": "eaac668caaafa1dc18f4496d1aed38f562f9731a58c3c3b86c74c79b65e392cb",
+  "agentSha256": "98ee064e4dfab53f9a329f6b9080b0d1a9abfbd7f33d1e5ba77dfa0445411843",
+  "instrumentationPatchSha256": "98d73877d154cca107b9b489b2902a6d16932c0e466eaf4c9c6ff0e61840be85",
+  "outputManifestSha256": "009b2b7ef64d6ab3091dc34812af00ae6a84e628b67d9e5a8d21f6795a9fe8fb",
+  "summary": {
+    "1": {
+      "workMs": {
+        "median": 92432.47155761719,
+        "range": [
+          91242.38134765625,
+          98206.201171875
+        ]
+      },
+      "wallMs": {
+        "median": 93679.260813,
+        "range": [
+          92068.197625,
+          99997.288833
+        ]
+      },
+      "rootMs": {
+        "median": 92431.74584960938,
+        "range": [
+          91241.70922851562,
+          98205.45654296875
+        ]
+      },
+      "workRatioVsOne": 1.0
+    },
+    "2": {
+      "workMs": {
+        "median": 46709.913330078125,
+        "range": [
+          45696.627685546875,
+          54265.088623046875
+        ]
+      },
+      "wallMs": {
+        "median": 47509.6328335,
+        "range": [
+          46504.91920800001,
+          57019.680250000005
+        ]
+      },
+      "rootMs": {
+        "median": 46709.11755371094,
+        "range": [
+          45695.900390625,
+          54264.0849609375
+        ]
+      },
+      "workRatioVsOne": 1.9788619795639126
+    },
+    "3": {
+      "workMs": {
+        "median": 54571.63818359375,
+        "range": [
+          48055.93115234375,
+          107197.85864257812
+        ]
+      },
+      "wallMs": {
+        "median": 55911.1209795,
+        "range": [
+          49487.03275,
+          112627.9185
+        ]
+      },
+      "rootMs": {
+        "median": 54570.625244140625,
+        "range": [
+          48055.17138671875,
+          107196.88427734375
+        ]
+      },
+      "workRatioVsOne": 1.6937822398999522
+    }
+  },
+  "hostOrder": [
+    "GX10",
+    "GN100",
+    "Mac Studio"
+  ],
+  "sampleColumns": [
+    "round (0 is warm-up)",
+    "guests",
+    "workMs",
+    "wallMs",
+    "workers per guest",
+    "CPU ms per guest",
+    "one-minute load before run on all three hosts"
+  ],
+  "samples": [
+    [0, 1, 91251.50390625, 92115.111583, [80], [454413.669], [0.28, 16.42, 18.02]],
+    [0, 2, 56211.5400390625, 57366.39337500001, [40, 40], [225914.45, 279400.72], [3, 30.16, 19.77]],
+    [0, 3, 49022.7802734375, 51097.213917, [27, 27, 26], [152171.148, 154855.065, 243727.736], [2.89, 34.02, 15.68]],
+    [1, 2, 46698.5615234375, 47436.132667, [40, 40], [229473.058, 228050.1], [8.7, 18.61, 19.39]],
+    [1, 3, 48568.6279296875, 49487.03275, [27, 27, 26], [152158.282, 173883.781, 240336.602], [9.68, 30.86, 16.86]],
+    [1, 1, 91242.38134765625, 92068.197625, [80], [454390.786], [3.07, 33.04, 23.61]],
+    [2, 3, 48055.93115234375, 49692.757832999996, [27, 27, 26], [152235.039, 187842.481, 239139.083], [3.35, 36.72, 23.48]],
+    [2, 1, 91786.146484375, 92627.4985, [80], [453593.281], [1.62, 34.83, 20.66]],
+    [2, 2, 45696.627685546875, 46504.91920800001, [40, 40], [225920.507, 226989.2], [4.49, 30.12, 19.46]],
+    [3, 1, 93108.58374023438, 93934.971917, [80], [454985.17], [4.31, 17.09, 21.23]],
+    [3, 2, 45789.10205078125, 46888.832333, [40, 40], [225917.401, 225561.922], [4.48, 6.15, 23.81]],
+    [3, 3, 107197.85864257812, 112627.9185, [27, 27, 26], [152045.164, 153039.954, 505165.68], [3.52, 14.9, 50.57]],
+    [4, 2, 46721.26513671875, 47583.133, [40, 40], [225859.29, 225683.134], [1.74, 10.11, 71.71]],
+    [4, 3, 52215.155517578125, 53168.348417, [27, 27, 26], [152232.706, 151841.271, 259584.116], [2.14, 9.45, 50.28]],
+    [4, 1, 92577.49389648438, 93423.549709, [80], [455426.887], [1.57, 8.7, 30.19]],
+    [5, 3, 73883.77563476562, 75029.95962499999, [27, 27, 26], [152348.355, 152074.948, 361859.357], [1.96, 7.26, 48.45]],
+    [5, 1, 98206.201171875, 99997.288833, [80], [485157.319], [0.85, 5.23, 69.49]],
+    [5, 2, 47796.171142578125, 49006.602208, [40, 40], [226517.278, 227544.991], [15.42, 13.02, 74.44]],
+    [6, 1, 92287.44921875, 94257.538458, [80], [455477.59], [4.79, 33.4, 62.92]],
+    [6, 2, 54265.088623046875, 57019.680250000005, [40, 40], [225712.941, 265583.74], [3.67, 39.04, 45.21]],
+    [6, 3, 56928.120849609375, 58653.893542, [27, 27, 26], [152230.574, 175270.292, 281838.603], [2.56, 40.78, 48.62]]
+  ]
+}

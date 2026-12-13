@@ -3,6 +3,7 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SecureContextOptions } from "node:tls";
+import { untilAbort } from "@fabric/client/abort";
 import {
   parseApplicationHostDescription, parseApplicationHostRequestJson, parseApplicationHostResponseJson,
 } from "@fabric/contract/application";
@@ -38,17 +39,6 @@ function endpoint(value: string | URL): URL {
   if (url.pathname === "/") url.pathname = APPLICATION_HOST_PATH;
   if (url.pathname !== APPLICATION_HOST_PATH) throw new TypeError(`Application host URL must use ${APPLICATION_HOST_PATH}`);
   return url;
-}
-
-async function raceAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  let abort: () => void = () => undefined;
-  const cancelled = new Promise<never>((_, reject) => {
-    abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-  });
-  try { return await Promise.race([operation, cancelled]); }
-  finally { signal.removeEventListener("abort", abort); }
 }
 
 export interface HttpApplicationHostOptions {
@@ -225,7 +215,7 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
     request.once("aborted", disconnect);
     response.once("close", disconnect);
     try {
-      const read = (async () => {
+      const text = await untilAbort(async () => {
         const chunks: Buffer[] = [];
         let bytes = 0;
         for await (const value of request) {
@@ -235,8 +225,7 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
           chunks.push(chunk);
         }
         return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-      })();
-      const text = await raceAbort(read, controller.signal);
+      }, controller.signal);
       const message = parsed(parseApplicationHostRequestJson(text));
       id = message.id;
       const receivedSession = request.headers[SESSION_HEADER];
@@ -245,7 +234,7 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
         return;
       }
       if (message.operation === "cancel" || message.operation === "shutdown") throw new TypeError("This control operation is unavailable over HTTP");
-      const result = await raceAbort(dispatchApplicationRequest(options.host, message, controller.signal), controller.signal);
+      const result = await untilAbort(() => dispatchApplicationRequest(options.host, message, controller.signal), controller.signal);
       send(response, 200, result);
     } catch (error) {
       const status = error instanceof RangeError ? 413 : controller.signal.aborted ? 408 : 200;

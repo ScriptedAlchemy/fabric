@@ -1,3 +1,4 @@
+import { untilAbort } from "@fabric/client/abort";
 import { validateAgainstSchema } from "@fabric/contract";
 import type { JsonValue } from "@fabric/contract";
 import {
@@ -5,7 +6,7 @@ import {
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
-import { ApplicationCreateNotSent, ApplicationError, createBeforeDispatch, throwIfAborted, untilApplicationAbort } from "./errors.ts";
+import { ApplicationCreateNotSent, ApplicationError, createBeforeDispatch } from "./errors.ts";
 import type {
   ApplicationCallOptions,
   ApplicationHost,
@@ -185,7 +186,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     try {
-      throwIfAborted(instance.lifetime.signal);
+      instance.lifetime.signal.throwIfAborted();
       const boundResources: Record<string, unknown> = Object.create(null);
       for (const [alias, resource] of Object.entries(request.resources ?? {})) {
         if (!resources.has(resource)) throw new ApplicationError("resource-unavailable", `Resource ${resource} is not registered on ${options.id}`);
@@ -194,23 +195,23 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       const boundDependencies: Record<string, unknown> = Object.create(null);
       const acquired = new Map<string, { readonly host: ApplicationHost; readonly info: ApplicationServiceInfo }>();
       for (const [alias, dependency] of Object.entries(request.dependencies ?? {})) {
-        throwIfAborted(instance.lifetime.signal);
+        instance.lifetime.signal.throwIfAborted();
         let binding = acquired.get(key(dependency));
         if (binding === undefined) {
-          const destination = await untilApplicationAbort(peer(dependency.host), instance.lifetime.signal);
-          const info = await untilApplicationAbort(destination.inspect(dependency.name), instance.lifetime.signal);
+          const destination = await untilAbort(() => peer(dependency.host), instance.lifetime.signal);
+          const info = await untilAbort(() => destination.inspect(dependency.name), instance.lifetime.signal);
           if (info.host !== dependency.host || info.name !== dependency.name) throw new ApplicationError("service-mismatch", "Dependency inspection returned a different service");
           // Record the attempt first: a missing response does not prove that the
           // peer failed to retain it. Release is idempotent even if retain failed.
           instance.dependencies.push({ host: destination, reference: dependency });
           const retaining = Promise.resolve().then(() => {
-            throwIfAborted(instance.lifetime.signal);
+            instance.lifetime.signal.throwIfAborted();
             return destination.retain(dependency.name, owner, { signal: instance.lifetime.signal });
           });
           instance.acquisitions.add(retaining);
           void retaining.finally(() => instance.acquisitions.delete(retaining)).catch(() => undefined);
-          await untilApplicationAbort(retaining, instance.lifetime.signal);
-          throwIfAborted(instance.lifetime.signal);
+          await untilAbort(() => retaining, instance.lifetime.signal);
+          instance.lifetime.signal.throwIfAborted();
           binding = { host: destination, info };
           acquired.set(key(dependency), binding);
         }
@@ -218,9 +219,9 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
           ? host.localInstance(dependency.name)
           : applicationDependency(binding.host, binding.info);
       }
-      throwIfAborted(instance.lifetime.signal);
+      instance.lifetime.signal.throwIfAborted();
       const pending = Promise.resolve().then(() => {
-        throwIfAborted(instance.lifetime.signal);
+        instance.lifetime.signal.throwIfAborted();
         return options.load({
         capability: request.capability,
         ...(request.release === undefined ? {} : { release: request.release }),
@@ -234,8 +235,8 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       });
       instance.loading = pending;
       void pending.then(loaded => { instance.loaded = loaded; }, () => undefined);
-      instance.loaded = await untilApplicationAbort(pending, instance.lifetime.signal);
-      throwIfAborted(instance.lifetime.signal);
+      instance.loaded = await untilAbort(() => pending, instance.lifetime.signal);
+      instance.lifetime.signal.throwIfAborted();
       const parsed = parseApplicationServiceInfo({
         host: options.id, name: request.name, capability: request.capability,
         release: instance.loaded.release, contractVersion: instance.loaded.contractVersion,
@@ -308,7 +309,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       const request = parsed.value;
       createBeforeDispatch(request.creation !== undefined, () => {
         openHost();
-        throwIfAborted(callOptions.signal);
+        callOptions.signal?.throwIfAborted();
         if (request.creation !== undefined && cancelledCreations.has(creationKey(request.name, request.creation))) {
           throw new ApplicationError("service-closed", `${options.id}/${request.name} creation was cancelled`);
         }
@@ -342,9 +343,9 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       return instance.loaded?.instance;
     },
     async invoke(name, verb, input, callOptions = {}) {
-      throwIfAborted(callOptions.signal);
+      callOptions.signal?.throwIfAborted();
       const instance = find(name);
-      const info = await untilApplicationAbort(instance.opening, callOptions.signal);
+      const info = await untilAbort(() => instance.opening, callOptions.signal);
       if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
       const descriptor = info.descriptor.verbs.find(item => item.name === verb);
       if (descriptor === undefined) throw new ApplicationError("unknown-verb", `${info.capability} has no ${verb} verb`);
@@ -354,7 +355,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       const loaded = instance.loaded;
       if (loaded === undefined) throw new ApplicationError("service-missing", `${options.id}/${name} has no capability instance`);
       const work = Promise.resolve().then(() => {
-        throwIfAborted(signal);
+        signal.throwIfAborted();
         return loaded.invoke(verb, parsed.value, { signal });
       }).then(output => {
         const checked = validateAgainstSchema(descriptor.output, output);
@@ -363,20 +364,20 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       });
       instance.active.add(work);
       void work.finally(() => instance.active.delete(work)).catch(() => undefined);
-      return untilApplicationAbort(work, signal);
+      return untilAbort(() => work, signal);
     },
     async retain(name, owner, callOptions = {}) {
       openHost();
-      throwIfAborted(callOptions.signal);
+      callOptions.signal?.throwIfAborted();
       reference(owner.host, owner.name);
       const instance = find(name);
-      await untilApplicationAbort(instance.opening, callOptions.signal);
-      throwIfAborted(callOptions.signal);
+      await untilAbort(() => instance.opening, callOptions.signal);
+      callOptions.signal?.throwIfAborted();
       if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
       instance.dependents.add(key(owner));
     },
     async release(name, owner, callOptions = {}) {
-      throwIfAborted(callOptions.signal);
+      callOptions.signal?.throwIfAborted();
       reference(options.id, name);
       reference(owner.host, owner.name);
       const instance = instances.get(name);
@@ -384,7 +385,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       // A retain already waiting for startup must settle before its rollback removes
       // the owner. Cancellation may reach a remote server after the release request.
       await instance.opening.catch(() => undefined);
-      throwIfAborted(callOptions.signal);
+      callOptions.signal?.throwIfAborted();
       instance.dependents.delete(key(owner));
     },
     async close(name) {

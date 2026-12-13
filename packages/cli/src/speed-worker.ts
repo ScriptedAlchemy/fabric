@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { buffer } from "node:stream/consumers";
-import { rootRdmaHelper, startRootRdma } from "@fabric/guest/rdma";
+import { detectRdma, startRootRdma } from "@fabric/guest/rdma";
 import { bytesPerMiB, maximumSpeedMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import { membershipOrigin, membershipProviderId, providerAddress, membershipWire } from "@fabric/contract/membership";
 import { parseExportName } from "@fabric/contract";
@@ -56,7 +56,7 @@ export async function runSpeedWorker(lifetime: AbortSignal) {
           typeof size !== "number" || typeof requesters !== "number" ||
           !pageWork.some(work => work.size === size && work.requesters === requesters)) throw new Error("Invalid raw RoCEv2 work");
       const reads = Math.min(256, Math.max(4, Math.ceil(bytes / size / requesters)));
-      const helper = await rootRdmaHelper(nodeAssetBase, signal);
+      const { helper } = await detectRdma(nodeAssetBase, signal);
       if (!helper || !helper.interfaces.some(entry => entry.address === local)) throw new Error("needs RDMA: local RoCEv2 interface unavailable");
       const listen = input.op === "raw-listen";
       const port = listen ? 0 : options.port;

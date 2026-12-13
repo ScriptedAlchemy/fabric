@@ -7,7 +7,7 @@ import test from "node:test";
 import { mainModule as bin } from "../src/build-dir.ts";
 import {
   groupsMissingFrom, groupsThatMatter,
-  installService, lastLines, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
+  installService, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
   serviceLogText, serviceStatus, systemdUnit, uninstallService,
   servicePath, startProblem,
 } from "../src/service.ts";
@@ -277,7 +277,8 @@ test("status and logs read the installed service without a host manager", async 
   writeFileSync(recorded.logPath, "one\ntwo\nthree\nfour\n");
   assert.equal(await serviceLogText({ paths }), "one\ntwo\nthree\nfour\n");
   assert.equal(await serviceLogText({ paths }, 2), "three\nfour\n");
-  assert.equal(lastLines("only\n", 5), "only\n");
+  writeFileSync(recorded.logPath, "only\n");
+  assert.equal(await serviceLogText({ paths }, 5), "only\n");
   writeFileSync(recorded.logPath, `${"😀".repeat(128 * 1024)}\nrecent\n`);
   const bounded = await serviceLogText({ paths }, 2);
   assert.match(bounded, /^\[Earlier log text omitted by the 256 KiB limit\]\n/);

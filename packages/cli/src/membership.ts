@@ -41,7 +41,8 @@ import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-serve
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
-import { listenRdmaProbes, probeTransports, rootRdmaHelper } from "@fabric/guest/rdma";
+import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
+import type { RdmaHelper } from "@fabric/guest/rdma";
 import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
@@ -176,7 +177,7 @@ async function launch({ command, args, home }: Launch) {
   let authority: MemberStore | undefined;
   let localScopes: LocalMemberScopes | undefined;
   let client: ReturnType<typeof membershipClient> | undefined;
-  let rdma: { helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>; floorMiB: number } | undefined;
+  let rdma: { helper: RdmaHelper; floorMiB: number } | undefined;
   let localLinks: readonly LinkInterface[] = links;
   let probes: ReadonlyMap<string, RoceProbe> | undefined;
   async function providers(signal?: AbortSignal): Promise<readonly ProviderAddress[]> {
@@ -283,11 +284,11 @@ async function launch({ command, args, home }: Launch) {
   try {
     if (command === "up") authority = await MemberStore.open(authorityPath, id, name, values["fabric-name"] === undefined ? undefined : membershipName(values["fabric-name"]));
     else localScopes = await LocalMemberScopes.open(join(home, savedState.localScopes.file));
-    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native, helper, engine] = await Promise.all([
+    const [{ machine, kernel, cpus: maxJobCpus, wasmKernel }, manifest, native, { helper }, engine] = await Promise.all([
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),
       checkNative(),
-      rootRdmaHelper(nodeAssetBase, stop.signal),
+      detectRdma(nodeAssetBase, stop.signal),
       nativePeer(stop.signal),
     ]);
     mountLocks = engine;
@@ -528,7 +529,7 @@ export async function membershipCommand(command: string, args: string[]) {
   } else if (command === "ls" || command === "route") {
     if (command === "ls" && args.length) throw new Error("fabric ls takes no arguments");
     if (command === "route" && args.length !== 1) throw new Error("Use fabric route PROVIDER");
-    const helper = await rootRdmaHelper(nodeAssetBase);
+    const { helper } = await detectRdma(nodeAssetBase);
     const probe = probeTransports(helper, defaultMemoryFloorMiB());
     const { registry, self } = await discoverMembership(home, probe);
     const local = declaredLinks(self);

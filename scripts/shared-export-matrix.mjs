@@ -164,11 +164,12 @@ async function wasmGuests(root, cache) {
   const { randomBytes } = await import("node:crypto");
   const { createFilesystemServer } = await import("@fabric/provider/filesystem-provider");
   const { bootNodeMachine, loadNodeRemote } = await import("@fabric/client/node");
+  const { federationDirectory } = await import("./federation-inputs.mjs");
   const token = randomBytes(32).toString("hex");
   const storage = await createFilesystemServer({ root, token });
   storage.listen(0, "127.0.0.1");
   await once(storage, "listening");
-  const manifest = pathToFileURL(join(import.meta.dirname, "../dist/node/mf-manifest.json"));
+  const manifest = pathToFileURL(join(federationDirectory, "node/mf-manifest.json"));
   const { openFilesystem } = await loadNodeRemote(manifest, "filesystem");
   const guests = [];
   const guest = async () => {

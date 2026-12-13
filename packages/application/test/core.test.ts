@@ -347,7 +347,7 @@ test("invalid loader output is refused without invalidating the service", async 
   await host.dispose();
 });
 
-test("per-call cancellation preserves the service lifetime and later calls", async () => {
+test("per-call cancellation preserves the abort reason, service lifetime and later calls", async () => {
   let lifetime: AbortSignal | undefined;
   const entered = deferred<void>();
   const host = createLocalApplicationHost({ id: "host", load: async (request, context) => {
@@ -364,11 +364,12 @@ test("per-call cancellation preserves the service lifetime and later calls", asy
     } };
   } });
   await host.create({ name: "counter", capability: "example.counter" });
+  await assert.rejects(host.invoke("counter", "add", 10, { signal: AbortSignal.abort(null) }), error => error === null);
   const controller = new AbortController();
   const call = host.invoke("counter", "add", 10, { signal: controller.signal });
-  const rejected = assert.rejects(call, /cancel only this call/);
+  const rejected = assert.rejects(call, error => error === null);
   await entered.promise;
-  controller.abort(new Error("cancel only this call"));
+  controller.abort(null);
   await rejected;
   assert.equal(lifetime?.aborted, false);
   assert.equal(await host.invoke("counter", "add", 1), 1);

@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { copyCompiled, publishedManifest, root, selectedPackages } from "../scripts/pack.mjs";
+import { copyCompiled, publishedManifest } from "../scripts/pack.mjs";
+import { root, selectedPackages } from "../scripts/package-scope.mjs";
 import { buildArguments } from "../scripts/build-packages.mjs";
 
 test("application packages include their workspace dependencies without a guest or kernel build", () => {
