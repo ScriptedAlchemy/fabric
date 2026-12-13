@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, mkdir, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { armOrder, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
+import { deriveFleetComparison, hasAllRuns, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
 import { checkSpeedMeasurements } from "./speed-record.ts";
 import type { SpeedRecord } from "./speed-record.ts";
 import { isBenchmarkMode, type BenchmarkRecord, type JobRun, type NonEmpty, type PhaseRun, type Provider, type Run, type Toolchain } from "./types.ts";
@@ -141,6 +141,7 @@ export function validateRecord(record: unknown): string[] {
   }
 
   if (!array(record.kernels) || !record.kernels.every(isSha256)) problems.push("kernels must be a list of image hashes");
+  if (record.fleetComparison !== undefined && mode !== "fleet") problems.push("fleetComparison requires fleet mode");
   if (mode === "speed") {
     checkSpeedMeasurements(record, first ? [first, ...rest] : undefined, problems);
     return problems;
@@ -152,11 +153,12 @@ export function validateRecord(record: unknown): string[] {
   if (runs) {
     checkProofs(runs, providers, mode === "fleet", problems);
     if (words(arms) && isCount(rounds)) {
-      if (runs.length !== rounds * arms.length || runs.some(({ round, arm }, index) => {
-        const expectedRound = Math.floor(index / arms.length) + 1;
-        return round !== expectedRound || arm !== armOrder(arms, expectedRound)[index % arms.length];
-      })) problems.push("runs do not contain every arm in alternating round order");
+      if (!hasAllRuns(arms, rounds, runs)) problems.push("runs do not contain every arm in alternating round order");
       if (!isDeepStrictEqual(record.summary, summarize(arms, runs))) problems.push("runs do not reproduce summary");
+      if (mode === "fleet" && record.fleetComparison !== undefined && first &&
+          !isDeepStrictEqual(record.fleetComparison, deriveFleetComparison({ arms, rounds, runs, providers: [first, ...rest] }))) {
+        problems.push("runs and provider identities do not reproduce fleetComparison");
+      }
     }
     if (!isDeepStrictEqual(record.kernels, kernelsFor(runs))) problems.push("runs do not reproduce kernels");
   }
