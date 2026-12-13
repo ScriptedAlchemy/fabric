@@ -29,15 +29,36 @@ pnpm run build:cli:dev
 cd examples/basic
 pnpm run build
 node dist/index.js | grep -Fx 'Debugging Rspack'`],
-  ["t3code", 8, 24576, peer ?? provider, `export PATH=/opt/t3-pm/node_modules/.bin:$PATH
+  ["t3code", 8, 24576, peer ?? provider, `stage=setup
+trap 'printf "T3 stage=%s exit=%s\\n" "$stage" "$?"' EXIT
+if [[ $(id -u) != 0 || $(ls /sys/class/net) != lo ]]; then
+  echo 'T3 setup requires a root guest with loopback only'
+  exit 1
+fi
+grep -Fxq '127.0.0.1 localhost.' /etc/hosts || printf '127.0.0.1 localhost.\\n' >>/etc/hosts
+export PATH=/opt/t3-pm/node_modules/.bin:$PATH
+stage=clone
 cd /work
 git clone --no-local file:///opt/t3.git t3code
 cd t3code
 test "$(git rev-parse HEAD)" = ${t3code}
 cat /proc/uptime > /out/clone
-tar -xf /opt/t3-deps.tar
+
+stage=restore
+export HOME=/work/home TMPDIR=/work/tmp npm_config_offline=true
+mkdir -m 0700 "$HOME" "$TMPDIR" "$HOME/.cache"
+cp -a /root/.cache/ms-playwright "$HOME/.cache/"
+chown -Rh 1000:1000 "$HOME" "$TMPDIR" /work/t3code
+run_as_t3=(setpriv --reuid 1000 --regid 1000 --clear-groups)
+"\${run_as_t3[@]}" /bin/bash -ec '
+  id
+  printf "HOME=%s TMPDIR=%s npm_config_offline=%s\\n" "$HOME" "$TMPDIR" "$npm_config_offline"
+  exec tar -xf /opt/t3-deps.tar
+'
+
 cat /proc/uptime > /out/tests
-${testCommand}`],
+stage=tests
+"\${run_as_t3[@]}" /bin/bash -euo pipefail -c "$1"`],
   [browserJob, 3, 4096, provider, `node <<'BROWSER'
 ${readFileSync(new URL(browserJob + ".cjs", import.meta.url), "utf8")}
 BROWSER`],
@@ -61,7 +82,7 @@ ${work}
 status=$?
 set -e
 echo "$status $(cat /proc/uptime)" >/out/end
-cp /tmp/job.log /out/log`],
+cp /tmp/job.log /out/log`, ...(id === "t3code" ? ["t3code", testCommand] : [])],
 }));
 mkdirSync(out);
 const plan = resolve(out, "plan.json");
@@ -99,10 +120,13 @@ const runs = groups.map(({ id, provider, cpus }) => {
     if (interaction.mode !== "workload" || interaction.ok !== true) throw new Error("Incomplete interaction workload");
     run.actions = interaction.actions.length;
   }
-  if (id === "t3code" && read("tests")) {
-    run.testsStartMs = statSync(file("tests")).mtimeMs;
-    run.cloneSeconds = parseFloat(read("clone")) - start;
-    run.testSeconds = end - parseFloat(read("tests"));
+  if (id === "t3code") {
+    const clone = read("clone"), tests = read("tests");
+    if (clone) run.cloneSeconds = parseFloat(clone) - start;
+    if (tests) {
+      run.testsStartMs = statSync(file("tests")).mtimeMs;
+      run.testSeconds = end - parseFloat(tests);
+    }
   }
   return run;
 });
