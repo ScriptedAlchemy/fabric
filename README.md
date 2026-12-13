@@ -473,6 +473,8 @@ and host load, so compare within a row. Each mode links to its raw measurements.
 
 | Mode | Workload | One machine | Two machines | Ratio | Runs per setup |
 | --- | --- | ---: | ---: | ---: | ---: |
+| [Fleet · native VM](demos/cluster/results/fleet-2026-12-13T08-42-14.357Z-50be4ebf-d774-410d-9cda-e57f312c06e8.json) | 24 small hash jobs, up to 8 guests per host | 1.17 s | 0.68 s | 1.71× | 3 |
+| [Fleet · Wasm](demos/cluster/results/fleet-2026-12-13T08-42-20.420Z-a67c1a16-1b6c-437a-b042-89188386a6fd.json) | 24 small hash jobs, up to 8 guests per host | 2.18 s | 1.33 s | 1.64× | 3 |
 | [Fleet · native VM](demos/cluster/results/fleet-2026-12-06T10-33-45.174Z-acefcd5d-3277-4100-bb1d-aea71b01ccdf.json) | 24 small hash jobs, concurrent guests | 0.93 s | 0.82 s | 1.13× | 3 |
 | [Fleet · native VM](demos/cluster/results/fleet-2026-12-06T09-57-07.224Z-ef59bb91-95e9-4ee4-9046-9dad07d9a4fe.json) | 24 small hash jobs, one guest per host at a time | 4.85 s | 2.82 s | 1.72× | 3 |
 | [Fleet · Wasm](demos/cluster/results/fleet-2026-12-06T09-57-31.455Z-8568396d-2fed-40ea-bc5d-f6eff76012de.json) | 24 small hash jobs, one guest per host at a time | 8.59 s | 4.52 s | 1.90× | 3 |
@@ -482,7 +484,11 @@ and host load, so compare within a row. Each mode links to its raw measurements.
 | [Groups · native VM](demos/cluster/results/groups-mix-real-two-host-2026-12-12.json) | Mixed workload with private scratch | 30.47 s | 29.41 s | 1.04× | 5 retained |
 | [Span · native VM](demos/cluster/results/span-matched-controls-two-host-2026-12-12.json) | One command, 80 SHA-256 workers × 1 GiB | 35.43 s | 26.99 s | 1.31× | 3 |
 
-The Fleet and Batch rows used two GX10s on December 6, 2026. Fleet timed the whole queue of jobs sized 1, 8 or 24 MiB,
+The first two rows compare an Acer GN100 alone with the same Acer and a GX10 on December 13, 2026.
+Each host admitted up to eight guests at once. Both hosts completed jobs in all three distributed rounds.
+[Per-host job counts, timing ranges and load](demos/cluster/BENCHMARKS.md#fleet-on-two-gb10-machines)
+
+The other Fleet and Batch rows used two GX10s on December 6, 2026. Fleet timed the whole queue of jobs sized 1, 8 or 24 MiB,
 including placement, boot and teardown. Batch timed the CLI for jobs sized 64, 128 or 256 MiB with one guest at a time
 per host. Both use the same scheduler. [Admission settings and host load](demos/cluster/BENCHMARKS.md#concurrent-admission)
 
