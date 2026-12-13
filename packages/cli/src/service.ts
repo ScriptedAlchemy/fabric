@@ -450,7 +450,7 @@ export async function serviceStatus(deps: ServiceDeps = {}): Promise<CommandResu
   return run("launchctl", ["print", `gui/${layout.uid}/fabric`]);
 }
 
-export function lastLines(text: string, count: number): string {
+function lastLines(text: string, count: number): string {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
   const tail = lines.slice(-count);

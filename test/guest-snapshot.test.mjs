@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { packPackages, root } from "../scripts/pack.mjs";
+import { packPackages } from "../scripts/pack.mjs";
+import { root } from "../scripts/package-scope.mjs";
 
 // The machine expose has a platform alias; its snapshot codec must be the same
 // one as the standalone guest API, without needing a kernel or a remote build.

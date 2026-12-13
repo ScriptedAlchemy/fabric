@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { membershipDecoder, membershipProviderId, membershipWire, providerAddress } from "../src/membership.ts";
+import { membershipProviderId, membershipWire } from "../src/membership.ts";
 import { frameTimeMs, invalidateTransportSelection, selectTransports, transportCandidates } from "../src/transports.ts";
 import type { TransportProbe } from "../src/transports.ts";
 
@@ -22,8 +22,8 @@ const withoutRdma = local.map(({ roce: _roce, ...link }) => link);
 test("provider membership parses one declaration for TCP and RoCEv2, including the main address", () => {
   const link = { ...cable1, roceProbe: { port: 45454, token: "b".repeat(64) } };
   const links = [link, { ...main, mbps: null }];
-  assert.deepEqual(providerAddress({ id, url: lan, links }), { id, url: lan, links });
   const body = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  assert.deepEqual(membershipWire.address(body({ id, url: lan, links })), { id, url: lan, links });
   assert.deepEqual(membershipWire.registration(body({ url: lan, links })), { url: lan, links });
   assert.deepEqual(membershipWire.registration(body({ url: lan })), { url: lan });
   assert.throws(() => membershipWire.registration(body({ url: lan, links: [link, link] })), /Invalid membership field links/);
@@ -39,8 +39,7 @@ test("provider membership parses one declaration for TCP and RoCEv2, including t
     [{ ...link, roceProbe: { ...link.roceProbe, port: 65536 } }],
     [{ ...link, roceProbe: { ...link.roceProbe, token: "short" } }],
   ]) {
-    const input = new TextEncoder().encode(JSON.stringify({ id, url: lan, links: invalid }));
-    assert.throws(() => membershipDecoder(providerAddress)(input), /Invalid membership field/);
+    assert.throws(() => membershipWire.address(body({ id, url: lan, links: invalid })), /Invalid membership field/);
   }
 });
 

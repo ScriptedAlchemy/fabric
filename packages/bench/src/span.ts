@@ -338,7 +338,7 @@ export function spanPlan({ workload, work, tier, backend, cpus, providers, round
 const sameSpanPlan = (a: unknown, b: SpanPlan) => canonical(a) === canonical(b);
 
 /** The record in DIRECTORY that has this plan, finished or not. */
-export async function findSpanRecord(directory: string, plan: SpanPlan) {
+async function findSpanRecord(directory: string, plan: SpanPlan) {
   if (plan.schema !== 2 || !isSha256(plan.inputsSha256) || !plan.resumable) return undefined;
   const names = await readdir(directory).catch(error => {
     if (error.code === "ENOENT") return [];
@@ -798,11 +798,6 @@ export interface SpanBenchmarkRecord {
       probe?: { p50Ms: number | null; p95Ms: number | null; p99Ms: number | null; worstP99Ms: number } }[] }[];
 }
 
-/** Writes a new record file, or replaces PATH when the record continues one. */
-export function writeSpanRecord(record: SpanBenchmarkRecord, directory: string, path?: string) {
-  return path ? replaceBenchmarkFile(record, path) : writeBenchmarkFile(record, directory);
-}
-
 /** Completing every planned run does not erase a failed measured, warm-up or solo run. */
 export function spanExitStatusFor(progress: Pick<SpanProgress, "alone" | "warmup" | "runs">): 0 | 1 {
   return [...progress.warmup, ...progress.runs, ...progress.alone].some(run => run.errors.length > 0 || run.exitCode !== 0) ? 1 : 0;
@@ -816,7 +811,7 @@ export async function openSpanRecord(directory: string, plan: SpanPlan) {
     ...(found && { previous: found.progress }), path: () => path,
     async write(record: SpanBenchmarkRecord) {
       if (!sameSpanPlan(record.plan, plan)) throw new Error("Cannot write a span record into a different benchmark plan.");
-      path = await writeSpanRecord(record, directory, path);
+      path = await (path ? replaceBenchmarkFile(record, path) : writeBenchmarkFile(record, directory));
       return path;
     } };
 }

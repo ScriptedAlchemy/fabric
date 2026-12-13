@@ -5,14 +5,14 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { manifestUrl } from "@fabric/cli";
 import { parseJobOutcome } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../../packages/cli/src/enrollment.ts";
 import { mainModule as bin } from "../../packages/cli/src/build-dir.ts";
 
-if (!existsSync(fileURLToPath(new URL("../../dist/node/mf-manifest.json", import.meta.url)))) {
+if (!existsSync(manifestUrl())) {
   throw new Error("needs a built checkout: run npm run build");
 }
 

@@ -59,7 +59,7 @@ parseReleaseName(`fabric_${digest}`);
 
 ## Boundary parsers
 
-The examples pass plain data. Each parser rejects unknown fields and invalid nested values. `MountGrant` and `JobEvent` have the same value and JSON parser pairs as the other top-level wire documents. A `JobEvent` output chunk is `{ "base64": "..." }`, never an in-process `Uint8Array`.
+The examples pass plain data. Each parser rejects unknown fields and invalid nested values. `MountGrant` has value and JSON parsers. `parseJobEvent` and `parseJobEventJson` parse the accepted, booted, and stopped events in `JobStatusEvent`. A `JobEvent` output event carries a `Uint8Array` in its `data` field.
 
 To add a wire type, define its closed shape in `types.ts`, implement `parseXxx` and `parseXxxJson`, export both from `src/index.ts`, and add the parser pair and representative documents to the wire registry in `test/third-review.test.ts`. Nested-only shapes use their containing document's parser and do not need a separate public pair.
 
@@ -142,7 +142,7 @@ const outcome = { status: "done", exitCode: 0, receipt, ...captured.finish() };
 
 ### Job records on a peer session
 
-A job travels on a pinned peer session. `@fabric/contract/peer` has the codecs. `encodePeerJobStart` writes the submission, `parsePeerJobReply` reads the provider's admitted or refused reply, and `peerJobRecordReader()` reads the records the provider sends afterwards. A record carries a JSON event, raw stdout or stderr bytes, or the outcome. An outcome larger than one frame spans several records, and the reader joins them in order.
+A job travels on a pinned peer session. `@fabric/contract/peer` has the codecs. `encodePeerJobStart` writes the submission and `parsePeerJobReply` reads the provider's admitted or refused reply. The provider splits each record with `peerJobPieces` and encodes each frame with `encodePeerJobPieces`. A record carries a JSON status event, raw stdout or stderr bytes, or the outcome. An outcome larger than one frame spans several pieces. One `peerJobRecordReader()` per job reads the frames in order and joins the outcome.
 
 A guest submission can set `stdin: true` and receive a `PeerJobWriter` through `PeerJobClient.submit`'s `onStdin` callback. Writes are ordered and borrow their bytes through acknowledgement. Multiple writes can be pending within a 1 MiB window, and a sole larger write is sliced across windows. EOF follows earlier writes. The provider checks the input sequence on the job stream. A native guest queues up to 32 frames of up to 32 KiB and acknowledges each sequence after writing its bytes to a stdin pipe capped at 64 KiB. Wasm uses kwtty subprocess pipes with a 256 KiB vsock window, a 16 KiB kwtty input buffer and the guest's Linux pipe. Cancelling or ending the job rejects pending writes with `JobStdinClosed`.
 

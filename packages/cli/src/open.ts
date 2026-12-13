@@ -9,7 +9,7 @@ import { readMembershipBody } from "@fabric/contract/membership-tls";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { serve } from "@fabric/provider/serve";
 import { buildDir } from "./build-dir.ts";
-import { describe, scheduleFleetGuest } from "./fleet.ts";
+import { describe, openFleet } from "./fleet.ts";
 import { providerRows } from "./membership.ts";
 import { enrolledWorkspaces } from "./shell.ts";
 import { UsageError } from "./usage.ts";
@@ -78,7 +78,8 @@ function fabricApi(home: string, token: string, origin: () => string) {
         reply(response, 200, { available: true, fabricName: enrollment.fabricName, providers: providerRows(registry), workspaces });
       } else if (path === "/api/fleet") {
         const { script } = await readCommand(request);
-        const job = await scheduleFleetGuest({ command: ["/bin/sh", "-ec", script], size: {} }, { signal: stop.signal, home });
+        await using fleet = await openFleet({ home, signal: stop.signal, roots: false });
+        const job = await fleet.schedule({ command: ["/bin/sh", "-ec", script], size: {} }, { signal: stop.signal });
         const refusals = job.refusals.map(refusal => `${refusal.name} (${refusal.state}): ${refusal.why}`);
         reply(response, 200, pageResult(job.outcome, () => [describe(job), ...refusals].join("\n")));
       } else if (path === "/api/workspace") {

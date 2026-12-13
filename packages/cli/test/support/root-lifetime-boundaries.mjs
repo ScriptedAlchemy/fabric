@@ -5,7 +5,7 @@ const link = address => ({ url: `https://${address}:443`, prefix: 30, mbps: 100_
 export const self = { id: `SHA256:${"a".repeat(64)}`, url: "https://10.80.0.1:443", links: [link("10.80.0.1")] };
 export const target = { id: `SHA256:${"b".repeat(64)}`, url: "https://10.80.0.2:443", links: [link("10.80.0.2")] };
 export async function enrolledPool() { return { self, schedule: (...args) => control.schedule(...args) }; }
-export async function rootRdmaHelper() { return { path: "fixture-rdma", interfaces: [] }; }
+export async function detectRdma() { return { helper: { path: "fixture-rdma", interfaces: [] } }; }
 export function probeTransports() { return async () => 0; }
 export function startRootRdma(_helper, args) {
   const sent = Promise.resolve().then(() => control.send(args[1]));

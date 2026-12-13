@@ -11,5 +11,5 @@ export function loadNodeRemote<T = unknown>(manifestUrl: string | URL, expose: s
 }
 
 export function bootNodeMachine(manifestUrl: string | URL, options: MachineBootOptions = {}) {
-  return bootRemote(createRemote(manifestUrl, options.signal), options);
+  return bootRemote(createRemote(manifestUrl), options);
 }

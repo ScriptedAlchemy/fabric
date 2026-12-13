@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { untilAbort } from "@fabric/client/abort";
 import {
   parseApplicationServiceInfo,
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
 import { applicationVerb, isApplicationContract, type ApplicationContract } from "./contract.ts";
-import { ApplicationCreateNotSent, ApplicationError, throwIfAborted, untilApplicationAbort } from "./errors.ts";
+import { ApplicationCreateNotSent, ApplicationError } from "./errors.ts";
 import type {
   ApplicationCallOptions,
   ApplicationFabric,
@@ -255,14 +256,14 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
   async function start(service: ManagedService, callOptions: ApplicationCallOptions): Promise<ApplicationServiceInfo> {
     const definition = service.definition;
     const signal = callOptions.signal === undefined ? service.lifetime.signal : AbortSignal.any([service.lifetime.signal, callOptions.signal]);
-    throwIfAborted(signal);
+    signal.throwIfAborted();
     assertAcyclic(definition.name);
-    const host = await untilApplicationAbort(placement(definition.placement), signal);
+    const host = await untilAbort(() => placement(definition.placement), signal);
     service.placementHost = host.id;
     assertAcyclic(definition.name);
     const dependencies: Record<string, ApplicationServiceReference> = Object.create(null);
     for (const [alias, dependency] of Object.entries(definition.dependencies ?? {})) {
-      dependencies[alias] = await untilApplicationAbort(resolveReference(dependency), signal);
+      dependencies[alias] = await untilAbort(() => resolveReference(dependency), signal);
       if (same(dependencies[alias]!, { host: host.id, name: definition.name })) {
         throw new ApplicationError("dependency-cycle", `${definition.name} cannot depend on itself`);
       }
@@ -283,7 +284,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
       dependencies,
     });
     if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
-    throwIfAborted(signal);
+    signal.throwIfAborted();
     service.uncertainCreate = { host, creation };
     let created: ApplicationServiceInfo;
     try {
@@ -304,7 +305,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
         throw new ApplicationError("service-mismatch", `Host returned an incompatible instance for ${definition.name}`);
       }
       assertContract(service.contract, info, definition.name);
-      throwIfAborted(signal);
+      signal.throwIfAborted();
     } catch (error) {
       // create confirmed success, so cleanup names the service we submitted, not response-controlled data.
       try {
@@ -367,7 +368,7 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
     callOptions: ApplicationCallOptions = {},
   ): Promise<TypedServiceHandle<C>> {
     running();
-    throwIfAborted(callOptions.signal);
+    callOptions.signal?.throwIfAborted();
     ref({ host: "service", name: definition.name });
     if (!isApplicationContract(definition.contract)) {
       throw new ApplicationError("invalid-contract", "A service contract must be built with capability().");

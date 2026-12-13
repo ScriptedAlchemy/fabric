@@ -10,7 +10,7 @@ import { buildFleetRoot, RootArchiveError, rootBuilderIdentity } from "@fabric/g
 import { startRootRdma } from "@fabric/guest/rdma";
 import { socketTransferLink } from "@fabric/contract/membership-tls";
 import { sharesIpv4Subnet } from "@fabric/contract/transports";
-import type { rootRdmaHelper } from "@fabric/guest/rdma";
+import type { RdmaHelper } from "@fabric/guest/rdma";
 
 const MiB = 2 ** 20;
 const GiB = 2 ** 30;
@@ -26,7 +26,7 @@ export interface GuestRootImage {
 }
 
 interface RdmaReceiver {
-  helper: NonNullable<Awaited<ReturnType<typeof rootRdmaHelper>>>;
+  helper: RdmaHelper;
   nativeDigest: string;
   memoryDirectory: string;
   log?: (message: string) => void;

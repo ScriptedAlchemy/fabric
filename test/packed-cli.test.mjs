@@ -9,7 +9,8 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { launchChromium } from "../demos/consumer/chromium.mjs";
-import { packPackages, root } from "../scripts/pack.mjs";
+import { packPackages } from "../scripts/pack.mjs";
+import { root } from "../scripts/package-scope.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { federationDirectory, needsFederationBuild } from "./built-checkout.mjs";
 
@@ -115,7 +116,9 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
         mkdirSync(cwd);
         const result = spawnSync(process.execPath, [
           cliMain, "bench", mode, "--rounds", "1", ...(name === "checkout" ? ["--out", "."] : []),
-        ], { cwd, encoding: "utf8", timeout: 90_000, env: { ...env, FABRIC_HOME: join(cwd, "home") } });
+        ], { cwd, encoding: "utf8", timeout: 90_000, env: {
+          ...env, FABRIC_HOME: join(cwd, "home"), ...(name === "checkout" && { UNKERNEL_BUILD_DIR: federationDirectory }),
+        } });
         assert.ifError(result.error);
         assert.equal(result.status, 0, result.stderr + result.stdout);
         const records = readdirSync(cwd).filter(file => file.startsWith(`${mode}-`) && file.endsWith(".json"));

@@ -3,8 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parseJob, parseJobId, parseJobOutcome, parseMountGrant } from "../src/index.ts";
 import {
-  decodePeerHeader, decodePeerJobRecords, decodePeerOpened, decodePeerPath, decodePeerPathAttributes, decodePeerWalk, encodePeerHeader, encodePeerJobRecords,
-  encodePeerPathAttributes, encodePeerPathResult,
+  decodePeerHeader, decodePeerOpened, decodePeerPath, decodePeerPathAttributes, decodePeerWalk, encodePeerHeader, encodePeerPathResult,
   encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
   encodePeerJobInput, encodePeerJobInputReply, parsePeerJobInput, parsePeerJobInputReply, peerBulkBytes, peerJobControl,
   peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation, parsePeerFilesystemReply,
@@ -83,7 +82,8 @@ test("a peer walk carries the joined path and how many names to resolve, and its
   };
   const { version: _version, ...plain } = attr;
   assert.deepEqual(decodePeerWalk(sent(encodePeerPathResult("walk", [attr, { ...attr, type: "file" }])), 2), [plain, { ...plain, type: "file" }]);
-  const one = encodePeerPathAttributes(attr);
+  const one = sent(encodePeerPathResult("getattr", attr));
+  assert.ok(isRecord(one));
   assert.throws(() => decodePeerWalk([], 2), TypeError);
   assert.throws(() => decodePeerWalk([one, one, one], 2), TypeError, "more attributes than names");
   assert.throws(() => decodePeerWalk([{ ...one, size: 4096 }], 2), TypeError, "decimals travel as text");
@@ -139,17 +139,18 @@ test("a peer job submission, its reply and its records have one wire shape", () 
     { kind: "output", stream: "stderr", data: new Uint8Array(0) },
     { kind: "outcome", outcome: outcome.value },
   ] as const;
-  const encoded = encodePeerJobRecords(records);
-  assert.deepEqual(decodePeerJobRecords(encoded), { ok: true, value: records });
-  assert.deepEqual(decodePeerJobRecords(new Uint8Array(0)), { ok: true, value: [] });
-  assert.equal(decodePeerJobRecords(encoded.subarray(0, encoded.length - 1)).ok, false);
-  assert.equal(decodePeerJobRecords(Uint8Array.of(9, 0, 0, 0, 0)).ok, false);
+  const encoded = encodePeerJobPieces(records.flatMap(peerJobPieces));
+  const read = peerJobRecordReader();
+  assert.deepEqual(read(encoded), { ok: true, value: records });
+  assert.deepEqual(read(new Uint8Array(0)), { ok: true, value: [] });
+  assert.equal(read(encoded.subarray(0, encoded.length - 1)).ok, false);
+  assert.equal(read(Uint8Array.of(9, 0, 0, 0, 0)).ok, false);
   const jsonOutput = text({ type: "output", stream: "stdout", chunk: { base64: "AA==" } });
   const smuggled = new Uint8Array(5 + jsonOutput.length);
   smuggled[0] = 1;
   new DataView(smuggled.buffer).setUint32(1, jsonOutput.length, true);
   smuggled.set(jsonOutput, 5);
-  assert.equal(decodePeerJobRecords(smuggled).ok, false, "output is never a JSON event");
+  assert.equal(read(smuggled).ok, false, "output is never a JSON event");
   assert.equal(peerOperation.job, 24);
   assert.equal(peerOperation.jobEvent, 25);
 });
@@ -186,8 +187,9 @@ test("an outcome larger than one frame spans several job calls and is read whole
   assert.ok(bodies.every(body => body.byteLength <= peerBulkBytes));
   for (const body of bodies.slice(0, -1)) assert.deepEqual(read(body), { ok: true, value: [] });
   assert.deepEqual(read(bodies.at(-1)!), { ok: true, value: [{ kind: "outcome", outcome: outcome.value }] });
-  assert.equal(decodePeerJobRecords(bodies.at(-1)!).ok, false, "the last piece alone is not an outcome");
-  assert.equal(decodePeerJobRecords(Uint8Array.of(5, 0, 0, 0, 0)).ok, false, "an empty leading piece is refused");
+  const readWithoutPrefix = peerJobRecordReader();
+  assert.equal(readWithoutPrefix(bodies.at(-1)!).ok, false, "the last piece alone is not an outcome");
+  assert.equal(readWithoutPrefix(Uint8Array.of(5, 0, 0, 0, 0)).ok, false, "an empty leading piece is refused");
 });
 
 

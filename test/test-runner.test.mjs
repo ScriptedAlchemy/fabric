@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { testCommands } from "../scripts/test.mjs";
@@ -29,6 +30,19 @@ test("name filters reach both test runners in their supported syntax", () => {
   assert.ok(commands[0].includes("--test-name-pattern=release.*bytes"));
   assert.deepEqual(commands[1], ["node_modules/@rstest/core/bin/rstest.js", "run", "--testNamePattern", "release.*bytes"]);
   assert.equal(testCommands(["--project", "node"], inventory).length, 1);
+});
+
+test("the benchmark workspace test command includes its JavaScript and TypeScript tests", () => {
+  const workspace = new URL("../packages/bench/", import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(new URL("package.json", workspace), "utf8"));
+  const [node, runner, ...selectors] = scripts.test.split(" ");
+  assert.equal(node, "node");
+  assert.equal(new URL(runner, workspace).href, new URL("../scripts/test.mjs", import.meta.url).href);
+  const [command] = testCommands(selectors);
+  assert.ok(command.includes("packages/bench/test/harness.test.ts"));
+  assert.ok(command.includes("packages/bench/test/span.test.mjs"));
+  assert.ok(command.includes("packages/bench/test/fleet.test.mjs"));
+  assert.ok(command.filter(arg => arg.includes(".test.")).every(file => file.startsWith("packages/bench/test/")));
 });
 
 test("unsupported options, invalid patterns and unmatched selections fail before dispatch", () => {

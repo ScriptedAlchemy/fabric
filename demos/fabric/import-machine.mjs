@@ -4,11 +4,12 @@
 //   node demos/fabric/import-machine.mjs http://127.0.0.1:4173/node/mf-manifest.json
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { manifestUrl } from "@fabric/cli";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { nodeRemotes } from "@fabric/client/node";
 
-const source = process.argv[2] ?? "dist/node/mf-manifest.json";
-const entry = URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;
+const source = process.argv[2];
+const entry = source === undefined ? manifestUrl().href : URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;
 const federation = createInstance({
   name: "fabric_host",
   remotes: [{ name: "unkernel_remote", entry, type: "script" }],

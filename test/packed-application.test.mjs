@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { buildApplicationRelease, publisher } from "../demos/application/release.mjs";
-import { packPackages, root } from "../scripts/pack.mjs";
+import { packPackages } from "../scripts/pack.mjs";
+import { root } from "../scripts/package-scope.mjs";
 
 // This function is written into the empty installation and executed by a new
 // Node process. Its imports can resolve only the packages unpacked there.

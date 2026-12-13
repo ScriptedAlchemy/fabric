@@ -7,11 +7,12 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { manifestUrl } from "@fabric/cli";
 import { loadNodeRemote } from "@fabric/client/node";
 
-const [kernelPath, plainKernelPath, source = "dist/node/mf-manifest.json"] = process.argv.slice(2);
+const [kernelPath, plainKernelPath, source] = process.argv.slice(2);
 if (!kernelPath || !plainKernelPath) throw new TypeError("usage: cpu-online.mjs <cpu-online kernel> <kernel without the trigger> [manifest]");
-const manifest = URL.canParse(source) ? source : pathToFileURL(resolve(source)).href;
+const manifest = source === undefined ? manifestUrl() : URL.canParse(source) ? source : pathToFileURL(resolve(source));
 const machine = await loadNodeRemote(manifest, "machine");
 const [kernel, plainKernel] = await Promise.all([readFile(kernelPath), readFile(plainKernelPath)]);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");

@@ -11,7 +11,8 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { verifyInstalledDemos } from "./installed-demos.mjs";
-import { packPackages, root } from "./pack.mjs";
+import { packPackages } from "./pack.mjs";
+import { root } from "./package-scope.mjs";
 
 const out = resolve(process.argv[2] ?? join(root, "release"));
 const image = "node:24-bookworm";

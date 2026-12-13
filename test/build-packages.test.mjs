@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildArguments } from "../scripts/build-packages.mjs";
-import { selectedPackages } from "../scripts/pack.mjs";
+import { selectedPackages } from "../scripts/package-scope.mjs";
 
 const libraries = args => args.filter((_, index) => args[index - 1] === "--lib");
 

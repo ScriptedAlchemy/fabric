@@ -9,7 +9,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 export type RdmaInterface = LinkInterface & { readonly roce: string };
-type RdmaHelper = { path: string; interfaces: readonly RdmaInterface[] };
+export type RdmaHelper = { path: string; interfaces: readonly RdmaInterface[] };
 
 export async function detectRdma(base: URL, signal?: AbortSignal): Promise<{ helper: RdmaHelper; reason?: never } | { helper?: never; reason: string }> {
   if (process.platform !== "linux" || process.arch !== "arm64") return { reason: "This platform has no RoCEv2 helper" };
@@ -37,18 +37,10 @@ export async function detectRdma(base: URL, signal?: AbortSignal): Promise<{ hel
   return { reason: "No active IPv4 RoCEv2 port is usable by the helper" };
 }
 
-export async function rootRdmaHelper(base: URL, signal?: AbortSignal) {
-  return (await detectRdma(base, signal)).helper;
-}
-
-export function spawnRdmaHelper(path: string, args: readonly string[], signal: AbortSignal, fd?: number) {
+export function startRootRdma(path: string, args: readonly string[], secret: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  const child = spawn(path, args, {
-    stdio: fd === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", fd],
-    signal, killSignal: "SIGKILL",
-  });
+  const child = spawn(path, args, { stdio: "pipe", signal, killSignal: "SIGKILL" });
   const { stdin, stdout, stderr } = child;
-  if (!stdin || !stdout || !stderr) throw new Error("RoCEv2 helper requires piped stdio");
   let reason = "";
   stderr.setEncoding("utf8").on("data", chunk => { reason = (reason + chunk).slice(-1024).trim(); });
   child.on("error", error => { reason ||= error.message; });
@@ -56,14 +48,9 @@ export function spawnRdmaHelper(path: string, args: readonly string[], signal: A
   const completion = new Promise<{ code: number | null; reason: string }>(resolve => {
     child.once("close", code => resolve({ code, reason }));
   });
-  return { stdin, stdout, completion, get reason() { return reason; }, stop: () => child.kill("SIGKILL") };
-}
-
-export function startRootRdma(path: string, args: readonly string[], secret: string, signal: AbortSignal) {
-  const { stdin, stdout, completion, stop } = spawnRdmaHelper(path, args, signal);
   stdin.end(`${secret}\n`);
   const lines = createInterface({ input: stdout })[Symbol.asyncIterator]();
-  return { lines, completion, stop };
+  return { lines, completion, stop: () => child.kill("SIGKILL") };
 }
 
 export async function listenRdmaProbes(helper: RdmaHelper, floorMiB: number, lifetime: AbortSignal) {

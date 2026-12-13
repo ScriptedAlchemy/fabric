@@ -12,6 +12,6 @@ export async function enrolledPool() {
     },
   };
 }
-export async function rootRdmaHelper() { return undefined; }
+export async function detectRdma() { return { reason: "No RoCEv2 helper in this fixture." }; }
 export function probeTransports() { return async () => 0; }
 export function startRootRdma() { throw new Error("No RoCEv2 helper in this fixture."); }

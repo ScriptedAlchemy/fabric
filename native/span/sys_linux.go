@@ -21,6 +21,7 @@ const prSetNoNewPrivs = 38
 // The arm64 user ABI, which the Wasm kernel also reports to seccomp.
 const (
 	sysSeccomp       = 277
+	sysMemfdCreate   = 279
 	nrExecve         = 221
 	nrExecveat       = 281
 	auditArchAarch64 = 0xC00000B7
@@ -125,27 +126,11 @@ func pollIn(fd int) (hup bool, err error) {
 	}
 }
 
-// taskMemory reads and writes a task's address space through /proc/PID/mem.
-type taskMemory struct{ f *os.File }
-
-func openTaskMemory(tid int) (taskMemory, error) {
-	f, err := os.OpenFile("/proc/"+strconv.Itoa(tid)+"/mem", os.O_RDWR|syscall.O_CLOEXEC, 0)
-	return taskMemory{f}, err
+func openTaskMemory(tid int) (*os.File, error) {
+	return os.OpenFile("/proc/"+strconv.Itoa(tid)+"/mem", os.O_RDWR|syscall.O_CLOEXEC, 0)
 }
-
-func (m taskMemory) Close() { m.f.Close() }
 
 const maxString = 1 << 17
-
-func (m taskMemory) cString(addr uint64) (string, error) {
-	r := newExecMemory(m.f, os.Getpagesize())
-	return r.cString(addr)
-}
-
-func (m taskMemory) stringArray(addr uint64) ([]string, error) {
-	r := newExecMemory(m.f, os.Getpagesize())
-	return r.stringArray(addr)
-}
 
 // execMemory is an ephemeral read cache for one exec vector or path. A page is
 // never read through a boundary, and a short read only makes its prefix usable.
@@ -520,7 +505,7 @@ func execFn() string {
 			return ""
 		}
 		defer mem.Close()
-		s, _ := taskMemory{mem}.cString(p)
+		s, _ := newExecMemory(mem, os.Getpagesize()).cString(p)
 		return s
 	}
 	return ""

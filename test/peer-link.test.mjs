@@ -15,7 +15,7 @@ import { fileAttributesVersion } from "@fabric/peer";
 import { peerTimingBytes } from "@fabric/peer/native";
 import { createFilesystemOperations, filesystemFailure } from "@fabric/provider/filesystem-provider";
 import { resolveNative } from "../packages/guest/src/native.ts";
-import { rootRdmaHelper } from "@fabric/guest/rdma";
+import { detectRdma } from "@fabric/guest/rdma";
 import { federationDirectory } from "./built-checkout.mjs";
 import { checkDirectoryCancellation } from "./fixtures/peer-directory-cancellation.mjs";
 
@@ -82,7 +82,7 @@ test("the native build publishes a verified peer engine", {
     await run(schedulerTest, [cached, output]);
   });
 
-  const helper = await rootRdmaHelper(pathToFileURL(join(federationDirectory, "node") + "/"));
+  const { helper } = await detectRdma(pathToFileURL(join(federationDirectory, "node") + "/"));
   await t.test("the local RoCEv2 engine orders reads and writes and closes its scoped handles", {
     skip: !helper && "needs RDMA",
   }, async () => {
