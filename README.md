@@ -1,19 +1,38 @@
 # Fabric
 
-Fabric lets a Node or browser application load a Linux machine through Module Federation and run a command in it. A fleet distributes independent jobs across machines. A span starts one command in a guest and can launch its child processes in other guests. For state that persists across calls, open a service on a local, worker, or HTTP host.
+**Fabric Span lets one Linux command use several machines.** Start a script from Node or the CLI. Span can launch eligible child processes in guests on other machines while the script waits for them and collects their output and exit status.
 
-[Quick start](#quick-start) · [Four presets](#four-presets) · [Ways to drive it](#ways-to-drive-it) · [One command across guests](#one-command-across-guests) · [Benchmarks](#benchmarks) · [Lower-level use](#lower-level-use) · [Packages and build](#packages-and-build) · [Test](#test)
+[Quick start](#quick-start) · [Span CLI and Node API](#one-command-across-guests) · [Four presets](#four-presets) · [Ways to drive it](#ways-to-drive-it) · [Benchmarks](#benchmarks) · [Lower-level use](#lower-level-use) · [Packages and build](#packages-and-build) · [Test](#test)
 
 ## Quick start
 
-Use Node.js 24.20 or newer. Choose the example that matches what you want to build.
+With Node.js 24.20 or newer, run the [Span demo](demos/span/README.md) from the root of a [built checkout](#build-from-source).
+
+```sh
+node demos/span/smoke.mjs
+```
+
+One shell launches 40 SHA-256 workers. Look for `40 digests verified` and a positive count beside `fleet-2`. The demo then runs a second command on the same guests. Both providers run on your machine.
+
+[Run it across machines](demos/span/README.md#run-across-machines) · [See measured results](#benchmarks)
+
+### Which part of the work can run elsewhere?
+
+| Your workload | Choose | Why |
+| --- | --- | --- |
+| A build starts several compilers in parallel, then links their object files | [Span](#one-command-across-guests) | Keep the build command intact. Mount a [shared directory](#share-a-directory) so the linker can read every compiler's output. |
+| You already have a list of independent test shards | [Batch on a fleet](#a-batch) | Fleet places each job in one guest. Batch submits the list and reports results in input order. |
+| Two builds write to the same `dist/` path and need different amounts of RAM | [Groups with `--workspace`](#give-each-group-a-private-checkout) | Set CPU and RAM limits for each group. Private copies of one snapshot keep writes separate. Fabric publishes declared outputs and selected changes together only after every group succeeds and verification passes. |
+
+Span chooses where a process runs at [`exec`](native/span/README.md#placement-rule). Workers that share a heap or use the same `/dev/shm` object need to stay in one guest. For short tasks, starting a worker remotely can take longer than doing the work locally.
+
+Fabric also exposes Linux guests through Module Federation to Node and browser applications.
 
 | I want to… | Start here | You need |
 | --- | --- | --- |
 | Keep application state across calls | [Run the counter service](#run-the-counter-service) | Node and a checkout |
 | Run a Linux command from Node | [Install Fabric](#install-fabric), then [load the machine](#the-library) | Node and the compiled packages |
-| Distribute jobs across providers | [Follow the two-provider walkthrough](#ways-to-drive-it) | The installed CLI or a built checkout |
-| Run one command whose processes spread across guests | [One command across guests](#one-command-across-guests) | The two providers from the walkthrough |
+| Set up two providers locally | [Follow the walkthrough](#ways-to-drive-it) | The installed CLI or a built checkout |
 | Run a build and tests in isolated guests | [Run independent commands across hosts](#run-independent-commands-across-hosts) | A built CLI, a local Docker image, and native providers |
 | Check Chromium input responsiveness | [Run the solo interaction check](scripts/developer-mix/README.md#solo-chromium-interactions) | The developer image and one native provider |
 | Change Fabric itself | [Build from source](#build-from-source) | Node, Docker with ARM64 support, and a checkout |
@@ -464,6 +483,11 @@ Service handles report their host, release digest and contract version. Detachin
 
 ## Benchmarks
 
+Two experiments on December 13, 2026 illustrate when another machine helped. The Span experiment used an experimental scheduler that estimates setup time before the first remote worker finishes.
+
+- **Automatic Span placement** split 80 workers evenly between a GX10 and a GN100. Each worker hashed 1 GiB. Median command time after guest readiness fell from 92.43 s on the GX10 to 46.71 s across the two machines. Adding a Mac Studio raised the median to 54.57 s. Each guest added five vCPUs and 1 GiB of RAM. The six rounds per configuration used `FABRIC_SPAN_COST=cpu:5s` under varying host load.
+- **Paired Groups runs** moved two of eight jobs, the build and Node tests, to the GN100. The GX10 guest running three successive compression passes finished last in every measured run. Across five pairs, median time from CLI startup through output verification was 27.16 s on one host and 27.34 s on two. The ranges overlapped.
+
 ### One machine versus two
 
 Each row compares the same workload on one physical machine and on two. Times are medians.
@@ -504,7 +528,7 @@ The driver started the timer after checking guest boot IDs on an open span. Addi
 to `node-alpha` doubled the allocation from 20 to 40 vCPUs. Other tenants were busy during every two-machine run, and those runs ranged from
 21.41 to 37.43 s. This ratio does not establish a repeatable gain.
 
-A [separate placement check](demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
+A [placement check with an earlier scheduler](demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
 verified all 80 hashes. Automatic placement gave the two GB10s and Mac Studio 79, 1 and 0 workers.
 Explicit placement gave them 27, 27 and 26. That check had no one-machine control.
 Span chooses a member for a process at exec and does not move it afterward. The

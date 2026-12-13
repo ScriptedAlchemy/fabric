@@ -1,5 +1,17 @@
 # Spread jobs across machines
 
+The fleet schedules whole guest jobs on enrolled providers. Choose how to
+submit the work based on what the commands need from each other.
+
+- Use [Span](../span/README.md) for one command that starts parallel child
+  processes. The command can wait for its children and read their output.
+- Use [`fabric batch`](#submit-a-batch) for independent commands when you
+  want each job’s output and exit status in submission order.
+- Use [`fabric groups`](../../README.md#run-independent-commands-across-hosts)
+  when jobs need private writable files and you want to publish their
+  results together. For example, two test suites can write the same report
+  path in separate guests without overwriting each other’s files.
+
 Build the checkout, then run the loopback smoke from the repository root.
 
 ```sh
