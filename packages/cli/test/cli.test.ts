@@ -130,6 +130,44 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   }
 });
 
+test("span benchmark accepts two or three named providers for hash and mix", () => {
+  const names = ["alpha", "beta", "gamma", "delta"];
+  const reservedMount = /The benchmark reserves the guest mount path \/span-bench/;
+  const selectTwoOrThree = /Pass --provider two or three times/;
+  for (const [workload, count, diagnostic] of [
+    ["hash", 2, reservedMount],
+    ["hash", 3, reservedMount],
+    ["hash", 1, selectTwoOrThree],
+    ["hash", 4, selectTwoOrThree],
+    ["mix", 2, reservedMount],
+    ["mix", 3, reservedMount],
+    ["command", 2, /The command workload needs native-vm/],
+    ["command", 3, /Pass --provider twice/],
+  ] as const) {
+    const providers = names.slice(0, count).flatMap(name => ["--provider", name]);
+    const result = call("bench", "span", "--workload", workload, ...providers,
+      ...(workload === "mix" ? ["--tier", "base"] : []), "--mount", "fixtures:/span-bench");
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, diagnostic, `${workload} with ${count} named providers`);
+  }
+});
+
+test("span benchmark accepts three loopback providers only for mix", () => {
+  const reservedMount = /The benchmark reserves the guest mount path \/span-bench/;
+  const loopbackCount = /--local-providers needs two providers, or three for mix/;
+  for (const [workload, count, diagnostic] of [
+    ["hash", "2", reservedMount],
+    ["hash", "3", loopbackCount],
+    ["mix", "3", reservedMount],
+    ["command", "3", loopbackCount],
+  ] as const) {
+    const result = call("bench", "span", "--workload", workload, "--local-providers", count,
+      ...(workload === "mix" ? ["--tier", "base"] : []), "--mount", "fixtures:/span-bench");
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, diagnostic, `${workload} with ${count} loopback providers`);
+  }
+});
+
 test("provider commands expose and validate guest memory budgets before identity or build work", () => {
   const home = join(missing, "unwritable-memory-budget");
   writeFileSync(home, "", { mode: 0o600 });

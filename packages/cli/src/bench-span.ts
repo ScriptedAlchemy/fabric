@@ -50,12 +50,13 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const jobMiB = Number(values["job-mib"]);
   if (!/^\d+$/.test(values["job-mib"]) || jobMiB < 1 || jobMiB > 4096) throw new UsageError("--job-mib must be an integer from 1 to 4096");
   const count = values["local-providers"];
-  const validCount = (n: number) => n === 2 || mode === "mix" && n === 3;
-  if (count !== undefined && (!/^[23]$/.test(count) || !validCount(Number(count)))) {
+  const validCount = (n: number, allowThree: boolean) => n === 2 || allowThree && n === 3;
+  if (count !== undefined && (!/^[23]$/.test(count) || !validCount(Number(count), mode === "mix"))) {
     throw new UsageError("--local-providers needs two providers, or three for mix.");
   }
-  if (values.provider && !validCount(values.provider.length)) {
-    throw new UsageError("Pass --provider twice, or three times for mix.");
+  const allowThreeNamed = mode !== "command";
+  if (values.provider && !validCount(values.provider.length, allowThreeNamed)) {
+    throw new UsageError(allowThreeNamed ? "Pass --provider two or three times." : "Pass --provider twice.");
   }
   const members = values.provider?.length ?? Number(count ?? 2);
   if (count !== undefined && members !== Number(count)) throw new UsageError("Select all of the loopback providers.");

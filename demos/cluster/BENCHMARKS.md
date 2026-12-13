@@ -55,6 +55,50 @@ The more recent workload records help distinguish demonstrated gains from unreso
 
 Pager wait seconds sum concurrent waits and can exceed elapsed time. Guest busy jiffies also include time when a vCPU waits for a remote page or its host thread is not scheduled; they are not a measurement of physical host CPU consumption. Separating file caches can reduce fetches without proving that disk I/O is local to each host or that a workload finishes sooner.
 
+## Fleet on two GB10 machines
+
+On December 13, 2026, we ran Fabric at `0a8bc725` on an Acer Veriton GN100
+and a GX10. Each round ran the same 24 jobs on the Acer alone and across
+both machines. The Acer ran alone first in rounds one and three. Each job hashed
+its own header and 1, 8 or 24 MiB of zeros generated in the guest.
+The timer covered queue submission through the last verified result,
+including placement, admission, boot, execution and teardown.
+
+| Backend | Acer median | Acer and GX10 median | Acer jobs in each distributed round | GX10 jobs in each distributed round |
+| --- | ---: | ---: | --- | --- |
+| [Native KVM](results/fleet-2026-12-13T08-42-14.357Z-50be4ebf-d774-410d-9cda-e57f312c06e8.json) | 1.171 s | 0.685 s | 13, 12, 12 | 11, 12, 12 |
+| [Wasm](results/fleet-2026-12-13T08-42-20.420Z-a67c1a16-1b6c-437a-b042-89188386a6fd.json) | 2.177 s | 1.330 s | 12, 10, 11 | 12, 14, 13 |
+
+Native runs took 1.129 to 1.191 s on one machine and 0.610 to 0.725 s on two.
+Wasm runs took 2.173 to 2.255 s on one and 1.276 to 1.454 s on two.
+Other workloads shared both hosts. During Fleet, the Acer's one-minute load
+average rose from 7.07 to 7.65 and the GX10's from 0.19 to 0.38.
+Both hosts had 20 CPU threads. Adding the GX10 doubled the guest admission
+capacity. These ratios apply to this queue and these host conditions.
+
+To repeat the comparison, use the [Fleet commands](../fleet/README.md#compare-one-machine-with-two)
+with only these two providers ready. Start each provider with
+`--max-jobs 8 --memory-budget-mib 4096 --memory-floor-mib 20480`. Each guest requested
+256 MiB and either one or two vCPUs. The providers used pinned TLS over a
+dedicated cable. The native kernel SHA-256 was
+`756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3`.
+Native receipts identify the image manifest. Wasm receipts identify the
+decoded kernel.
+
+Independent host probes matched each provider to a distinct physical machine.
+All 288 jobs exited successfully. Each queue produced the same SHA-256 over
+its 24 digests in submission order,
+`51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d`.
+
+A separate native Span comparison stopped during warm-up. The Acer had
+26.82 GiB available, below the 28 GiB stop threshold. The distributed
+warm-up verified all 80 outputs, with 79 workers on the GX10 and one on
+the Acer. No measured round finished, so this run has no Span ratio.
+
+## Physical Span placement
+
+On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. In the two-host run, automatic placement put 40 workers on the GX10 and 40 on the GN100. A newer build added Mac Studio as a third member. There, automatic placement put 79 workers on the GX10, 1 on the GN100 and none on Mac Studio, and explicit placement put 27, 27 and 26 on the same three. Each configuration ran once. The runs establish placement and output correctness. They do not measure speedup or repeatability. [Physical Span placement record](results/span-physical-placement-2026-12-13.json)
+
 ## Historical: Last shared-guest trials
 
 These trials closed the question of one Linux guest spanning hosts. The guest was the emulated Wasm guest with software page coherence between hosts, run from a historical stage because its runtime and pager are no longer in this tree. The harnesses were deleted after these records.

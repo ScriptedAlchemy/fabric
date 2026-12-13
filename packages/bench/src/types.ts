@@ -142,6 +142,28 @@ export interface PhaseSummary {
 
 export type Network = "none" | "hardware" | "local-socket";
 
+export type FleetBackend = "wasm" | "native-vm";
+
+interface FleetArmComparison {
+  readonly medianMs: number;
+  readonly hostCount: number;
+  /** Successful jobs per host, summed across all matched rounds. */
+  readonly jobsByHost: readonly { readonly hostId: string; readonly jobs: number }[];
+}
+
+export type FleetComparison =
+  | { readonly status: "unavailable"; readonly reason: string }
+  | {
+      readonly status: "available";
+      readonly rounds: number;
+      readonly backend: FleetBackend;
+      readonly imageSha256: string;
+      readonly sha256: string;
+      readonly one: FleetArmComparison;
+      readonly all: FleetArmComparison;
+      readonly speedup: number;
+    };
+
 export interface BenchmarkRecord {
   readonly schema: 2;
   readonly mode: BenchmarkMode;
@@ -156,4 +178,5 @@ export interface BenchmarkRecord {
   readonly arms: NonEmpty<string>;
   readonly runs: readonly Run[];
   readonly summary: readonly PhaseSummary[];
+  readonly fleetComparison?: FleetComparison;
 }

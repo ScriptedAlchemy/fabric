@@ -1,0 +1,2669 @@
+{
+  "schema": 2,
+  "mode": "fleet",
+  "startedAt": "2026-12-13T08:42:20.420Z",
+  "scope": "24 independent digest-checked Wasm jobs per arm over pinned peer sessions with 2 providers selected across 2 hosts, one guest and one kernel per job.",
+  "method": [
+    "fabric bench fleet --rounds 3",
+    "one pins every job to node-gamma; all queues the same jobs on the benchmark's enrolled providers. Makespan includes placement, admission, boot, execution and teardown.",
+    "The network field describes the selected providers. The fleet comparison checks where jobs actually completed.",
+    "Job event offsets record when the client received booted and stopped, measured from the start of fleet scheduling on one clock.",
+    "Jobs 1–24 alternate one and two requested vCPUs and cycle through 1, 8 and 24 MiB of zero bytes with a unique job header. Each guest requests 256 MiB RAM.",
+    "/bin/sh -ec (arguments are the job number and MiB):\nsum=$({ printf 'fabric fleet job %s\\n' \"$1\"; dd if=/dev/zero bs=1M count=\"$2\" 2>/dev/null; } | sha256sum)\nprintf '%s\\n' \"${sum%% *}\"",
+    "Each digest is compared to a host-computed expected SHA-256. Job digests are combined in submission order and checked across every arm and round.",
+    "Arm order: one, all, all, one, one, all"
+  ],
+  "doesNotShow": [
+    "Jobs that share files or memory.",
+    "Long-running jobs.",
+    "Effects of provider loss.",
+    "Native VM performance."
+  ],
+  "network": "hardware",
+  "providers": [
+    {
+      "name": "node-gamma",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "Acer Veriton GN100",
+        "cores": 20,
+        "id": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857"
+      },
+      "load": {
+        "loadAverage": [
+          7.52,
+          7.73,
+          11.57
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    },
+    {
+      "name": "node-beta",
+      "identity": {
+        "platform": "linux",
+        "architecture": "arm64",
+        "hardwareModel": "GX10",
+        "cores": 20,
+        "id": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827"
+      },
+      "load": {
+        "loadAverage": [
+          0.49,
+          1.45,
+          3.57
+        ]
+      },
+      "backends": [
+        "wasm",
+        "native-vm"
+      ]
+    }
+  ],
+  "kernels": [
+    "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335"
+  ],
+  "rounds": 3,
+  "arms": [
+    "one",
+    "all"
+  ],
+  "runs": [
+    {
+      "round": 1,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 2254.867158,
+          "jobs": [
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 446.22877600000004,
+              "guestEvents": {
+                "bootedMs": 430.823187,
+                "stoppedMs": 458.091331
+              },
+              "bootMs": 124,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 677.89446,
+              "guestEvents": {
+                "bootedMs": 528.830213,
+                "stoppedMs": 691.416461
+              },
+              "bootMs": 121,
+              "execMs": 160,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 752.1342010000001,
+              "guestEvents": {
+                "bootedMs": 426.06798299999997,
+                "stoppedMs": 765.335773
+              },
+              "bootMs": 123,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 557.145198,
+              "guestEvents": {
+                "bootedMs": 531.1541829999999,
+                "stoppedMs": 570.798495
+              },
+              "bootMs": 123,
+              "execMs": 35,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 539.7822610000001,
+              "guestEvents": {
+                "bootedMs": 430.03647099999995,
+                "stoppedMs": 553.653971
+              },
+              "bootMs": 123,
+              "execMs": 121,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 851.204758,
+              "guestEvents": {
+                "bootedMs": 529.57312,
+                "stoppedMs": 865.1318610000001
+              },
+              "bootMs": 123,
+              "execMs": 331,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 444.54729799999996,
+              "guestEvents": {
+                "bootedMs": 427.98501099999993,
+                "stoppedMs": 457.5415259999999
+              },
+              "bootMs": 123,
+              "execMs": 27,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 744.74586,
+              "guestEvents": {
+                "bootedMs": 633.6809109999999,
+                "stoppedMs": 758.7470109999999
+              },
+              "bootMs": 123,
+              "execMs": 120,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 577.232462,
+              "guestEvents": {
+                "bootedMs": 722.7573499999999,
+                "stoppedMs": 1059.169013
+              },
+              "bootMs": 96,
+              "execMs": 334,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 486.97065399999985,
+              "guestEvents": {
+                "bootedMs": 922.62554,
+                "stoppedMs": 968.786486
+              },
+              "bootMs": 91,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 384.8161,
+              "guestEvents": {
+                "bootedMs": 819.8088460000001,
+                "stoppedMs": 953.536799
+              },
+              "bootMs": 75,
+              "execMs": 131,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 817.1385779999999,
+              "guestEvents": {
+                "bootedMs": 1023.202407,
+                "stoppedMs": 1403.627941
+              },
+              "bootMs": 74,
+              "execMs": 377,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 249.71532200000001,
+              "guestEvents": {
+                "bootedMs": 923.279904,
+                "stoppedMs": 957.500344
+              },
+              "bootMs": 81,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 611.019256,
+              "guestEvents": {
+                "bootedMs": 1215.752864,
+                "stoppedMs": 1381.561046
+              },
+              "bootMs": 79,
+              "execMs": 123,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 564.2787289999999,
+              "guestEvents": {
+                "bootedMs": 991.797679,
+                "stoppedMs": 1334.951111
+              },
+              "bootMs": 62,
+              "execMs": 333,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 586.4224239999999,
+              "guestEvents": {
+                "bootedMs": 1417.07887,
+                "stoppedMs": 1463.549238
+              },
+              "bootMs": 80,
+              "execMs": 43,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 326.535529,
+              "guestEvents": {
+                "bootedMs": 1178.756153,
+                "stoppedMs": 1296.616455
+              },
+              "bootMs": 66,
+              "execMs": 116,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 857.5333209999999,
+              "guestEvents": {
+                "bootedMs": 1489.101249,
+                "stoppedMs": 1827.6141989999999
+              },
+              "bootMs": 70,
+              "execMs": 336,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 228.2407599999999,
+              "guestEvents": {
+                "bootedMs": 1280.45615,
+                "stoppedMs": 1305.612307
+              },
+              "bootMs": 58,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 560.484113,
+              "guestEvents": {
+                "bootedMs": 1489.948044,
+                "stoppedMs": 1639.968191
+              },
+              "bootMs": 61,
+              "execMs": 148,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 578.3032429999998,
+              "guestEvents": {
+                "bootedMs": 1562.370741,
+                "stoppedMs": 1890.2811130000002
+              },
+              "bootMs": 111,
+              "execMs": 325,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 695.880109,
+              "guestEvents": {
+                "bootedMs": 1964.891397,
+                "stoppedMs": 2008.078761
+              },
+              "bootMs": 111,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 327.4217820000001,
+              "guestEvents": {
+                "bootedMs": 1562.823778,
+                "stoppedMs": 1680.789409
+              },
+              "bootMs": 59,
+              "execMs": 115,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 899.5586789999998,
+              "guestEvents": {
+                "bootedMs": 1897.732941,
+                "stoppedMs": 2253.4172949999997
+              },
+              "bootMs": 83,
+              "execMs": 353,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 1453.996079,
+          "jobs": [
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 496.5058060000001,
+              "guestEvents": {
+                "bootedMs": 476.53801799999974,
+                "stoppedMs": 507.39438199999995
+              },
+              "bootMs": 117,
+              "execMs": 28,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 449.304353,
+              "guestEvents": {
+                "bootedMs": 320.8121900000001,
+                "stoppedMs": 460.86254099999996
+              },
+              "bootMs": 54,
+              "execMs": 135,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 829.6756869999999,
+              "guestEvents": {
+                "bootedMs": 479.29720199999974,
+                "stoppedMs": 841.0572039999997
+              },
+              "bootMs": 85,
+              "execMs": 361,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 491.591899,
+              "guestEvents": {
+                "bootedMs": 415.42240600000014,
+                "stoppedMs": 463.49308599999995
+              },
+              "bootMs": 53,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 592.130161,
+              "guestEvents": {
+                "bootedMs": 479.3539539999997,
+                "stoppedMs": 602.1271569999999
+              },
+              "bootMs": 83,
+              "execMs": 122,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 770.2815369999998,
+              "guestEvents": {
+                "bootedMs": 441.09774500000003,
+                "stoppedMs": 782.326458
+              },
+              "bootMs": 70,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 495.463444,
+              "guestEvents": {
+                "bootedMs": 479.40491299999985,
+                "stoppedMs": 508.00514599999997
+              },
+              "bootMs": 81,
+              "execMs": 26,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 779.4678520000002,
+              "guestEvents": {
+                "bootedMs": 642.2443949999997,
+                "stoppedMs": 790.9862159999998
+              },
+              "bootMs": 54,
+              "execMs": 145,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 800.7626869999999,
+              "guestEvents": {
+                "bootedMs": 473.7380659999999,
+                "stoppedMs": 812.8957839999998
+              },
+              "bootMs": 79,
+              "execMs": 337,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 541.3049050000004,
+              "guestEvents": {
+                "bootedMs": 462.80184199999985,
+                "stoppedMs": 554.0120939999997
+              },
+              "bootMs": 89,
+              "execMs": 50,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 589.947181,
+              "guestEvents": {
+                "bootedMs": 475.9869490000001,
+                "stoppedMs": 601.842423
+              },
+              "bootMs": 77,
+              "execMs": 125,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 1016.9192830000002,
+              "guestEvents": {
+                "bootedMs": 665.9785609999999,
+                "stoppedMs": 1029.1646499999997
+              },
+              "bootMs": 78,
+              "execMs": 359,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 552.0674180000001,
+              "guestEvents": {
+                "bootedMs": 476.0600850000001,
+                "stoppedMs": 564.953806
+              },
+              "bootMs": 84,
+              "execMs": 48,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 760.1722199999999,
+              "guestEvents": {
+                "bootedMs": 641.4009759999999,
+                "stoppedMs": 772.4734760000001
+              },
+              "bootMs": 54,
+              "execMs": 127,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 797.2978120000002,
+              "guestEvents": {
+                "bootedMs": 476.11533199999985,
+                "stoppedMs": 809.4332439999998
+              },
+              "bootMs": 75,
+              "execMs": 331,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 542.237955,
+              "guestEvents": {
+                "bootedMs": 463.0140809999998,
+                "stoppedMs": 555.4514140000001
+              },
+              "bootMs": 76,
+              "execMs": 50,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 360.5095779999997,
+              "guestEvents": {
+                "bootedMs": 685.7766529999999,
+                "stoppedMs": 846.0033829999998
+              },
+              "bootMs": 63,
+              "execMs": 119,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 968.0165319999996,
+              "guestEvents": {
+                "bootedMs": 1121.234625,
+                "stoppedMs": 1453.2420509999997
+              },
+              "bootMs": 96,
+              "execMs": 329,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 260.40640099999973,
+              "guestEvents": {
+                "bootedMs": 738.772152,
+                "stoppedMs": 783.715138
+              },
+              "bootMs": 51,
+              "execMs": 43,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 655.3082420000001,
+              "guestEvents": {
+                "bootedMs": 1062.1599299999998,
+                "stoppedMs": 1178.8672649999999
+              },
+              "bootMs": 68,
+              "execMs": 114,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 549.514698,
+              "guestEvents": {
+                "bootedMs": 791.6461799999997,
+                "stoppedMs": 1127.0395519999997
+              },
+              "bootMs": 75,
+              "execMs": 333,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 459.73371799999995,
+              "guestEvents": {
+                "bootedMs": 989.8689119999999,
+                "stoppedMs": 1037.54945
+              },
+              "bootMs": 73,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 316.7135290000001,
+              "guestEvents": {
+                "bootedMs": 817.1459829999999,
+                "stoppedMs": 933.4513529999999
+              },
+              "bootMs": 50,
+              "execMs": 114,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 750.5708879999997,
+              "guestEvents": {
+                "bootedMs": 1038.5085639999998,
+                "stoppedMs": 1367.769973
+              },
+              "bootMs": 68,
+              "execMs": 327,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 1275.9570869999998,
+          "jobs": [
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 215.0819150000002,
+              "guestEvents": {
+                "bootedMs": 203.03422599999976,
+                "stoppedMs": 224.5815080000002
+              },
+              "bootMs": 67,
+              "execMs": 19,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 572.9057680000001,
+              "guestEvents": {
+                "bootedMs": 431.02185800000007,
+                "stoppedMs": 581.8841160000002
+              },
+              "bootMs": 72,
+              "execMs": 147,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 516.3007860000002,
+              "guestEvents": {
+                "bootedMs": 196.95854899999995,
+                "stoppedMs": 525.8218980000001
+              },
+              "bootMs": 53,
+              "execMs": 326,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 472.9066859999998,
+              "guestEvents": {
+                "bootedMs": 433.5111879999995,
+                "stoppedMs": 482.6417019999999
+              },
+              "bootMs": 58,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 344.26252300000033,
+              "guestEvents": {
+                "bootedMs": 211.3980329999995,
+                "stoppedMs": 354.4666879999995
+              },
+              "bootMs": 68,
+              "execMs": 135,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 773.0525869999997,
+              "guestEvents": {
+                "bootedMs": 420.2787529999996,
+                "stoppedMs": 782.6876990000001
+              },
+              "bootMs": 57,
+              "execMs": 360,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 287.273463,
+              "guestEvents": {
+                "bootedMs": 211.90526200000022,
+                "stoppedMs": 297.52437999999984
+              },
+              "bootMs": 50,
+              "execMs": 44,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 624.522187,
+              "guestEvents": {
+                "bootedMs": 444.9446250000001,
+                "stoppedMs": 634.8050400000002
+              },
+              "bootMs": 78,
+              "execMs": 149,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 572.0112130000002,
+              "guestEvents": {
+                "bootedMs": 230.5223219999998,
+                "stoppedMs": 577.4315660000002
+              },
+              "bootMs": 79,
+              "execMs": 345,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 673.7300279999995,
+              "guestEvents": {
+                "bootedMs": 639.3118610000001,
+                "stoppedMs": 683.7810579999996
+              },
+              "bootMs": 57,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 307.0602280000003,
+              "guestEvents": {
+                "bootedMs": 200.5755680000002,
+                "stoppedMs": 316.76057200000014
+              },
+              "bootMs": 50,
+              "execMs": 114,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 704.6102960000003,
+              "guestEvents": {
+                "bootedMs": 348.77488099999937,
+                "stoppedMs": 714.7143660000002
+              },
+              "bootMs": 73,
+              "execMs": 364,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 244.62256000000025,
+              "guestEvents": {
+                "bootedMs": 226.40874600000006,
+                "stoppedMs": 254.98350699999992
+              },
+              "bootMs": 72,
+              "execMs": 20,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 573.1797179999999,
+              "guestEvents": {
+                "bootedMs": 429.4269720000002,
+                "stoppedMs": 582.7854539999998
+              },
+              "bootMs": 53,
+              "execMs": 148,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 564.6914960000004,
+              "guestEvents": {
+                "bootedMs": 210.45997499999976,
+                "stoppedMs": 574.9997560000002
+              },
+              "bootMs": 52,
+              "execMs": 326,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 466.57262699999956,
+              "guestEvents": {
+                "bootedMs": 452.9985459999998,
+                "stoppedMs": 476.6595440000001
+              },
+              "bootMs": 75,
+              "execMs": 20,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 296.8430069999995,
+              "guestEvents": {
+                "bootedMs": 417.069571,
+                "stoppedMs": 533.525517
+              },
+              "bootMs": 52,
+              "execMs": 114,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 774.8045790000006,
+              "guestEvents": {
+                "bootedMs": 688.8317649999999,
+                "stoppedMs": 1047.9924119999996
+              },
+              "bootMs": 72,
+              "execMs": 357,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 242.09894200000053,
+              "guestEvents": {
+                "bootedMs": 491.6270569999997,
+                "stoppedMs": 515.4755420000001
+              },
+              "bootMs": 71,
+              "execMs": 21,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 532.0132709999998,
+              "guestEvents": {
+                "bootedMs": 715.6730170000001,
+                "stoppedMs": 863.2535659999994
+              },
+              "bootMs": 49,
+              "execMs": 145,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 556.4300089999997,
+              "guestEvents": {
+                "bootedMs": 593.7515349999994,
+                "stoppedMs": 924.7059289999997
+              },
+              "bootMs": 75,
+              "execMs": 328,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 492.8805400000001,
+              "guestEvents": {
+                "bootedMs": 930.4238319999995,
+                "stoppedMs": 978.5105919999996
+              },
+              "bootMs": 84,
+              "execMs": 44,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 358.9988229999999,
+              "guestEvents": {
+                "bootedMs": 727.3034449999996,
+                "stoppedMs": 844.8555769999994
+              },
+              "bootMs": 80,
+              "execMs": 115,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 738.728983,
+              "guestEvents": {
+                "bootedMs": 947.8915539999998,
+                "stoppedMs": 1273.7839319999994
+              },
+              "bootMs": 53,
+              "execMs": 323,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 2173.143037,
+          "jobs": [
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 233.7019050000008,
+              "guestEvents": {
+                "bootedMs": 223.4821410000004,
+                "stoppedMs": 248.3864279999998
+              },
+              "bootMs": 74,
+              "execMs": 21,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 530.3489179999997,
+              "guestEvents": {
+                "bootedMs": 422.43482399999994,
+                "stoppedMs": 545.2602710000001
+              },
+              "bootMs": 71,
+              "execMs": 118,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 546.2355129999996,
+              "guestEvents": {
+                "bootedMs": 228.61671900000056,
+                "stoppedMs": 561.5200640000003
+              },
+              "bootMs": 78,
+              "execMs": 329,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 443.63710100000026,
+              "guestEvents": {
+                "bootedMs": 415.02488300000005,
+                "stoppedMs": 458.6040380000004
+              },
+              "bootMs": 58,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 348.2127279999995,
+              "guestEvents": {
+                "bootedMs": 214.6071520000005,
+                "stoppedMs": 362.9774260000004
+              },
+              "bootMs": 57,
+              "execMs": 146,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 759.2490289999996,
+              "guestEvents": {
+                "bootedMs": 430.19442700000036,
+                "stoppedMs": 774.1091980000001
+              },
+              "bootMs": 70,
+              "execMs": 339,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 229.63232900000003,
+              "guestEvents": {
+                "bootedMs": 220.34911900000043,
+                "stoppedMs": 244.35789100000056
+              },
+              "bootMs": 56,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 558.0577970000004,
+              "guestEvents": {
+                "bootedMs": 415.68279900000016,
+                "stoppedMs": 573.531242
+              },
+              "bootMs": 55,
+              "execMs": 155,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 587.3016939999998,
+              "guestEvents": {
+                "bootedMs": 481.3026260000006,
+                "stoppedMs": 842.215459
+              },
+              "bootMs": 69,
+              "execMs": 356,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 459.13090099999954,
+              "guestEvents": {
+                "bootedMs": 668.4184839999998,
+                "stoppedMs": 713.5556780000006
+              },
+              "bootMs": 55,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 354.42362200000025,
+              "guestEvents": {
+                "bootedMs": 598.4362019999999,
+                "stoppedMs": 729.7899360000001
+              },
+              "bootMs": 73,
+              "execMs": 129,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 1077.4718429999994,
+              "guestEvents": {
+                "bootedMs": 1183.5147260000003,
+                "stoppedMs": 1552.4017860000004
+              },
+              "bootMs": 80,
+              "execMs": 366,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 237.6020610000005,
+              "guestEvents": {
+                "bootedMs": 774.3374370000001,
+                "stoppedMs": 803.0245990000003
+              },
+              "bootMs": 81,
+              "execMs": 24,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 549.4691629999998,
+              "guestEvents": {
+                "bootedMs": 988.2771069999999,
+                "stoppedMs": 1140.2684010000003
+              },
+              "bootMs": 72,
+              "execMs": 149,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 530.0661070000006,
+              "guestEvents": {
+                "bootedMs": 791.9457830000001,
+                "stoppedMs": 1121.1256000000003
+              },
+              "bootMs": 73,
+              "execMs": 327,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 577.063787,
+              "guestEvents": {
+                "bootedMs": 1261.2216829999998,
+                "stoppedMs": 1304.8749660000003
+              },
+              "bootMs": 77,
+              "execMs": 39,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 324.22663099999954,
+              "guestEvents": {
+                "bootedMs": 949.5434759999998,
+                "stoppedMs": 1072.4426190000004
+              },
+              "bootMs": 59,
+              "execMs": 118,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 966.3131780000003,
+              "guestEvents": {
+                "bootedMs": 1392.0107640000006,
+                "stoppedMs": 1758.4364640000003
+              },
+              "bootMs": 73,
+              "execMs": 364,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 237.25594999999976,
+              "guestEvents": {
+                "bootedMs": 1030.129121,
+                "stoppedMs": 1054.3123880000003
+              },
+              "bootMs": 74,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 574.1997710000005,
+              "guestEvents": {
+                "bootedMs": 1277.8417470000004,
+                "stoppedMs": 1429.8621920000005
+              },
+              "bootMs": 71,
+              "execMs": 149,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 542.4395730000006,
+              "guestEvents": {
+                "bootedMs": 1262.3267809999998,
+                "stoppedMs": 1606.091875
+              },
+              "bootMs": 70,
+              "execMs": 341,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 441.137248,
+              "guestEvents": {
+                "bootedMs": 1506.4138920000005,
+                "stoppedMs": 1532.99305
+              },
+              "bootMs": 76,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 336.19280100000014,
+              "guestEvents": {
+                "bootedMs": 1332.0509200000006,
+                "stoppedMs": 1474.1046240000005
+              },
+              "bootMs": 72,
+              "execMs": 140,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 859.488523,
+              "guestEvents": {
+                "bootedMs": 1818.81117,
+                "stoppedMs": 2172.059972
+              },
+              "bootMs": 69,
+              "execMs": 349,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "one",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 2176.536999,
+          "jobs": [
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 239.42581299999983,
+              "guestEvents": {
+                "bootedMs": 219.42842499999915,
+                "stoppedMs": 254.71623699999964
+              },
+              "bootMs": 56,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 537.3188090000003,
+              "guestEvents": {
+                "bootedMs": 434.033375,
+                "stoppedMs": 552.1391559999993
+              },
+              "bootMs": 73,
+              "execMs": 116,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 591.4479359999996,
+              "guestEvents": {
+                "bootedMs": 240.84294099999988,
+                "stoppedMs": 606.9329669999997
+              },
+              "bootMs": 75,
+              "execMs": 323,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 468.08392899999944,
+              "guestEvents": {
+                "bootedMs": 438.0418159999999,
+                "stoppedMs": 483.31276999999955
+              },
+              "bootMs": 74,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 349.9113809999999,
+              "guestEvents": {
+                "bootedMs": 224.6542989999998,
+                "stoppedMs": 364.9775179999997
+              },
+              "bootMs": 55,
+              "execMs": 138,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 779.3586889999997,
+              "guestEvents": {
+                "bootedMs": 440.37024999999994,
+                "stoppedMs": 794.4807460000002
+              },
+              "bootMs": 71,
+              "execMs": 352,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 282.7899289999996,
+              "guestEvents": {
+                "bootedMs": 231.4762269999992,
+                "stoppedMs": 257.52757999999994
+              },
+              "bootMs": 56,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 550.0385909999995,
+              "guestEvents": {
+                "bootedMs": 444.2625799999996,
+                "stoppedMs": 562.4298319999998
+              },
+              "bootMs": 69,
+              "execMs": 115,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 627.2942590000002,
+              "guestEvents": {
+                "bootedMs": 496.26032699999996,
+                "stoppedMs": 896.4387799999995
+              },
+              "bootMs": 79,
+              "execMs": 358,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 449.4929030000003,
+              "guestEvents": {
+                "bootedMs": 689.2566499999994,
+                "stoppedMs": 718.2170429999996
+              },
+              "bootMs": 67,
+              "execMs": 25,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 357.2946700000002,
+              "guestEvents": {
+                "bootedMs": 606.4351449999995,
+                "stoppedMs": 736.8520709999993
+              },
+              "bootMs": 82,
+              "execMs": 127,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 813.5271499999999,
+              "guestEvents": {
+                "bootedMs": 935.1504919999998,
+                "stoppedMs": 1307.1048839999994
+              },
+              "bootMs": 77,
+              "execMs": 369,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 233.75709600000027,
+              "guestEvents": {
+                "bootedMs": 779.5063199999995,
+                "stoppedMs": 804.4069759999993
+              },
+              "bootMs": 54,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 581.5731629999991,
+              "guestEvents": {
+                "bootedMs": 1000.8819199999989,
+                "stoppedMs": 1152.4789790000004
+              },
+              "bootMs": 73,
+              "execMs": 147,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 545.8184270000002,
+              "guestEvents": {
+                "bootedMs": 917.179588,
+                "stoppedMs": 1278.033500999999
+              },
+              "bootMs": 52,
+              "execMs": 357,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 448.0256650000001,
+              "guestEvents": {
+                "bootedMs": 1133.898157999999,
+                "stoppedMs": 1180.324481999999
+              },
+              "bootMs": 74,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 418.8364569999994,
+              "guestEvents": {
+                "bootedMs": 1041.5099089999994,
+                "stoppedMs": 1187.5596720000003
+              },
+              "bootMs": 74,
+              "execMs": 139,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 792.6189220000015,
+              "guestEvents": {
+                "bootedMs": 1245.6983439999995,
+                "stoppedMs": 1601.826829999999
+              },
+              "bootMs": 77,
+              "execMs": 354,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 238.1883340000004,
+              "guestEvents": {
+                "bootedMs": 1024.559671,
+                "stoppedMs": 1047.434338
+              },
+              "bootMs": 56,
+              "execMs": 20,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 509.86261899999954,
+              "guestEvents": {
+                "bootedMs": 1290.3248859999994,
+                "stoppedMs": 1418.6878559999996
+              },
+              "bootMs": 56,
+              "execMs": 126,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 530.0952410000009,
+              "guestEvents": {
+                "bootedMs": 1261.7663309999998,
+                "stoppedMs": 1589.5631089999997
+              },
+              "bootMs": 52,
+              "execMs": 325,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 464.126182,
+              "guestEvents": {
+                "bootedMs": 1579.8206529999998,
+                "stoppedMs": 1629.0413129999988
+              },
+              "bootMs": 82,
+              "execMs": 44,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 331.9948490000006,
+              "guestEvents": {
+                "bootedMs": 1403.427591999999,
+                "stoppedMs": 1523.8807049999987
+              },
+              "bootMs": 57,
+              "execMs": 118,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 983.6793419999995,
+              "guestEvents": {
+                "bootedMs": 1810.2966029999998,
+                "stoppedMs": 2175.945338999999
+              },
+              "bootMs": 56,
+              "execMs": 363,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "arm": "all",
+      "status": "passed",
+      "phases": [
+        {
+          "work": "24 independent jobs",
+          "ms": 1330.0242370000014,
+          "jobs": [
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 213.72899099999995,
+              "guestEvents": {
+                "bootedMs": 199.30320199999915,
+                "stoppedMs": 223.07688899999994
+              },
+              "bootMs": 50,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "a2f976030165910281f3655a96d0566017bc49394efaa2db17c1972532c0475c"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 558.8854479999991,
+              "guestEvents": {
+                "bootedMs": 439.1044270000002,
+                "stoppedMs": 568.5402089999989
+              },
+              "bootMs": 78,
+              "execMs": 126,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3535db1feaf5d8152b97f8cd1aa43f4500cc8d8fb34f98f2759d3de9dcc526"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 531.4511110000003,
+              "guestEvents": {
+                "bootedMs": 212.88761899999918,
+                "stoppedMs": 541.2765099999997
+              },
+              "bootMs": 54,
+              "execMs": 326,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "dbed94b225e993ca4282905de93d529ee3a160f941829d6096faa53fe3496777"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 433.6381229999988,
+              "guestEvents": {
+                "bootedMs": 418.84887999999955,
+                "stoppedMs": 443.58665699999983
+              },
+              "bootMs": 56,
+              "execMs": 22,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "ca8c955f95986b71733fc3da2c5ca8e3b835915f78329496ce28b8e0bb587868"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 334.46565399999963,
+              "guestEvents": {
+                "bootedMs": 230.29759899999954,
+                "stoppedMs": 344.404493
+              },
+              "bootMs": 66,
+              "execMs": 113,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "eddbb2e6d6bc74bbdfaf9f383b982b966962ed156b9db900f65160cafc52c8a8"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 792.0259930000011,
+              "guestEvents": {
+                "bootedMs": 422.38620400000036,
+                "stoppedMs": 801.3909139999996
+              },
+              "bootMs": 57,
+              "execMs": 376,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4836a98b936528503c989e354f5c52ce7d44f5c6551070670a42dbbfb4b08550"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 241.292832000001,
+              "guestEvents": {
+                "bootedMs": 223.4645019999989,
+                "stoppedMs": 251.7945149999996
+              },
+              "bootMs": 53,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "402ee8d08f2a9b0957ba4543ea30a070be126dfb53eef1571d559962fa09deec"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 591.1216619999996,
+              "guestEvents": {
+                "bootedMs": 436.9862469999989,
+                "stoppedMs": 601.0451259999991
+              },
+              "bootMs": 56,
+              "execMs": 161,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "985097ec5c219f03dfc405047e609af4d1f3fc729d7af2d19f7a6552af3df0c6"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 578.7709340000001,
+              "guestEvents": {
+                "bootedMs": 253.8853829999989,
+                "stoppedMs": 582.7015670000001
+              },
+              "bootMs": 70,
+              "execMs": 327,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "da686505c1507881164e96e5aded900059df4a875d892da8adb1ea55a3b13021"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 441.1894549999997,
+              "guestEvents": {
+                "bootedMs": 422.9380399999991,
+                "stoppedMs": 450.89746299999933
+              },
+              "bootMs": 55,
+              "execMs": 23,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0702d70d5a19c5a50cd51f39d357c8c82f0f60eb0a90f475927dc02ca598966e"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 387.61006799999996,
+              "guestEvents": {
+                "bootedMs": 256.12860199999886,
+                "stoppedMs": 397.57117899999866
+              },
+              "bootMs": 68,
+              "execMs": 139,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "267d335c78d0a2e848a6bab64ade34a9a180bafa9ba5d8d4bd40eee49f9a42f4"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 797.8224869999995,
+              "guestEvents": {
+                "bootedMs": 434.32173499999953,
+                "stoppedMs": 808.0777879999987
+              },
+              "bootMs": 61,
+              "execMs": 368,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "88c2948335301bd868b8ce43cf36f79a243126aa05a5b5db11a81de71d7e162b"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 265.6318749999991,
+              "guestEvents": {
+                "bootedMs": 252.70967799999926,
+                "stoppedMs": 275.744408999999
+              },
+              "bootMs": 67,
+              "execMs": 21,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "afc1147056ba98d716e20eadf6d79b299b858d8fe93009eacf66a165f71c3450"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 620.8821950000001,
+              "guestEvents": {
+                "bootedMs": 461.6706329999997,
+                "stoppedMs": 631.3130149999997
+              },
+              "bootMs": 89,
+              "execMs": 165,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "c23b1c77eb13cd1eba4820e46a21b5c57a4caa763f1964f130ee82cbd846a7ae"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 608.5912740000003,
+              "guestEvents": {
+                "bootedMs": 263.97500500000024,
+                "stoppedMs": 592.4318469999998
+              },
+              "bootMs": 75,
+              "execMs": 325,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "f5a1fe8b61d9ce555f661c5f0347374d309923071e66e78fea088d4dec6f3f6e"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 504.2258440000005,
+              "guestEvents": {
+                "bootedMs": 469.8164739999993,
+                "stoppedMs": 514.572823999999
+              },
+              "bootMs": 90,
+              "execMs": 41,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "d6c4164cea3e02e14db0ff797b8616ade21bcd42431714de15c301be08821ad6"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 343.4313320000001,
+              "guestEvents": {
+                "bootedMs": 427.28971099999944,
+                "stoppedMs": 580.848602
+              },
+              "bootMs": 60,
+              "execMs": 115,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0e2eb6ba7e2388ebfb8b697a9c40cc7e6e3c4247d7f40c3305fa8835eaf5b705"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 735.5413909999988,
+              "guestEvents": {
+                "bootedMs": 650.4526649999989,
+                "stoppedMs": 994.3747939999994
+              },
+              "bootMs": 68,
+              "execMs": 341,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "4c188fcd24ec3a4986c0a6c3f7284e2d0328ca5f81d9e5a41cc9d484ff9bf1ff"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 247.16817499999888,
+              "guestEvents": {
+                "bootedMs": 514.8962140000003,
+                "stoppedMs": 537.4013969999996
+              },
+              "bootMs": 75,
+              "execMs": 20,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "6268923489cc8cbf234253ec81bb62274346c8a2751142c059f1b3b6c65386ea"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 683.8816420000003,
+              "guestEvents": {
+                "bootedMs": 887.3852029999998,
+                "stoppedMs": 1037.8887670000004
+              },
+              "bootMs": 77,
+              "execMs": 148,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "61174f5d1c1d63dca044c6cf837f3a8580ed3c2a6047a02f6fcf643601a945f4"
+            },
+            {
+              "provider": "node-beta",
+              "backend": "wasm",
+              "ms": 530.158766999999,
+              "guestEvents": {
+                "bootedMs": 618.9990859999998,
+                "stoppedMs": 944.5835769999994
+              },
+              "bootMs": 72,
+              "execMs": 323,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "106ca2fa857e82afdea7d0dc2804bfea168de9372f259c077bb7ec4bc7191c2a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 434.37893500000064,
+              "guestEvents": {
+                "bootedMs": 841.9011129999999,
+                "stoppedMs": 887.1454439999998
+              },
+              "bootMs": 60,
+              "execMs": 42,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "df786718ce063e61e2163e7cd4ee079fefcfbb04d252d25db48b05a2e315f867"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 321.4254270000001,
+              "guestEvents": {
+                "bootedMs": 655.5018679999994,
+                "stoppedMs": 774.2554229999987
+              },
+              "bootMs": 73,
+              "execMs": 116,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "3adc83b9f549c5fefa0ba8fc54bd6b16c06ca622146814400e801bedac12500a"
+            },
+            {
+              "provider": "node-gamma",
+              "backend": "wasm",
+              "ms": 798.6580059999997,
+              "guestEvents": {
+                "bootedMs": 969.2746349999998,
+                "stoppedMs": 1329.1125940000002
+              },
+              "bootMs": 89,
+              "execMs": 357,
+              "receipt": {
+                "backend": "wasm",
+                "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+                "exitCode": 0
+              },
+              "sha256": "0f3051ec6c3b27bde104f8c5b1e934bb488d355e43780cee86867c8ee3c0d61d"
+            }
+          ],
+          "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d"
+        }
+      ]
+    }
+  ],
+  "summary": [
+    {
+      "arm": "one",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          2254.867158,
+          2173.143037,
+          2176.536999
+        ],
+        "count": 3,
+        "medianMs": 2176.536999
+      }
+    },
+    {
+      "arm": "all",
+      "work": "24 independent jobs",
+      "ms": {
+        "values": [
+          1453.996079,
+          1275.9570869999998,
+          1330.0242370000014
+        ],
+        "count": 3,
+        "medianMs": 1330.0242370000014
+      }
+    }
+  ],
+  "fleetComparison": {
+    "status": "available",
+    "rounds": 3,
+    "backend": "wasm",
+    "imageSha256": "c80d14ddcce093c9cf965f6fd778945a59700d4ff5affbab5388e59403dd2335",
+    "sha256": "51154ccfbe489a811288982bc8437fbfad37ce7bed4dc108bec22c2e590cc85d",
+    "one": {
+      "medianMs": 2176.536999,
+      "hostCount": 1,
+      "jobsByHost": [
+        {
+          "hostId": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857",
+          "jobs": 72
+        }
+      ]
+    },
+    "all": {
+      "medianMs": 1330.0242370000014,
+      "hostCount": 2,
+      "jobsByHost": [
+        {
+          "hostId": "15dfc6cf3288f1c1a709e12c9e9889be5c89701f9ee2b648f54a22eaa9fd4857",
+          "jobs": 33
+        },
+        {
+          "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+          "jobs": 39
+        }
+      ]
+    },
+    "speedup": 1.6364641624196188
+  }
+}

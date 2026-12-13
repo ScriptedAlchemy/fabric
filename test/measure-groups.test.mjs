@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { createGroupsFixture, measureGroups } from "../scripts/measure-groups.mjs";
+import { compareGroups, createGroupsFixture, measureGroups } from "../scripts/measure-groups.mjs";
 import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts } from "../packages/bench/src/span-mix-real.ts";
 
 const exec = promisify(execFile);
@@ -73,21 +73,18 @@ test("the guest wrapper records success and setup failure and removes shared scr
   assert.ok(!(await readdir(root)).some(name => name.startsWith(".scratch.")));
 });
 
-test("measures through owner verification and retains CLI and verification failures", async t => {
-  const root = await mkdtemp(join(tmpdir(), "groups-harness-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+async function writeGroupsCli(root) {
   const cli = join(root, "cli.mjs");
-  const providers = ["origin", "peer"];
-  const fixture = createGroupsFixture(providers);
-  for (const key of realExpected.keys()) fixture.expected.set(key, hash(key));
   await writeFile(cli, `
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 const [verb, plan, imageFlag, image, outFlag, out, deadlineFlag, deadline, json, ...extra] = process.argv.slice(2);
-if (image.startsWith("workspace")) assert.deepEqual(extra, ["--workspace", ${JSON.stringify(join(root, "snapshot"))}]);
+const arm = basename(dirname(out));
+const two = arm.endsWith("-two");
+if (image.startsWith("workspace") || image === "compare-workspace") assert.deepEqual(extra, ["--workspace", ${JSON.stringify(join(root, "snapshot"))}]);
 else if (!process.send) assert.deepEqual(extra, []);
 assert.deepEqual([verb, basename(plan), imageFlag, outFlag, basename(out), deadlineFlag, deadline, json],
   ["groups", "plan.json", "--image", "--out", "outputs", "--deadline", "12m", "--json"]);
@@ -117,7 +114,10 @@ for (const [index, group] of groups.entries()) {
       bytes = group.id.endsWith("-0") ? group.id.split("-")[0] + "/" : path;
       if (image === "corrupt-part") bytes = "wrong";
     }
-    if (path.endsWith(".gz")) bytes = gzipSync(image === "bad-archive" && group.id === "pigz" ? "wrong" : bytes);
+    if (path.endsWith(".gz")) {
+      const corrupt = (image === "bad-archive" || (image === "compare-proof" && two)) && group.id === "pigz";
+      bytes = gzipSync(corrupt ? "wrong" : bytes, { level: two ? 1 : 9 });
+    }
     if (path.endsWith(".zst")) bytes = zstdCompressSync(bytes);
     if (image === "cli-failure" && group.id === "project-test" && path === "proof") continue;
     await writeFile(join(directory, path), bytes);
@@ -127,9 +127,11 @@ for (const [index, group] of groups.entries()) {
     process.send({ type: "group-ready", id: group.id, directory, outputs });
   }
   const name = group.provider ?? (image === "outside" ? "third" : "peer");
-  const provider = { name, id: name };
-  const receipt = { kind: "guest", provider, backend: { kind: "native-vm" },
-    placement: { onlineCpus: group.cpus }, root: { sha256: "b".repeat(64) } };
+  const provider = { name, id: image === "compare-provider" && two && name === "peer" ? "replaced" : name };
+  const kernel = image === "compare-kernel" && two && name === "peer" ? "f" : "a";
+  const root = image === "compare-root" && two ? "c" : "b";
+  const receipt = { kind: "guest", provider, backend: { kind: "native-vm", nativeLinuxImage: kernel.repeat(64) },
+    placement: { onlineCpus: group.cpus }, root: { sha256: root.repeat(64) } };
   receipts.push({ id: group.id, provider, outcome: { status: "done", exitCode: 0, receipt }, outputs });
 }
 if (process.send) {
@@ -146,14 +148,29 @@ if (image === "missing-receipt") delete receipts[0].outcome.receipt;
 if (image === "changed-root") receipts[1].outcome.receipt.root.sha256 = "c".repeat(64);
 if (image === "bad-placement") receipts[0].provider.name = "unexpected-provider";
 if (image === "bad-receipt-digest") receipts[0].outputs[0].sha256 = "a".repeat(64);
-if (image === "cli-failure") {
+if (image === "cli-failure" || (image === "compare-incomplete" && arm === "round-2-two")) {
   process.exitCode = 7;
   console.error("fixture guest failed");
 }
 console.log(JSON.stringify({ published: image === "missing-publication" ? undefined : image !== "cli-failure", groups: receipts,
-  workspaceSha256: image === "workspace" ? "d".repeat(64) : undefined }));
+  image: { identity: "sha256:" + (image === "compare-image" && two ? "f" : "e").repeat(64), platform: "linux/arm64" },
+  workspaceSha256: image === "workspace" ? "d".repeat(64) : image === "compare-workspace" ? (two ? "f" : "d").repeat(64) : undefined }));
 `);
+  return cli;
+}
 
+function proofFixture(...args) {
+  const fixture = createGroupsFixture(...args);
+  for (const key of realExpected.keys()) fixture.expected.set(key, hash(key));
+  return fixture;
+}
+
+test("measures through owner verification and retains CLI and verification failures", async t => {
+  const root = await mkdtemp(join(tmpdir(), "groups-harness-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = await writeGroupsCli(root);
+  const providers = ["origin", "peer"];
+  const fixture = proofFixture(providers);
   const run = image => measureGroups({ image, out: join(root, image), providers }, { cli, fixture });
   const split = createGroupsFixture(providers, false, undefined, 2);
   split.expected = fixture.expected;
@@ -231,6 +248,100 @@ console.log(JSON.stringify({ published: image === "missing-publication" ? undefi
   const failed = JSON.parse(await readFile(join(root, "cli-failure", "result.json"), "utf8"));
   assert.ok(failed.errors.includes("Missing or nonregular output project-test/proof"));
   assert.match(await readFile(join(root, "cli-failure", "cli.stderr"), "utf8"), /fixture guest failed/);
+});
+
+function comparisonPool(providers, ids) {
+  const hosts = new Map(providers.map((name, index) => [name, ids[index]]));
+  return {
+    registry: {
+      async refresh() {},
+      list: () => providers.map(name => ({ state: "ready", capabilities: { id: name, name, backends: [{ kind: "native-vm" }] } })),
+    },
+    async sampleHost(id) {
+      assert.ok(hosts.has(id));
+      return { identity: { id: hosts.get(id) }, loadAverage: id === "origin" ? [1, 2, 3] : [4, 5, 6] };
+    },
+  };
+}
+
+test("paired Groups runs alternate, match decoded proofs and count physical placement", async t => {
+  const root = await mkdtemp(join(tmpdir(), "groups-paired-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["origin", "peer"];
+  const ids = [hash("first host"), hash("second host")];
+  const cli = await writeGroupsCli(root);
+  const options = { image: "compare-split", out: join(root, "paired"), providers, rounds: 2, compressionParts: 2 };
+  const deps = { cli, pool: comparisonPool(providers, ids), createFixture: proofFixture };
+  const record = await compareGroups(options, deps);
+  assert.equal(record.ok, true, record.errors.join("\n"));
+  assert.deepEqual(record.runs.map(({ round, arm }) => [round, arm]), [[1, "one"], [1, "two"], [2, "two"], [2, "one"]]);
+  assert.deepEqual(record.kernels, ["a".repeat(64)]);
+  assert.equal(record.inputs.imageIdentity, "sha256:" + "e".repeat(64));
+  assert.equal(record.inputs.rootSha256, "b".repeat(64));
+  assert.deepEqual(record.hostIds, ids);
+  assert.equal(Object.keys(record.proofs).length, realExpected.size + 1);
+  assert.equal(record.proofs["pigz/linux-1.tar.gz"], hash("pigz/linux-1.tar.gz"));
+  const archiveHashes = new Set();
+  for (const attempt of record.runs) {
+    const result = JSON.parse(await readFile(join(options.out, attempt.result), "utf8"));
+    assert.equal(result.ok, true, JSON.stringify(result.errors));
+    assert.equal(attempt.elapsedMs, result.elapsedMs);
+    assert.equal(attempt.postCliMs, result.elapsedMs - result.cliMs);
+    assert.deepEqual(attempt.before.hosts.map(host => host.loadAverage), [[1, 2, 3], [4, 5, 6]]);
+    assert.deepEqual(attempt.after.hosts.map(host => host.identity.id), ids);
+    assert.deepEqual(attempt.proofs, record.proofs);
+    const counts = Object.values(attempt.groupsByHost);
+    assert.equal(counts.length, attempt.arm === "one" ? 1 : 2);
+    assert.ok(counts.every(count => count > 0));
+    assert.equal(counts.reduce((sum, count) => sum + count, 0), result.receipts.groups.length);
+    archiveHashes.add(result.assembled.find(({ key }) => key === "pigz/linux-1.tar.gz").sha256);
+  }
+  assert.equal(archiveHashes.size, 2);
+  assert.equal(new Set(record.runs.map(run => run.result)).size, 4);
+  for (const arm of ["one", "two"]) {
+    const [minMs, maxMs] = record.runs.filter(run => run.arm === arm).map(run => run.elapsedMs).sort((a, b) => a - b);
+    assert.deepEqual(record.summary[arm], { minMs, medianMs: (minMs + maxMs) / 2, maxMs });
+  }
+  assert.equal(record.summary.ratioOfMedians, record.summary.one.medianMs / record.summary.two.medianMs);
+  assert.deepEqual(JSON.parse(await readFile(join(options.out, "result.json"), "utf8")), JSON.parse(JSON.stringify(record)));
+  await assert.rejects(compareGroups(options, deps), { code: "EEXIST" });
+});
+
+test("paired Groups withhold a ratio for aliases, idle peers, changed inputs or incomplete rounds", async t => {
+  const root = await mkdtemp(join(tmpdir(), "groups-paired-refusal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["origin", "peer"];
+  const ids = [hash("first host"), hash("second host")];
+  const cli = await writeGroupsCli(root);
+  const deps = { cli, pool: comparisonPool(providers, ids), createFixture: proofFixture };
+  const check = async (name, error, runCount, options = {}, overrides = {}) => {
+    const out = join(root, name);
+    const record = await compareGroups({ image: "compare-" + name, out, providers, rounds: 1, ...options }, { ...deps, ...overrides });
+    assert.equal(record.ok, false);
+    assert.match(record.errors.join("\n"), error);
+    assert.equal(record.runs.length, runCount);
+    const stored = JSON.parse(await readFile(join(out, "result.json"), "utf8"));
+    assert.equal(stored.ok, false);
+    assert.equal(stored.summary, undefined);
+    return stored;
+  };
+  await check("alias", /share a physical host identity/, 1, {}, { pool: comparisonPool(providers, [ids[0], ids[0]]) });
+  await assert.rejects(readFile(join(root, "alias/round-1-one/result.json")), { code: "ENOENT" });
+  await check("idle", /No verified workload ran on peer/, 2, {}, {
+    createFixture(...args) {
+      const fixture = proofFixture(...args);
+      for (const group of fixture.plan.groups) group.provider = "origin";
+      return fixture;
+    },
+  });
+  await check("provider", /guest receipt does not match the sampled provider/, 2);
+  await check("kernel", /Expected one native Linux image digest/, 2);
+  await check("image", /input or image evidence changed/, 2);
+  await check("root", /input or image evidence changed/, 2);
+  await check("workspace", /input or image evidence changed/, 2, { workspace: join(root, "snapshot") });
+  await check("proof", /SHA-256 mismatch for pigz\/linux-1.tar.gz/, 2);
+  const partial = await check("incomplete", /Round 2 two: Groups CLI failed: 7/, 3, { rounds: 2 });
+  assert.deepEqual(partial.runs.map(run => run.ok), [true, true, false]);
 });
 
 test("the recorded mixed comparison includes only complete pairs with stable background containers", async () => {

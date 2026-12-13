@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import { compressionScript, assembleCompression, createCompressionPipeline } from "./group-compression.mjs";
@@ -15,7 +16,7 @@ import { readMixObservation } from "../packages/bench/src/span-mix.ts";
 import { realDecoders, realExpected, realJobs, realProbeSamples, realScripts, stageBuildKernel } from "../packages/bench/src/span-mix-real.ts";
 
 const bundledCli = fileURLToPath(new URL("../packages/cli/dist/cli/main.mjs", import.meta.url));
-const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME] [--shared-scratch | --workspace DIR [--incremental]] [--compression-parts N [--pipeline] [--work-stealing]] [--history RESULT.json ...]";
+const usage = "Usage: node scripts/measure-groups.mjs --image REF --out NEW_DIR --provider NAME [--provider NAME [--compare [--rounds N]]] [--shared-scratch | --workspace DIR [--incremental]] [--compression-parts N [--pipeline] [--work-stealing]] [--history RESULT.json ...]";
 const originJobs = new Set(["pigz", "gzip", "c-build", "browser", "install", "probe"]);
 const phases = ["setup", "work", "end"];
 const statsFiles = ["boot-id", "clock-ticks", ...phases.map(phase => `stats-${phase}`)];
@@ -335,12 +336,10 @@ async function runCli([program, ...argv], stdio, signal, verifier) {
   });
 }
 
-export async function measureGroups({ image, out, providers, sharedScratch = false, workspace, incremental = false, compressionParts = 1, history = [], pipeline: stream = false, workStealing = false }, {
-  cli = bundledCli, signal, fixture,
-} = {}) {
+async function readHistory({ image, sharedScratch = false, workspace, incremental = false, compressionParts = 1, history = [] }) {
   if (incremental && !workspace) throw new Error(usage);
   const scratch = sharedScratch ? "shared-export" : "guest-private";
-  const samples = await Promise.all(history.map(async path => {
+  return Promise.all(history.map(async path => {
     const run = JSON.parse(await readFile(path, "utf8"));
     if (run?.ok !== true || !Array.isArray(run.errors) || run.errors.length !== 0 || run.image !== image || run.scratch !== scratch ||
         (run.incremental ?? false) !== incremental || run.workspace !== (workspace ? resolve(workspace) : undefined) || run.receipts?.published !== true ||
@@ -349,7 +348,9 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     }
     return run;
   }));
-  fixture ??= createGroupsFixture(providers, sharedScratch, workspace, compressionParts, samples);
+}
+
+function prepareFixture({ providers, pipeline: stream = false, workStealing = false }, fixture, samples) {
   if ((stream || workStealing) && !fixture.parts?.length) throw new Error(usage);
   if (workStealing) {
     const parts = new Map(fixture.parts.map(part => [part.id, part]));
@@ -371,6 +372,19 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
     checkReceipts(sample.receipts, { groups: fixture.plan.groups.map(group => ({ ...group, provider: prior.get(group.id) })) }, errors);
     if (errors.length) throw new Error("Invalid history receipts: " + errors.join(", "));
   }
+  return fixture;
+}
+
+export async function measureGroups(options, { cli, signal, fixture } = {}) {
+  const { providers, sharedScratch, workspace, compressionParts } = options;
+  const samples = await readHistory(options);
+  fixture ??= createGroupsFixture(providers, sharedScratch, workspace, compressionParts, samples);
+  return runGroups(options, { cli, signal, fixture: prepareFixture(options, fixture, samples), samples });
+}
+
+async function runGroups({ image, out, providers, sharedScratch = false, workspace, incremental = false, compressionParts = 1, history = [], pipeline: stream = false, workStealing = false },
+  { cli = bundledCli, signal, fixture, samples }) {
+  const scratch = sharedScratch ? "shared-export" : "guest-private";
   const directory = resolve(out);
   await mkdir(directory);
   const planPath = join(directory, "plan.json");
@@ -435,6 +449,159 @@ export async function measureGroups({ image, out, providers, sharedScratch = fal
   return record;
 }
 
+function comparisonEvidence(run, fixture, hosts) {
+  const image = run.receipts.image;
+  if (!/^sha256:[a-f0-9]{64}$/.test(image?.identity ?? "") || !/^linux\/[^/]+$/.test(image?.platform ?? "")) {
+    throw new Error("Missing immutable container image evidence");
+  }
+  const counts = new Map(hosts.map(({ identity }) => [identity.id, 0]));
+  const byId = new Map(hosts.map(host => [host.providerId, host]));
+  const workHosts = new Set();
+  const kernels = new Set();
+  const roots = new Set();
+  for (const { id, outcome: { receipt } } of run.receipts.groups) {
+    const host = byId.get(receipt.provider.id);
+    if (!host || host.name !== receipt.provider.name) throw new Error(`${id}: guest receipt does not match the sampled provider`);
+    counts.set(host.identity.id, counts.get(host.identity.id) + 1);
+    if (id !== "probe") workHosts.add(host.identity.id);
+    kernels.add(receipt.backend.nativeLinuxImage);
+    roots.add(receipt.root.sha256);
+  }
+  for (const { name, identity } of hosts) {
+    if (!workHosts.has(identity.id)) throw new Error("No verified workload ran on " + name);
+  }
+  const [kernel] = kernels;
+  if (kernels.size !== 1 || !/^[a-f0-9]{64}$/.test(kernel ?? "")) {
+    throw new Error("Expected one native Linux image digest in the guest receipts");
+  }
+  const verified = new Map(run.groups.flatMap(({ id, outputs }) =>
+    outputs.map(proof => [id + "/" + proof.path, proof.decodedSha256 ?? proof.sha256])));
+  for (const { key, decodedSha256 } of run.assembled ?? []) verified.set(key, decodedSha256);
+  const proofs = {};
+  for (const [key, expected] of fixture.expected) {
+    if (verified.get(key) !== expected) throw new Error("Missing or invalid comparison proof " + key);
+    proofs[key] = verified.get(key);
+  }
+  return {
+    inputs: { imageIdentity: image.identity, platform: image.platform, rootSha256: [...roots][0],
+      workspaceSha256: run.receipts.workspaceSha256, nativeLinuxImage: kernel },
+    proofs,
+    groupsByHost: Object.fromEntries(counts),
+  };
+}
+
+function comparisonTimes(runs) {
+  const times = runs.map(run => run.elapsedMs).sort((a, b) => a - b);
+  const middle = Math.floor(times.length / 2);
+  const medianMs = times.length % 2 ? times[middle] : (times[middle - 1] + times[middle]) / 2;
+  return { minMs: times[0], medianMs, maxMs: times.at(-1) };
+}
+
+export async function compareGroups(options, { cli, signal, pool, createFixture = createGroupsFixture } = {}) {
+  const { providers, out, rounds = 5, image, sharedScratch, workspace, compressionParts } = options;
+  if (providers.length !== 2 || new Set(providers).size !== 2 || providers.some(name => !name.trim())) {
+    throw new Error("--compare needs two distinct --provider names");
+  }
+  if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error("--rounds must be a positive integer");
+  const samples = await readHistory(options);
+  const arms = Object.fromEntries([["one", providers.slice(0, 1)], ["two", providers]].map(([arm, names]) => {
+    const settings = { ...options, providers: names };
+    return [arm, { settings, fixture: prepareFixture(settings, createFixture(names, sharedScratch, workspace, compressionParts, samples), samples) }];
+  }));
+  const workload = arm => arms[arm].fixture.plan.groups.map(({ provider, ...group }) => group);
+  if (!isDeepStrictEqual(workload("one"), workload("two"))) throw new Error("Groups arm workloads differ");
+
+  const directory = resolve(out);
+  await mkdir(directory);
+  const record = {
+    scope: "End-to-end completion of the same Groups workload in independent native guests on one and two enrolled hosts.",
+    method: [
+      "Run scripts/measure-groups.mjs --compare with two named providers. Pin the one-host arm to the first and split the two-host arm across both.",
+      "Run one then two in odd rounds and two then one in even rounds. Use a fresh directory for each arm.",
+      "Time Groups CLI startup through owner-side proof verification, including assembly when requested.",
+      "Match published outputs, receipt identities, root and image digests across all runs. Compare decoded archives.",
+      "Divide the one-host median elapsed time by the two-host median elapsed time.",
+    ],
+    limitations: [
+      "Results apply to the selected hosts, placement plan and observed load. The exporter and network contribute to elapsed time.",
+      "Caches are retained. Host load samples bracket each arm and do not measure background work throughout an arm.",
+      "Native Linux image digests identify receipt manifests that cover the kernel and initramfs.",
+    ],
+    image, providers, rounds, options: { workspace: workspace && resolve(workspace), sharedScratch: sharedScratch ?? false,
+      incremental: options.incremental ?? false, compressionParts: compressionParts ?? 1, history: options.history ?? [],
+      pipeline: options.pipeline ?? false, workStealing: options.workStealing ?? false },
+    workloadSha256: hash(JSON.stringify(workload("one"))), kernels: [], runs: [], ok: false, errors: [],
+  };
+  async function save() {
+    const temporary = join(directory, "result.json.tmp");
+    await writeFile(temporary, JSON.stringify(record, null, 2) + "\n");
+    await rename(temporary, join(directory, "result.json"));
+  }
+  await save();
+  let attempt;
+  try {
+    signal?.throwIfAborted();
+    pool ??= await (await import("../packages/cli/src/enrollment.ts")).enrolledPool();
+    await pool.registry.refresh();
+    const ready = pool.registry.list().filter(view => view.state === "ready");
+    const selected = providers.map(name => {
+      const matches = ready.filter(({ capabilities }) => capabilities.name === name || capabilities.id === name);
+      const capabilities = matches[0]?.capabilities;
+      if (matches.length !== 1 || capabilities.name !== name || !capabilities.backends.some(backend => backend.kind === "native-vm")) {
+        throw new Error("Expected one ready native provider named " + name);
+      }
+      return { name, providerId: capabilities.id };
+    });
+    if (new Set(selected.map(host => host.providerId)).size !== 2) throw new Error("Provider names resolve to the same provider");
+    const sample = async () => {
+      const hosts = await Promise.all(selected.map(async host => ({ ...host, ...await pool.sampleHost(host.providerId) })));
+      if (new Set(hosts.map(host => host.identity.id)).size !== 2) throw new Error("Providers share a physical host identity");
+      const ids = hosts.map(host => host.identity.id);
+      if (record.hostIds && !isDeepStrictEqual(record.hostIds, ids)) throw new Error("Sampled host identity changed");
+      record.hostIds = ids;
+      return { hosts, controllerLoadAverage: loadavg() };
+    };
+    for (let round = 1; round <= rounds; round++) {
+      for (const arm of round % 2 ? ["one", "two"] : ["two", "one"]) {
+        const { settings, fixture } = arms[arm];
+        const name = `round-${round}-${arm}`;
+        attempt = { round, arm, result: name + "/result.json" };
+        record.runs.push(attempt);
+        signal?.throwIfAborted();
+        attempt.before = await sample();
+        const run = await runGroups({ ...settings, out: join(directory, name) }, { cli, signal, fixture, samples });
+        attempt.cliMs = run.cliMs;
+        attempt.elapsedMs = run.elapsedMs;
+        if (run.cliMs !== null) attempt.postCliMs = run.elapsedMs - run.cliMs;
+        attempt.after = await sample();
+        if (!run.ok) throw new Error(run.errors.join("\n"));
+        const { inputs, proofs, groupsByHost } = comparisonEvidence(run, fixture, attempt.after.hosts.slice(0, settings.providers.length));
+        attempt.inputs = inputs;
+        attempt.proofs = proofs;
+        attempt.groupsByHost = groupsByHost;
+        if (record.inputs && !isDeepStrictEqual(record.inputs, inputs)) throw new Error("Groups input or image evidence changed");
+        if (record.proofs && !isDeepStrictEqual(record.proofs, proofs)) throw new Error("Groups output proofs changed");
+        record.inputs = inputs;
+        record.proofs = proofs;
+        record.kernels = [inputs.nativeLinuxImage];
+        signal?.throwIfAborted();
+        attempt.ok = true;
+        await save();
+      }
+    }
+    signal?.throwIfAborted();
+    const one = comparisonTimes(record.runs.filter(run => run.arm === "one"));
+    const two = comparisonTimes(record.runs.filter(run => run.arm === "two"));
+    record.summary = { one, two, ratioOfMedians: one.medianMs / two.medianMs };
+    record.ok = true;
+  } catch (error) {
+    if (attempt) attempt.ok = false;
+    record.errors.push(attempt ? `Round ${attempt.round} ${attempt.arm}: ${error.message}` : error.message);
+  }
+  await save();
+  return record;
+}
+
 if (!isMainThread && import.meta.main) {
   parentPort.postMessage(await fileHashes(workerData.file, workerData.decode));
 } else if (import.meta.main) {
@@ -445,13 +612,17 @@ if (!isMainThread && import.meta.main) {
   try {
     const { values } = parseArgs({ options: {
       image: { type: "string" }, out: { type: "string" }, provider: { type: "string", multiple: true, default: [] },
+      compare: { type: "boolean" }, rounds: { type: "string" },
       "compression-parts": { type: "string", default: "1" }, history: { type: "string", multiple: true },
       pipeline: { type: "boolean" }, "work-stealing": { type: "boolean" }, incremental: { type: "boolean" }, workspace: { type: "string" }, "shared-scratch": { type: "boolean" }, help: { type: "boolean", short: "h" },
     } });
     if (values.help) console.log(usage);
     else {
-      if (!values.image?.trim() || !values.out?.trim()) throw new Error(usage);
-      const record = await measureGroups({ image: values.image, out: values.out, providers: values.provider,
+      if (!values.image?.trim() || !values.out?.trim() || (!values.compare && values.rounds !== undefined)) throw new Error(usage);
+      if (values.rounds !== undefined && !/^\d+$/.test(values.rounds)) throw new Error("--rounds must be a positive integer");
+      const measure = values.compare ? compareGroups : measureGroups;
+      const record = await measure({ image: values.image, out: values.out, providers: values.provider,
+        ...(values.rounds !== undefined && { rounds: Number(values.rounds) }),
         compressionParts: Number(values["compression-parts"]), history: values.history, pipeline: values.pipeline, workStealing: values["work-stealing"], incremental: values.incremental,
         workspace: values.workspace, sharedScratch: values["shared-scratch"] }, { signal: controller.signal });
       const result = join(resolve(values.out), "result.json");

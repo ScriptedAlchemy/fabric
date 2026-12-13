@@ -1,6 +1,8 @@
 # Fabric
 
-Fabric lets a Node or browser application load a Linux machine through Module Federation and run a command in it. Enroll more providers to distribute whole jobs across machines. For state that lives across calls, open a service on a local, worker, or HTTP host.
+Fabric lets a Node or browser application load a Linux machine through Module Federation and run a command in it. A fleet distributes independent jobs across machines. A span starts one command in a guest and can launch its child processes in other guests. For state that persists across calls, open a service on a local, worker, or HTTP host.
+
+[Quick start](#quick-start) · [Four presets](#four-presets) · [Ways to drive it](#ways-to-drive-it) · [One command across guests](#one-command-across-guests) · [Benchmarks](#benchmarks) · [Lower-level use](#lower-level-use) · [Packages and build](#packages-and-build) · [Test](#test)
 
 ## Quick start
 
@@ -11,6 +13,7 @@ Use Node.js 24.20 or newer. Choose the example that matches what you want to bui
 | Keep application state across calls | [Run the counter service](#run-the-counter-service) | Node and a checkout |
 | Run a Linux command from Node | [Install Fabric](#install-fabric), then [load the machine](#the-library) | Node and the compiled packages |
 | Distribute jobs across providers | [Follow the two-provider walkthrough](#ways-to-drive-it) | The installed CLI or a built checkout |
+| Run one command whose processes spread across guests | [One command across guests](#one-command-across-guests) | The two providers from the walkthrough |
 | Run a build and tests in isolated guests | [Run independent commands across hosts](#run-independent-commands-across-hosts) | A built CLI, a local Docker image, and native providers |
 | Check Chromium input responsiveness | [Run the solo interaction check](scripts/developer-mix/README.md#solo-chromium-interactions) | The developer image and one native provider |
 | Change Fabric itself | [Build from source](#build-from-source) | Node, Docker with ARM64 support, and a checkout |
@@ -102,7 +105,7 @@ Pass `--stdin` to stream bytes from the CLI into the command with any preset. Th
 | Preset | Where a job runs | Backend | Chosen by |
 | --- | --- | --- | --- |
 | `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
-| `fleet` | One ready enrolled provider with room, one provider per job | The native VM when that provider's probe passes, otherwise the Wasm guest. A job that mounts an export or asks for less than 128 MiB runs in Wasm. A Wasm receipt says why it fell back. | `fabric batch`, `fabric run --preset fleet` |
+| `fleet` | One ready enrolled provider with room, one provider per job | The native VM when that provider's probe passes, otherwise the Wasm guest. Both backends support mounted exports. Jobs below 128 MiB use Wasm. A Wasm receipt says why it fell back. | `fabric batch`, `fabric run --preset fleet` |
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
 | `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
 
@@ -295,8 +298,9 @@ same time. The [tools image recipe](native/span/mix-work/README.md) pins the Fab
 checkout, compilers, browsers and data. Project files, `node_modules` and build
 outputs live on the same shared Fabric export. You can also supply the image as
 an uncompressed export with `--root ARCHIVE.tar`. Real workloads run in native
-ARM64 guests. Run `--workload mix --tier base --local-providers 2` to smoke-test the
-record and mixed workload harness with BusyBox on Wasm or native guests.
+ARM64 guests. Use `--workload mix --tier base --local-providers 2 --only alone,one,wide`
+for a local correctness check with BusyBox. A distributed sample needs work on
+another physical host.
 
 The mix measures each job alone first. It compares one guest with five vCPUs, one
 with ten, a span of five plus five, and independent guest jobs dispatched in one
@@ -310,8 +314,8 @@ The record contains the makespan, each job's placement, duration, slowdown
 against its solo run, and checked output hashes. It includes p50, p95 and p99 wake
 lateness, host loads, and agent accounting. Each arm has a warm-up and five measured
 rounds by default, with rotated arm order and a range alongside the ratio of medians.
-A distributed Span sample needs a process that exits successfully on a selected
-peer. In the mixed workload that process must carry a selected job's label.
+A distributed Span sample needs a process that exits successfully on each selected
+remote host. In the mixed workload that process must carry a selected job's label.
 The latency probe alone cannot qualify, and each supervised member must report
 its final counters. These checks establish placement but do not measure how much
 useful work overlapped across hosts. A failed job keeps its
@@ -335,21 +339,28 @@ runs, so each run can take a host lock of its own. `--no-warmup` skips the warm-
 names the solo jobs. The record keeps its full plan, so later runs fill in the rest.
 
 Use `--matched-controls` to add supervised single-member arms (`supervised`,
-`supervised-wide`) and paired-command arms (`persistent-wide`, `persistent-span`).
+`supervised-wide`) and paired-command arms (`persistent-one`, `persistent-wide`,
+`persistent-span`). The `comparisons` rows divide the one-machine median by
+the distributed median. A value above 1 means the distributed command finished
+sooner. Compare `supervised` with `span` to measure an added machine at the
+same per-guest size. Compare `supervised-wide` with `span` to keep the total
+resources fixed. Cold command timing starts once guests are ready. Persistent
+comparisons report the first and second commands separately. Check the recorded
+host loads and placement before attributing a difference to distribution.
 The wide arms reserve the same total CPU and RAM as the distributed arms. A
-persistent run opens a Span once, runs a first and a steady command against
+persistent run opens one span, runs a first and a steady command against
 separate output directories, checks both sets of digests and then closes the span.
 The record keeps member boot IDs, per-member reservations, and separate open,
 first-command, steady-command and close timings. These arms retain the regular
-cold controls. Plain guests still have private writable scratch, while supervised
-arms use Span's shared scratch and sealed roots; the controls do not isolate the
-filesystem policy from supervision alone. Resume happens between measured
-samples, never between the two commands on one open Span.
+cold controls. Plain guests keep private writable scratch. Supervised arms use
+Span's shared scratch and sealed roots, so the controls do not separate the
+filesystem policy from supervision. A resumed series continues between measured
+samples and never splits the two commands of one persistent sample.
 `--batch-rounds N` keeps the batch arm to the first N measured rounds.
 
-The mix is the measurement. `--workload hash` is a quick check that placement works,
-not a result: it runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
-verifies their 80 files in each of its three arms in seconds.
+`--workload hash` runs 80 jobs that each hash `--job-mib` MiB, 64 by default, and
+verifies their 80 files in each arm. Its short CPU-bound jobs check placement and
+output. The mix adds builds, compression, rendering and a wake probe.
 For a build benchmark, use `--workload command --image REF --output-dir DIR --manifest FILE`
 and pass the command after `--`. Set DIR relative to the benchmark export mounted at `/span-bench`.
 The manifest maps paths relative to the output directory to
@@ -453,6 +464,86 @@ Service handles report their host, release digest and contract version. Detachin
 
 ## Benchmarks
 
+### One machine versus two
+
+Each row compares the same workload on one physical machine and on two. Times are medians.
+The ratio is the one-machine median divided by the two-machine median, computed from unrounded times.
+A ratio above 1 means the two-machine median was lower. Rows differ in workload, timing boundaries
+and host load, so compare within a row. Each mode links to its raw measurements.
+
+| Mode | Workload | One machine | Two machines | Ratio | Runs per setup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [Fleet · native VM](demos/cluster/results/fleet-2026-12-13T08-42-14.357Z-50be4ebf-d774-410d-9cda-e57f312c06e8.json) | 24 small hash jobs, up to 8 guests per host | 1.17 s | 0.68 s | 1.71× | 3 |
+| [Fleet · Wasm](demos/cluster/results/fleet-2026-12-13T08-42-20.420Z-a67c1a16-1b6c-437a-b042-89188386a6fd.json) | 24 small hash jobs, up to 8 guests per host | 2.18 s | 1.33 s | 1.64× | 3 |
+| [Fleet · native VM](demos/cluster/results/fleet-2026-12-06T10-33-45.174Z-acefcd5d-3277-4100-bb1d-aea71b01ccdf.json) | 24 small hash jobs, concurrent guests | 0.93 s | 0.82 s | 1.13× | 3 |
+| [Fleet · native VM](demos/cluster/results/fleet-2026-12-06T09-57-07.224Z-ef59bb91-95e9-4ee4-9046-9dad07d9a4fe.json) | 24 small hash jobs, one guest per host at a time | 4.85 s | 2.82 s | 1.72× | 3 |
+| [Fleet · Wasm](demos/cluster/results/fleet-2026-12-06T09-57-31.455Z-8568396d-2fed-40ea-bc5d-f6eff76012de.json) | 24 small hash jobs, one guest per host at a time | 8.59 s | 4.52 s | 1.90× | 3 |
+| [Batch · native VM](demos/cluster/results/batch-native-vm-arm-2026-12-06.json) | 24 larger hash jobs | 15.81 s | 8.61 s | 1.84× | 2 |
+| [Batch · Wasm](demos/cluster/results/batch-native-vm-arm-2026-12-06.json) | 24 larger hash jobs | 48.59 s | 25.58 s | 1.90× | 2 |
+| [Groups · native VM](demos/cluster/results/groups-split-2026-12-12.json) | Mixed workload with split compression | 33.73 s | 22.80 s | 1.48× | 5 |
+| [Groups · native VM](demos/cluster/results/groups-mix-real-two-host-2026-12-12.json) | Mixed workload with private scratch | 30.47 s | 29.41 s | 1.04× | 5 retained |
+| [Span · native VM](demos/cluster/results/span-matched-controls-two-host-2026-12-12.json) | One command, 80 SHA-256 workers × 1 GiB | 35.43 s | 26.99 s | 1.31× | 3 |
+
+The first two rows compare an Acer GN100 alone with the same Acer and a GX10 on December 13, 2026.
+Each host admitted up to eight guests at once. Both hosts completed jobs in all three distributed rounds.
+[Per-host job counts, timing ranges and load](demos/cluster/BENCHMARKS.md#fleet-on-two-gb10-machines)
+
+The other Fleet and Batch rows used two GX10s on December 6, 2026. Fleet timed the whole queue of jobs sized 1, 8 or 24 MiB,
+including placement, boot and teardown. Batch timed the CLI for jobs sized 64, 128 or 256 MiB with one guest at a time
+per host. Both use the same scheduler. [Admission settings and host load](demos/cluster/BENCHMARKS.md#concurrent-admission)
+
+The Groups rows ran on a GX10 and an Acer GN100 on December 12 and timed CLI launch through output verification.
+The split workload used warm roots and learned placement on both sides. The origin's one-minute load
+average rose from 7.87 to a peak of 18.2 on 20 cores. The benchmark did not record peer load per run.
+
+The private-scratch result was inconclusive. The five retained pairs out of ten had overlapping ranges. One machine took 30.20 to 30.69 s
+and two took 27.98 to 30.51 s.
+
+The Span medians come from `alphaOriginCampaign.summary.all` in the December 12 record.
+The driver started the timer after checking guest boot IDs on an open span. Adding a second GX10
+to `node-alpha` doubled the allocation from 20 to 40 vCPUs. Other tenants were busy during every two-machine run, and those runs ranged from
+21.41 to 37.43 s. This ratio does not establish a repeatable gain.
+
+A [separate placement check](demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
+verified all 80 hashes. Automatic placement gave the two GB10s and Mac Studio 79, 1 and 0 workers.
+Explicit placement gave them 27, 27 and 26. That check had no one-machine control.
+Span chooses a member for a process at exec and does not move it afterward. The
+[archived Popcorn Linux experiment](demos/cluster/results/popcorn-arm64-kvm-2026-12-08.json)
+tested migration of running threads.
+
+### Run a comparison
+
+To compare one machine with two, set `ORIGIN` and `PEER` to enrolled provider
+names on distinct physical hosts. The first provider runs the one-machine
+baseline. The wide control below needs 10 vCPUs and 2 GiB on that host.
+This example uses 64 MiB per worker and five vCPUs per guest. The Span row
+above used the [scale driver](scripts/measure-span/bench74/scale.mjs) with
+1 GiB per worker and 20 vCPUs per guest.
+
+Run the same command with `--backend wasm` and a fresh output directory to
+measure portable guests. See [the Span comparisons](#one-command-across-guests)
+for timing boundaries and how to read the ratios. Use the `comparisons` rows for
+supervised commands. Without `--matched-controls`, `speedupOverOne` compares the
+ordinary guest's execution time with a command timed after Span members are ready.
+
+```sh
+fabric bench span --workload hash --backend native-vm --job-mib 64 \
+  --provider "$ORIGIN" --provider "$PEER" --cpus 5 --memory-mib 1024 \
+  --matched-controls --rounds 3 --out ./span-native
+```
+
+For Fleet, use a fleet with exactly two ready providers on different machines. The provider with the most advertised cores runs the
+baseline, with ties broken by name. Check `jobsByHost` for each arm in the saved record. For Groups, build
+[the image with the probe](native/span/mix-work/README.md#compare-independent-fleet-guests)
+and set `IMAGE` to `fabric-groups:real`. Use fresh output directories.
+
+```sh
+fabric bench fleet --backend native-vm --rounds 3 --out ./fleet-native
+fabric bench fleet --backend wasm --rounds 3 --out ./fleet-wasm
+node scripts/measure-groups.mjs --compare --image "$IMAGE" --rounds 5 \
+  --provider "$ORIGIN" --provider "$PEER" --out ./groups
+```
+
 Choose the workload by the question you want to answer.
 
 | Question | Run | Check |
@@ -464,7 +555,10 @@ Choose the workload by the question you want to answer.
 The mixed run measures document processing. The solo interaction check measures input response.
 See [how to interpret the developer workload](demos/cluster/BENCHMARKS.md#interpret-the-developer-workload) before comparing runs.
 
-`fabric bench MODE --rounds N --out DIR` measures one mode and writes a record. `local` compares the native VM with Wasm on this host. `portable` and `browser` measure Wasm only. `fleet`, `workspace` and `mount --across` compare one placement with another on enrolled machines. `fleet` and `workspace` take `--local-providers 2` to run on two providers started on this machine, and `mount` without `--across` does the same. `fleet` requests Wasm guests unless given `--backend native-vm`. Every record says where it ran and what it does not show, and a loopback record is labelled `local-socket`, not a hardware result. The records below are the measured ones.
+`fabric bench MODE --rounds N --out DIR` measures one mode and writes a record. `local` compares the native VM with Wasm on this host. `portable` and `browser` measure Wasm only. `fleet`, `workspace` and `mount --across` compare one placement with another on enrolled machines. `fleet` and `workspace` take `--local-providers 2` to run on two providers started on this machine, and `mount` without `--across` does the same. `fleet` requests Wasm guests unless given `--backend native-vm`. Every record says where it ran and what it does not show, and a loopback record is labelled `local-socket`, not a hardware result. See the historical records below for host and transport details.
+
+<details>
+<summary>Hardware, transport and historical benchmark records</summary>
 
 `fabric bench speed --out DIR` records host ceilings, link streams, Fabric reads and root transfers, and measurements inside ordinary native and Wasm guests, including native local directory mounts and Wasm fleet exports. Give each participating provider a workspace named `speed-NAME` pointing at its built checkout, and approve the invoking member for workspace commands on those providers. For example, a provider named `worker` starts with `--workspace speed-worker=/path/to/checkout`. Use `fabric bench speed --local-providers 2 --size-mib 1` for a loopback trial.
 
@@ -473,7 +567,6 @@ The default payload is 128 MiB. `--size-mib` accepts 1–2048, with caps of 128 
 | What | Median result | Where it ran | Does not show |
 | --- | --- | --- | --- |
 | [24 hash jobs on one provider, then on two](demos/cluster/results/fleet-2026-12-06T08-48-29.971Z-2985fcff-5178-44d4-b5f9-05e63db916d3.json) | 8.65 s on one, 4.51 s on two. All job digests matched | Hardware, 2 GX10 over HTTPS, 3 rounds | Idle hosts, shared files or memory, long jobs, provider loss, the native VM |
-| [The same 24 jobs in native VMs, one GX10 then two](demos/cluster/results/fleet-2026-12-06T09-57-07.224Z-ef59bb91-95e9-4ee4-9046-9dad07d9a4fe.json) | 4.85 s on one, 2.82 s on two. Wasm in the same session: [8.59 s and 4.52 s](demos/cluster/results/fleet-2026-12-06T09-57-31.455Z-8568396d-2fed-40ea-bc5d-f6eff76012de.json). Digests matched Wasm | Hardware, 2 GX10, KVM, 3 rounds | More than one guest per provider at a time, long jobs, provider loss |
 | [The same 24 jobs in native VMs, one GX10 then three hosts](demos/cluster/results/fleet-2026-12-06T09-58-12.324Z-d9a88c62-3ccc-495d-9603-0539c493931c.json) | 4.94 s on one, 2.10 s on three. Digests matched | Hardware, 2 GX10 and an Acer GN100, KVM, 3 rounds | Idle hosts (the Acer ran other work), more than one guest per provider at a time |
 | [The same 24 native-VM jobs with concurrent admission, one GX10 then two](demos/cluster/results/fleet-2026-12-06T10-33-45.174Z-acefcd5d-3277-4100-bb1d-aea71b01ccdf.json) | 0.93 s on one, 0.82 s on two. Across three concurrent records, 0.87–0.97 s and 0.73–0.82 s. With `--max-jobs 1` alternated in the same session, [4.86–5.00 s and 2.73–2.99 s](demos/cluster/results/fleet-2026-12-06T10-32-23.263Z-69d4a719-c2d9-40fa-87d7-0b4b26864804.json). Digests matched | Hardware, 2 GX10, KVM, 3 rounds | Free memory (a GPU job held about 99 GiB per host), guests that touch their declared RAM, long jobs |
 | [60 heavier and 120 small native-VM jobs, one GX10 then three hosts](demos/cluster/results/batch-concurrent-admission-arm-2026-12-06.json) | Concurrent: 60 jobs 3.89 s on one GX10 and 2.75–2.91 s on three, 120 jobs 3.81–3.84 s and 2.34–2.49 s. With `--max-jobs 1`: 39.27 s and 14.29 s, 25.18 s and 10.08 s. Digests matched | Hardware, 2 GX10 and an Acer GN100, KVM, `fabric batch` | Idle hosts, more than one session, cold caches. One three-host bench guest [was lost when its init exited](demos/cluster/results/native-vm-init-exit-2026-12-06.json) |
@@ -503,6 +596,8 @@ The concurrent-admission rows were captured at `3d96699` on the same hosts and i
 The live-memory guard row was captured at `f529dd4` on the same hosts, with the image whose init has `/dev/console` and `/dev/null`. Providers refused 123 guest starts for live headroom and 1,473 for free cores, mostly when four clients shared the Acer. Every refused guest started later, and no guest was lost in 8,888 runs. Alternating the default floor (about 6.2 GiB here) with `--memory-floor-mib 0` and `2048` showed no difference larger than the run-to-run spread. The guard therefore did not limit concurrency at the 7–12 GiB these hosts had available. These runs do not measure a host with less than about 6.4 GiB available, where the default floor admits no guest; there a job stays queued and names the missing headroom ([guest memory admission](demos/fabric/MEMBERSHIP.md#guest-memory-admission)). [Refusals, floors and stress runs](demos/cluster/BENCHMARKS.md#live-memory-guard)
 
 Each time covers the whole job, including guest boot where there is a guest and admission over HTTPS across machines. The checkpoint time runs from the snapshot call to the restored guest's final digest. The checkpoint row is not a preset or a `fabric bench` mode. `demos/fabric/checkpoint-motion.mjs` recorded it, and it needs two hosts reachable over SSH. [Historical measurements and their limits](demos/cluster/BENCHMARKS.md)
+
+</details>
 
 ## Lower-level use
 

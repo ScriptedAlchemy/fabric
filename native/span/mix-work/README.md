@@ -92,6 +92,39 @@ that window. A successful invocation alone cannot establish scaling. Check
 physical host identity and concurrent guest CPU activity independently,
 separate cold and warm caches, and alternate repeated comparisons.
 
+### Run a paired placement comparison
+
+Build `fabric-groups:real` with the probe as shown above. Pass `--compare`
+and name two enrolled providers on different physical machines. In each
+round, ALPHA runs all the jobs once. For the other run, ALPHA and BETA
+split the same jobs between them.
+
+```sh
+node scripts/measure-groups.mjs --image fabric-groups:real --out paired-placement \
+  --provider ALPHA --provider BETA --compare --rounds 5
+```
+
+The default is five rounds. Odd rounds start with one machine. Even rounds
+start with two. Each run gets a fresh directory for its plan, CLI logs,
+outputs and receipts. Allow space for all ten runs. You can use the same
+workspace, compression and placement options as for a single run.
+
+Read `paired-placement/result.json` before comparing times.
+
+- Check `ok` and `errors`. A failed or incomplete comparison has no summary.
+- Check `runs[].groupsByHost` for completed work on both machines in each
+  two-machine run. Compare the host identities and load samples in
+  `before` and `after`. These samples can miss changes during a run.
+- Check `inputs` and `proofs`. The workspace, root, container image, native
+  Linux image and verified outputs must match across runs. Groups compares
+  decoded archive hashes and saves the compressed hashes in each run's record.
+
+`summary.ratioOfMedians` divides the one-machine median by the two-machine
+median. Read it alongside the ranges in `summary.one` and `summary.two`.
+The clock starts at CLI launch and stops after the client verifies the
+published outputs. The first pair counts. Later runs reuse image and root
+caches.
+
 ### Reuse an unpacked project in Groups
 
 Prepare a directory containing `project/` from the same image used for the
