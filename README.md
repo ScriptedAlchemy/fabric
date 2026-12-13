@@ -487,12 +487,15 @@ including placement, boot and teardown. Batch timed the CLI for jobs sized 64, 1
 per host. Both use the same scheduler. [Admission settings and host load](demos/cluster/BENCHMARKS.md#concurrent-admission)
 
 The Groups rows ran on a GX10 and an Acer GN100 on December 12 and timed CLI launch through output verification.
-The split workload used warm roots and learned placement on both sides. The private-scratch result was
-inconclusive. The five retained pairs out of ten had overlapping ranges. One machine took 30.20 to 30.69 s
+The split workload used warm roots and learned placement on both sides. The origin's one-minute load
+average rose from 7.87 to a peak of 18.2 on 20 cores. The benchmark did not record peer load per run.
+
+The private-scratch result was inconclusive. The five retained pairs out of ten had overlapping ranges. One machine took 30.20 to 30.69 s
 and two took 27.98 to 30.51 s.
 
-The Span row timed the command after guest startup on December 12. Adding a GX10 doubled the allocation
-from 20 to 40 vCPUs. Other tenants were busy during every two-machine run, and those runs ranged from
+The Span medians come from `alphaOriginCampaign.summary.all` in the December 12 record.
+The driver started the timer after checking guest boot IDs on an open span. Adding a second GX10
+to `node-alpha` doubled the allocation from 20 to 40 vCPUs. Other tenants were busy during every two-machine run, and those runs ranged from
 21.41 to 37.43 s. This ratio does not establish a repeatable gain.
 
 A [separate placement check](demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
@@ -513,7 +516,9 @@ above used the [scale driver](scripts/measure-span/bench74/scale.mjs) with
 
 Run the same command with `--backend wasm` and a fresh output directory to
 measure portable guests. See [the Span comparisons](#one-command-across-guests)
-for timing boundaries and how to read the ratios.
+for timing boundaries and how to read the ratios. Use the `comparisons` rows for
+supervised commands. Without `--matched-controls`, `speedupOverOne` compares the
+ordinary guest's execution time with a command timed after Span members are ready.
 
 ```sh
 fabric bench span --workload hash --backend native-vm --job-mib 64 \
