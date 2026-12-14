@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { gunzipSync } from "node:zlib";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
@@ -11,10 +12,81 @@ import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } 
 import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { readCurrentNativeImage } from "./native-image-check.mjs";
+import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 const native = kvm ? await checkNative() : undefined;
+
+test("a two-member span seeds a large image home without a guest create for each file", { skip: built || !native?.available && "needs KVM" }, async t => {
+  readCurrentNativeImage(native.imageDir);
+  const temporary = await mkdtemp(join(tmpdir(), "fabric-span-home-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const scratch = join(temporary, "scratch");
+  await mkdir(scratch);
+  const creates = join(temporary, "creates");
+  const observer = join(temporary, "count-creates.mjs");
+  // Count successful exclusive creates at the exporting provider. Host-side unpacking runs in the Span client.
+  await writeFile(observer, `import fs from "node:fs/promises";
+import { appendFileSync, constants } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const open = fs.open;
+fs.open = async (path, flags, ...args) => {
+  const file = await open(path, flags, ...args);
+  if (typeof path === "string" && path.startsWith(${JSON.stringify(join(scratch, "fabric-span-tmp-"))}) &&
+      (flags & (constants.O_CREAT | constants.O_EXCL)) === (constants.O_CREAT | constants.O_EXCL)) {
+    appendFileSync(${JSON.stringify(creates)}, ".");
+  }
+  return file;
+};
+syncBuiltinESMExports();`);
+  const previous = { TMPDIR: process.env.TMPDIR, NODE_OPTIONS: process.env.NODE_OPTIONS };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env.NODE_OPTIONS = [previous.NODE_OPTIONS, `--import=${observer}`].filter(Boolean).join(" ");
+  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  await fleet.join("fleet-2");
+  process.env.TMPDIR = scratch;
+  const busybox = cpioFile(gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  const probe = async files => {
+    const archive = join(temporary, `root-${files}.tar`);
+    const entries = ["head", "wc", "chmod", "mkdir"].map(name => ({ path: `bin/${name}`, type: "symlink", target: "busybox" }));
+    entries.push({ path: "root/many", type: "dir" });
+    for (let index = 0; index < files; index++) {
+      entries.push({ path: `root/many/file-${index}`, mode: 0o640, data: `entry ${index}\n` });
+    }
+    entries.push({ path: "root/linked", type: "link", target: "root/many/file-0" });
+    await writeFile(archive, busyboxRoot(busybox, entries));
+    await writeFile(creates, "");
+    const started = performance.now();
+    await using span = await openSpan({ home: fleet.home, root: archive, origin: "fleet-1", cpus: 1, memoryMiB: 512,
+      deadlineMs: 240_000, signal: t.signal });
+    const openMs = Math.round(performance.now() - started);
+    const count = (await readFile(creates)).length;
+    t.diagnostic(`${files} files: span opened in ${openMs} ms, ${count} guest creates`);
+    const checkHome = `set -- "$HOME"/many/file-*; test "$#" -eq ${files};
+test "$(stat -c %a "$HOME/many/file-0")" = 640;
+test "$(stat -c %i "$HOME/many/file-0")" = "$(stat -c %i "$HOME/linked")";
+cat "$HOME/linked" "$HOME/many/file-${files - 1}"`;
+    const command = await span.run("/bin/sh", ["-ec", `${checkHome}
+FABRIC_SPAN=remote /bin/sh -ec '${checkHome}; echo from-peer > "$HOME/written"'
+cat "$HOME/written"`], { env: { FABRIC_SPAN: "local" } });
+    assert.equal(command.exitCode, 0, command.stderr);
+    assert.equal(command.stdout, `entry 0\nentry ${files - 1}\nentry 0\nentry ${files - 1}\nfrom-peer\n`);
+    assert.deepEqual(command.processes.map(({ provider }) => provider.name).sort(), ["fleet-1", "fleet-2"]);
+    assert.equal((await readFile(creates)).length, count + 1, "the provider observed the peer's create");
+    assert.equal((await span.close()).error, undefined);
+    return count;
+  };
+  const small = await probe(4);
+  const large = await probe(3_000);
+  assert.ok(large <= small + 4, `guest creates grew with the home: ${small} for 4 files, ${large} for 3000 files`);
+});
 
 // Counts live processes named sleep in the member that runs the probe. A killed one its parent has not yet reaped is not counted.
 const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)\" = sleep ] || continue; " +

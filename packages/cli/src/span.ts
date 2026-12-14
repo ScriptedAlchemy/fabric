@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
@@ -16,6 +16,7 @@ import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
 import { publishExport, withdrawExport } from "./share.ts";
+import { publishSpanSeed } from "./span-seed.ts";
 import { UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -131,6 +132,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
   }
   const tmp = await mkdtemp(join(tmpdir(), "fabric-span-tmp-"));
+  const shared = join(tmp, "shared");
   let exported: { name: string; response: { destroy(): void } } | undefined;
   // The provider has withdrawn the export when this resolves, so no member can reach the directory it then removes.
   const release = async () => {
@@ -141,15 +143,33 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     return removeScratch(tmp);
   };
   try {
+    await mkdir(shared, { mode: 0o700 });
     const name = parseExportName(`span-tmp-${randomBytes(6).toString("hex")}`);
     if (!name.ok) throw new Error("The span's /tmp export name is invalid.");
-    const { response } = await publishExport(home, { name: name.value, directory: tmp, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs });
+    const { response } = await publishExport(home, { name: name.value, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs });
     exported = { name: name.value, response };
+    const stopSpan = new AbortController();
+    const stopSeed = new AbortController();
+    let seed: Promise<void> | undefined;
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend }, io);
+      { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend },
+      { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) }, signal => {
+        const seedSignal = AbortSignal.any([signal, stopSeed.signal]);
+        seed ??= publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
+          if (!seedSignal.aborted) {
+            const detail = error instanceof Error ? error.message : String(error);
+            stopSpan.abort(new Error(
+              `Could not initialize the span's shared directories. ${detail}`, { cause: error }));
+          }
+        });
+      });
     // Released once, when every member job has settled, whether the span closed, failed or was cancelled, and
     // whether or not anyone holds it.
-    const released = span.ended().then(release);
+    const released = span.ended().then(async () => {
+      stopSeed.abort();
+      await seed;
+      return release();
+    });
     return { ...span, ended: () => released.then(() => {}), close: () => span.close().then(async report => {
       const cleanup = await released;
       return cleanup ? { ...report, cleanup } : report;
@@ -182,7 +202,7 @@ async function removeScratch(dir: string): Promise<string | undefined> {
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend }: Omit<FleetSpanOptions, "home">,
-  io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
+  io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">, startSeed: (signal: AbortSignal) => void): Span {
   const { agent, wasmOnly } = binaries;
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
@@ -195,7 +215,10 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
         command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
         mounts: memberMounts,
-        onStdin: member.onStdin,
+        onStdin(writer) {
+          startSeed(member.signal);
+          member.onStdin(writer);
+        },
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);
