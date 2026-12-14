@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
@@ -861,6 +862,79 @@ async function workDirectory(t) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return { directory, disks: await openWorkDisks(directory, { floorBytes: 0 }) };
 }
+
+test("KVM publishes and reads back 1 MiB checkpoint shards under guest memory pressure", {
+  skip: !probe.available ? probe.reason : probe.hypervisor !== "kvm" && "needs KVM",
+}, async t => {
+  const { directory, disks } = await workDirectory(t);
+  execFileSync("cc", ["-O2", "-static", "-o", join(directory, "hold-memory"),
+    fileURLToPath(new URL("./fixtures/hold-guest-memory.c", import.meta.url))]);
+  const shard = Buffer.alloc(MiB);
+  for (let offset = 0; offset < shard.length; offset += 4) shard.writeUInt32LE(offset, offset);
+  await writeFile(join(directory, "source"), shard);
+  const fs = nodeFs(directory);
+  const sizes = { read: 0, write: 0 };
+  const observed = {
+    ...fs,
+    async open(path, flags) {
+      const file = await fs.open(path, flags);
+      if (path !== "/shard.bin") return file;
+      return {
+        ...file,
+        read(offset, length) {
+          sizes.read = Math.max(sizes.read, length);
+          return file.read(offset, length);
+        },
+      };
+    },
+    async create(path, mode, flags) {
+      const file = await fs.create(path, mode, flags);
+      if (path !== "/shard.part") return file;
+      return {
+        ...file,
+        write(offset, bytes) {
+          sizes.write = Math.max(sizes.write, bytes.length);
+          return file.write(offset, bytes);
+        },
+      };
+    },
+  };
+  for (let boot = 0; boot < 6; ++boot) {
+    sizes.read = sizes.write = 0;
+    const result = await runNativeJob("sh", ["-ec", `
+cp /export/hold-memory /tmp/hold-memory
+chmod +x /tmp/hold-memory
+cp /export/source /tmp/source
+mkfifo /tmp/hold
+exec 3<>/tmp/hold
+/tmp/hold-memory </tmp/hold 3<&- >/tmp/ready &
+hold=$!
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then dmesg | tail -120; fi; printf q >&3; wait "$hold"' EXIT
+until [ -s /tmp/ready ]; do kill -0 "$hold"; sleep .05; done
+cat /tmp/ready
+awk '$2 == "/export" && $3 == "9p" { print $4 }' /proc/mounts
+dd if=/dev/zero of=/tmp/checkpoint bs=1048576 count=416
+dd if=/tmp/source of=/tmp/checkpoint conv=notrunc bs=1048576 count=1
+sync
+sha256sum /tmp/checkpoint
+for turn in $(seq 1 24); do
+  dd if=/tmp/checkpoint of=/export/shard.part bs=1048576 count=1
+  mv /export/shard.part /export/shard.bin
+  dd if=/export/shard.bin of=/tmp/readback bs=1048576 iflag=fullblock count=1
+  cmp /tmp/readback /tmp/source
+done
+`], {
+      cpus: 2, memoryMiB: 384, workDisk: await disks.allocate(512, t.signal),
+      exportMounts: [{ fs: observed, guest: "/export" }], signal: t.signal,
+    });
+    assert.equal(result.exitCode, 0, result.stdout.toString() + result.stderr.toString());
+    assert.match(result.stdout.toString(), /^ready$/m);
+    assert.match(result.stdout.toString(), /(?:^|,)msize=1048576,trans=fd,/m);
+    assert.deepEqual(await readFile(join(directory, "shard.bin")), shard);
+    assert.equal(sizes.write, MiB - 24);
+    assert.equal(sizes.read, MiB - 24);
+  }
+});
 
 vm("a plain guest writes to its work disk: more than its memory, up to the disk's size, and the host finds the bytes there", async t => {
   const { directory, disks } = await workDirectory(t);
