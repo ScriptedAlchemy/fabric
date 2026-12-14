@@ -48,4 +48,4 @@ A file on span storage can be mapped shared and writable by one member at a time
 - A live bound job keeps the claim through grant expiry and idle cleanup. Closing the file or retiring the mount releases it.
 - With the standalone bearer-token filesystem server, orderly client cleanup closes the open files. If a client disappears without closing them, its claims last until the server shuts down.
 
-[What Span does not do](../span.md#what-span-does-not-do) · [Why memory shared across machines was removed](../reference.md#what-was-removed-and-why) · [python_owner.py](../../demos/shared-memory/python_owner.py) · [separate-guests.mjs](../../demos/shared-memory/separate-guests.mjs)
+[What Span does not do](../span.md#what-span-does-not-do) · [Why each guest runs on one machine](../reference.md#why-each-guest-runs-on-one-machine) · [python_owner.py](../../demos/shared-memory/python_owner.py) · [separate-guests.mjs](../../demos/shared-memory/separate-guests.mjs)

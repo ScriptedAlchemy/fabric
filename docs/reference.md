@@ -159,7 +159,7 @@ and host load, so compare within a row. Each mode links to its raw measurements.
 | [Batch · Wasm](../demos/cluster/results/batch-native-vm-arm-2026-12-06.json) | 24 larger hash jobs | 48.59 s | 25.58 s | 1.90× | 2 |
 | [Groups · native VM](../demos/cluster/results/groups-split-2026-12-12.json) | Mixed workload with split compression | 33.73 s | 22.80 s | 1.48× | 5 |
 | [Groups · native VM](../demos/cluster/results/groups-mix-real-two-host-2026-12-12.json) | Mixed workload with private scratch | 30.47 s | 29.41 s | 1.04× | 5 retained |
-| [Span · native VM](../demos/cluster/results/span-matched-controls-two-host-2026-12-12.json) | One command, 80 SHA-256 workers × 1 GiB | 35.43 s | 26.99 s | 1.31× | 3 |
+| [Span · native VM](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-matched-controls-two-host-2026-12-12.json) | One command, 80 SHA-256 workers × 1 GiB | 35.43 s | 26.99 s | 1.31× | 3 |
 
 <details>
 <summary>Hosts, dates and load behind each row</summary>
@@ -184,7 +184,7 @@ The driver started the timer after checking guest boot IDs on an open span. Addi
 to `node-alpha` doubled the allocation from 20 to 40 vCPUs. Other tenants were busy during every two-machine run, and those runs ranged from
 21.41 to 37.43 s. This ratio does not establish a repeatable gain.
 
-A [placement check with an earlier scheduler](../demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
+A [placement check with an earlier scheduler](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-physical-placement-2026-12-13.json) on December 13
 verified all 80 hashes. Automatic placement gave the two GB10s and Mac Studio 79, 1 and 0 workers.
 Explicit placement gave them 27, 27 and 26. That check had no one-machine control.
 
@@ -587,6 +587,8 @@ A Wasm guest can boot with some declared CPUs offline, save its state and bring 
 - Restore with the same kernel and compatible disks, mounts and devices.
 - The [CPU online and snapshots walkthrough](operators/cpu-and-snapshots.md#snapshot-restore-and-bring-a-cpu-online) has a program that boots two declared CPUs with one online, restores a snapshot and prints `restored with both CPUs online`.
 
+On one Mac Studio, two Node processes paused a one-vCPU guest after 12 of 24 hashes, copied the snapshot, and restored it in a second process. All fifteen runs, five each at 256 MiB, 2048 MiB, and 8192 MiB, printed `0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012`, the same digest as an uninterrupted run. Median time from the snapshot call to that digest was 655 ms, 743 ms, and 1122 ms. Encoded snapshots were about 18 MiB, 45 MiB, and 154 MiB because zero pages are left out. This is a local-process result on one Mac13,2, not a move between machines and not the cost of a guest whose RAM is full. [Checkpoint motion](../demos/cluster/results/local-2026-12-06T05-11-44.139Z-e2f4c873-7ea9-4e52-b50c-aac1e058bba0.json) The same motion between two GX10 hosts is in the benchmark table above.
+
 ### Large guests
 
 The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory above 16 GiB. `run("grep", ["MemTotal", "/proc/meminfo"], { cpus: 2, memoryMiB: 18432 })` boots a sparse 18 GiB guest and reports more than 16 GiB. It needs a host with that much address space. It does not fill or measure the RAM. [Memory measurements and limits](../demos/cluster/BENCHMARKS.md#guest-ram-beyond-4-gib)
@@ -655,30 +657,14 @@ After a current build, `node scripts/test.mjs` accepts the same selectors withou
 
 </details>
 
-## What was removed and why
+## Why each guest runs on one machine
 
-One kernel per guest, one guest per host, and one fabric across hosts. Work that needs more than one machine is split into guests at start or at `exec`. No preset moves a running guest, and a lost fleet job is not replayed.
+Fabric can place a job or a new process on another host. Each guest
+keeps its own kernel and memory. In a [matched five-library build](../demos/cluster/results/native-wire-40-core-general.json),
+one Wasm guest took 9.569 seconds on one machine and a median of 27.752
+seconds when it shared pages across two. The cost of moving pages
+outweighed the extra CPUs in that workload.
 
-<details>
-<summary>Experiments that were removed, with their records</summary>
-
-- **One Wasm guest spanning machines.** The same-kernel five-library build took 9.569 s on one host and a median 27.752 s across two. These are fixed workload timings. [Matched build and hash records](../demos/cluster/results/native-wire-40-core-general.json)
-- **Live admission and multi-host provider negotiation.** Late admission demonstrated that a reserved CPU could come online. The experiment measured functional admission on fixed guest RAM. [Late admission](../demos/cluster/results/physical-pool-late-join.json) · [Nine-member local socket boot](../demos/cluster/results/flat-nine-local.json)
-- **One native Linux guest across two hosts.** Unpinned hashing took 20.39 s across two machines and 0.07 s on one, on a coarse clock for this guest command. [Native hash record](../demos/cluster/results/native-kvm-unpinned-hash.json)
-- **Region lending.** The codec and transfer checks proved byte integrity for borrowed pages. They did not run an application that needed lending. [Metal codec and transfer evidence](../demos/cluster/results/metal-codec.csv)
-- **Learned wake-up placement and speculative page ownership.** Active placement slowed the matched cold build and some other workloads. Speculative ownership helped some Cargo arms but hurt readers and sort. [Placement comparison](../demos/cluster/results/placement-shadow-40-core-general.json) · [Ownership audit](../demos/cluster/results/ownership-cost-audit-40-core-balanced.json)
-- **GPU page codecs and GPU ownership training.** CPU LZ4 encoded individual pages faster than either GPU path. CPU training and prediction also won at every tested size on the measured browser adapter. [GPU codec trials](../demos/cluster/results/cuda-codecs.csv) · [Metal trials](../demos/cluster/results/metal-codec.csv) · [Browser model timings](../demos/cluster/BENCHMARKS.md#historical-browser-ownership-model)
-- **Adaptive page holds and learned successor prediction.** The measured adaptive holds lacked a repeatable win over fixed holds. The learned predictor lost throughput when successors changed. [Hold trials](../demos/cluster/results/page-hold.csv) · [Successor trials](../demos/cluster/results/context-summary.csv)
-- **Distributed scheduler, wire and layout variants.** Some helped a specific path, but faster transfer did not make split work comparably fast. The tested in-place receive and alignment changes slowed key controls. [Wire trials](../demos/cluster/results/native-wire-40-core-general.json) · [Alignment trials](../demos/cluster/results/kernel-alignment-40-core-general.json)
-- **Nested KVM pilot and obsolete measurement runners.** Neither inner guest reached readiness in the pilot. The old harnesses and orphan scripts were retired while their records stayed available. [Nested KVM trial](../demos/cluster/results/giantvm-nested-kvm.json) · [Old harness results](../demos/cluster/results/guest.csv)
-- **One guest across three hosts, and pinning process trees to a host.** Six emulated vCPUs on an Acer and two GX10s booted as one Linux with one boot ID and a shared heap. Twelve integer jobs took 5.30–5.34 s on the Acer's two CPUs, 3.92–4.26 s with one GX10 added and 5.06–6.19 s on all three. On two GX10s, pinning each process tree to one host cut page traffic by about a quarter and left times within the spread. With work running on both GX10s, a foreground task on the Acer woke up to 195 ms late (p99) in the shared guest and 1.1 ms late with one guest per host, and the same work took 22.5 s against 6.9 s. [Foreground latency](../demos/cluster/results/acer-guest-responsiveness-2026-12-08.json) · [Three-host capacity](../demos/cluster/results/acer-shared-guest-capacity-2026-12-08.json) · [Two-host placement](../demos/cluster/results/shared-guest-locality-2026-12-08.json) · [Functional checks](../demos/cluster/results/three-host-coherent.json)
-- **Thread migration between kernels (Popcorn Linux).** See [Popcorn Linux and Span](span.md#popcorn-linux-and-span). [x86-64 record](../demos/cluster/results/popcorn-kvm-round-trip-2026-12-08.json)
-- **Pager read-ahead feedback and Linux memory tiering.** The feedback switch engaged and every arm took 2.41–2.62 s. Tiering promoted and demoted pages inside one x86-64 KVM guest whose tiers were both host RAM. [Pager ablation](../demos/cluster/results/hotbox-pager-ablation.json) · [Tiering probe](../demos/cluster/results/tpp-numa-tiering.json)
-- **RDMA transport probes outside a guest.** An NCCL all-reduce on the three GPUs and a UCX file transfer between CPU processes both passed on the direct links. Neither ran a guest or changed a Fabric path.
-- **The page-grant kernel.** A one-CPU kernel asked a host callback before mapping each guest page. It was the hook for per-page ownership, and nothing else used it.
-
-On this Mac, two Node processes paused a one-vCPU guest after 12 of 24 hashes, copied the snapshot, and restored it in a second process. All fifteen runs, five each at 256 MiB, 2048 MiB, and 8192 MiB, printed `0c217a40e0e665631783b7aea71dd179ac7e6ac70508e7abc71ec0add9444012`, the same digest as an uninterrupted run. Median time from the snapshot call to that digest was 655 ms, 743 ms, and 1122 ms. Encoded snapshots were about 18 MiB, 45 MiB, and 154 MiB because zero pages are left out. This is a local-process result on one Mac13,2, not a move between machines and not the cost of a guest whose RAM is full. [Checkpoint motion](../demos/cluster/results/local-2026-12-06T05-11-44.139Z-e2f4c873-7ea9-4e52-b50c-aac1e058bba0.json) The same motion between two GX10 hosts is in the benchmark table above.
-
-</details>
-
-The [benchmark notes](../demos/cluster/BENCHMARKS.md) keep historical measurements and their limits.
+See [Span placement](span.md#where-a-process-runs) for the current policy.
+The [experiment archive](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/BENCHMARKS.md#historical-last-shared-guest-trials)
+includes the earlier shared-guest, paging and scheduling measurements.

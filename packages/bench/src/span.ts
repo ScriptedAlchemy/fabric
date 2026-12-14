@@ -10,10 +10,11 @@ import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
 import { armOrder, hash, isSha256 } from "./derive.ts";
 import { replaceBenchmarkFile, writeBenchmarkFile } from "./record.ts";
-import { mixJobCommand, mixProbeOverlap, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
+import { mixCommand, mixJobCommand, mixProbeOverlap, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
 import type { MixJob, MixTier, SpanMix } from "./span-mix.ts";
 import type { HostLoad, MachineIdentity } from "./types.ts";
 
+export { realJobs } from "./span-mix-real.ts";
 export { mixJobs, mixProcessLabel, prepareSpanMix, spanMount } from "./span-mix.ts";
 export type { MixTier } from "./span-mix.ts";
 export { fingerprintSpanRuntime } from "./fingerprint.ts";
@@ -263,6 +264,7 @@ export interface SpanPlan {
   memoryMiB: number;
   providers: string[];
   providerIds: string[];
+  remotePlacement?: { jobs: readonly MixJob[]; providers: string[] };
   rounds: number;
   /** The batch arm takes part in this many of the measured rounds, the first ones. */
   batchRounds?: number;
@@ -294,7 +296,7 @@ export interface SpanProgress {
 type SpanPlanOptions = Pick<SpanBenchOptionsBase,
   "backend" | "cpus" | "providers" | "rounds" | "physicalHosts" | "exporter" | "clientHost" | "execution"> & {
   workload: string;
-  work: SpanWork;
+  work: SpanWork & Pick<SpanMix, "remoteJobs">;
   tier?: string;
   batchRounds?: number;
   warmup: boolean;
@@ -334,6 +336,10 @@ export function spanPlan({ workload, work, tier, backend, cpus, providers, round
   }));
   return { schema: 2, workload, ...(tier !== undefined && { tier }), backend, cpus, providers: providers.map(provider => provider.name),
     providerIds: providers.map(provider => provider.id), memoryMiB: execution.memoryMiB, rounds,
+    ...(work.remoteJobs?.length && { remotePlacement: {
+      jobs: [...work.remoteJobs],
+      providers: providers.filter((_, i) => physicalHosts[i]!.id !== physicalHosts[0]!.id).map(p => p.id),
+    } }),
     ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup, ...(matchedControls && { matchedControls: true }),
     inputsSha256, resumable: execution.mounts.length === 0 };
 }
@@ -377,9 +383,22 @@ function validLifecycleTimes(timing: NonNullable<SpanBenchAttempt["lifecycle"]>,
     positiveTime(timing.firstMs) && timing.firstMs === workMs && (!persistent || positiveTime(timing.steadyMs));
 }
 
+function missingRemoteJobs(plan: SpanPlan, records: SpanResult["records"]) {
+  const placement = plan.remotePlacement;
+  if (!placement) return [];
+  return placement.jobs.filter(job => !records.some(record => record?.label === job &&
+    record.argv0 === mixJobCommand(job)[0] && placement.providers.includes(record.provider?.id) &&
+    record.exit && typeof record.exit === "object" && "status" in record.exit && record.exit.status === 0));
+}
+
 /** Failed attempts stay visible. A successful matched sample must carry its complete evidence shape. */
 function isResumableSpanRun(run: SpanMeasurement, plan: SpanPlan) {
   if (run.exitCode !== 0 || run.errors.length > 0) return true;
+  if (plan.remotePlacement && (run.arm === "span" || run.arm === "persistent-span")) {
+    if (!Array.isArray(run.records) || missingRemoteJobs(plan, run.records).length) return false;
+    if (run.arm === "persistent-span" && (!Array.isArray(run.reuse?.steady?.records) ||
+        missingRemoteJobs(plan, run.reuse.steady.records).length)) return false;
+  }
   if (!plan.matchedControls || ["alone", "batch", "one", "wide"].includes(run.arm)) return true;
   const { targetIds, cpus, memoryMiB } = armAllocation(plan, run.arm);
   const count = targetIds.length;
@@ -471,6 +490,11 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       idle.delete(host);
     }
     return idle.size === 0;
+  }
+  function placementErrors(records: SpanResult["records"], phase = "") {
+    const errors = missingRemoteJobs(plan, records).map(job => "Expected remote mix job: " + job);
+    if (!hasCrossHostWork(records)) errors.push(`Expected successful ${phase}work on every remote physical host`);
+    return errors;
   }
   const startedAt = previous?.startedAt ?? new Date().toISOString();
   const orders = Array.from({ length: rounds }, (_, index) => armOrder<Arm>(arms, index + 2)
@@ -577,7 +601,8 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       } else if (solo) {
         attempts = await Promise.allSettled([run([origin], cpus, mixJobCommand(solo))]);
       } else {
-        attempts = await Promise.allSettled([run(targets, count)]);
+        const command = distributed && mix && plan.remotePlacement ? mixCommand(mix.jobs, plan.remotePlacement.jobs) : work.command;
+        attempts = await Promise.allSettled([run(targets, count, command)]);
       }
       signal.throwIfAborted();
       const wallMs = performance.now() - start;
@@ -608,9 +633,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const workMs = workIntervals.length === attempts.length
         ? Math.max(...workIntervals.map(item => item.end)) - Math.min(...workIntervals.map(item => item.start)) : null;
       if (workMs === null && errors.length === 0) errors.push("Guest workload timing is missing");
-      if (distributed && !hasCrossHostWork(records)) {
-        errors.push("Expected successful work on every remote physical host");
-      }
+      if (distributed) errors.push(...placementErrors(records));
       if (supervise && workload === "mix") {
         const finalTallyLine = /^fabric-span: member=(.+) spawned=\d+ supervised=\d+ exec-local=\d+ exec-remote=\d+ reasons=\S* outstanding=\d+$/;
         for (const provider of targets) {
@@ -649,9 +672,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
             const verified = await verify(join(steady, work.output), { ...work, expected });
             const error = exitError(repeated.exit);
             const repeatedErrors = [...(error ? [error] : []), ...verified.issues.values()];
-            if (distributed && !hasCrossHostWork(repeated.records)) {
-              repeatedErrors.push("Expected successful steady work on every remote physical host");
-            }
+            if (distributed) repeatedErrors.push(...placementErrors(repeated.records, "steady "));
             const jobs = mix && await Promise.all(mix.jobs.map(async ({ id }) => ({
               id, ...await readMixObservation(steady, id, mix.tier, true),
             })));
@@ -788,7 +809,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const armMeasurements = {
       one: `The provider measures command execution in one ordinary ${cpus}-vCPU fleet guest on ${providers[0].name}.`,
       wide: `The provider measures command execution in one ordinary ${cpus * providers.length}-vCPU fleet guest on ${origin.name}.`,
-      span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and stream relay through ${providers.slice(1).map(p => p.name).join(", ")}.`,
+      span: `The hub measures from dispatch of the supervised root on ${providers[0].name} to its exit frame, including remote placement and direct provider streams with ${providers.slice(1).map(p => p.name).join(", ")}.`,
       ...(workload === "mix" && {
         batch: "One fleet scheduler submission runs the independent jobs in separate guests. Work covers their observed boot and execution intervals. Wall time includes submission, boot and queueing.",
       }),

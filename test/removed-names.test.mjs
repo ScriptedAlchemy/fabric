@@ -7,12 +7,11 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const { entries, exceptions } = JSON.parse(readFileSync(new URL("./removed-names.json", import.meta.url), "utf8"));
-const retired = entries.map(entry => ({ ...entry, matcher: new RegExp(entry.pattern) }));
+const { patterns, exceptions } = JSON.parse(readFileSync(new URL("./removed-names.json", import.meta.url), "utf8"));
+const retired = Object.entries(patterns).map(([name, pattern]) => ({ name, matcher: new RegExp(pattern) }));
 
 function publicFiles() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
-  // Use repository files, including new unignored files, so local builds and downloaded dependencies stay out.
   return [...new Set(execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
     { cwd: root, env, encoding: "utf8" }).split("\0"))].filter(path =>
     !path.startsWith("lab/") && !path.startsWith("demos/cluster/results/") &&
@@ -22,9 +21,8 @@ function publicFiles() {
 }
 
 test("removed boot options match object keys, not quoted CLI output", () => {
-  const matcher = name => retired.find(entry => entry.name === name).matcher;
   for (const word of ["fabric", "cluster"]) {
-    const removed = matcher(`options.${word}`);
+    const removed = new RegExp(patterns[`options.${word}`]);
     for (const line of [`${word}: receipt {"job":"a","provider":{"id":"SHA256:x"}}`, `${word}: refused · mount-denied`,
       `  ${word}: queued · alpha (ready): 0 free slots`]) {
       assert.doesNotMatch(line, removed);
@@ -43,34 +41,17 @@ test("removed public names stay removed", () => {
   ]));
   for (const path of publicFiles()) {
     const report = (text, number) => {
-      for (const { name, kind, commit, matcher } of retired) {
+      for (const { name, matcher } of retired) {
         if (matcher.test(text) && !accepted.get(`${path}\0${name}`)?.test(text)) {
-          hits.push(`${path}:${number} ${kind} ${name} (${commit})`);
+          hits.push(`${path}:${number} ${name}`);
         }
       }
     };
     report(path, 1);
     const bytes = readFileSync(resolve(root, path));
     if (bytes.includes(0) || !isUtf8(bytes)) continue;
-    let historicalDepth = 0, fence;
     const lines = bytes.toString().split(/\r?\n/);
     for (const [index, line] of lines.entries()) {
-      if (path === "demos/cluster/BENCHMARKS.md") {
-        const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-        if (delimiter) {
-          const [, marker, suffix] = delimiter;
-          if (!fence) fence = marker;
-          else if (marker[0] === fence[0] && marker.length >= fence.length && !suffix.trim()) fence = undefined;
-        } else if (!fence) {
-          const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-          if (heading) {
-            const [, hashes, title] = heading;
-            if (hashes.length <= historicalDepth) historicalDepth = 0;
-            if (!historicalDepth && title.startsWith("Historical: ")) historicalDepth = hashes.length;
-          }
-        }
-        if (historicalDepth) continue;
-      }
       report(line, index + 1);
     }
   }
