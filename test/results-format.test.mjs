@@ -35,13 +35,15 @@ test("the rule rejects the comparison that prompted it", () => {
   assert.match(recordProblem(record), /kernelSha256/);
 });
 
-test("the README checkpoint medians come from the linked record's motion intervals", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const reference = new URL("../docs/reference.md", import.meta.url);
+
+test("the reference checkpoint medians come from the linked record's motion intervals", () => {
+  const readme = readFileSync(reference, "utf8");
   const row = readme.split("\n").find(line => line.startsWith("| [Pause a guest,"));
-  assert.ok(row, "README checkpoint benchmark row");
+  assert.ok(row, "docs/reference.md checkpoint benchmark row");
   const path = /\]\(([^)]+)\)/.exec(row)?.[1];
   assert.ok(path, "linked checkpoint measurement");
-  const record = JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+  const record = JSON.parse(readFileSync(new URL(path, reference), "utf8"));
   const times = [...row.matchAll(/([\d.]+) s(?: at|,)/g)].map(match => Number(match[1]));
   assert.equal(times.length, record.arms.length);
   for (const [index, arm] of record.arms.entries()) {
@@ -52,14 +54,14 @@ test("the README checkpoint medians come from the linked record's motion interva
   }
 });
 
-test("the README fleet and workspace medians match the linked hardware records", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+test("the reference fleet and workspace medians match the linked hardware records", () => {
+  const readme = readFileSync(reference, "utf8");
   for (const mode of ["fleet", "workspace"]) {
     const row = readme.split("\n").find(line => line.startsWith("| [") && line.includes(`demos/cluster/results/${mode}-`));
-    assert.ok(row, `README ${mode} benchmark row`);
+    assert.ok(row, `docs/reference.md ${mode} benchmark row`);
     const path = /\]\(([^)]+)\)/.exec(row)?.[1];
     assert.ok(path, `linked ${mode} measurement`);
-    const record = JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+    const record = JSON.parse(readFileSync(new URL(path, reference), "utf8"));
     assert.equal(record.network, "hardware");
     const work = mode === "workspace" ? ["cold", "warm"] : ["24 independent jobs"];
     const medians = work.flatMap(name => ["one", "all"].map(arm => {

@@ -1,0 +1,190 @@
+# Span
+
+A span runs one command across guests on several machines. Fabric boots one guest on each machine you select. Your command starts in the first guest, the origin. Each process the command starts runs in the origin or in another guest, and the origin relays its output, signals and exit status.
+
+```mermaid
+flowchart LR
+  cli["fabric span -- COMMAND"] --> origin
+  subgraph hostA["Machine alpha"]
+    origin["Origin guest<br/>your command and its local children"]
+  end
+  subgraph hostB["Machine beta"]
+    member["Member guest<br/>children placed here"]
+  end
+  origin -- "child placed at exec" --> member
+  member -- "output, signals, exit status" --> origin
+  files[("Shared files<br/>your mounts, /tmp, /var/tmp, home")]
+  files --- origin
+  files --- member
+```
+
+For real projects in a span, read [a day with Fabric](day-to-day.md). This page explains the rules.
+
+## Open a span
+
+Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider, and the first by name is the origin.
+
+```sh
+fabric span --cpus 20 --memory-mib 16384 -- nproc
+```
+
+```text
+20
+```
+
+On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span from a 12 GB image](day-to-day.md#build-one-project) boots as fast once both machines hold the image. `--cpus` and `--memory-mib` size each guest, not the span.
+
+| Flag | Does |
+| --- | --- |
+| `--provider NAME` | Picks a machine. Repeat it for each member. |
+| `--origin NAME` | Picks the guest where the command starts |
+| `--image REF`, `--root FILE.tar` | Boots every guest from your Docker image or root archive |
+| `--mount NAME:/path` | Mounts a `fabric share` export in every guest |
+| `--cwd PATH`, `--env KEY=VALUE` | Sets the command's directory and environment |
+| `--stdin` | Forwards your terminal's input to the command |
+| `--record FILE` | Writes one JSON line for each process that ran in another guest |
+
+## Count the cores
+
+A program in a span sees one guest. With two 20-vCPU guests, `nproc` prints 20, so `make -j"$(nproc)"` starts 20 jobs. The receipt on stderr lists every guest:
+
+```sh
+fabric span --cpus 20 --memory-mib 16384 -- nproc 2>span.err
+sed -n 's/^fabric: receipt //p' span.err | node -e '
+const { members } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+for (const m of members) console.log(m.provider.name, "vCPUs", m.onlineCpus, "processes", m.processes);
+console.log("total vCPUs", members.reduce((n, m) => n + m.onlineCpus, 0));'
+```
+
+```text
+20
+alpha vCPUs 20 processes 1
+beta vCPUs 20 processes 0
+total vCPUs 40
+```
+
+`processes` counts the command itself on the origin, and the processes that ran there on every other guest.
+
+## Where a process runs
+
+Span decides when a process calls `exec`. A process stays in the guest where it started, with all its threads and the children that share its pipes.
+
+Span applies the first row that matches:
+
+| The exec | Runs |
+| --- | --- |
+| Inherits a descriptor above 2 or a live stdin | In the guest of its parent |
+| Names `/dev/shm` in its path, arguments, environment or working directory | In the guest of its parent |
+| Has `FABRIC_SPAN=local` in its environment | In the guest of its parent |
+| Has `FABRIC_SPAN=remote` in its environment | In another guest |
+| Writes to a pipe its parent made | In the guest of its parent |
+| Starts while the origin has a free vCPU | On the origin |
+| Starts while the origin is full and another guest has room | In the other guest, when the expected CPU time exceeds the cost of starting it there |
+
+The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span does not count them when it decides whether the origin is full. Two heavy commands in one script both stay on the origin unless you mark one with `FABRIC_SPAN=remote`.
+
+Two environment variables change placement:
+
+- `FABRIC_SPAN=remote COMMAND` sends that command to another guest. Its workers run there too. Export the variable only in the command you want to send, because every exec on the origin that inherits it goes to the other guest.
+- `FABRIC_SPAN_COST=cpu:5s COMMAND` tells Span the command needs about 5 seconds of CPU. Span then places a burst of them without probing one first.
+
+The [agent notes](../native/span/README.md#placement-rule) list every case.
+
+## See where each process ran
+
+`--record FILE` writes one JSON line for the root command and one for each process that ran in another guest. Each line has the guest, `argv0`, start and end times, CPU milliseconds, peak memory and exit status.
+
+```sh
+grep -o '"name":"[^"]*"' span.jsonl | sort | uniq -c
+```
+
+The receipt's `processes` count per member gives the same totals. For a direct check, print `/proc/sys/kernel/random/boot_id` from a process. Each guest has its own.
+
+## Files
+
+Every guest in a span sees the same files, except in `/dev/shm`:
+
+| Path | Holds | Lives |
+| --- | --- | --- |
+| Your `--mount` paths | A directory you shared with `fabric share` | On the machine that shared it. Writes land there at once. |
+| `/tmp`, `/var/tmp` and the home directory | What the image holds there, copied in when the span opens | Until the span ends |
+| `/dev/shm` | A memory disk private to each guest | Until the span ends |
+| Everything else | The image | Read-only |
+
+- Mount a shared directory for anything you keep, such as a build's output.
+- Keep toolchains out of the image's home directory. Span copies the home directory into shared storage when it opens. With a 1.9 GB Rust toolchain there, the copy had reached 576 MB after four minutes.
+- A file one guest finished writing reads in full in another guest at its next open.
+- A shared directory allows 1,024 open files at once across all guests. Put a compiler's intermediate files in `/dev/shm`.
+- Shared files are uncached, so each read on another machine crosses the network. Run file-heavy work beside the files.
+
+## A shell in a span
+
+Pass `--stdin` with `sh` as the command. The shell runs in the origin guest. This session used the image and mount from [a day with Fabric](day-to-day.md):
+
+```sh
+fabric span --image dev:tools --mount src:/work --cwd /work/t3code --cpus 20 --memory-mib 28672 --stdin -- sh
+```
+
+```text
+nproc
+20
+cat /proc/sys/kernel/random/boot_id
+bc1932fa-c0d7-4646-93ff-ce9bb103c62a
+FABRIC_SPAN=remote cat /proc/sys/kernel/random/boot_id </dev/null
+a1f155eb-b4a1-4cb1-b83e-ba010fe75841
+```
+
+The two IDs differ because the third line ran in the other guest.
+
+- The shell has no terminal. It prints no prompt and has no line editing.
+- A child of this shell inherits its stdin, which keeps the child on the origin. Add `</dev/null` to a command you want Span to place.
+- Ctrl-D ends the shell and the span.
+- The default guest image has BusyBox `ash`, which runs applets such as `cat` inside the shell with no exec. Span can place only a command that execs.
+
+| You type in | Each line runs |
+| --- | --- |
+| `ssh HOST` | On the host, as your user |
+| `fabric run --stdin -- sh` | In one fresh guest |
+| `fabric span --stdin -- sh` | In the origin guest of a span |
+| `fabric shell` | As a host process on the machine that owns the worktree. No guest starts. |
+
+## What Span does not do
+
+- It does not move a running process. Threads stay in their process's guest.
+- It does not share memory between guests. `/dev/shm` is private to each guest.
+- It cannot create a FIFO or a Unix socket in `/tmp`, `/var/tmp` or home. A program that binds one there, such as Chromium, fails in a span.
+- It does not connect guest networks. Each guest has only loopback, so a server and its client must share a guest. Start both under `FABRIC_SPAN=local`.
+- It does not make short tasks faster. Starting a process in another guest can take longer than running it on the origin.
+- It does not survive a lost machine. The command fails and Span stops the other guests.
+
+## Popcorn Linux and Span
+
+[Popcorn Linux](https://popcornlinux.org/) runs one kernel on each machine and moves running threads between them. Span moves nothing that is running.
+
+| | Popcorn Linux | Span |
+| --- | --- | --- |
+| When work moves | When a running thread calls `migrate()` | Once, when a process calls `exec` |
+| What crosses machines | The thread, then each memory page it touches | The new program's path, arguments, environment and working directory |
+| Program changes | Calls to the migration library | None |
+| Memory | One process uses several machines' memory | Private to each guest |
+
+Fabric tried thread migration on 2026-12-08 with one ARM64 KVM guest on each of three hosts. A process sent a thread to each of the other two and got both back with correct results.
+
+| Measured | One kernel | Three kernels |
+| --- | ---: | ---: |
+| Three workers with private memory | 221 ms | 269 ms |
+| Three workers that share one counter | 220 ms | 1,661 ms |
+| First touch of a page | 48 ns, local | 0.6 ms, remote |
+
+The program had to call the migration library, so an unmodified compiler or Node process did not migrate. Fabric archived the experiment and built Span. [Record](../demos/cluster/results/popcorn-arm64-kvm-2026-12-08.json) · [Archived lab](https://github.com/ScriptedAlchemy/unkernel-runner-lab/tree/5af1a2d6418c848e565f7f38fb354834a96ff0b2/lab/popcorn)
+
+## Set up two machines
+
+| Check | How |
+| --- | --- |
+| Both machines have the same Fabric build | [Build from source](reference.md#build-from-source) |
+| Both machines have the native VM image | `scripts/build-native-vm-image.sh arm64` |
+| Both providers are running | `fabric up` on the first and `fabric join` on the second. [Providers](operators/providers.md) |
+| You run `fabric span` beside a provider | Use the same user and `FABRIC_HOME` as that provider |
+
+To try a span on one machine first, follow the [tour](tour.md#one-command-across-guests).

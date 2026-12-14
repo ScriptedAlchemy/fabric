@@ -7,7 +7,7 @@ submit the work based on what the commands need from each other.
   processes. The command can wait for its children and read their output.
 - Use [`fabric batch`](#submit-a-batch) for independent commands when you
   want each job’s output and exit status in submission order.
-- Use [`fabric groups`](../../README.md#run-independent-commands-across-hosts)
+- Use [`fabric groups`](../../docs/reference.md#run-independent-commands-across-hosts)
   when jobs need private writable files and you want to publish their
   results together. For example, two test suites can write the same report
   path in separate guests without overwriting each other’s files.
@@ -58,7 +58,7 @@ gives the reason. The `network` field describes the selected hosts. It does
 not show where jobs finished.
 
 For a local correctness check, use the loopback smoke above. See the
-[measured comparisons](../../README.md#one-machine-versus-two) for hardware results.
+[measured comparisons](../../docs/reference.md#one-machine-versus-two) for hardware results.
 
 ## Write the job file
 
@@ -79,7 +79,7 @@ The batch deadline stops new submissions. It defaults to 60 seconds and accepts 
 
 ## When a job waits for an image
 
-For [groups that use a Docker image](../../README.md#run-independent-commands-across-hosts),
+For [groups that use a Docker image](../../docs/reference.md#run-independent-commands-across-hosts),
 the provider needs a local copy of the image's root filesystem. Check `root.cache` in
 the guest receipt. A value of `hit` means the provider reused a cached root.
 

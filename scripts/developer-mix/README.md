@@ -34,6 +34,16 @@ If the root command stops early, repeat `--t3-package` once per remaining direct
 
 Isolated Docker and KVM controls without external network access reproduced two upstream web failures at the pinned T3 Code revision. The read-aloud math case reached its existing 15-second timeout after speech-rule-engine attempted to load a CDN map and raised an unhandled JSON parse error. ChatMarkdown's favicon privacy case failed after the public favicon request failed and the component replaced the image with its fallback. Both failures make the root workload exit nonzero when they occur.
 
+## The same projects in a span
+
+[`span/`](span) holds an image recipe and a script for one span across two providers. The script builds Rspack and runs three T3 Code test packages at once. [A day with Fabric](../../docs/day-to-day.md) has the commands and the measured times.
+
+```sh
+docker build -t dev:tools --build-arg BASE=developer-mix:local scripts/developer-mix/span
+```
+
+Copy `/work/rspack` and a T3 Code checkout with its dependencies to a directory on the origin host, add `span/check.sh` beside them and share that directory. The recipe moves the toolchains out of `/root` and adds a `pnpm` that picks the version each project pins.
+
 ## Solo Chromium interactions
 
 Run the interaction job on one native provider with 3 available cores and 4096 MiB of guest budget.

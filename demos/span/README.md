@@ -8,7 +8,7 @@ many threads still runs in one guest.
 
 ## Try Span locally
 
-[Build the checkout](../../README.md#build-from-source), then run the demo from the repository root.
+[Build the checkout](../../docs/reference.md#build-from-source), then run the demo from the repository root.
 
 ```sh
 node demos/span/smoke.mjs
@@ -20,12 +20,18 @@ Look for three things in the output.
 
 1. `40 digests verified` means the Node program checked each result independently.
 2. A positive count beside `fleet-2` means the second guest started work.
-   Both guests are on this machine, so this checks placement only.
+   One run printed `fleet-2 1`. Both guests are on this machine, so this
+   checks placement only.
 3. `second command on the same guests` shows that the program reused the open
    span. The final report lists CPU time and process counts for each member.
 
 The number of workers placed on the second guest varies. For short jobs,
 starting a process remotely can cost more than running it on the origin.
+
+Each guest has 5 vCPUs, so the span has 10. The `5 vCPUs` on the
+`second command` line is one guest's count, because a program in a span sees
+only its own guest. [Count the cores](../../docs/span.md#count-the-cores) shows
+how to read both numbers from a receipt.
 
 The program imports `unkernel_remote/span` through Module Federation.
 `openSpan` uses native VM guests on ARM64 providers that offer them and Wasm
@@ -34,27 +40,37 @@ it against `span/manifest.json`.
 
 ## Run across machines
 
-On an enrolled machine with a running provider, start `fabric open --no-browser`.
-In another terminal, set `FABRIC_ORIGIN` to the printed URL without `/?guest`.
-Keep the same `FABRIC_HOME` as the provider.
+For the CLI on two hosts, see [Run Span on two hosts](../../docs/span.md#open-a-span).
+It covers the core count, a fan-out and the proof of where each worker ran.
+
+For a program, follow these steps on an enrolled machine with a running provider:
+
+1. Start `fabric open --no-browser`.
+2. In another terminal, set `FABRIC_ORIGIN` to the printed URL without `/?guest`.
+3. Keep the same `FABRIC_HOME` as the provider, and run the program:
 
 ```sh
 node demos/span/span.mjs "$FABRIC_ORIGIN/node/mf-manifest.json"
 ```
 
-`PROVIDERS=alpha,beta` selects members, and the first is the origin. `BACKEND=native-vm` pins the backend.
-`JOBS` and `JOB_MIB` set the work size. A program needs a provider running on its own machine, because
-members are submitted with that provider's enrollment. A browser page cannot open a span.
+| Variable | Sets |
+| --- | --- |
+| `PROVIDERS=alpha,beta` | The members. The first is the origin. |
+| `BACKEND=native-vm` | The backend of every member |
+| `JOBS`, `JOB_MIB` | The number of workers and the MiB each one hashes. The defaults are 40 and 4. |
+
+A program needs a provider running on its own machine, because members are
+submitted with that provider's enrollment. A browser page cannot open a span.
 
 ## When to use Groups instead
 
 If two builds both write to `dist/` and need separate copies of the same
-checkout, use [Groups with a private workspace](../../README.md#give-each-group-a-private-checkout).
+checkout, use [Groups with a private workspace](../../docs/reference.md#give-each-group-a-private-checkout).
 Each group can have its own CPU and memory budget. Fabric checks the declared
 outputs and publishes them together after all groups succeed.
 
 If a compiler and linker need to exchange files during one build, keep the
-build command in Span and mount the same [export](../../README.md#share-a-directory)
+build command in Span and mount the same [export](../../docs/tour.md#share-a-directory)
 on every member. Processes can exchange files there. They cannot share a
 memory address space across machines.
 
@@ -99,8 +115,9 @@ on one machine cannot pass the distributed benchmark's host check.
 
 In the [one-to-three-machine experiment](../cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines),
 all three guests ran workers, yet the two-machine median was lower. That
-experiment used 1 GiB per worker and recorded each worker’s guest boot ID.
+experiment used 1 GiB per worker and recorded each worker's guest boot ID.
 The 64 MiB example above uses the standard CLI.
 
-See [measured comparisons](../../README.md#one-machine-versus-two) and
-[Span controls and timing](../../README.md#one-command-across-guests).
+See [measured comparisons](../../docs/reference.md#one-machine-versus-two),
+[Span benchmark arms and timing](../../docs/reference.md#run-a-comparison) and the
+[operator walkthroughs](../../docs/operators/README.md) for the other modes.

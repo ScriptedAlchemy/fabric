@@ -1,8 +1,8 @@
-// Replays the shell blocks of README.md's "Ways to drive it" section on two
-// loopback providers in an empty directory, so a README command that stops
-// working fails the suite. Each line runs under /bin/sh with the checkout's
-// fabric bin first on PATH. Free ports replace the README's, fabric open
-// gets --no-browser, and Span startup uses the walkthrough's own budget.
+// Replays the shell blocks of docs/tour.md on two loopback providers in an
+// empty directory, so a tour command that stops working fails the suite.
+// Each line runs under /bin/sh with the checkout's fabric bin first on PATH.
+// Free ports replace the tour's, fabric open gets --no-browser, and Span
+// startup uses the walkthrough's own budget.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
@@ -87,15 +87,11 @@ function background(line, ready, { cwd, env }) {
   };
 }
 
-test("every command in README.md's Ways to drive it section runs as written", { skip: unixSocketUnavailable || needsFederationBuild, timeout: walkthroughMs }, async t => {
-  const readme = await readFile(join(root, "README.md"), "utf8");
-  const start = readme.indexOf("\n## Ways to drive it\n");
-  assert.ok(start >= 0, "README.md has a Ways to drive it section");
-  const end = readme.indexOf("\n## ", start + 1);
-  const section = readme.slice(start, end < 0 ? undefined : end);
+test("every command in the docs/tour.md tour runs as written", { skip: unixSocketUnavailable || needsFederationBuild, timeout: walkthroughMs }, async t => {
+  const section = await readFile(join(root, "docs/tour.md"), "utf8");
   const shellBlocks = blocks(section, "sh");
   const textBlocks = blocks(section, "text");
-  const quoted = line => assert.ok(section.includes(line), `README.md quotes ${JSON.stringify(line)}`);
+  const quoted = line => assert.ok(section.includes(line), `docs/tour.md quotes ${JSON.stringify(line)}`);
 
   const dir = await mkdtemp(join(tmpdir(), "fabric-readme-"));
   const running = [];
@@ -105,9 +101,9 @@ test("every command in README.md's Ways to drive it section runs as written", { 
   });
   // The section's one Node program runs from the directory as span.mjs, with the checkout's packages installed.
   const [program] = blocks(section, "js");
-  assert.ok(program, "README.md shows the span program");
+  assert.ok(program, "docs/tour.md shows the span program");
   const spanProgramSource = program.body.replace(/(\bopenSpan\(\s*\{)/, `$1 deadlineMs: ${walkthroughMs},`);
-  assert.notEqual(spanProgramSource, program.body, "the README passes options to openSpan");
+  assert.notEqual(spanProgramSource, program.body, "the tour passes options to openSpan");
   await writeFile(join(dir, "span.mjs"), spanProgramSource);
   await symlink(join(root, "node_modules"), join(dir, "node_modules"));
   const ports = new Map([["47401", String(await freePort())], ["47402", String(await freePort())]]);

@@ -132,6 +132,30 @@ includes all rounds and the load on each host. The Studio’s one-minute load
 was 50.57 before the slowest round and 50.28 before a 52.22 s round.
 Those samples alone cannot explain the difference.
 
+## A developer script in a span on two GX10 hosts
+
+On December 13, 2026, one script built Rspack and ran 1,576 T3 Code tests at the same time
+in a span. With two machines, the script sent the build to the second machine and kept the
+tests beside the checkout.
+
+| | One GX10 | Two GX10s |
+| --- | ---: | ---: |
+| Whole script | 285.8 s, 297.6 s | 242.9 s, 278.7 s |
+| Rspack build | 258 s, 273 s | 209 s, 219 s |
+| T3 Code tests | 278 s, 289 s | 237 s, 270 s |
+
+Each arrangement ran twice, in alternating order, with warm roots. The timer ran from the
+start of `fabric span` to its exit. All four runs exited 0 and passed every test. The test
+job finished last in every run, so it bounded the gain. With a loaded Acer GN100 as the
+second machine, at a one-minute load of 20.72 before the run, the script took 344.4 s.
+
+The script names the machine for the build with `FABRIC_SPAN=remote`. It keeps cargo's
+output and the tests' temporary files in guest memory. These times say nothing about
+automatic placement or about builds that write to the shared directory. Other tenants
+ran on every host. The [record](results/span-developer-day-2026-12-13.json) includes the
+load samples and the attempts that failed, and [a day with Fabric](../../docs/day-to-day.md)
+has the commands.
+
 ## Matched Span commands on two GB10 hosts
 
 On December 13, 2026 UTC, the GX10 ran 79 of 80 hash workers on each first

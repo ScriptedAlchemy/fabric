@@ -1,0 +1,402 @@
+{
+ "scope": "One developer script on physical ARM64 hosts with native KVM guests: an Rspack development build beside three T3 Code test packages, in a span on one machine and on two. Two measured runs per arrangement on a pair of GX10 hosts, plus one two-machine run with a loaded Acer GN100 as the second machine. Other tenants ran on every host, so the ranges overlap at their edges and establish no repeatable speedup. The script names where the build runs and keeps cargo output and test temporary files in guest memory, so these times say nothing about automatic placement or about builds that write to the shared directory.",
+ "method": [
+  "Fabric 62d8fbe2 built on each host. Temporary enrollment: provider alpha on GX10 22fff1fabc70 with a 49152 MiB guest budget, provider beta on the Acer GN100 for run m-two-a and on GX10 9cebe9226ac5 for the others. Host identities are the first 12 hex digits of the SHA-256 of /etc/machine-id.",
+  "Image: scripts/developer-mix/Dockerfile at Rspack adef82d5ce8b676bf980cf019ca89b5c4a9ac973 and T3 Code 1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d, then scripts/developer-mix/span/Dockerfile. Both checkouts were copied out of the image to a directory on alpha and shared with fabric share --as src --allow-all-members.",
+  "Each run: remove the Rspack target directory, the binding and the package outputs, sample /proc/loadavg, then time fabric span [--provider alpha] --image dev:tools --mount src:/work --cwd /work --cpus 20 --memory-mib 28672 --record FILE -- sh check.sh from process start to exit. check.sh is scripts/developer-mix/span/check.sh, except in m-two-a, which printed both job lines after waiting for the build and so reports the build's time for the tests.",
+  "Order: m-two-a, m-one-a, then a 26 second span to stage the root on the new beta, then m-two-b, m-one-b, m-two-c. Roots were warm on every member before each measured run.",
+  "A run passes when the span exits 0, the script prints exit 0 for both jobs, cargo prints Finished and the three test packages report 142, 1288 and 146 passed tests. cpuSeconds is each guest's CPU time from the span receipt. placed lists the processes the record file names on the other member."
+ ],
+ "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+ "initramfsSha256": "10e418703bcd0ee111921b95ab07cd7bfc99f589dd46311be231656c1e2fa682",
+ "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+ "fabricCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21",
+ "hosts": {
+  "origin": "GX10 22fff1fabc70, 20 cores, Linux 7.0.0-1027-nvidia",
+  "peers": {
+   "m-two-a": "Acer Veriton GN100, 20 cores",
+   "m-two-b": "GX10 9cebe9226ac5, 20 cores",
+   "m-two-c": "GX10 9cebe9226ac5, 20 cores"
+  }
+ },
+ "summary": {
+  "oneMachineWallSeconds": [
+   297.6,
+   285.8
+  ],
+  "twoGx10WallSeconds": [
+   242.9,
+   278.7
+  ],
+  "loadedAcerWallSeconds": [
+   344.4
+  ],
+  "buildSeconds": {
+   "one": [
+    273,
+    258
+   ],
+   "twoGx10": [
+    209,
+    219
+   ],
+   "loadedAcer": [
+    335
+   ]
+  },
+  "testsSeconds": {
+   "one": [
+    289,
+    278
+   ],
+   "twoGx10": [
+    237,
+    270
+   ]
+  }
+ },
+ "runs": [
+  {
+   "name": "m-one-a",
+   "started": "2026-12-13T23:07:11Z",
+   "originLoadBefore": "2.07 3.75 5.32",
+   "peerLoadBefore": "none",
+   "originLoadAfter": "8.75 8.18 6.91",
+   "exit": 0,
+   "wallSeconds": 297.6,
+   "output": [
+    "build: exit 0 after 273 s",
+    "tests: exit 0 after 289 s"
+   ],
+   "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 1m 32s",
+   "tests": [
+    "142 passed (142)",
+    "1288 passed | 2 skipped (1290)",
+    "146 passed (146)"
+   ],
+   "members": [
+    {
+     "name": "alpha",
+     "id": "SHA256:95e9ba526937136afaf262d520b2f2fa2e9c2bb31ee4a11a36e1f14060d24ad0",
+     "onlineCpus": 20,
+     "processes": 1,
+     "cpuSeconds": 748.1,
+     "bootedMs": 512,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": []
+    }
+   ],
+   "placed": [],
+   "agent": [
+    "member=alpha spawned=0 supervised=1 exec-local=3251 exec-remote=0 reasons=agent:1,no-remote-slot:3250 outstanding=0"
+   ],
+   "arrangement": "one machine",
+   "peer": null
+  },
+  {
+   "name": "m-two-a",
+   "started": "2026-12-13T22:55:56Z",
+   "originLoadBefore": "4.02 5.72 6.42",
+   "peerLoadBefore": "20.72,16.98,17.54",
+   "originLoadAfter": "2.71 5.79 6.42",
+   "exit": 0,
+   "wallSeconds": 344.4,
+   "output": [
+    "rspack build: exit 0 after 335 s",
+    "t3code tests: exit 0 after 335 s"
+   ],
+   "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 3m 02s",
+   "tests": [
+    "142 passed (142)",
+    "1288 passed | 2 skipped (1290)",
+    "146 passed (146)"
+   ],
+   "members": [
+    {
+     "name": "alpha",
+     "id": "SHA256:95e9ba526937136afaf262d520b2f2fa2e9c2bb31ee4a11a36e1f14060d24ad0",
+     "onlineCpus": 20,
+     "processes": 1,
+     "cpuSeconds": 159.9,
+     "bootedMs": 566,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": []
+    },
+    {
+     "name": "beta",
+     "id": "SHA256:3a2ca3f6f4e5af0b4579a1c7bc061e810de3b0aa860575ab2b5bbd6391bea328",
+     "onlineCpus": 20,
+     "processes": 1,
+     "cpuSeconds": 2478.8,
+     "bootedMs": 1721,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": [
+      "/work over rdma",
+      "/run/fabric-span/shared over rdma"
+     ]
+    }
+   ],
+   "placed": [
+    {
+     "member": "beta",
+     "argv0": "sh",
+     "seconds": 335.3,
+     "userSeconds": 1093,
+     "systemSeconds": 1385.8,
+     "exit": {
+      "status": 0
+     }
+    }
+   ],
+   "agent": [
+    "member=alpha spawned=0 supervised=1 exec-local=237 exec-remote=1 reasons=agent:1,free-cpu:33,inherited-descriptor:177,opt-in:1,pipeline:21,stdin-local:5 outstanding=0",
+    "member=beta spawned=1 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+   ],
+   "arrangement": "two machines",
+   "peer": "Acer Veriton GN100, 20 cores"
+  },
+  {
+   "name": "m-two-b",
+   "started": "2026-12-13T23:18:18Z",
+   "originLoadBefore": "2.34 3.82 5.31",
+   "peerLoadBefore": "6.28,2.22,1.66",
+   "originLoadAfter": "8.28 7.21 6.43",
+   "exit": 0,
+   "wallSeconds": 242.9,
+   "output": [
+    "build: exit 0 after 209 s",
+    "tests: exit 0 after 237 s"
+   ],
+   "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 1m 14s",
+   "tests": [
+    "142 passed (142)",
+    "1288 passed | 2 skipped (1290)",
+    "146 passed (146)"
+   ],
+   "members": [
+    {
+     "name": "alpha",
+     "id": "SHA256:95e9ba526937136afaf262d520b2f2fa2e9c2bb31ee4a11a36e1f14060d24ad0",
+     "onlineCpus": 20,
+     "processes": 1,
+     "cpuSeconds": 156.5,
+     "bootedMs": 470,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": []
+    },
+    {
+     "name": "beta",
+     "id": "SHA256:0fe1616edc3f6767c967d6bc723d26613379d385dd118d6443accae2b5536d3c",
+     "onlineCpus": 20,
+     "processes": 3,
+     "cpuSeconds": 615.3,
+     "bootedMs": 494,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": [
+      "/work over rdma",
+      "/run/fabric-span/shared over rdma"
+     ]
+    }
+   ],
+   "placed": [
+    {
+     "member": "beta",
+     "argv0": "date",
+     "seconds": 0,
+     "userSeconds": 0,
+     "systemSeconds": 0,
+     "exit": {
+      "status": 0
+     }
+    },
+    {
+     "member": "beta",
+     "argv0": "sh",
+     "seconds": 209.1,
+     "userSeconds": 539.3,
+     "systemSeconds": 76,
+     "exit": {
+      "status": 0
+     }
+    },
+    {
+     "member": "beta",
+     "argv0": "date",
+     "seconds": 0,
+     "userSeconds": 0,
+     "systemSeconds": 0,
+     "exit": {
+      "status": 0
+     }
+    }
+   ],
+   "agent": [
+    "member=alpha spawned=0 supervised=1 exec-local=236 exec-remote=3 reasons=agent:1,free-cpu:33,inherited-descriptor:177,opt-in:3,pipeline:20,stdin-local:5 outstanding=0",
+    "member=beta spawned=3 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+   ],
+   "arrangement": "two machines",
+   "peer": "GX10 9cebe9226ac5, 20 cores"
+  },
+  {
+   "name": "m-one-b",
+   "started": "2026-12-13T23:22:21Z",
+   "originLoadBefore": "7.94 7.16 6.41",
+   "peerLoadBefore": "4.66,4.49,2.81",
+   "originLoadAfter": "9.05 9.49 7.69",
+   "exit": 0,
+   "wallSeconds": 285.8,
+   "output": [
+    "build: exit 0 after 258 s",
+    "tests: exit 0 after 278 s"
+   ],
+   "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 1m 32s",
+   "tests": [
+    "142 passed (142)",
+    "1288 passed | 2 skipped (1290)",
+    "146 passed (146)"
+   ],
+   "members": [
+    {
+     "name": "alpha",
+     "id": "SHA256:95e9ba526937136afaf262d520b2f2fa2e9c2bb31ee4a11a36e1f14060d24ad0",
+     "onlineCpus": 20,
+     "processes": 1,
+     "cpuSeconds": 757.7,
+     "bootedMs": 414,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": []
+    }
+   ],
+   "placed": [],
+   "agent": [
+    "member=alpha spawned=0 supervised=1 exec-local=3251 exec-remote=0 reasons=agent:1,no-remote-slot:3250 outstanding=0"
+   ],
+   "arrangement": "one machine",
+   "peer": null
+  },
+  {
+   "name": "m-two-c",
+   "started": "2026-12-13T23:27:08Z",
+   "originLoadBefore": "9.05 9.49 7.69",
+   "peerLoadBefore": "0.52,2.19,2.28",
+   "originLoadAfter": "4.79 7.24 7.25",
+   "exit": 0,
+   "wallSeconds": 278.7,
+   "output": [
+    "build: exit 0 after 219 s",
+    "tests: exit 0 after 270 s"
+   ],
+   "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 1m 15s",
+   "tests": [
+    "142 passed (142)",
+    "1288 passed | 2 skipped (1290)",
+    "146 passed (146)"
+   ],
+   "members": [
+    {
+     "name": "alpha",
+     "id": "SHA256:95e9ba526937136afaf262d520b2f2fa2e9c2bb31ee4a11a36e1f14060d24ad0",
+     "onlineCpus": 20,
+     "processes": 1,
+     "cpuSeconds": 153.5,
+     "bootedMs": 534,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": []
+    },
+    {
+     "name": "beta",
+     "id": "SHA256:0fe1616edc3f6767c967d6bc723d26613379d385dd118d6443accae2b5536d3c",
+     "onlineCpus": 20,
+     "processes": 3,
+     "cpuSeconds": 616.5,
+     "bootedMs": 585,
+     "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+     "hypervisor": "kvm",
+     "mounts": [
+      "/work over rdma",
+      "/run/fabric-span/shared over rdma"
+     ]
+    }
+   ],
+   "placed": [
+    {
+     "member": "beta",
+     "argv0": "date",
+     "seconds": 0,
+     "userSeconds": 0,
+     "systemSeconds": 0,
+     "exit": {
+      "status": 0
+     }
+    },
+    {
+     "member": "beta",
+     "argv0": "sh",
+     "seconds": 219.4,
+     "userSeconds": 543,
+     "systemSeconds": 73.6,
+     "exit": {
+      "status": 0
+     }
+    },
+    {
+     "member": "beta",
+     "argv0": "date",
+     "seconds": 0,
+     "userSeconds": 0,
+     "systemSeconds": 0,
+     "exit": {
+      "status": 0
+     }
+    }
+   ],
+   "agent": [
+    "member=alpha spawned=0 supervised=1 exec-local=236 exec-remote=3 reasons=agent:1,free-cpu:33,inherited-descriptor:177,opt-in:3,pipeline:20,stdin-local:5 outstanding=0",
+    "member=beta spawned=3 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+   ],
+   "arrangement": "two machines",
+   "peer": "GX10 9cebe9226ac5, 20 cores"
+  }
+ ],
+ "earlierAttempts": [
+  {
+   "what": "Span from the unmodified developer image, whose /root held 1.9 GB of Rust toolchain and caches",
+   "result": "Stopped after about four minutes. The home directory copy into span storage had reached 576 MB."
+  },
+  {
+   "what": "pnpm run build:cli:dev with cargo's target directory on the shared mount, 20 vCPUs",
+   "result": "Exit 1 after 3 min 18 s. rustc reported Too many open files, then could not find crates. The export owner allows 1024 open handles (packages/provider/src/filesystem-provider.ts maxHandles, native/peer-link/protocol.h max_handles)."
+  },
+  {
+   "what": "The same build with CARGO_TARGET_DIR=/dev/shm/target",
+   "result": "Exit 0 in 4 min 33 s. cargo finished in 1 min 19 s."
+  },
+  {
+   "what": "check.sh with the full T3 Code pnpm test placed on the Acer and the default TMPDIR",
+   "result": "Tests exit 1 after 7 min 15 s. A SQLite write-ahead-log test and an effect-acp client test timed out."
+  },
+  {
+   "what": "The same with TMPDIR=/dev/shm set in the placed command's arguments",
+   "result": "Nothing was placed: the agent counted dev-shm for the exec. All work ran on alpha in 7 min 1 s and a vitest worker failed to start within its timeout."
+  },
+  {
+   "what": "The same with TMPDIR set inside the placed script",
+   "result": "Build exit 0 after 223 s on alpha. Tests exit 1 after 459 s on the Acer: six tests hit 60 second timeouts, five of them in effect-acp's client tests, which had passed beside the checkout."
+  },
+  {
+   "what": "pnpm --filter ./packages/* test in one guest on alpha with TMPDIR=/dev/shm",
+   "result": "Twelve packages passed. packages/ssh failed one test after 4 min 40 s, so the measured script names three packages."
+  },
+  {
+   "what": "A host edit during an open span shell",
+   "result": "The shell read the new contents on its next cat, on the origin and from a process placed on the other member."
+  }
+ ]
+}
