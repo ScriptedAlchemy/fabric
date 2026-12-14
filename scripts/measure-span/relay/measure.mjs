@@ -142,20 +142,23 @@ async function measure() {
           emit({ opened: { active, openMs, members: span.members, bootIds } });
           let archive;
           if (plans.some(plan => plan.kind === "archive")) {
-            const prepared = await span.run("/bin/sh", ["-ec", '/work/producer.sh prepare; FABRIC_SPAN=remote /work/producer.sh prepare'],
+            const prepared = await span.run("/bin/sh", ["-ec", 'FABRIC_SPAN=remote /work/producer.sh prepare 1; /work/producer.sh prepare 2'],
               { env: { FABRIC_SPAN: "local" } });
             assert.equal(prepared.exitCode, 0, prepared.error ?? prepared.stderr);
-            const [local, peer] = prepared.stdout.trim().split("\n");
-            assert.equal(local, peer, "Reference archive differs on the two guests");
-            const [source, output, size] = local.split(" ");
-            assert.match(source, /^[0-9a-f]{64}$/);
-            assert.match(output, /^[0-9a-f]{64}$/);
-            assert.ok(Number(size) > 0);
-            archive = { source, output, bytes: Number(size) };
+            archive = prepared.stdout.trim().split("\n").map(line => {
+              const [source, output, size] = line.split(" ");
+              assert.match(source, /^[0-9a-f]{64}$/);
+              assert.match(output, /^[0-9a-f]{64}$/);
+              assert.ok(Number(size) > 0);
+              return { source, output, bytes: Number(size) };
+            });
+            assert.equal(archive.length, 2);
+            assert.notEqual(archive[0].source, archive[1].source, "Archive shards must contain different bytes");
+            assert.ok(prepared.processes.some(p => p.provider.name === "peer" && p.argv0 === producer && p.exit.status === 0));
           }
           for (const plan of plans) {
             const { kind, producers, bytes, block } = plan;
-            const sampleHashes = kind === "archive" ? [archive.output, archive.output] : streamHashes.get(plan);
+            const sampleHashes = kind === "archive" ? archive.map(shard => shard.output) : streamHashes.get(plan);
             for (const mode of round % 2 ? ["digest", "relay"] : ["relay", "digest"]) {
               const trial = active + "/" + kind + "/" + producers + "/" + bytes + "/" + block + "/" + mode;
               const before = await snapshot("before", trial);
@@ -170,7 +173,7 @@ async function measure() {
               const callerThreadUs = process.threadCpuUsage(callerThreadBefore);
               const eventLoop = performance.eventLoopUtilization(loopBefore);
               const after = await snapshot("after", trial);
-              const payloadBytes = kind === "archive" ? archive.bytes : sampleHashes.slice(0, producers).reduce(
+              const payloadBytes = kind === "archive" ? archive[0].bytes : sampleHashes.slice(0, producers).reduce(
                 (total, _, index) => total + bytes + Buffer.byteLength("relay-check:" + (index + 1) + "\n"), 0);
               const sample = { trial, round, label, mode, ...plan, payloadBytes, ms, cpuUs, callerThreadUs, eventLoop, before, after, result,
                 ...(kind === "archive" && { archive }) };
