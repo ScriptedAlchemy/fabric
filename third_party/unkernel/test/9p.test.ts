@@ -1069,6 +1069,17 @@ test("errors: handlers' errno codes (FsError, Node codes), anything else EIO and
 	assert.equal(exp.stats.errors, 8);
 });
 
+test("an export's descriptor limit reaches the guest as EMFILE (24) on open", async () => {
+	const { mount } = setup();
+	const atLimit = () => {
+		throw Object.assign(new Error("Too many open filesystem handles (limit 16 from RLIMIT_NOFILE minus 64 reserved descriptors)"), { code: "EMFILE" });
+	};
+	for (const fs of [filesOnly(atLimit), filesOnly(() => assert.fail("expected openAttr"), { openAttr: atLimit })]) {
+		const { c } = await mount(fs);
+		await assert.rejects(c.open("file"), errno(24));
+	}
+});
+
 test("readOnly: changes answer EROFS before the backend sees them; Tremove still drops the fid", async () => {
 	const { mount } = setup();
 	const fs = new MemoryFs({ "f.txt": "x", d: {} });

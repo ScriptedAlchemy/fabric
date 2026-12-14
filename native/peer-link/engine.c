@@ -518,6 +518,7 @@ int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool w
         e->expiry_capacity = capacity;
     }
     struct native_mount *mount = link_mount(e, scope);
+    if (mount && mount->root < 0) mount = NULL;
     struct handle **first = mount ? &mount->handles : &e->standalone_handles;
     struct handle *handle = malloc(sizeof(*handle));
     if (!handle) return ENOMEM;

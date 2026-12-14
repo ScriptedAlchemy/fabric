@@ -324,9 +324,45 @@ static void concurrent_same_handle_reads(const char *cached)
     assert(e->lanes[lane_small].incoming[1].arrived);
 }
 
+static void release_after_mount_slot_reuse(const char *path)
+{
+    struct engine *e = calloc(1, sizeof(*e));
+    assert(e);
+    struct native_mount *slot = &e->mounts[0];
+    int root = open(".", O_RDONLY | O_DIRECTORY);
+    assert(root >= 0);
+    *slot = (struct native_mount){ .scope = 5, .root = root, .deadline = 1 };
+    reap_handles(e, 1);
+    assert(slot->root == -1);
+
+    const uint64_t budget_before = atomic_load(&open_files);
+    const uint64_t deadline = UINT64_MAX - 1;
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    assert(link_reserve_file());
+    uint32_t id = 1;
+    assert(!link_register(e, 5, &id, fd, false, false, deadline, false));
+
+    root = open(".", O_RDONLY | O_DIRECTORY);
+    assert(root >= 0);
+    *slot = (struct native_mount){ .scope = 6, .root = root, .deadline = UINT64_MAX };
+    const uint64_t handle_deadline = link_handle_deadline(link_handle(e, 5, id));
+    link_release(e);
+    const bool fd_closed = fcntl(fd, F_GETFD) == -1 && errno == EBADF;
+    const uint64_t budget_left = atomic_load(&open_files) - budget_before;
+    if (!fd_closed || e->descriptors || budget_left) {
+        fprintf(stderr, "mount slot reuse after teardown: fd closed=%d, descriptors=%llu, reservations=%llu\n",
+            fd_closed, (unsigned long long)e->descriptors, (unsigned long long)budget_left);
+        abort();
+    }
+    assert(handle_deadline == deadline);
+    free(e);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 3);
+    release_after_mount_slot_reuse(argv[1]);
     // The cached file was just written, so its pages are in the page cache and RWF_NOWAIT reads them.
     busy_workers(argv[1], argv[2]);
     full_bulk_lane(argv[1], argv[2]);
