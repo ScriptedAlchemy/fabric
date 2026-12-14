@@ -126,6 +126,35 @@ export interface FsLockResult {
 	status: 0 | 1;
 }
 
+/**
+ * One guest page cache of a file. A mount holds one inode, and so one page cache, for each lookup of the file that
+ * is still in use: two hard links are two.
+ */
+export interface FsPageCache {
+	/** The mount's opaque identity. Compare by reference. */
+	mount: object;
+	/** The guest kernel's number for the page cache, from 1. */
+	cache: number;
+}
+
+export class FsMappingClaim {
+	#cache: FsPageCache | undefined;
+	readonly #holders = new Set<FsFile>();
+
+	claim(holder: FsFile, from: FsPageCache): FsLockResult {
+		if (this.#cache && (this.#cache.mount !== from.mount || this.#cache.cache !== from.cache)) return { status: 1 };
+		this.#cache ??= { mount: from.mount, cache: from.cache };
+		this.#holders.add(holder);
+		return { status: 0 };
+	}
+
+	releaseLastHolder(holder: FsFile): boolean {
+		if (!this.#holders.delete(holder) || this.#holders.size) return false;
+		this.#cache = undefined;
+		return true;
+	}
+}
+
 export interface FsGetLockResult {
 	type: 0 | 1 | 2;
 	start: number;
@@ -143,6 +172,13 @@ export interface FsFile {
 	fsync?(): MaybePromise<void>;
 	lock?(request: FsLockRequest): MaybePromise<FsLockResult>;
 	getLock?(request: Omit<FsLockRequest, "type" | "block"> & { type: 0 | 1 }): MaybePromise<FsGetLockResult>;
+	/**
+	 * Claim the file for shared writable mappings from one guest page cache. The guest's kernel asks before it makes
+	 * such a mapping on a { cache: "none" } mount. While another page cache holds a claim, including through another
+	 * mount or name of the file, answer status 1 so mmap fails with EAGAIN. A claim ends when its file closes, and
+	 * asking again changes nothing. A read-only open answers EBADF. Without this method mmap fails with EOPNOTSUPP.
+	 */
+	claimMapping?(from: FsPageCache): MaybePromise<FsLockResult>;
 	close?(): MaybePromise<void>;
 }
 

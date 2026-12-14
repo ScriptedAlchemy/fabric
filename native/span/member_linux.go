@@ -30,11 +30,21 @@ type member struct {
 	mu       sync.Mutex
 	routes   map[string]route
 	procs    map[*proc]struct{}
-	capacity int
-	sup      *supervisor
-	cg       *cgroups // nil without cgroup v2 or the right to make a cgroup
-	tally    tally
-	running  sync.WaitGroup
+	capacity int // vCPUs of the other members, from the last capacity frame
+	// remoteRunning is the processes on the other members that the frame counted, by their readings and by what the hub
+	// had sent them since.
+	remoteRunning int
+	// Load reports from a member that is not the origin. reporting is true while the reporter runs. spawns counts the
+	// spawn frames received, in order, and unstarted holds the numbers of those whose process has not started yet.
+	reporting       bool
+	reported        int
+	reportedStarted int
+	spawns          int
+	unstarted       map[int]struct{}
+	sup             *supervisor
+	cg              *cgroups // nil without cgroup v2 or the right to make a cgroup
+	tally           tally
+	running         sync.WaitGroup
 
 	// Processes wait in startQueue for one of at most maxStarting starters, so a slow start never holds the frame
 	// reader. startHook is for tests: it runs at each startStage of a start.
@@ -133,11 +143,18 @@ func (m *member) handle(f Frame) {
 	switch v := f.(type) {
 	case Capacity:
 		m.mu.Lock()
-		m.capacity = v.Remote
+		m.capacity, m.remoteRunning = v.Remote, v.Running
+		// The frame counts the first v.Routed spawns this member sent. The rest are in no frame yet.
+		if m.sup != nil {
+			m.sup.acknowledge(v.Routed)
+		}
 		m.mu.Unlock()
 	case Spawn:
 		m.mu.Lock()
 		m.enqueue(v)
+		if !v.Supervise {
+			m.startReports()
+		}
 		m.mu.Unlock()
 	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
@@ -462,6 +479,7 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 	}
 	m.mu.Lock()
 	m.procs[p] = struct{}{}
+	delete(m.unstarted, st.n)
 	m.mu.Unlock()
 	m.running.Add(1)
 	st.handOver(p)

@@ -32,14 +32,18 @@ A span promises one file tree, so a member writes only where every member sees t
 | `/sys/fs/cgroup` | writable by root and private to each member; a cgroup made on one member does not exist on another |
 | `/proc`, `/sys`, `/dev/pts` | the kernel's own; a regular file cannot be created there |
 
-A command that writes elsewhere, such as a build that cleans its source tree first, fails instead of changing one member's files only. To make another path writable, mount a read-write export there. `/dev/shm` is the one private place, because it cannot be shared and refusing it would break correct programs: a shared writable mapping of a file on span storage is coherent between processes on one member, but a mapping on another member keeps the pages it read, even after the writer's `msync`, and Python's `multiprocessing` fails without `/dev/shm`. An exec whose path, argv, environment or working directory contains `/dev/shm` stays local with the reason `dev-shm`, so a process given a name there runs where the name exists; `TMPDIR=/dev/shm make` runs entirely on the origin. Two programs started separately that agree on a POSIX name without passing a path can still land on different members. A FIFO or a Unix socket cannot be created on span storage, so a program that binds a socket under `/tmp`, `/var/tmp` or the home directory, such as Chromium, fails.
+A command that writes elsewhere, such as a build that cleans its source tree first, fails instead of changing one member's files only. To make another path writable, mount a read-write export there. `/dev/shm` is the one private place, because it cannot be shared and refusing it would break correct programs: a shared writable mapping of a file on span storage is coherent between processes on one member, but another member would keep the pages it read, even after the writer's `msync`. The export owner therefore lets one member at a time hold such a mapping, and `mmap` on a second member fails with `EAGAIN` until the first has closed the file. Python's `multiprocessing` fails without `/dev/shm`. An exec whose path, argv, environment or working directory contains `/dev/shm` stays local with the reason `dev-shm`, so a process given a name there runs where the name exists; `TMPDIR=/dev/shm make` runs entirely on the origin. Two programs started separately that agree on a POSIX name without passing a path can still land on different members. A FIFO or a Unix socket cannot be created on span storage, so a program that binds a socket under `/tmp`, `/var/tmp` or the home directory, such as Chromium, fails.
 
 The proof builds the agent a second time with the `spanproof` tag into `span-proof`, which adds three test-only roles the shipped binary does not have. `span-proof hub-local --agent PATH [--members 1|2] [--cpus A,B] -- COMMAND` is a hub that starts members of the agent at PATH in the same guest connected by pipes, runs COMMAND on the first member, relays frames, prints the command's output and exits with its status. Each member prints one accounting line to stderr when it stops. `wait-status` and `spawn-loop` are callers the proof places processes from.
 
 ## Protocol
 
-Two frame kinds share the member's stdin and stdout, in the order they were written. The frames are in `frame.go` and follow the shared brief and its 2026-12-09 addendum: `hello`, `capacity`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit`, `stats`, `credit` and `closed`. Every frame but `in` and `out` is one JSON object on a line, at most 4 MiB including its newline. An `in` or `out` frame is a 22-byte binary header, holding a 16-byte process ID, a stream identifier and a payload length, followed by 1 to 65,536 raw bytes. Nothing is base64. A redirected `spawn` may carry the caller's `uid`, `gid`, `groups`, `umask` and `rlimits`. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket. A `stats` frame
+Two frame kinds share the member's stdin and stdout, in the order they were written. The frames are in `frame.go` and follow the shared brief and its 2026-12-09 addendum: `hello`, `capacity`, `load`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit`, `stats`, `credit` and `closed`. Every frame but `in` and `out` is one JSON object on a line, at most 4 MiB including its newline. An `in` or `out` frame is a 22-byte binary header, holding a 16-byte process ID, a stream identifier and a payload length, followed by 1 to 65,536 raw bytes. Nothing is base64. A redirected `spawn` may carry the caller's `uid`, `gid`, `groups`, `umask` and `rlimits`. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket. A `stats` frame
 includes `elapsedMs` from process start confirmation to wait completion.
+
+`capacity` goes from the hub to the origin. It carries `remote`, the vCPUs of the other members, `running`, the processes they run, and `routed`, how many of the origin's `spawn` frames the hub had received when it built the frame. For each member the hub counts the member's last reading plus the spawns it sent that the reading cannot show, and `running` is the sum. The hub sends it when every member has said hello and again each time a member reports a new reading. `load` goes from a member that is not the origin to the hub and carries `running`, the runnable tasks that member's guest shows, and `started`, how many of the spawns the hub sent it, counted in the order it received them, had started or failed to start when it took the reading. A member sends it at most every 100 ms, only when `running` or `started` changed, and only while it runs a process for the origin or last reported a nonzero reading. Every field of both frames is required, the origin never sends `load`, and a member cannot report more starts than the hub sent.
+
+Every top-level integer field of every frame is an integer from 0 to 2^53-1 in any spelling of it, so `1.0` and `1e0` are 1, and a field that appears twice anywhere in a frame refuses it. `native/span/testdata/load-frames.json` holds the vectors that `frame_test.go` and `packages/contract/test/span.test.ts` both read. Integers nested in `groups` and `rlimits` keep their own decoding.
 
 Every `spawn` but the root command's names in `root` the id of the root command it descends from, and the root command's carries none. Each root command has its own exec filter and listener, so the supervisor knows which root an exec belongs to. The hub uses `root` to credit a placed process to its command and to end it with that command.
 
@@ -80,13 +84,34 @@ descriptors and reports `no-remote-slot`. With a peer, an explicit `FABRIC_SPAN=
 inspection and is not counted by load. The supervisor reads argument and environment vectors in page
 batches and does not reuse their bytes across exec notifications.
 
-Automatic placement first checks CPU availability. The origin tracks each eligible
-local process through a pidfd until it exits or another exec redirects it. It samples
-up to 32 of those processes every 25 ms when there is a peer and the tracked count
-reaches the available vCPUs. Two consecutive observations of a single-threaded
-process asleep with the same CPU ticks discount it from the estimated active load.
-The remote side uses the outstanding reservations over the vCPUs advertised in
-the last `capacity` frame. A free origin vCPU or a tie favors the origin.
+Automatic placement first checks CPU availability. The origin reads the number of runnable tasks its
+guest kernel shows, the fourth field of `/proc/loadavg` less the reading thread. That count covers every
+process and thread in the guest, whether or not the supervisor tracks it, so it sees the `rustc` workers
+that inherit a jobserver descriptor and the test-runner workers that inherit an IPC descriptor. It does not
+count a task that sleeps, and it can exceed the vCPUs, which lets a burst split in proportion to the members'
+vCPUs. The supervisor reads it at decision time, at most once per 25 ms, and only for an exec that reaches the
+placement rule with a peer announced. An origin that receives no exec reads nothing.
+
+A reading cannot see a process the supervisor kept here a moment ago that has not started to run. The running
+count is the last reading plus the processes kept here since it, each counted once however often it execs. A
+new reading drops the processes kept before it began and keeps those kept while it was being taken, which it may
+not show. A kept process that exits, or that a later exec sends to another member, stops counting at once. A
+kept process that is not tracked (no family and no declaration) has no exit watch and counts until the next
+reading, at most 25 ms. The supervisor still tracks a kept process through a pidfd until it exits,
+but only to teach the cost model how long its family runs.
+
+The other members report the same reading. A member that is not the origin reads its own load every 100 ms
+while it runs a process for the origin or last reported a nonzero reading, and sends a `load` frame only when
+the reading or its count of started spawns changes, so an idle span sends nothing. The hub keeps, for each
+member, the numbers of the spawns it sent that no report counts yet. A report counts the first `started`
+of them, so a report built before a spawn reached the member leaves that spawn counted, and a spawn that exits
+leaves the count. The hub adds each member's reading and uncounted spawns into the `capacity` frame it sends the
+origin, beside the other members' vCPUs. The origin numbers its spawns in the order it sends them to the hub, and
+the frame's `routed` says which of them the frame includes. The origin's count for the other members is the
+frame's `running` plus the execs it has sent since, those not yet at the hub and those the hub received after it
+built the frame, less those that exited. A free origin vCPU keeps
+an eligible exec local. When the origin is full, an exec stays local if the other members' running count over
+their vCPUs is no lighter than the origin's, and a tie favors the origin.
 
 Under pressure, Span compares projected CPU time saved with measured offload
 overhead. It estimates the CPU slowdown from processes sharing vCPUs. The peer
@@ -111,7 +136,8 @@ stale CPU estimate with the new observation.
 
 Before the first remote exit, a burst of CPU-intensive commands can arrive
 while the origin still has no overhead measurement. For CPU hints above
-150 ms, Span uses 150 ms as the initial overhead estimate. This rounds up
+150 ms, Span uses 150 ms as the initial overhead estimate, the same one the
+heavy-job floor starts from. This rounds up
 the high end of the [Wasm pilot observations](../../demos/cluster/results/span-placement-cost-2026-12-11.json).
 Hints of 150 ms or less and commands without hints still use the probe budget.
 The first positive overhead measurement replaces the estimate.
@@ -119,13 +145,45 @@ The first positive overhead measurement replaces the estimate.
 The projected saving must exceed estimated overhead by 25% to start automatically
 placing a known family. A family that has cleared that threshold keeps placing above
 a 10% margin until it falls below it. Span reports `break-even` when the cost
-model keeps a process local and counts that process toward local load.
+model keeps a process local and counts that process among those kept since the last reading.
 
 Set `FABRIC_SPAN_COST=cpu:250ms` on a command with an expected useful CPU duration
 or `FABRIC_SPAN_COST=io` on a command that should stay near its shared data. The
 first matching environment entry supplies the hint. `FABRIC_SPAN=remote` skips
 the output pipeline, load and cost checks and still requires a peer and eligible
 process. `FABRIC_SPAN=local` keeps the process here without counting it toward load.
+A `cpu` hint is the CPU estimate in the comparison above, and it only matters once the
+origin's running count fills its vCPUs. `io` keeps a process local under any load.
+
+### Declared heavy jobs
+
+A hint says how much CPU a process will use, not how many vCPUs. Two jobs that start in the same millisecond
+have loaded nothing yet, so load cannot tell them apart. When the hinted work is at least 100 times the
+offload overhead, a wrong guess about where it runs costs at most 1% of the work, so Span assumes the process
+may fill a member and balances such jobs by count. The overhead is the estimate the cost model already
+keeps, the smoothed setup plus its deviation, or 150 ms before the first remote exit. The floor is 100 times
+that: 15 s at first, and lower once a remote exit measures a smaller overhead.
+
+An exec declares a heavy job when its first `FABRIC_SPAN_COST` entry is `cpu:D` with D at or above the floor
+and differs from the first such entry in the environment its calling process started with, which the
+supervisor reads from `/proc/PID/environ`. Only a hint at or above the floor causes that read. The
+children of a declared job inherit the hint, so they declare nothing and follow the ordinary rule: the
+declared job lasts as long as the process that declared it. An unreadable start environment declares nothing.
+A process that overwrites its own environment in place changes what `/proc/PID/environ` shows, and so changes what
+counts as its start hint.
+A user marks each heavy job with the same hint and names no machine, for example
+`FABRIC_SPAN_COST=cpu:10m make build & FABRIC_SPAN_COST=cpu:10m pnpm test &`.
+
+A declaration replaces the free-vCPU rule and nothing else. It goes to the origin or to the other
+members, whichever has the smaller share of live declared jobs per vCPU: the origin's over its vCPUs, against
+the other members' over the vCPUs in the last `capacity` frame. The origin wins a tie. With a 20 vCPU origin
+and 40 vCPUs elsewhere, three declared jobs go to the origin, the others, the others. Without peer capacity
+a declared job stays local. The count is of declared jobs, not of load. A declared job kept here counts
+until its process exits. One placed elsewhere counts until its exit arrives, which a lost member also sends.
+The `reasons=` line names the outcomes `declared-local` and `declared-remote`. Every fact in the list
+above, `FABRIC_SPAN=local`, `FABRIC_SPAN=remote` and `FABRIC_SPAN_COST=io` still decide first. The hub gives
+a placed process to the member with the most free vCPUs, counting the load that member last reported and what
+the hub has sent it since, so declared jobs sent away in a row go to different members when several are free.
 
 Each member inspects at most four exec notifications at a time across its roots.
 Before substituting the stub path it checks the notification is still valid and
@@ -170,4 +228,5 @@ and the origin independently decompresses and verifies all twelve outputs agains
 - The ARM64 stub and credential trampoline are static C binaries built by `scripts/build-span.mjs`; `scripts/build-native.mjs` runs that build, and `span/manifest.json` publishes their digests. The Go member embeds the two binaries so the FUSE stub and exec trampoline match the agent. The C stub uses three tasks, including two descriptor writer threads. The single-host comparison records stub and member process measurements. The old Go stub held about 7.5 MB RSS and six to eight tasks per process and could fail when `RLIMIT_NPROC` had no room for Go threads.
 - A remote process's stdout and stderr are separate pipes, so with `2>&1` their order across the two is lost.
 - A spawn has no deadline. A hub that never answers holds the caller until the member stops.
+- The export owner grants a shared writable mapping to one guest page cache at a time. The claim survives the bind grant deadline while the job remains bound. A second native SQLite WAL client receives `SQLITE_IOERR_SHMMAP` while the first member holds the index mapping. Before mapping claims, six runs at `4288c231` left one row after a reader on the other host held a transaction while the writer committed 3,000 to 4,355 rows. A rollback journal retained the rows. [Issue 180](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/180) records the runs.
 - The export owner places each append write at EOF. A large guest write can span multiple 9P writes, and other members can append between those writes.

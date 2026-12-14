@@ -16,6 +16,7 @@ struct path_command {
     uint32_t handle;
     unsigned flags;
     struct path_lock lock;
+    uint32_t cache;
     char path[peer_path_max + 1];
 };
 
@@ -25,6 +26,7 @@ struct path_result {
     int opened;
     bool writable;
     bool append;
+    bool claimed;
     /* What fstat said of the descriptor opened, after any truncation. */
     struct stat attributes;
 };
@@ -34,4 +36,4 @@ int path_openat(int root, const char *path, uint64_t flags);
 unsigned path_failure(char *body, int error);
 unsigned path_opened(char *body, uint32_t handle, const struct path_result *result);
 int path_execute(const struct path_command *command, int root, int handle, uint32_t handle_id, uint64_t owner,
-    bool writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result);
+    bool writable, bool handle_writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result);

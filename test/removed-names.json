@@ -4,6 +4,7 @@
     {"name": "scripts/release-smoke.mjs", "pattern": "(?<![\\w.-])scripts/release-smoke\\.mjs(?![\\w.-])", "kind": "script", "commit": "rstest-federation", "why": "Rstest exercises sealed remotes and consumer adoption."},
     {"name": "test:federation", "pattern": "(?<![\\w:-])test:federation(?![\\w:-])", "kind": "npm script", "commit": "rstest-federation", "why": "The Federation and browser projects run in npm test."},
     {"name": "mounted-rdma", "pattern": "mounted-rdma", "kind": "module", "commit": "peer-link-mounts", "why": "The peer session owns mount transport selection."},
+    {"name": "kw9p nocache", "pattern": "(?<![\\w-])nocache(?![\\w-])", "kind": "guest mount mode", "commit": "mapping-claims", "why": "kw9p calls its uncached mode mmap, and the kernel behind that word claims a file from the export owner before a shared writable mapping. A bundle without the claim refuses the word."},
     {"name": "rdma-channel", "pattern": "rdma-channel", "kind": "module", "commit": "peer-link-mounts", "why": "The native peer engine owns the lanes."},
     {"name": "channel-memory", "pattern": "channel-memory|fabric-rdma-memory", "kind": "addon", "commit": "peer-link-mounts", "why": "The native peer engine owns registered memory."},
     {"name": "filesystem-rdma", "pattern": "filesystem-rdma|rdmaFilesystemHeader|parseRdmaFilesystemRequest|parseRdmaFilesystemResponse|rdmaFrameBytes", "kind": "wire", "commit": "peer-link-mounts", "why": "Enrolled mounts use the shared peer frame."},

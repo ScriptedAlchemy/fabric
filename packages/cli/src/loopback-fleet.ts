@@ -1,15 +1,16 @@
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { fabricHome } from "@fabric/provider/provider-identity";
 import { mainModule as bin } from "./build-dir.ts";
+import { stagingDirectory } from "./staging.ts";
 
 const execute = promisify(execFile);
 const seed = "fleet-1";
 
 export async function startLoopbackFleet(signal: AbortSignal, providerArgs: string[] = []) {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-fleet-"));
+  const directory = await mkdtemp(join(await stagingDirectory(fabricHome(), "loopback"), "fleet-"));
   const home = (name: string) => join(directory, name);
   const env = (name: string) => ({ ...process.env, FABRIC_HOME: home(name) });
   const children = new Map<string, { stop(): Promise<void> }>();

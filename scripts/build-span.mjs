@@ -100,7 +100,6 @@ function buildShim(out, name, sourceFiles) {
   throw new Error("needs aarch64-linux-gnu-gcc or Docker to build the static Span shims");
 }
 
-/** Build the test program that writes a file through a shared writable mapping into `out/mapwrite`. */
 export function buildMapwrite(out) {
   goBuild("./test/mapwrite", out, "mapwrite");
   return join(out, "mapwrite");

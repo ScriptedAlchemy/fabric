@@ -57,7 +57,8 @@ console.log(result.exitCode, result.stdout.toString(), result.stderr.toString())
 
 `node native.mjs` prints `7 out err`. On a host without a native VM, it throws with the reason.
 
-- Options include `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `timeoutMs`, `mounts`, `disks` and `root`.
+- Options include `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `timeoutMs`, `mounts`, `disks`, `root` and `workDiskMiB`.
+- The guest writes to a [work disk](../reference.md#work-disks) that the call allocates on the host and removes.
 - `prepareRoot()` from `@fabric/guest/root-image` turns an uncompressed tar into the `root` value.
 - [Native job options and root images](../reference.md#native-linux-images-and-jobs) lists every option and its default.
 

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { ambientTmpdir } from "./ambient-tmpdir.mjs";
 import { gunzipSync } from "node:zlib";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
@@ -23,8 +25,6 @@ test("a two-member span seeds a large image home without a guest create for each
   readCurrentNativeImage(native.imageDir);
   const temporary = await mkdtemp(join(tmpdir(), "fabric-span-home-"));
   t.after(() => rm(temporary, { recursive: true, force: true }));
-  const scratch = join(temporary, "scratch");
-  await mkdir(scratch);
   const creates = join(temporary, "creates");
   const observer = join(temporary, "count-creates.mjs");
   // Count successful exclusive creates at the exporting provider. Host-side unpacking runs in the Span client.
@@ -34,14 +34,14 @@ import { syncBuiltinESMExports } from "node:module";
 const open = fs.open;
 fs.open = async (path, flags, ...args) => {
   const file = await open(path, flags, ...args);
-  if (typeof path === "string" && path.startsWith(${JSON.stringify(join(scratch, "fabric-span-tmp-"))}) &&
+  if (typeof path === "string" && path.includes("/staging/span/") &&
       (flags & (constants.O_CREAT | constants.O_EXCL)) === (constants.O_CREAT | constants.O_EXCL)) {
     appendFileSync(${JSON.stringify(creates)}, ".");
   }
   return file;
 };
 syncBuiltinESMExports();`);
-  const previous = { TMPDIR: process.env.TMPDIR, NODE_OPTIONS: process.env.NODE_OPTIONS };
+  const previous = { NODE_OPTIONS: process.env.NODE_OPTIONS };
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -51,7 +51,6 @@ syncBuiltinESMExports();`);
   process.env.NODE_OPTIONS = [previous.NODE_OPTIONS, `--import=${observer}`].filter(Boolean).join(" ");
   await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
   await fleet.join("fleet-2");
-  process.env.TMPDIR = scratch;
   const busybox = cpioFile(gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
   const probe = async files => {
     const archive = join(temporary, `root-${files}.tar`);
@@ -88,6 +87,76 @@ cat "$HOME/written"`], { env: { FABRIC_SPAN: "local" } });
   assert.ok(large <= small + 4, `guest creates grew with the home: ${small} for 4 files, ${large} for 3000 files`);
 });
 
+test("a failed or cut-short seed archive publishes no tree and leaves no scratch directory", { skip: built || !native?.available && "needs KVM" }, async t => {
+  readCurrentNativeImage(native.imageDir);
+  const temporary = await mkdtemp(join(tmpdir(), "fabric-span-seed-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  await fleet.join("fleet-2");
+  const ambient = await ambientTmpdir(t, "fabric-span-seed-tmpdir-");
+  const scratch = join(fleet.home, "staging", "span");
+  const missing = fallback => error => {
+    if (error.code !== "ENOENT") throw error;
+    return fallback;
+  };
+  const entriesAt = dir => readdir(dir).catch(missing([]));
+  const busybox = cpioFile(gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  const open = async (name, entries, abortWhilePacking) => {
+    const archive = join(temporary, `${name}.tar`);
+    await writeFile(archive, busyboxRoot(busybox, entries));
+    const stop = new AbortController();
+    const seen = { packing: false, published: false, modes: new Set() };
+    let opening = true;
+    const watched = (async () => {
+      while (opening) {
+        for (const entry of await entriesAt(scratch)) {
+          const privateDir = join(scratch, entry);
+          const shared = join(privateDir, "shared");
+          const names = await entriesAt(shared);
+          for (const directory of [privateDir, shared]) {
+            const mode = await stat(directory).then(info => info.mode & 0o7777, missing(undefined));
+            if (mode !== undefined) seen.modes.add(mode);
+          }
+          if (names.includes("trees")) seen.published = true;
+          if (names.includes(".seed-pending")) {
+            seen.packing = true;
+            if (abortWhilePacking) stop.abort(new Error("caller stopped"));
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    })();
+    const diagnostics = [];
+    let error;
+    try {
+      error = await openSpan({ home: fleet.home, root: archive, origin: "fleet-1", cpus: 1, memoryMiB: 512, deadlineMs: 240_000,
+        signal: AbortSignal.any([t.signal, stop.signal]), onDiagnostic: (_, text) => diagnostics.push(text) })
+        .then(async span => { await span.close(); }, error => error);
+      while ((await entriesAt(scratch)).length) {
+        t.signal.throwIfAborted();
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    } finally {
+      opening = false;
+      await watched;
+    }
+    assert.ok(error, `${name}: the span opened`);
+    assert.equal(seen.published, false, `${name}: a tree was published`);
+    // Only the user who opened the span can reach the directory the seed is unpacked and exported in.
+    assert.deepEqual([...seen.modes], [0o700]);
+    return { message: `${error.message}\n${diagnostics.join("")}`, packing: seen.packing };
+  };
+  // A file name JSON cannot carry fails the member that writes the archive.
+  const failed = await open("failed", [{ path: "root/ba\xffd", data: "x" }], false);
+  assert.match(failed.message, /invalid UTF-8 seed path/);
+  // An abort while that member is still writing the archive cuts it short.
+  const cut = await open("cut-short", [{ path: "root/large", data: randomBytes(96 << 20) }], true);
+  assert.equal(cut.packing, true, "the abort landed before the archive was being written");
+  assert.match(cut.message, /caller stopped/);
+  assert.deepEqual(await entriesAt(scratch), []);
+  assert.deepEqual(await readdir(ambient), []);
+});
+
 // Counts live processes named sleep in the member that runs the probe. A killed one its parent has not yet reaped is not counted.
 const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)\" = sleep ] || continue; " +
   "case \"$(cut -d \" \" -f3 \"$p/stat\" 2>/dev/null)\" in \"\"|Z) ;; *) n=$((n + 1)) ;; esac; done; echo \"$n\"";
@@ -116,15 +185,7 @@ test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pin
 
 test("a span's export and scratch directory go once its member jobs settle, with or without a close", { skip: built }, async t => {
   await using fleet = await startLoopbackFleet(t.signal);
-  // The span makes its scratch directory under TMPDIR, so the test can see it.
-  const scratch = await mkdtemp(join(tmpdir(), "fabric-span-scratch-"));
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = scratch;
-  t.after(async () => {
-    if (previous === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = previous;
-    await rm(scratch, { recursive: true, force: true });
-  });
+  const memory = await ambientTmpdir(t, "fabric-span-tmpdir-");
   const providers = [{ id: `SHA256:${"a".repeat(64)}`, name: "alpha" }, { id: `SHA256:${"b".repeat(64)}`, name: "beta" }];
   const open = async (closeEarly) => {
     const outer = new AbortController();
@@ -140,18 +201,24 @@ test("a span's export and scratch directory go once its member jobs settle, with
     const span = await openFleetSpan(scripted, { agent: new Uint8Array(1), wasmOnly: new Set() }, providers, providers[0].id,
       { size: { cpus: 1, memoryMiB: 256 } }, { home: fleet.home, mounts: [], deadlineMs: 60_000, backend: undefined }, { signal: outer.signal });
     const ready = span.ready();
-    assert.equal((await readdir(scratch)).length, 1);
+    const staging = join(fleet.home, "staging", "span");
+    const [scratch] = await readdir(staging);
+    assert.equal((await readdir(staging)).length, 1, "one open span has one scratch directory");
+    const exported = join(staging, scratch, "shared");
+    assert.deepEqual(await readdir(exported), []);
     outer.abort(new Error("caller stopped"));
     await assert.rejects(ready, /caller stopped/);
     const closed = closeEarly ? span.close() : undefined;
     closed?.catch(() => {});
     await new Promise(setImmediate);
-    assert.equal((await readdir(scratch)).length, 1, "nothing is released while a member job runs");
+    assert.deepEqual(await readdir(staging), [scratch], "nothing is released while a member job runs");
+    assert.deepEqual(await readdir(memory), [], "the open span has nothing in the ambient TMPDIR");
     settle.resolve();
     if (closed) await assert.rejects(closed, /caller stopped/);
     await span.ended();
-    assert.deepEqual(await readdir(scratch), []);
+    assert.deepEqual(await readdir(staging), [], "the scratch directory is gone once the jobs settle");
     assert.equal(await withdrawExport(fleet.home, scheduled[0]), false, "the provider no longer exports the span's directory");
+    assert.deepEqual(await readdir(memory), [], "the span wrote nothing to the ambient TMPDIR");
   };
   // An open aborted before hello leaves the caller no handle to close.
   await open(false);

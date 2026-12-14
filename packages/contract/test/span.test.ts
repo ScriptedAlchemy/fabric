@@ -45,6 +45,22 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
   ]) assert.throws(() => parse(frame), /Invalid span frame/);
 });
 
+// The vectors in native/span/testdata/load-frames.json are read by native/span/frame_test.go too. Both codecs accept the
+// same lines and refuse the same lines: an integer field takes any spelling of an integer from 0 to 2^53-1, and a repeated
+// field is refused wherever it is.
+test("span control integers read as the native codec reads them", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { decodeJsonText } = await import("../src/validation.ts");
+  const decoded = decodeJsonText(await readFile(new URL("../../../native/span/testdata/load-frames.json", import.meta.url), "utf8"));
+  assert.ok(decoded.ok);
+  const vectors = decoded.value as { line: string; accept: boolean; frame?: object; why?: string }[];
+  assert.ok(vectors.length >= 50);
+  for (const { line, accept, frame, why } of vectors) {
+    if (accept) assert.deepEqual(parseSpanControl(Buffer.from(line)), frame, line);
+    else assert.throws(() => parseSpanControl(Buffer.from(line)), /Invalid (span frame|strict JSON)/, `${line} (${why})`);
+  }
+});
+
 test("span data frames carry the same bytes across fragmented and coalesced reads", () => {
   const data = Buffer.from(Array.from({ length: 256 }, (_, byte) => byte));
   const input = { t: "in", id: process, data } as const;

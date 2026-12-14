@@ -36,7 +36,7 @@
 // changes; a new one has its own content, which the guest sees within 1 s,
 // as any host change).
 
-import { P9_PORT, serve9p, type P9Export, type P9ExportSnapshot, type P9Server } from "./9p.ts";
+import { canRestoreExport, P9_PORT, serve9p, type P9Export, type P9ExportSnapshot, type P9Server } from "./9p.ts";
 import type { Fs } from "./fs.ts";
 import { MemoryFs, type FsTree } from "./memfs.ts";
 import { PtyError, execSubprocess, type ExecResult } from "./tty.ts";
@@ -64,7 +64,7 @@ export interface MountSpec extends MountOptions {
 export type MountsOption = Record<string, FsSource | MountSpec>;
 
 export type MountErrorCode =
-	/** The instance has no vsock device, or the guest's kernel has no 9p (CONFIG_9P_FS). */
+	/** The instance has no vsock device, the guest's kernel has no 9p (CONFIG_9P_FS), or a { cache: "none" } mount met a bundle from before mapping claims. */
 	| "ENODEV"
 	/** The guest has no kwbox (a base from before it). */
 	| "ENOENT"
@@ -125,8 +125,10 @@ export interface MountsSnapshot {
  * was (the restored guest has it mounted so). Mounts not in the snapshot
  * are mounted after the restore, as at boot.
  */
-export function snapshotMountMismatch(saved: MountsSnapshot | undefined, given: Parsed[]): string | null {
+export function snapshotMountMismatch(saved: MountsSnapshot | undefined, given: Parsed[] | undefined): string | null {
 	for (const m of saved?.mounts ?? []) {
+		if (!canRestoreExport(m.export, m.readOnly)) return `the writable host file system at ${m.path} was saved before shared writable mapping claims were enforced`;
+		if (!given) continue;
 		const g = given.find((x) => x.path === m.path);
 		if (!g) return `the snapshot has a host file system at ${m.path}, which this machine is not given (mounts)`;
 		if (!!g.opts.readOnly !== m.readOnly) return `the host file system at ${m.path} is ${m.readOnly ? "" : "not "}read-only in the snapshot`;
@@ -136,6 +138,7 @@ export function snapshotMountMismatch(saved: MountsSnapshot | undefined, given: 
 
 const BOOT_TIMEOUT_MS = 120000;
 const DEFAULT_TIMEOUT_MS = 30000;
+const KW9P_EXIT_UNKNOWN_CACHE_MODE = 2;
 const SPEC_KEYS = new Set(["fs", "readOnly", "timeout", "requestTimeout", "cache"]);
 
 const isFs = (v: unknown): v is Fs => !!v && typeof v === "object" && typeof (v as Fs).getattr === "function";
@@ -353,7 +356,7 @@ export class MountTable {
 			throw new MountError("EINVAL", `cache ${JSON.stringify(cache)}: "timed", "none" or "immutable"`);
 		}
 		if (cache === "immutable" && !opts.readOnly) throw new MountError("EINVAL", "Immutable mounts are read-only");
-		const cacheArgs = cache === "immutable" ? ["immutable"] : cache === "none" ? ["nocache"] : [];
+		const cacheArgs = cache === "immutable" ? ["immutable"] : cache === "none" ? ["mmap"] : [];
 		if (this.#mounts.has(p)) throw new MountError("EBUSY", `${p}: already mounted by this SDK`);
 		if (!this.#server) {
 			try {
@@ -390,6 +393,7 @@ export class MountTable {
 			if (errno === 19) fail(new MountError("ENODEV", `${why} (the guest's kernel has no 9p file system, CONFIG_9P_FS)`));
 			if (errno === 16) fail(new MountError("EBUSY", why));
 			if (errno === 20) fail(new MountError("ENOTDIR", why));
+			if (r!.exitCode === KW9P_EXIT_UNKNOWN_CACHE_MODE && cache === "none") fail(new MountError("ENODEV", `mount ${p}: the kernel bundle's kw9p has no mmap cache mode, so its kernel does not claim shared writable mappings from the host (rebuild the bundle)`));
 			fail(new MountError("EREMOTE", why));
 		}
 		if (this.#down) fail(new MountError("ECONNABORTED", `mount ${p}: the kernel exited`));

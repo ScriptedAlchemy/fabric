@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { constants, tmpdir } from "node:os";
+import { constants } from "node:os";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { Writable } from "node:stream";
@@ -17,6 +17,7 @@ import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
 import { publishExport, withdrawExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
+import { stagingDirectory } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -118,11 +119,6 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
     env: Object.entries(request.env ?? {}).map(([key, value]) => `${key}=${value}`) };
 }
 
-/**
- * Start one member guest job per provider. The members stay booted for every command until the span closes. The
- * span's /tmp, /var/tmp and home directory are in a fresh directory that home's provider exports to the members until
- * the span closes, so they are never left in a user's export.
- */
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Promise<Span & { close(): Promise<FleetSpanReport> }> {
@@ -131,7 +127,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const shared = ["/tmp", "/var/tmp", "/run/fabric-span"].find(dir => at === dir || at.startsWith(`${dir}/`));
     if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
   }
-  const tmp = await mkdtemp(join(tmpdir(), "fabric-span-tmp-"));
+  const tmp = await mkdtemp(join(await stagingDirectory(home, "span"), "span-"));
   const shared = join(tmp, "shared");
   let exported: { name: string; response: { destroy(): void } } | undefined;
   // The provider has withdrawn the export when this resolves, so no member can reach the directory it then removes.

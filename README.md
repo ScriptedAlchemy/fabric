@@ -25,8 +25,12 @@ flowchart LR
 Two 20-core machines, `alpha` and `beta`, are enrolled. Your checkouts are in `~/src` on alpha. This script builds [Rspack](https://github.com/web-infra-dev/rspack) and runs 1,576 [T3 Code](https://github.com/pingdotgg/t3code) tests at the same time:
 
 ```sh
+mkdir -p ~/out/build ~/out/tests
 fabric share ~/src --as src --allow-all-members &
-fabric span --image dev:tools --mount src:/work --cwd /work --cpus 20 --memory-mib 28672 -- sh check.sh
+fabric share ~/out/build --as build-out --allow-all-members &
+fabric share ~/out/tests --as test-tmp --allow-all-members &
+fabric span --image dev:tools --mount src:/work --mount build-out:/scratch/build --mount test-tmp:/scratch/tests \
+  --cwd /work --cpus 20 --memory-mib 28672 -- sh check.sh
 ```
 
 ```text
@@ -34,7 +38,9 @@ build: exit 0 after 209 s
 tests: exit 0 after 237 s
 ```
 
-The tests ran in a guest on alpha, beside the checkout. One line in `check.sh` sent the Rust build to a guest on beta: `export FABRIC_SPAN=remote`. Both guests read and wrote the same `~/src`.
+The tests ran in a guest on alpha, beside the checkout, and the Rust build in a guest on beta. Both guests read and wrote the same `~/src`. This output and the table below were measured at `62d8fbe2`. That script sent the Rust build to beta with `export FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory.
+
+Today each job in `check.sh` carries the hint `FABRIC_SPAN_COST=cpu:10m`, which declares it a heavy job. Span balances declared jobs across the guests, and neither line names a machine. The script keeps its files in the two shared directories on disk. One run of it on two machines at `69e09202` kept the tests on alpha, sent the build to beta and took 916 s, with every test passing. It has not been timed against one machine.
 
 | The same script on | Took |
 | --- | ---: |
@@ -77,7 +83,7 @@ Five words cover most of Fabric.
 | Provider | The Fabric process on one machine. `fabric up` starts the first one, and `fabric join` adds a machine. |
 | Guest | A Linux VM that a provider boots for a job. It uses KVM or Apple Virtualization, and falls back to a Wasm guest. A native guest boots in about half a second. |
 | Span | One guest on each machine, joined for one command. A process picks its guest when it starts and stays there. |
-| Export | A directory one machine shares with `fabric share`. Every guest that mounts it sees the same files. |
+| Export | A directory one machine shares with `fabric share`. Every guest that mounts it sees the same files. `--ttl` gives each job 10 minutes by default to bind its mount after grant issuance. |
 | Receipt | The JSON line each command prints on stderr. It names the machines, the guests and what ran where. |
 
 A span places a process when the process calls `exec`. It never moves a running process, and guests share files but no memory. [How Span places processes](docs/span.md)
@@ -93,6 +99,8 @@ Each row compares the same work on one machine and on two. The machines are 20-c
 | [24 hash jobs from one batch file](docs/reference.md#one-machine-versus-two) | Batch | 15.81 s | 8.61 s |
 | [Eight CI jobs with the compression split in two](docs/reference.md#one-machine-versus-two) | Groups | 33.73 s | 22.80 s |
 | [Eight CI jobs with the compression in one job](demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts) | Groups | 27.16 s | 27.34 s |
+
+The Rspack row was measured at `62d8fbe2`, when its script named the machine for the build and kept the build's output and the tests' temporary files in guest memory. The 80-worker row was measured at `eeec94b5`. Neither has been repeated since Span began to read each guest's load.
 
 Two machines help when the work splits into parts that can run apart. The last row did not split. Its longest job stayed on one machine, so the second machine changed nothing. Other tenants ran on these hosts during every run.
 

@@ -41,7 +41,10 @@ export function containerPlan(argv = [], { image = containerImage, uid = process
     "set -e",
     // Fail on the missing tool rather than on whatever test needs it first.
     `for tool in ${containerTools.join(" ")}; do command -v "$tool" >/dev/null || { echo "the container image has no $tool" >&2; exit 1; }; done`,
-    `exec node scripts/test.mjs --project node ${selectors.map(quote).join(" ")}`,
+    'TMPDIR="$(mktemp -d /work/.tc.XXXXXX)"',
+    `trap 'rm -rf -- "$TMPDIR"' EXIT`,
+    "export TMPDIR",
+    `node scripts/test.mjs --project node ${selectors.map(quote).join(" ")}`,
   ].join("\n");
   return [
     "run", "--rm", "--init",

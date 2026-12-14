@@ -1,0 +1,149 @@
+{
+  "scope": "Diagnostics for issue 154: the 9P requests a native guest sent for each small file on a shared export, and the same request profile for one real cargo build under two guest cache modes. The small-file job is the mix benchmark's package job, a tar of 2,048 files of about 90 bytes extracted onto the export and then verified with sha256sum, in a guest of 4 vCPUs and 4096 MiB. This record holds request counts, bytes and queue observations only. Each count is what one run sent. A second extract from another machine sent the same counts, and nothing else tested whether they vary. The record holds no timing comparison and supports no statement about speed, on one machine or two: no run here split one workload across guests on two physical machines, and the runs that timed a guest on one machine against an export on the other are kept out of it for that reason. The two cargo builds are one run each on one host with the export's owner on the same host. They differ in the guest's 9P cache mode and also in guest image, fixture copy, provider process and time of day.",
+  "method": [
+    "Fabric 62d8fbe2 for the small-file job and 1a6aac79 for the cargo builds, each with counters added to the provider's filesystem owner, the 9P server and the guest agent's export bridge. The counters were not committed. They count each 9P message by type, each owner operation, the requests in flight, and the bytes read and written.",
+    "Hosts: GX10 9cebe9226ac5 and GX10 22fff1fabc70, 20 cores each, Linux 7.0.0-1027-nvidia. The host identity is the first 12 hex digits of the SHA-256 of /etc/machine-id.",
+    "Requests per file: one extract and one verify on GX10 22fff1fabc70 through the provider's own mount, counted at the guest's 9P messages and at the owner. A second extract from a guest on 22fff1fabc70 against an export on 9cebe9226ac5 over RoCEv2 sent the same 47,131 messages of the same types.",
+    "Cargo: pnpm run build:cli:dev of Rspack adef82d5ce8b676bf980cf019ca89b5c4a9ac973 in a one-member span of 20 vCPUs and 28,672 MiB on GX10 9cebe9226ac5, with cargo's target directory on the export. The first build used the mount as spans mount it, cache=mmap with directio. The second used a guest image whose agent mounted the export with cache=loose, which caches pages, attributes and names and never revalidates, so no span could ship with it. Both exited 0 and printed Finished. Both wrote 5.06 GB and made 17,091 creates, 12,646 removes and 6,589 mkdirs. No artifact hash was compared."
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "initramfsSha256": {
+    "asShipped": "10e418703bcd0ee111921b95ab07cd7bfc99f589dd46311be231656c1e2fa682",
+    "cacheLooseDiagnostic": "e9c1bb39e67912aaec32ed3f0164ee60d7fcdee82f4ef54569850271097515fb"
+  },
+  "missing": [
+    "Any run of either workload split across guests on two physical machines, which a performance result needs.",
+    "Host load for the runs. The driver printed it and saved none.",
+    "A request count for tar without its restore of owner, mode and time. The three setattr requests a file are counted. What else that restore sends is not.",
+    "Repeat counts. Each profile is one run, apart from the extract, which a second run from another machine matched.",
+    "Which stage holds requests to one in flight for a single extractor, and what bounds the cache=loose build.",
+    "A request profile for a cache that revalidates. cache=loose is the only cached mode measured."
+  ],
+  "smallFiles": {
+    "files": 2048,
+    "extract": {
+      "guestMessages": {
+        "total": 47131,
+        "perFile": 23.01,
+        "walk": 14342,
+        "clunk": 10247,
+        "getattr": 8197,
+        "setattr": 6144,
+        "read": 4101,
+        "lcreate": 2048,
+        "write": 2048,
+        "other": 4
+      },
+      "walksThatAreFidClones": 2049,
+      "ownerOperations": {
+        "total": 38933,
+        "perFile": 19.01,
+        "walk": 12293,
+        "getattr": 8200,
+        "setattr": 6144,
+        "read": 4101,
+        "closeFile": 2049,
+        "create": 2048,
+        "fileGetattr": 2048,
+        "write": 2048,
+        "other": 2
+      },
+      "mostInFlight": 1
+    },
+    "verify": {
+      "guestMessages": {
+        "total": 18494,
+        "perFile": 9.03,
+        "read": 6186,
+        "clunk": 4102,
+        "walk": 4101,
+        "getattr": 2053,
+        "lopen": 2049,
+        "other": 3
+      },
+      "ownerOperations": {
+        "total": 14393,
+        "perFile": 7.03,
+        "read": 6186,
+        "getattr": 2056,
+        "walk": 2052,
+        "open": 2049,
+        "closeFile": 2049,
+        "other": 1
+      },
+      "mostInFlight": 1
+    }
+  },
+  "cargo": {
+    "columns": [
+      "cache=mmap with directio, as spans mount",
+      "cache=loose, a diagnostic"
+    ],
+    "requests": [
+      5070451,
+      875871
+    ],
+    "bytesRead": [
+      28081246328,
+      118427795
+    ],
+    "bytesWritten": [
+      5061387420,
+      5062803794
+    ],
+    "messages": {
+      "read": [
+        1117323,
+        4522
+      ],
+      "getattr": [
+        1014290,
+        69993
+      ],
+      "walk": [
+        933556,
+        261618
+      ],
+      "clunk": [
+        859160,
+        187290
+      ],
+      "write": [
+        814580,
+        21886
+      ],
+      "readdir": [
+        141516,
+        141516
+      ],
+      "lopen": [
+        137208,
+        136521
+      ],
+      "lcreate": [
+        17091,
+        17091
+      ],
+      "unlinkat": [
+        12646,
+        12646
+      ],
+      "mkdir": [
+        6589,
+        6589
+      ],
+      "lock": [
+        5144,
+        5144
+      ]
+    },
+    "arrivalsThatFound16InFlight": [
+      432841,
+      76480
+    ],
+    "longestPendingQueue": [
+      163,
+      139
+    ]
+  }
+}

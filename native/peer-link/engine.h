@@ -19,7 +19,7 @@ struct handle {
     struct native_mount *mount;
     struct handle *previous, *next;
     unsigned active_reads;
-    bool writable, append, gate_read, borrowed, notify_retirement;
+    bool writable, append, gate_read, borrowed, notify_retirement, holds_map_claim;
 };
 
 struct pending {

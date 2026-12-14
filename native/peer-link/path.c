@@ -30,7 +30,7 @@ static bool utf8(const unsigned char *text, size_t size)
 int path_command(const void *body, size_t size, struct path_command *command)
 {
     const unsigned char *bytes = body;
-    if (size < 2 || size > peer_path_max + 2 || bytes[0] < path_getattr || bytes[0] > path_get_lock) return EINVAL;
+    if (size < 2 || size > peer_path_max + 2 || bytes[0] < path_getattr || bytes[0] > path_claim_mapping) return EINVAL;
     command->operation = bytes[0];
     command->flags = bytes[1];
     if (command->operation != path_open && command->operation != path_walk && command->operation != path_lock && command->operation != path_get_lock && command->flags) return EINVAL;
@@ -54,6 +54,12 @@ int path_command(const void *body, size_t size, struct path_command *command)
         if (command->lock.start > max_safe_integer || command->lock.length > max_safe_integer ||
             (command->lock.length && command->lock.length - 1 > max_safe_integer - command->lock.start)) return EINVAL;
         return command->handle ? 0 : EINVAL;
+    }
+    if (command->operation == path_claim_mapping) {
+        if (size != 12 || bytes[2] || bytes[3]) return EINVAL;
+        memcpy(&command->handle, bytes + 4, sizeof(command->handle));
+        memcpy(&command->cache, bytes + 8, sizeof(command->cache));
+        return command->handle && command->cache ? 0 : EINVAL;
     }
     if (command->operation == path_open &&
         (command->flags > 15 || !(command->flags & 3) || ((command->flags & 4) && !(command->flags & 2)))) return EINVAL;
@@ -249,7 +255,7 @@ static int directory(int root, const char *path, struct path_result *result)
 }
 
 int path_execute(const struct path_command *command, int root, int handle, uint32_t handle_id, uint64_t owner,
-    bool writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result)
+    bool writable, bool handle_writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result)
 {
     struct stat info;
     if (command->operation == path_close) {
@@ -269,15 +275,27 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
         if (handle < 0) return EBADF;
         if (fstat(handle, &info)) return errno;
         if (command->operation == path_lock) {
-            int status = peer_locks_apply(owner, handle_id, info.st_dev, info.st_ino, &command->lock);
-            if (status == 2) return ENOMEM;
-            result->length = sprintf(body, "{\"result\":{\"status\":%d}}", status == 0 ? 0 : 1);
+            const enum peer_locks_outcome status =
+                peer_locks_apply(owner, handle_id, info.st_dev, info.st_ino, &command->lock);
+            if (status == peer_locks_no_memory) return ENOMEM;
+            result->length = sprintf(body, "{\"result\":{\"status\":%d}}", (int)status);
         } else {
             struct lock_answer answer;
             peer_locks_query(owner, info.st_dev, info.st_ino, &command->lock, &answer);
             result->length = sprintf(body, "{\"result\":{\"type\":%u,\"start\":%llu,\"length\":%llu,\"procId\":%u,\"clientId\":\"\"}}",
                 answer.type, (unsigned long long)answer.start, (unsigned long long)answer.length, answer.proc_id);
         }
+        return 0;
+    }
+    if (command->operation == path_claim_mapping) {
+        if (!writable) return EROFS;
+        if (handle < 0 || !handle_writable) return EBADF;
+        if (fstat(handle, &info)) return errno;
+        const enum peer_locks_outcome status =
+            peer_locks_claim_mapping(owner, handle_id, info.st_dev, info.st_ino, command->cache);
+        if (status == peer_locks_no_memory) return ENOMEM;
+        result->claimed = status == peer_locks_granted;
+        result->length = sprintf(body, "{\"result\":{\"status\":%d}}", (int)status);
         return 0;
     }
     if (lstat(root_path, &info)) return errno;

@@ -39,7 +39,6 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   const grant = parsed.value;
   if (grant.exporter !== target.id || grant.job !== expected.job || grant.export !== expected.export || grant.mode !== expected.mode ||
       grant.snapshot !== expected.snapshot || !grant.url.startsWith("https://")) throw fault("EACCES", "Invalid approved mount grant");
-  if (grant.expiresAt <= Date.now()) throw fault("EACCES", "Mount grant expired");
   const session = await sessions.connect(target, signal);
   const stream = session.frames.newStream();
   const timeout = () => AbortSignal.timeout(30_000);
@@ -98,7 +97,6 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
       throw fault("EBADF", "Peer mount is closed");
     }
     const deadline = op === "closeFile" ? timeout() : AbortSignal.any([timeout(), signal]);
-    if (grant.expiresAt <= Date.now() && op !== "closeFile") throw fault("EACCES", "Mount grant expired");
     try {
       if (op === "read" || op === "write") {
         const read = op === "read";

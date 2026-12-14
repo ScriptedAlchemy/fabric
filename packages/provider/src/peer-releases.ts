@@ -91,7 +91,7 @@ export async function publishPeerReleases(directories: readonly string[],
     const bytes = publication?.files.get(asked.value.path);
     if (!publication || bytes === undefined) throw new Error("Release file is not published");
     const stop = AbortSignal.any([binding.stop.signal, signal]);
-    const lease = await leases.bind(session.peer, Number.MAX_SAFE_INTEGER, binding.stop.signal, deadline => {
+    const lease = await leases.bind(session.peer, binding.stop.signal, deadline => {
       if (binding.handle) session.native?.renew(binding.handle, deadline);
     });
     binding.lease = lease;

@@ -75,7 +75,7 @@ export function servePeerApplicationHost(options: {
   async function membership(session: PeerSession, signal: AbortSignal) {
     let current = binding.get(session);
     if (current === undefined) {
-      current = leases.bind(session.peer, Number.MAX_SAFE_INTEGER, session.frames.signal, () => {});
+      current = leases.bind(session.peer, session.frames.signal, () => {});
       binding.set(session, current);
       void current.then(lease => {
         const forget = () => { if (binding.get(session) === current) binding.delete(session); };

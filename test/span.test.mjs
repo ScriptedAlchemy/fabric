@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { buffer } from "node:stream/consumers";
@@ -13,6 +13,7 @@ import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { publishExport } from "../packages/cli/src/share.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { buildMapwrite, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
@@ -95,10 +96,12 @@ for (const backend of ["wasm", "native-vm"]) {
         const records = join(fleet.directory, "storage.jsonl");
         const span = (providers, script, extra = []) => fleet.run(["span", ...providers.flatMap(name => ["--provider", name]),
           "--origin", "fleet-1", "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work",
-          "--record", records, ...extra, "--", "/bin/sh", "-c", script]).catch(error => error);
+          "--record", records, "--env", "FABRIC_SPAN=local", ...extra, "--", "/bin/sh", "-c", script]).catch(error => error);
         const remoteShells = async () => (await readFile(records, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line))
           .filter(record => record.provider.name === "fleet-2" && record.argv0 === "/bin/sh").length;
-        // The probes live on the user's export, so their paths name no /dev/shm and FABRIC_SPAN=remote does place them.
+        // Every command here starts with FABRIC_SPAN=local, so that a guest of one vCPU, which the origin's own reading can show as
+        // full, never moves a command by load. FABRIC_SPAN=remote in a command places it. The probes live on the user's export, so
+        // their paths name no /dev/shm.
         const refused = ["/", "/etc", "/run", "/dev"];
         await writeFile(join(root, "probe.sh"), `for d in ${refused.join(" ")}; do if e=$( { : > $d/span-probe; } 2>&1 ); ` +
           `then echo "$d writable"; else echo "$d \${e##*: }"; fi; done; echo x > /dev/null && echo devices-usable\n`);
@@ -108,6 +111,17 @@ for (const backend of ["wasm", "native-vm"]) {
         const two = await span(["fleet-1", "fleet-2"], "/bin/sh /work/probe.sh; FABRIC_SPAN=remote /bin/sh /work/probe.sh");
         assert.deepEqual(two.stdout.trimEnd().split("\n"), [...expected, ...expected], two.stderr);
         assert.equal(await remoteShells(), 1);
+        if (backend === "native-vm") {
+          await writeFile(join(root, "mounts.sh"), `awk '$2 == "/" { print $3, ($4 ~ /^ro,/), ($4 ~ /upperdir=\\/run\\/fabric\\/work\\/upper/) } ` +
+            `$3 == "tmpfs" || $3 == "ramfs" { print "memory", $2 }' /proc/mounts\n`);
+          const mounts = await span(["fleet-1", "fleet-2"], "/bin/sh /work/mounts.sh; FABRIC_SPAN=remote /bin/sh /work/mounts.sh");
+          const lines = mounts.stdout.trimEnd().split("\n");
+          assert.deepEqual(lines.filter(line => !line.startsWith("memory ")), ["overlay 1 1", "overlay 1 1"], mounts.stderr);
+          assert.ok(lines.includes("memory /dev/shm"), mounts.stdout);
+          for (const path of ["/", "/tmp", "/var/tmp", "/run", "/root"]) assert.ok(!lines.includes(`memory ${path}`), mounts.stdout);
+          assert.equal(await remoteShells(), 1);
+          await rm(join(root, "mounts.sh"));
+        }
         // /dev/shm is private to each member.
         await writeFile(join(root, "marker.sh"), 'echo "$1" > /dev/shm/marker-$1; echo $(ls /dev/shm | grep marker)\n');
         const markers = await span(["fleet-1", "fleet-2"], "/bin/sh /work/marker.sh origin; FABRIC_SPAN=remote /bin/sh /work/marker.sh remote");
@@ -139,6 +153,44 @@ for (const backend of ["wasm", "native-vm"]) {
         assert.match(home.stderr, /the export mounted at \/root\/project would be hidden by the span's shared \/root/, home.stderr);
         // /tmp lives in its own export for the run, so the user's export holds only what the commands and this test wrote there.
         assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "marker.sh", "note", "probe.sh", "span"]);
+      });
+
+      await t.test("one span member at a time maps a shared file writable", { skip: spanBuildUnavailable() ?? false }, async () => {
+        await mkdir(join(root, ".tools"));
+        await copyFile(buildMapwrite(join(fleet.directory, "tools")), join(root, ".tools/mapwrite"));
+        await chmod(join(root, ".tools/mapwrite"), 0o755);
+        const records = join(fleet.directory, "mapping.jsonl");
+        const script = `m=/work/.tools/mapwrite; h=$(awk -F: '$3 == 0 { print $6; exit }' /etc/passwd)
+for f in /tmp/index /work/index "$h/index"; do
+  for holder in local remote; do
+    if [ $holder = local ]; then other=remote; else other=local; fi
+    printf OOOOOOOO > $f; : > $f.out
+    FABRIC_SPAN=$holder $m hold $f $f.stop >> $f.out 2>&1 </dev/null & pid=$!
+    until grep -q MAPPED $f.out; do kill -0 $pid || break; sleep 0.05; done
+    echo "$f $holder holds: other member $(FABRIC_SPAN=$other $m try $f), same member $(FABRIC_SPAN=$holder $m try $f)"
+    : > $f.stop; wait $pid; rm $f.stop
+    FABRIC_SPAN=$other $m write $f NNNN
+    echo "$f $holder released: other member wrote $?, holder's member maps $(FABRIC_SPAN=$holder $m try $f), reads $(FABRIC_SPAN=$holder /bin/cat $f)"
+  done
+done`;
+        const { stdout, stderr } = await fleet.run(["span", "--provider", "fleet-1", "--provider", "fleet-2", "--origin", "fleet-1",
+          "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work", "--record", records,
+          "--", "/bin/sh", "-c", script]);
+        const file = /^\/\S+\/index /;
+        const lines = stdout.trimEnd().split("\n");
+        assert.equal(lines.length, 12, stdout + stderr);
+        for (const [index, line] of lines.entries()) {
+          assert.match(line, file, stdout);
+          const holder = index % 4 < 2 ? "local" : "remote";
+          assert.equal(line.replace(file, ""), index % 2 === 0
+            ? `${holder} holds: other member REFUSED EAGAIN, same member MAPPED OOOOOOOO`
+            : `${holder} released: other member wrote 0, holder's member maps MAPPED NNNNOOOO, reads NNNNOOOO`, stdout + stderr);
+        }
+        assert.deepEqual([...new Set(lines.map(line => line.split(" ")[0]))].slice(0, 2), ["/tmp/index", "/work/index"]);
+        const placed = (await readFile(records, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line))
+          .filter(entry => entry.provider.name === "fleet-2" && ["/work/.tools/mapwrite", "/bin/cat"].includes(entry.argv0));
+        assert.equal(placed.length, 3 * (2 + 4), JSON.stringify(placed.map(entry => entry.argv0)));
+        assert.equal(await readFile(join(root, "index"), "utf8"), "NNNNOOOO", "the owner holds the last mapped write");
       });
 
       await t.test("Ctrl-C cancels a span blocked on CLI stdout", async t => {

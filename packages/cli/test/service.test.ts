@@ -211,7 +211,7 @@ test("invalid provider options cannot replace a working service configuration", 
   const unit = readFileSync(paths.unitPath, "utf8");
   calls.length = 0;
   for (const args of [
-    ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"],
+    ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"], ["--work-disk-mib", "8"],
     ["--listen", "127.0.0.1:70000"], ["--name", ""], ["--fabric-name", ""],
     ["--workspace", "missing-separator"], ["--workspace", "work=one", "--workspace", "work=two"],
   ]) {

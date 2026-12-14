@@ -137,11 +137,13 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   };
 }
 
-type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "hosts">;
+type NativeGuestOptions = Omit<NonNullable<Parameters<typeof runNativeJob>[2]>, "assetBase" | "imageDir" | "hosts" | "workDiskDir">;
+
+const workDiskDirectory = () => join(fabricHome(), "work-disks");
 
 /** Run one command in a native VM. The guest's agent reports what it observed of its own size. */
 export async function nativeGuest([file, ...args]: Command, options: NativeGuestOptions & { signal: AbortSignal }) {
-  const result = await runNativeJob(file, args, { ...nativeOptions, ...options });
+  const result = await runNativeJob(file, args, { ...nativeOptions, workDiskDir: workDiskDirectory(), ...options });
   const { bootMs, execMs, stopMs } = result.timing;
   return {
     exitCode: result.exitCode,
@@ -164,7 +166,7 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
   await using roots = new AsyncDisposableStack();
   let prepared;
   if (root !== undefined || image !== undefined) {
-    const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), signal,
+    const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), workDiskDir: workDiskDirectory(), signal,
       onBuild: () => report(`fabric: building a root image from ${image?.reference ?? root}. Later runs reuse it.`) };
     prepared = roots.use(image
       ? await prepareContainerRoot(image.identity, image.platform, image.reference, archive => exportContainerImage(image, archive, signal), options)

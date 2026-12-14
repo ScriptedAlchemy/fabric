@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { ParseArgsOptionsConfig } from "node:util";
 import { membershipName } from "@fabric/contract/membership";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
+import { defaultWorkDiskMiB, parseWorkDiskMiB } from "@fabric/guest/work-disk";
 
 /** Flags shared by `fabric up` and `fabric join`. `fabric service install` records the same set. */
 export const providerFlagOptions = {
@@ -19,6 +20,7 @@ export const providerFlagOptions = {
   "memory-budget-mib": { type: "string" },
   "memory-floor-mib": { type: "string" },
   "max-jobs": { type: "string" },
+  "work-disk-mib": { type: "string" },
 } satisfies ParseArgsOptionsConfig;
 
 /** Validate the endpoint without probing interfaces or opening a listener. */
@@ -44,6 +46,7 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
   if (floor !== undefined && (!/^\d+$/.test(floor) || !Number.isSafeInteger(memoryFloorMiB))) {
     throw new Error("--memory-floor-mib must be a non-negative integer");
   }
+  const workDiskMiB = values["work-disk-mib"] === undefined ? defaultWorkDiskMiB() : parseWorkDiskMiB(values["work-disk-mib"], "--work-disk-mib");
   if ((command === "up" && values["invite-file"] !== undefined) || (command === "join" && values["fabric-name"] !== undefined)) {
     throw new Error("Use an invite to choose the fabric when joining");
   }
@@ -57,5 +60,5 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
   });
   const workspaces: Record<string, string> = Object.fromEntries(pairs);
   if (Object.keys(workspaces).length !== pairs.length) throw new Error("Each workspace name may be configured once");
-  return { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, name, workspaces };
+  return { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces };
 }

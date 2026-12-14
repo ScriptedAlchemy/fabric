@@ -19,7 +19,7 @@
 // old size). An open file keeps its node after the path is renamed or
 // removed.
 
-import { FS_DEFAULT_OWNER, FsError, type FsAttr, type FsDirEntry, type FsFile, type Fs, type FsOpenFlags, type FsSetAttr, type FsStatFs } from "./fs.ts";
+import { FS_DEFAULT_OWNER, FsError, FsMappingClaim, type FsAttr, type FsDirEntry, type FsFile, type Fs, type FsOpenFlags, type FsSetAttr, type FsStatFs } from "./fs.ts";
 
 /** A file's content in a tree: text (UTF-8), bytes, or a function evaluated once per open. */
 export type FsTreeFile = string | Uint8Array | (() => string | Uint8Array);
@@ -59,6 +59,7 @@ interface MemNode {
 	dynamic?: () => string | Uint8Array;
 	children?: Map<string, MemNode>;
 	target?: string;
+	claim?: FsMappingClaim;
 }
 
 function parts(path: string): string[] {
@@ -360,11 +361,11 @@ export class MemoryFs implements Fs {
 			this.#truncate(n, 0);
 			this.#emit("truncate", path);
 		}
-		return this.#file(n, path);
+		return this.#file(n, path, flags.write);
 	}
 
 	/** An open file on a node: keeps working after renames and removal. `path` is only for the change reports. */
-	#file(n: MemNode, path: string): FsFile {
+	#file(n: MemNode, path: string, writable: boolean): FsFile {
 		if (n.dynamic) {
 			// A computed file: one evaluation for the life of the open file.
 			const b = this.#bytes(n);
@@ -377,7 +378,7 @@ export class MemoryFs implements Fs {
 				},
 			};
 		}
-		return {
+		const file: FsFile = {
 			read: (offset, length) => {
 				const b = this.#bytes(n);
 				return b.subarray(Math.min(offset, b.length), Math.min(offset + length, b.length));
@@ -392,7 +393,15 @@ export class MemoryFs implements Fs {
 				this.#setattr(n, attr);
 				this.#emit(attr.size !== undefined ? "truncate" : "setattr", path);
 			},
+			claimMapping: (from) => {
+				if (!writable) throw new FsError("EBADF");
+				return (n.claim ??= new FsMappingClaim()).claim(file, from);
+			},
+			close: () => {
+				if (n.claim?.releaseLastHolder(file)) n.claim = undefined;
+			},
 		};
+		return file;
 	}
 
 	create(path: string, mode: number): FsFile {
@@ -402,7 +411,7 @@ export class MemoryFs implements Fs {
 		dir.children!.set(name, n);
 		this.#touchDir(dir);
 		this.#emit("create", path);
-		return this.#file(n, path);
+		return this.#file(n, path, true);
 	}
 
 	mkdir(path: string, mode: number): void {

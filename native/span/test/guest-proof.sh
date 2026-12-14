@@ -218,7 +218,7 @@ expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 
 
 # A member stops when its hub goes, and ends a descendant in its own session that holds the root's output.
 stophang_root=00112233-4455-6677-8899-aabbccddeeff
-( printf '%s\n' '{"t":"capacity","remote":0}'
+( printf '%s\n' '{"t":"capacity","remote":0,"running":0,"routed":0}'
   printf '{"t":"spawn","id":"%s","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started > stophang.ready"],"env":[],"cwd":"","stdin":"null-device","supervise":true}\n' "$stophang_root"
   /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
 sleep30() { for f in /proc/[0-9]*/cmdline; do [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 30 " ] && { f=${f%/cmdline}; echo "${f#/proc/}"; }; done; }

@@ -13,6 +13,8 @@ import { guestObservation } from "./kernel-info.ts";
 import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
 import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
+import { defaultWorkDiskDirectory, defaultWorkDiskMiB, openWorkDisks, pinWorkDisk, releaseWorkDisk, workDiskBytesPerInode, workDiskSerial } from "./work-disk.ts";
+import type { WorkDisk } from "./work-disk.ts";
 import { abortable } from "./abort.ts";
 import type { Disk, Hypervisor, LocalImage } from "./linux-image.ts";
 import type { GuestEvent, LocalPlacement, RunTiming } from "./run.ts";
@@ -79,8 +81,8 @@ interface PayloadOptions {
   input?: JobBytes;
   onStdin?: (writer: PeerJobWriter) => void;
   /**
-   * A root image from prepareRoot. The job runs in that filesystem under a RAM overlay, with HOME
-   * from the user's passwd entry, in place of the native image's BusyBox userland.
+   * A root image from prepareRoot. The job runs in that filesystem, with HOME from the user's passwd
+   * entry, in place of the native image's BusyBox userland. Its writes go to the VM's work disk.
    */
   root?: { image: string };
 }
@@ -121,6 +123,16 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   onEvent?: (event: GuestEvent) => void;
 }
 
+/** What runNativeJob takes beyond the options that drive a launched VM. */
+export interface RunNativeJobOptions extends NativeJobOptions {
+  /** A fully allocated private work disk. runNativeJob takes ownership after verifying the file. */
+  workDisk?: WorkDisk;
+  /** Without `workDisk`, the size of the disk runNativeJob allocates. Defaults to FABRIC_WORK_DISK_MIB, or 8192. */
+  workDiskMiB?: number;
+  /** Without `workDisk`, the directory on local disk that holds it. Defaults to `work-disks` under the native helper cache. */
+  workDiskDir?: string;
+}
+
 interface AgentHello {
   kernel: string;
   arch: string;
@@ -149,7 +161,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 8;
+export const nativeJobProtocol = 10;
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
@@ -288,7 +300,8 @@ function bytes(value: JobBytes, label: string) {
 
 const rootSerial = "fabric-root";
 
-export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits }: PayloadOptions = {}, mounts: readonly JobMount[] = []) {
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits }: PayloadOptions = {}, mounts: readonly JobMount[] = [],
+  work?: Pick<WorkDisk, "bytes" | "filesystem">) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
   const path = root ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/bin";
@@ -300,6 +313,7 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
     env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined || onStdin !== undefined, mounts,
     ...(root && { root: { serial: rootSerial } }),
+    ...(work && { work: { serial: workDiskSerial, bytes: work.bytes, bytesPerInode: workDiskBytesPerInode, ...work.filesystem } }),
     ...(workspaceEdits && { workspaceEdits }),
     ...(workspaceChanges && { workspaceChanges }),
   }));
@@ -329,7 +343,7 @@ export async function validateMounts(mounts: readonly Mount[]) {
 /** A virtio-blk serial holds at most 20 bytes, and the helper and QEMU take it as an option value. */
 export async function validateDisks(disks: readonly Disk[]): Promise<Disk[]> {
   const serials = new Set<string>();
-  return Promise.all(disks.map(async ({ host, serial, readOnly }) => {
+  return Promise.all(disks.map(async ({ host, serial, readOnly, reserved }) => {
     if (typeof serial !== "string" || !/^[A-Za-z0-9_-]{1,20}$/.test(serial) || serials.has(serial)) {
       throw new TypeError(`Invalid or duplicated disk serial ${serial}`);
     }
@@ -337,7 +351,7 @@ export async function validateDisks(disks: readonly Disk[]): Promise<Disk[]> {
     if (typeof readOnly !== "boolean") throw new TypeError("readOnly must be a boolean");
     host = resolve(host);
     if (!(await stat(host)).isFile()) throw new TypeError(`${host} is not a regular file`);
-    return { host, serial, readOnly };
+    return { host, serial, readOnly, ...(reserved && { reserved }) };
   }));
 }
 
@@ -433,9 +447,28 @@ const emitter = (onEvent: NativeJobOptions["onEvent"]) => (type: string, fields:
 
 /**
  * Run one command in a local Linux VM. Output callbacks receive Buffer chunks and
- * collection keeps at most maxOutputBytes per stream (8 MiB by default).
+ * collection keeps at most maxOutputBytes per stream (8 MiB by default). Everything the command writes
+ * outside its mounts and /dev/shm goes to a preallocated disk of its own, which is gone when the VM exits.
  */
-export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
+export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] = [], { workDisk, workDiskMiB, workDiskDir, ...options }: RunNativeJobOptions = {}): Promise<NativeJobOutcome> {
+  let work: WorkDisk | undefined;
+  let pinned: Awaited<ReturnType<typeof pinWorkDisk>> | undefined;
+  try {
+    return await launchNativeJob(command, args, options, async signal => {
+      const disk = workDisk ?? (work = await (await openWorkDisks(workDiskDir ?? defaultWorkDiskDirectory()))
+        .allocate(workDiskMiB ?? defaultWorkDiskMiB(), signal));
+      pinned = await pinWorkDisk(disk);
+      work = disk;
+      return { disk, ...pinned };
+    });
+  } finally {
+    try { if (pinned) await pinned.file.close(); }
+    finally { if (work) await releaseWorkDisk(work); }
+  }
+}
+
+async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], options: NativeJobOptions,
+  workDisk: (signal: AbortSignal) => Promise<{ disk: WorkDisk } & Awaited<ReturnType<typeof pinWorkDisk>>>): Promise<NativeJobOutcome> {
   const { cpus, memoryMiB } = jobLimits(options);
   const { signal, input, onStdin } = options;
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
@@ -449,13 +482,16 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     return { fs, path: guest, tag: `fabric.export${index}`, readOnly, ...(immutable && { immutable: true as const }) };
   });
   const ports = exports.map(({ tag }) => tag);
-  const disks = await validateDisks([
+  const attached = await validateDisks([
     ...(options.root ? [{ host: options.root.image, serial: rootSerial, readOnly: true }] : []), ...options.disks ?? []]);
   jobPayload(command, args, options);
   const probe = await probeForJob(options);
   if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
   const { executable, hypervisor, imageDir, kernel, imageDigest } = probe;
   const vz = hypervisor === "vz";
+  if (attached.some(({ serial }) => serial === workDiskSerial)) throw new TypeError(`Invalid or duplicated disk serial ${workDiskSerial}`);
+  const { disk: work, file, path } = await workDisk(signal ?? new AbortController().signal);
+  const disks = [...attached, { host: vz ? path : "/dev/fdset/1", serial: workDiskSerial, readOnly: false, reserved: true }];
   // VZ resets the auxiliary serial stream when a 9p frame reaches 64 KiB.
   const msize = vz ? (64 << 10) - 1 : 1 << 20;
   const image = { kernel: join(imageDir, kernel), initrd: join(imageDir, "initramfs.cpio.gz"),
@@ -467,20 +503,25 @@ export async function runNativeJob(command: JobBytes, args: readonly JobBytes[] 
     ...exports.map(({ tag, path, readOnly, immutable }) => ({
       tag, path, readOnly, type: "export" as const, msize, ...(immutable && { immutable }),
     })),
-  ]);
+  ], work);
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
+  const stdio: ("pipe" | number)[] = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
   const vmArgs = vz
     ? ["boot", "--job", "1", "--kernel", image.kernel, "--initrd", image.initrd, "--append", image.append,
       "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--shares", JSON.stringify(mounts),
       "--disks", JSON.stringify(disks), "--exports", JSON.stringify(ports)]
     : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
-      "fabric-kvm", String(process.pid), executable, ...qemuJobArguments(process.arch, image, mounts, ports)];
+      "fabric-kvm", String(process.pid), executable, "-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports)];
+  if (!vz) stdio.push(file.fd);
   signal?.throwIfAborted();
   emitter(options.onEvent)("boot", { cpus, memoryMiB });
   const start = performance.now();
-  const stdio = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio });
-  return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, options);
+  return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, { ...options,
+    onEvent(event) {
+      if (!vz && event.type === "booted") void releaseWorkDisk(work);
+      options.onEvent?.(event);
+    } });
 }
 
 /** The launched VM: console on stdout, launcher diagnostics on stderr, the control port from descriptor 3 and the exports after it. */

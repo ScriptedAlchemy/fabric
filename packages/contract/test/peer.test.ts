@@ -7,6 +7,7 @@ import {
   encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
   encodePeerJobInput, encodePeerJobInputReply, parsePeerJobInput, parsePeerJobInputReply, peerBulkBytes, peerJobControl,
   peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation, parsePeerFilesystemReply,
+  isUnboundMountName, newUnboundMountName,
 } from "../src/peer.ts";
 import { doneOutcome, guestJob, providerId } from "./fixtures.ts";
 import { decodeJsonText } from "../src/validation.ts";
@@ -107,6 +108,36 @@ test("peer lock requests use one parsed 28-byte path frame", () => {
   assert.deepEqual(decodePeerPath(get), { op: "getLock", args: ["42", query] });
   get[2] = 1;
   assert.throws(() => decodePeerPath(get), TypeError);
+});
+
+test("a peer mapping claim names its handle and its guest page cache in 12 bytes", () => {
+  const body = encodePeerPath("claimMapping", ["42", { cache: 7 }]);
+  assert.ok(body);
+  assert.deepEqual([...body], [9, 0, 0, 0, 42, 0, 0, 0, 7, 0, 0, 0]);
+  assert.deepEqual(decodePeerPath(body), { op: "claimMapping", args: ["42", { cache: 7 }] });
+  assert.deepEqual(decodePeerPath(encodePeerPath("claimMapping", ["4294967295", { cache: 0xffffffff }])!),
+    { op: "claimMapping", args: ["4294967295", { cache: 0xffffffff }] });
+  assert.throws(() => encodePeerPath("claimMapping", ["42", { cache: 7, mount: "0123456789abcdef0123456789abcdef-1" }]), TypeError,
+    "a peer claim carries no mount name: the owner knows a bound mount by its grant");
+  for (const args of [["42"], ["42", 7], ["42", {}], ["42", { cache: 0 }], ["42", { cache: 1.5 }], ["42", { cache: 2 ** 32 }],
+    ["42", { cache: "7" }], ["0", { cache: 7 }], ["42", { cache: 7 }, 1]]) {
+    assert.throws(() => encodePeerPath("claimMapping", args), TypeError, JSON.stringify(args));
+  }
+  for (const change of [(bytes: Uint8Array) => bytes.slice(0, 11), (bytes: Uint8Array) => Uint8Array.from([...bytes, 0]),
+    (bytes: Uint8Array) => bytes.with(1, 1), (bytes: Uint8Array) => bytes.with(2, 1), (bytes: Uint8Array) => bytes.with(3, 1),
+    (bytes: Uint8Array) => bytes.with(4, 0), (bytes: Uint8Array) => bytes.with(8, 0)]) {
+    assert.throws(() => decodePeerPath(change(body)), TypeError);
+  }
+  const lock = encodePeerPath("lockFile", ["42", { type: 1, block: false, start: 0, length: 0, procId: 7 }])!;
+  assert.throws(() => decodePeerPath(lock.with(0, 9)), TypeError);
+
+  const first = newUnboundMountName(), second = newUnboundMountName();
+  assert.notEqual(first, second);
+  for (const name of [first, second]) assert.ok(isUnboundMountName(name), name);
+  for (const value of [undefined, 1, "", "-1", "0123456789abcdef0123456789abcdef-0",
+    "0123456789abcdef0123456789abcdef-01", "0123456789ABCDEF0123456789ABCDEF-1", "0123456789abcdef0123456789abcdef-1-1"]) {
+    assert.equal(isUnboundMountName(value), false, JSON.stringify(value));
+  }
 });
 
 test("a peer job submission, its reply and its records have one wire shape", () => {

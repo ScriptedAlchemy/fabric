@@ -17,6 +17,7 @@ flowchart LR
 
 - The same Fabric build on every machine, with `fabric` on the `PATH`.
 - OpenSSL on the `PATH`. The first start creates the provider's TLS key and certificate in `FABRIC_HOME`.
+- On Linux, util-linux `flock` on the `PATH` and `/proc/self/fd`. The provider uses them to lock startup in its home and open its local control socket.
 - For native guests on Linux, read and write access to `/dev/kvm` for the user that runs the provider.
 
 ## Start a two-provider lab on one machine
@@ -104,6 +105,7 @@ A provider admits jobs while their CPUs and declared RAM fit. Pass these flags t
 - `--max-jobs N` caps concurrent guest and workspace jobs. `--max-jobs 1` runs them one at a time.
 - `--memory-budget-mib N` caps the declared RAM of active guests. The default leaves 10% of the effective memory limit for the host.
 - `--memory-floor-mib N` keeps live memory available for other work. The default is 1 GiB or 5% of the effective memory limit, whichever is larger.
+- `--work-disk-mib N` sizes the [work disk](../reference.md#work-disks) of each native guest. The default is 8192. The provider allocates it under `FABRIC_HOME/work-disks` before it admits the job and keeps 10 GiB of the filesystem free. The provider admits native guests within its CPU, RAM, job-slot, and disk limits. If the disk does not fit, Fleet can try another provider.
 
 A job that no provider can take stays queued until its deadline and names the short resource. A cancelled guest keeps its declared RAM reserved until its worker stops. [Guest memory admission](../../demos/fabric/MEMBERSHIP.md#guest-memory-admission)
 

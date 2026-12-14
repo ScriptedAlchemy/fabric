@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -32,6 +32,7 @@ function start(args, env) {
       for (;;) {
         const match = /^Fabric \S+ provider (\S+) (SHA256:[a-f0-9]{64}) at (https:\/\/\S+)/m.exec(stdout);
         if (match?.[1] && match[2] && match[3]) return { name: match[1], id: match[2], url: match[3] };
+        if (stdout.includes("Mount grants are issued to ")) return { stdout };
         if (child.exitCode !== null || child.signalCode !== null) break;
         await delay(50, undefined, { signal: deadline });
       }
@@ -69,18 +70,19 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
     for (const provider of running.reverse()) await provider.stop();
     await rm(root, { recursive: true, force: true });
   });
-  const seedHome = join(root, "seed");
-  const memberHome = join(root, "member");
+  const seedHome = join(root, process.platform === "linux" ? "s".repeat(115) : "seed");
+  const memberHome = join(root, process.platform === "linux" ? "é".repeat(65) : "member");
   const ignoredHome = join(root, "ignored");
   const seedEnv = { ...process.env, FABRIC_HOME: seedHome };
-  const seed = start(["up", "--fabric-name", "service", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce"], seedEnv);
+  const seedArgs = ["up", "--fabric-name", "service", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce", "--memory-floor-mib", "20480"];
+  const seed = start(seedArgs, seedEnv);
   running.push(seed);
   await seed.ready;
 
   const invite = join(root, "member.invite");
   await run(process.execPath, [bin, "invite", "--out", invite], { env: seedEnv, timeout: 15_000 });
   const paths = serviceLayout({ platform: "linux", homeDirectory: join(root, "user"), uid: 1000 });
-  const joinArgs = ["join", "--invite-file", invite, "--name", "member", "--listen", "127.0.0.1:0", "--no-announce", "--max-jobs", "2", "--memory-floor-mib", "0"];
+  const joinArgs = ["join", "--invite-file", invite, "--name", "member", "--listen", "127.0.0.1:0", "--no-announce", "--max-jobs", "2", "--memory-floor-mib", "20480"];
   await installService(joinArgs, {
     paths,
     fabricHome: memberHome,
@@ -100,10 +102,28 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   running.push(first);
   const joined = await first.ready;
   assert.equal(joined.name, "member");
+  assert.notEqual(joined.id, (await seed.ready).id);
+  for (const home of [seedHome, memberHome]) {
+    const socket = join(home, "control.sock");
+    assert.ok((await lstat(socket)).isSocket(), socket);
+    t.diagnostic(`control socket (${Buffer.byteLength(socket)} bytes) ${socket}`);
+  }
   assert.equal(existsSync(join(memberHome, "membership.json")), true);
   assert.equal(existsSync(join(ignoredHome, "membership.json")), false);
   const listed = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
   assert.match(listed.stdout, /^member {2}ready {2}/m);
+
+  const shared = join(root, "shared");
+  await mkdir(shared);
+  const share = start(["share", shared, "--as", "control-proof"], { ...memberEnv, FABRIC_HOME: memberHome });
+  running.push(share);
+  assert.match((await share.ready).stdout, new RegExp(`from ${joined.id}, read-write`));
+  await assert.rejects(run(process.execPath, [bin, "unshare", "control-proof"], { env: seedEnv, timeout: 15_000 }), /No export/);
+  const unshared = await run(process.execPath, [bin, "unshare", "control-proof"], {
+    env: { ...memberEnv, FABRIC_HOME: memberHome }, timeout: 15_000,
+  });
+  assert.match(unshared.stdout, /Stopped exporting/);
+  await share.stop();
   // Install reads the files in `savedState` before it replaces a running service. A JSON file a provider saves and
   // that table does not list would escape that check.
   const listedFiles = Object.values(savedState).map(entry => entry.file);
@@ -114,6 +134,7 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   }
 
   await first.stop();
+  assert.equal(existsSync(join(memberHome, "control.sock")), false);
   await rm(invite);
   const second = start(serviceArgs, memberEnv);
   running.push(second);
@@ -128,9 +149,13 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   const seedAt = (await seed.ready).url;
   await seed.crash();
   assert.equal(existsSync(join(seedHome, "control.sock")), true);
-  const restartedSeed = start(["up", "--fabric-name", "service", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce"], seedEnv);
+  const restartedSeed = start(seedArgs, seedEnv);
   running.push(restartedSeed);
   assert.equal((await restartedSeed.ready).url, seedAt);
   const afterCrash = await run(process.execPath, [bin, "ls"], { env: seedEnv, encoding: "utf8", timeout: 15_000 });
   assert.match(afterCrash.stdout, /^member {2}ready {2}/m);
+  await second.stop();
+  await restartedSeed.stop();
+  assert.equal(existsSync(join(memberHome, "control.sock")), false);
+  assert.equal(existsSync(join(seedHome, "control.sock")), false);
 });

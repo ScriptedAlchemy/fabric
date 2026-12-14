@@ -1,0 +1,186 @@
+From: ScriptedAlchemy <zackary.l.jackson@gmail.com>
+Subject: [PATCH] 9p: let one page cache at a time map a file shared and writable
+
+Each 9P client writes back a shared mapping from its own page cache. Two
+clients that map one file shared and writable overwrite each other's
+pages, and each reads pages the other has since changed. Taking a lock
+does not help, because it drops only the pages that are not mapped.
+
+Ask the server before making such a mapping. A Tlock with
+P9_LOCK_FLAGS_MAP_CLAIM claims the file for the page cache named in
+proc_id, and the server grants it while no other page cache holds a
+claim. A refused claim fails the mmap with EAGAIN. A server that cannot
+answer fails it with its own error, so no mapping is made unclaimed.
+
+The claim belongs to the open file and ends at its clunk, once the mapped
+writes have reached the server. A mount makes one inode for each lookup,
+so two names of one file are two page caches and get two numbers.
+
+The first claim among the open files of a page cache drops its pages,
+which another client may have changed since they were read.
+
+---
+diff --git a/fs/9p/v9fs.h b/fs/9p/v9fs.h
+--- a/fs/9p/v9fs.h
++++ b/fs/9p/v9fs.h
+@@ -140,6 +140,8 @@ struct v9fs_inode {
+ 	struct netfs_inode netfs; /* Netfslib context and vfs inode */
+ 	struct p9_qid qid;
+ 	unsigned int cache_validity;
++	u32 map_cache;
++	unsigned int map_claims;
+ 	struct mutex v_mutex;
+ };
+ 
+diff --git a/fs/9p/vfs_dir.c b/fs/9p/vfs_dir.c
+--- a/fs/9p/vfs_dir.c
++++ b/fs/9p/vfs_dir.c
+@@ -232,7 +232,14 @@ int v9fs_dir_release(struct inode *inode, struct file *filp)
+ 
+ 	if (fid) {
+ 		if ((S_ISREG(inode->i_mode)) && (filp->f_mode & FMODE_WRITE))
+-			retval = filemap_fdatawrite(inode->i_mapping);
++			retval = fid->map_claim ?
++				filemap_write_and_wait(inode->i_mapping) :
++				filemap_fdatawrite(inode->i_mapping);
++		if (fid->map_claim) {
++			mutex_lock(&v9inode->v_mutex);
++			v9inode->map_claims--;
++			mutex_unlock(&v9inode->v_mutex);
++		}
+ 
+ 		spin_lock(&inode->i_lock);
+ 		hlist_del(&fid->ilist);
+diff --git a/fs/9p/vfs_file.c b/fs/9p/vfs_file.c
+--- a/fs/9p/vfs_file.c
++++ b/fs/9p/vfs_file.c
+@@ -30,6 +30,83 @@
+ 
+ static const struct vm_operations_struct v9fs_mmap_file_vm_ops;
+ 
++#define V9FS_MAP_CACHE_NONE 0
++#define V9FS_MAP_CACHES_EXHAUSTED -1
++
++static atomic_t v9fs_map_caches;
++
++static u32 v9fs_map_cache_or_none(struct v9fs_inode *v9inode)
++{
++	u32 id = READ_ONCE(v9inode->map_cache);
++	int counted;
++
++	if (id != V9FS_MAP_CACHE_NONE)
++		return id;
++	counted = atomic_fetch_add_unless(&v9fs_map_caches, 1, V9FS_MAP_CACHES_EXHAUSTED);
++	if (counted == V9FS_MAP_CACHES_EXHAUSTED)
++		return V9FS_MAP_CACHE_NONE;
++	id = (u32)counted + 1;
++	if (cmpxchg(&v9inode->map_cache, V9FS_MAP_CACHE_NONE, id))
++		id = READ_ONCE(v9inode->map_cache);
++	return id;
++}
++
++static int v9fs_drop_pages_other_caches_may_have_changed(struct inode *inode)
++{
++	int err = filemap_write_and_wait(inode->i_mapping);
++
++	if (!err)
++		err = invalidate_inode_pages2(inode->i_mapping);
++	return err;
++}
++
++static int v9fs_claim_mapping_locked(struct file *filp)
++{
++	struct inode *inode = file_inode(filp);
++	struct v9fs_inode *v9inode = V9FS_I(inode);
++	struct p9_fid *fid = filp->private_data;
++	struct p9_flock flock = {
++		.type = P9_LOCK_TYPE_WRLCK,
++		.flags = P9_LOCK_FLAGS_MAP_CLAIM,
++		.proc_id = v9fs_map_cache_or_none(v9inode),
++		.client_id = fid->clnt->name,
++	};
++	u8 status = P9_LOCK_ERROR;
++	int err;
++
++	if (fid->map_claim)
++		return 0;
++	if (flock.proc_id == V9FS_MAP_CACHE_NONE)
++		return -ENOLCK;
++	err = p9_client_lock_dotl(fid, &flock, &status);
++	if (!err && status != P9_LOCK_SUCCESS)
++		err = status == P9_LOCK_BLOCKED ? -EAGAIN : -ENOLCK;
++	if (err)
++		return err;
++	if (!v9inode->map_claims) {
++		err = v9fs_drop_pages_other_caches_may_have_changed(inode);
++		if (err)
++			return err;
++	}
++	v9inode->map_claims++;
++	WRITE_ONCE(fid->map_claim, true);
++	return 0;
++}
++
++static int v9fs_claim_mapping(struct file *filp)
++{
++	struct v9fs_inode *v9inode = V9FS_I(file_inode(filp));
++	struct p9_fid *fid = filp->private_data;
++	int err;
++
++	if (READ_ONCE(fid->map_claim))
++		return 0;
++	mutex_lock(&v9inode->v_mutex);
++	err = v9fs_claim_mapping_locked(filp);
++	mutex_unlock(&v9inode->v_mutex);
++	return err;
++}
++
+ /*
+  * Direct user writes on an append open need owner-chosen EOF. Keep that
+  * open separate from the fid on the inode list, which netfs can use for
+@@ -508,6 +585,11 @@ v9fs_file_mmap(struct file *filp, struct vm_area_struct *vma)
+ 		return generic_file_readonly_mmap(filp, vma);
+ 	}
+ 
++	if (vma_is_shared_maywrite(vma)) {
++		retval = v9fs_claim_mapping(filp);
++		if (retval)
++			return retval;
++	}
+ 	retval = generic_file_mmap(filp, vma);
+ 	if (!retval)
+ 		vma->vm_ops = &v9fs_mmap_file_vm_ops;
+diff --git a/fs/9p/vfs_inode.c b/fs/9p/vfs_inode.c
+--- a/fs/9p/vfs_inode.c
++++ b/fs/9p/vfs_inode.c
+@@ -232,6 +232,8 @@ struct inode *v9fs_alloc_inode(struct super_block *sb)
+ 	if (!v9inode)
+ 		return NULL;
+ 	v9inode->cache_validity = 0;
++	v9inode->map_cache = 0;
++	v9inode->map_claims = 0;
+ 	mutex_init(&v9inode->v_mutex);
+ 	return &v9inode->netfs.inode;
+ }
+diff --git a/include/net/9p/9p.h b/include/net/9p/9p.h
+--- a/include/net/9p/9p.h
++++ b/include/net/9p/9p.h
+@@ -482,6 +482,7 @@ struct p9_iattr_dotl {
+ 
+ #define P9_LOCK_FLAGS_BLOCK 1
+ #define P9_LOCK_FLAGS_RECLAIM 2
++#define P9_LOCK_FLAGS_MAP_CLAIM 0x100
+ 
+ /* struct p9_flock: POSIX lock structure
+  * @type - type of lock
+diff --git a/include/net/9p/client.h b/include/net/9p/client.h
+--- a/include/net/9p/client.h
++++ b/include/net/9p/client.h
+@@ -250,6 +250,7 @@ struct p9_fid {
+ 	u32 iounit;
+ 	kuid_t uid;
+ 	struct p9_fid *append_fid; /* companion for direct append writes */
++	bool map_claim;
+ 
+ 	void *rdir;
+ 

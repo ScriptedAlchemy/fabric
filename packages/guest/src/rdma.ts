@@ -37,10 +37,29 @@ export async function detectRdma(base: URL, signal?: AbortSignal): Promise<{ hel
   return { reason: "No active IPv4 RoCEv2 port is usable by the helper" };
 }
 
-export function startRootRdma(path: string, args: readonly string[], secret: string, signal: AbortSignal) {
+const MiB = 2 ** 20;
+const chunkMiB = 8;
+const lanesPerLink = 4;
+const ringMessages = 32;
+
+/** Memory the root helper pins on each side of a transfer, in MiB: what `fabric-rdma pinned-mib BYTES LINKS` prints. */
+export function rootRdmaPinnedMiB(bytes: number, links: number) {
+  const chunks = Math.ceil(bytes / (chunkMiB * MiB));
+  const lanes = Math.min(chunks, lanesPerLink * links);
+  let pinned = 0;
+  for (let lane = 0; lane < lanes; lane++) {
+    const first = Math.floor(lane * chunks / lanes) * chunkMiB * MiB;
+    const end = Math.min(Math.floor((lane + 1) * chunks / lanes) * chunkMiB * MiB, bytes);
+    pinned += Math.min(ringMessages, Math.ceil((end - first) / MiB)) + 1;
+  }
+  return pinned;
+}
+
+export function startRootRdma(path: string, args: readonly string[], secret: string, signal: AbortSignal, destination?: number) {
   signal.throwIfAborted();
-  const child = spawn(path, args, { stdio: "pipe", signal, killSignal: "SIGKILL" });
+  const child = spawn(path, args, { stdio: ["pipe", "pipe", "pipe", ...(destination === undefined ? [] : [destination])], signal, killSignal: "SIGKILL" });
   const { stdin, stdout, stderr } = child;
+  if (!stdin || !stdout || !stderr) throw new Error("The RoCE helper needs piped standard streams");
   let reason = "";
   stderr.setEncoding("utf8").on("data", chunk => { reason = (reason + chunk).slice(-1024).trim(); });
   child.on("error", error => { reason ||= error.message; });
@@ -50,7 +69,7 @@ export function startRootRdma(path: string, args: readonly string[], secret: str
   });
   stdin.end(`${secret}\n`);
   const lines = createInterface({ input: stdout })[Symbol.asyncIterator]();
-  return { lines, completion, stop: () => child.kill("SIGKILL") };
+  return { pid: child.pid, lines, completion, stop: () => child.kill("SIGKILL") };
 }
 
 export async function listenRdmaProbes(helper: RdmaHelper, floorMiB: number, lifetime: AbortSignal) {

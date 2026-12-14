@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { chmod, copyFile, link, lstat, lutimes, mkdir, opendir, readFile, readdir, readlink, realpath, rm, symlink, utimes } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { chmod, copyFile, link, lstat, lutimes, mkdir, opendir, readFile, readdir, readlink, realpath, rm, rmdir, symlink, utimes } from "node:fs/promises";
 import { join, parse } from "node:path";
 import { field } from "@fabric/contract/wire";
+import { requireDisk } from "@fabric/guest/disk-backing";
 import { privateDirectory, privateWrite } from "./provider-identity.ts";
 
 /**
@@ -92,12 +93,25 @@ async function recordedOwner(directory: string, generation: string) {
   return false;
 }
 
+const isPrivate = (info: BigIntStats) => info.isDirectory() && Number(info.uid) === process.getuid?.() && !(info.mode & 0o077n);
+
+async function samePrivateDirectory(path: string, opened: BigIntStats) {
+  try {
+    const current = await lstat(path, { bigint: true });
+    return isPrivate(current) && current.dev === opened.dev && current.ino === opened.ino && await realpath(path) === path;
+  } catch (error) {
+    if (field(error, "code") !== "ENOENT") throw error;
+    return false;
+  }
+}
+
 /** A local SQLite write lock lets the OS release a generation on death without PID or clock heuristics. */
 export async function openExportSnapshots(home: string) {
   const path = join(await realpath(home), "export-snapshots");
   await privateDirectory(path);
-  const storage = await lstat(path);
-  if (!storage.isDirectory() || storage.uid !== process.getuid?.()) throw new Error(`Not a private snapshot store: ${path}`);
+  const storage = await lstat(path, { bigint: true });
+  const invalidStore = () => new Error(`Not a private snapshot store: ${path}`);
+  if (!isPrivate(storage)) throw invalidStore();
   for (const entry of await readdir(path, { withFileTypes: true })) {
     const generation = entry.name;
     if (!entry.isDirectory() || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(generation)) continue;
@@ -116,19 +130,33 @@ export async function openExportSnapshots(home: string) {
     async copy(source: string, signal?: AbortSignal) {
       signal?.throwIfAborted();
       if (!(await lstat(source)).isDirectory() || source === parse(source).root) throw new TypeError("Export a workspace directory");
+      if (!await samePrivateDirectory(path, storage)) throw invalidStore();
       const generation = randomUUID();
       const privateDir = join(path, generation);
       const directory = join(privateDir, "tree");
       await mkdir(privateDir, { mode: 0o700 });
+      const created = await lstat(privateDir, { bigint: true });
+      const ownsGeneration = async () => await samePrivateDirectory(path, storage) && await samePrivateDirectory(privateDir, created);
       let lease: Awaited<ReturnType<typeof tryLease>>;
       let retiring: Promise<void> | undefined;
-      const close = () => retiring ??= removeSnapshot(privateDir).finally(() => lease?.[Symbol.dispose]());
+      const close = () => retiring ??= ownsGeneration().then(async owns => {
+        if (owns) await removeSnapshot(privateDir);
+      }).finally(() => lease?.[Symbol.dispose]());
+      try {
+        await requireDisk(privateDir, "Export snapshots");
+        if (!await ownsGeneration()) throw invalidStore();
+        signal?.throwIfAborted();
+      } catch (error) {
+        if (await ownsGeneration()) await rmdir(privateDir);
+        throw error;
+      }
       try {
         lease = await tryLease(privateDir);
         if (!lease) throw new Error("Could not acquire a new export snapshot lease");
         // No copied bytes exist until a recovery process can identify the generation and test its OS lock.
         await privateWrite(ownerPath(privateDir), ownerRecord(generation), true);
         await copyTree(source, directory, signal);
+        if (!await ownsGeneration()) throw invalidStore();
         signal?.throwIfAborted();
         return { directory, close };
       } catch (error) {

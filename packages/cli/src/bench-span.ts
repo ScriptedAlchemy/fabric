@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { SpanBenchAttempt, SpanBenchmarkRecord, SpanBenchOptionsBase, SpanBenchRun } from "@fabric/bench/span";
@@ -14,6 +13,7 @@ import { parseMountArgument } from "./mount-argument.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { openFleetSpan, prepareSpanMembers, rootCommand, runFleetSpan, selectSpanProviders, spanBackend, spanRootFits } from "./span.ts";
+import { stagingDirectory } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
@@ -82,7 +82,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const home = fixture?.home ?? fabricHome();
   const directory = values.out === undefined ? resultsDir : resolve(values.out);
   const cpus = requested.request.size.cpus!;
-  const localRoot = await mkdtemp(join(tmpdir(), "fabric-span-bench-"));
+  const localRoot = await mkdtemp(join(await stagingDirectory(home, "span-bench"), "root-"));
   let opened: Awaited<ReturnType<typeof openSpanRecord>> | undefined;
   try {
     const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;

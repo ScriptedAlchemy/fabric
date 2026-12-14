@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { testCommands } from "../scripts/test.mjs";
+import { runnerEnvironment, testCommands } from "../scripts/test.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const nodeFile = "packages/contract/test/identifiers.test.ts";
@@ -23,6 +23,14 @@ test("the default gate keeps both runners and focused paths select their own run
   assert.deepEqual(testCommands([federationFile], inventory), [["node_modules/@rstest/core/bin/rstest.js", "run", federationFile]]);
   assert.deepEqual(testCommands(["test/rstest/**", "--project=browser"], inventory), [["node_modules/@rstest/core/bin/rstest.js", "run", "--project", "browser", browserFile]]);
   assert.equal(testCommands(["packages/contract/test", nodeFile], inventory)[0].filter(arg => arg === nodeFile).length, 1);
+});
+
+test("each runner gets a private home and 256 MiB work disks unless the caller names a size, and only the Node runner gets the build directory", () => {
+  assert.deepEqual(runnerEnvironment(["--test"], "custom-output", "/tmp/private", { HOME: "/home/user", FABRIC_HOME: "/home/user/.fabric" }),
+    { HOME: "/home/user", FABRIC_HOME: "/tmp/private", FABRIC_WORK_DISK_MIB: "256", UNKERNEL_BUILD_DIR: "custom-output" });
+  assert.deepEqual(runnerEnvironment(["node_modules/@rstest/core/bin/rstest.js", "run"], "custom-output", "/tmp/private", { FABRIC_WORK_DISK_MIB: "1024" }),
+    { FABRIC_HOME: "/tmp/private", FABRIC_WORK_DISK_MIB: "1024" });
+  assert.deepEqual(runnerEnvironment(["--test"], undefined, "/tmp/private", {}), { FABRIC_HOME: "/tmp/private", FABRIC_WORK_DISK_MIB: "256" });
 });
 
 test("name filters reach both test runners in their supported syntax", () => {

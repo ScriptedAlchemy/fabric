@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { fixtureInvite, peerStagingFixture } from "./peer-staging-fixture.mjs";
 import { parseHostProbe } from "../scripts/measure-span/fanout/host-probe.mjs";
 
 const exec = promisify(execFile);
@@ -48,39 +49,26 @@ test("the corrected historical fan-out record preserves evidence without probe s
 });
 
 test("two-member fan-out retains diagnostics but rejects failed or missing driver outcomes", async t => {
-  const root = await mkdtemp(join(tmpdir(), "fanout-harness-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const bin = join(root, "bin");
-  const driver = join(root, "scripts/measure-span/fanout/dist/fanout-driver");
-  const cli = join(root, "packages/cli/dist/cli/main.mjs");
-  await Promise.all([bin, dirname(driver), dirname(cli)].map(path => mkdir(path, { recursive: true })));
-  await writeFile(driver, "");
-  await writeFile(join(root, "probe"), probeOutput);
-  await writeFile(join(bin, "bash"), "#!/bin/sh\ncat >/dev/null\ncat \"$FANOUT_PROBE\"\n", { mode: 0o755 });
-  await writeFile(join(bin, "ssh"), `#!/bin/sh
-printf '%s\\n' "$@" > "$FANOUT_PROBE.args"
-case "$FANOUT_FIXTURE" in
-  bad-probe) cat >/dev/null; cat "$FANOUT_PROBE"; printf 'BASH_EXECUTION_STRING=set\\n';;
-  *)
-    script=$(cat)
-    case "$script" in
-      *"printf 'host=';"*) printf '%s\\n' "$script" > "$FANOUT_PROBE.stdin"; cat "$FANOUT_PROBE";;
-      *) printf 'ready\\n'; exec sleep 900;;
-    esac;;
-esac
-`, { mode: 0o755 });
-  await writeFile(cli, `
-import { readFileSync, writeFileSync } from 'node:fs';
+  const { root, build, home, peerBuild, bin, env, checkCleanup } = await peerStagingFixture(t, "measure-two-member", `
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const [verb, ...args] = process.argv.slice(2);
 if (verb === 'up' || verb === 'share') {
-  if (verb === 'share') writeFileSync(join(process.env.FABRIC_HOME, 'share'), args[0]);
+  if (verb === 'share') {
+    const mode = statSync(join(args[0], '..')).mode & 0o777;
+    writeFileSync(process.env.FIXTURE_LOG + '.share', JSON.stringify({ directory: args[0], mode, ambient: readdirSync(process.env.TMPDIR) }));
+    writeFileSync(join(process.env.FABRIC_HOME, 'share'), args[0]);
+  }
+  process.on('SIGTERM', () => {
+    if (verb === 'share') statSync(args[0]);
+    process.exit(0);
+  });
   console.log(verb === 'up' ? 'Fabric fixture at https://localhost' : 'Exporting fixture');
   setInterval(() => {}, 900_000);
 } else if (verb === 'invite') {
-  writeFileSync(args[1], 'invite');
+  writeFileSync(args[1], ${JSON.stringify(fixtureInvite)}, { mode: 0o600 });
 } else {
-  const trial = process.env.FANOUT_FIXTURE;
+  const trial = process.env.FIXTURE_TRIAL;
   const directory = readFileSync(join(process.env.FABRIC_HOME, 'share'), 'utf8');
   const report = () => ({ spawns: 1, failures: [], spawnTimesMs: [{ id: 'p0', status: 0 }], fanoutMs: 1 });
   const origin = report(), peer = report();
@@ -94,18 +82,26 @@ if (verb === 'up' || verb === 'share') {
   if (trial === 'cli') process.exitCode = 2;
 }
 `);
+  const driver = join(build, "scripts/measure-span/fanout/dist/fanout-driver");
+  await mkdir(dirname(driver), { recursive: true });
+  await writeFile(driver, "");
+  await writeFile(join(root, "probe"), probeOutput);
+  await writeFile(join(bin, "bash"), "#!/bin/sh\nif [ \"$1\" != -s ]; then exec /bin/bash \"$@\"; fi\ncat >/dev/null\ncat \"$FIXTURE_PROBE\"\n", { mode: 0o755 });
+  const invoke = (trial, extra) => exec(process.execPath, [harness, "--build", build, "--peer-build", peerBuild,
+    "--peer-ssh", "configured-peer", "--peer-node", join(bin, "peer-node"), "--out", join(root, trial), "--label", "fixture", "--round", "1", "--variant", "fixture",
+    "--starters", "1", "--acer-listen", "localhost", "--peer-listen", "localhost", "--home", home, "--agent", driver, "--n", "1"],
+    { env: env(trial, extra) }).catch(error => error);
   for (const [trial, error] of [["success"], ["status", /origin driver/], ["signal", /peer driver/], ["error", /peer driver/],
     ["missing", /missing child outcomes/], ["member", /member: exit status 3/], ["cli", /Span CLI exit: 2/],
     ["bad-probe", /malformed, duplicate, or unexpected/]]) {
-    const result = await exec(process.execPath, [harness, "--build", root, "--peer-build", root, "--peer-ssh", "configured-peer",
-      "--out", join(root, trial), "--label", "fixture", "--round", "1", "--variant", "fixture", "--starters", "1",
-      "--acer-listen", "localhost", "--peer-listen", "localhost", "--home", join(root, "home"), "--agent", driver, "--n", "1"],
-      { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FANOUT_FIXTURE: trial, FANOUT_PROBE: join(root, "probe") } }).catch(e => e);
+    const result = await invoke(trial);
     assert.equal(result.code ?? 0, error ? 1 : 0, result.stderr);
     if (trial === "bad-probe") {
       assert.match(result.stderr, error);
       assert.doesNotMatch(result.stderr, /BASH_EXECUTION_STRING/);
       await assert.rejects(stat(join(root, trial, "two-member-fixture-1.json")), { code: "ENOENT" });
+      assert.deepEqual(await readdir(join(home, "staging", "measure-two-member")), [],
+        "a run that fails before any provider starts removes its directory");
       continue;
     }
     const summary = JSON.parse(result.stdout);
@@ -113,15 +109,56 @@ if (verb === 'up' || verb === 'share') {
     assert.equal(summary.code, error ? 1 : 0);
     assert.equal(payload.code, summary.code);
     assert.deepEqual(payload.hostLoadBefore.gx, fields);
+    assert.equal(dirname(payload.scratch), join(home, "staging", "measure-two-member"), "the share is staged under the caller's home");
+    assert.equal((await lstat(dirname(payload.scratch))).mode & 0o777, 0o700);
+    const live = JSON.parse(await readFile(join(root, trial + ".share"), "utf8"));
+    assert.deepEqual(live, { directory: join(payload.scratch, "share"), mode: 0o700, ambient: [] });
+    await checkCleanup(trial);
     if (error) {
       assert.match(payload.errors.join("\n"), error);
       assert.ok(!("wallMs" in summary));
     }
     await assert.rejects(stat(payload.scratch), { code: "ENOENT" });
   }
-  assert.equal(await readFile(join(root, "probe.args"), "utf8"), "-o\nIdentityAgent=none\n-o\nBatchMode=yes\n--\nconfigured-peer\nbash -s\n");
-  const script = await readFile(join(root, "probe.stdin"), "utf8");
+  assert.deepEqual(await readdir(join(home, "staging", "measure-two-member")), []);
+  assert.equal(await readFile(join(root, "success.probe-args"), "utf8"), "-o\nIdentityAgent=none\n-o\nBatchMode=yes\n--\nconfigured-peer\nbash -s\n");
+  const script = await readFile(join(root, "success.probe-stdin"), "utf8");
   assert.match(script, /^set -euo pipefail\n/);
   assert.deepEqual([...script.matchAll(/^printf '(\w+)=';/gm)].map(match => match[1]), Object.keys(fields));
-  assert.match(script, new RegExp(`${root}/build/native-vm/arm64'/manifest\\.json`));
+  assert.ok(script.includes("s build/build/native-vm/arm64'/manifest.json"));
+  for (const [trial, diagnostic, joined] of [
+    ["setup-failure", /fixture invite decode failed/, false],
+    ["join-failure", /fixture join refused/, true],
+  ]) {
+    const result = await invoke(trial);
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, diagnostic);
+    await checkCleanup(trial, { joined, stopped: false });
+  }
+  if (process.platform === "linux") {
+    const result = await invoke("peer-refusal", { FIXTURE_PEER_HOME: "/proc" });
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /cannot stage files in \/proc\/staging\/measure-two-member/);
+    await checkCleanup("peer-refusal", { joined: false });
+  }
+});
+
+test("two-member fan-out refuses a home that nothing shows reaches a disk, and starts nothing",
+  { skip: process.platform !== "linux" && "needs Linux /proc" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "fanout-refusal-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, "bin");
+  const cli = join(root, "packages/cli/dist/cli/main.mjs");
+  const started = join(root, "started");
+  await Promise.all([bin, dirname(cli)].map(path => mkdir(path, { recursive: true })));
+  await writeFile(join(bin, "ssh"), `#!/bin/sh\necho ssh >> ${started}\n`, { mode: 0o755 });
+  await writeFile(cli, `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(started)}, "cli\\n");\n`);
+  const result = await exec(process.execPath, [harness, "--build", root, "--peer-build", root, "--peer-ssh", "configured-peer",
+    "--out", join(root, "out"), "--label", "fixture", "--round", "1", "--variant", "fixture", "--starters", "1",
+    "--acer-listen", "localhost", "--peer-listen", "localhost", "--home", "/proc", "--agent", join(root, "agent"), "--n", "1"],
+    { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).catch(error => error);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /Fabric cannot stage files in \/proc\/staging\/measure-two-member: .*\/proc is on a filesystem of type 0x9fa0, which is not a known disk filesystem\. Set FABRIC_HOME to a directory on a local disk\./);
+  await assert.rejects(stat(join(root, "out")), { code: "ENOENT" });
+  await assert.rejects(stat(started), { code: "ENOENT" }, "neither the peer command nor the CLI ran");
 });

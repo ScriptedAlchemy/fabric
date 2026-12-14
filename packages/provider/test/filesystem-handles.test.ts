@@ -1,3 +1,4 @@
+import { createExportFileTables } from "../src/file-locks.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,14 +12,14 @@ import type { FilesystemAccess } from "../src/filesystem-provider.ts";
 // exporter's guest read the other mount's entry and got EBADF.
 function mount(scope: string): FilesystemAccess {
   let handle = 0;
-  return { scope, mode: "rw", expiresAt: Date.now() + 600_000, nextHandle: () => ++handle };
+  return { scope, mode: "rw", nextHandle: () => ++handle };
 }
 
 const readOnly = { read: true, write: false, truncate: false, append: false };
 
 test("two mounts of one export that number their handles alike keep separate open files", async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-handles-"));
-  const files = await createFilesystemOperations(root);
+  const files = await createFilesystemOperations(root, createExportFileTables());
   t.after(async () => {
     await files.close();
     await rm(root, { recursive: true, force: true });

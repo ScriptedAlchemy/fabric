@@ -41,7 +41,7 @@ import { constants, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as fsp from "node:fs/promises";
 import path from "node:path";
-import { FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsStatFs } from "../core/fs.ts";
+import { FsError, FsMappingClaim, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsPageCache, type FsStatFs } from "../core/fs.ts";
 
 const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND } = constants;
 const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -165,6 +165,9 @@ interface NodeLockRecord {
 }
 
 const nodeLocks = new Map<string, NodeLockRecord[]>();
+const mappingClaimsKey = Symbol.for("unkernel.nodeFs.mappingClaims");
+const host = globalThis as typeof globalThis & { [mappingClaimsKey]?: Map<string, FsMappingClaim> };
+const nodeMappingClaims = host[mappingClaimsKey] ??= new Map();
 const appendChains = new Map<string, Promise<unknown>>();
 
 function lockOverlap(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
@@ -217,6 +220,12 @@ function nodeGetLock(fileKey: string, owner: string, request: { type: 0 | 1; sta
 	};
 }
 
+function nodeClaimMapping(fileKey: string, file: FsFile, from: FsPageCache) {
+	let claim = nodeMappingClaims.get(fileKey);
+	if (!claim) nodeMappingClaims.set(fileKey, (claim = new FsMappingClaim()));
+	return claim.claim(file, from);
+}
+
 async function appendWrite(fh: fsp.FileHandle, fileKey: string, data: Uint8Array): Promise<number> {
 	const previous = appendChains.get(fileKey) ?? Promise.resolve();
 	const run = previous.then(async () => {
@@ -236,7 +245,7 @@ async function appendWrite(fh: fsp.FileHandle, fileKey: string, data: Uint8Array
 
 /** An open host file for the guest: positional reads and writes on one FileHandle (it survives renames and unlink). */
 function openFile(fh: fsp.FileHandle, writable: boolean, owner: string, fileKey: string, append = false): FsFile {
-	return {
+	const file: FsFile = {
 		async read(offset, length) {
 			const buf = new Uint8Array(length);
 			let n = 0;
@@ -259,6 +268,10 @@ function openFile(fh: fsp.FileHandle, writable: boolean, owner: string, fileKey:
 		} : undefined,
 		lock: request => nodeLock(fileKey, owner, request),
 		getLock: request => nodeGetLock(fileKey, owner, request),
+		claimMapping(from) {
+			if (!writable || fh.fd < 0) throw new FsError("EBADF");
+			return nodeClaimMapping(fileKey, file, from);
+		},
 		getattr: async () => attrOf((await fh.stat({ bigint: true })) as BigStats),
 		async setattr(attr) {
 			if (attr.size !== undefined) {
@@ -280,8 +293,10 @@ function openFile(fh: fsp.FileHandle, writable: boolean, owner: string, fileKey:
 				else nodeLocks.delete(fileKey);
 			}
 			await fh.close();
+			if (nodeMappingClaims.get(fileKey)?.releaseLastHolder(file)) nodeMappingClaims.delete(fileKey);
 		},
 	};
+	return file;
 }
 
 /** Open `p` for the guest: never through a final symlink, never block, only regular files. */

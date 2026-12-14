@@ -301,7 +301,9 @@ test("groups reuse a native workspace root and publish separate verified edits w
   await symlink("base", join(source, "link"));
   const groups = ["alpha", "beta"].map((id, i) => ({
     id, provider: "fleet-" + (i + 1), cpus: 1, memoryMiB: 512, changes: ["base", "same", "link", "new", "shared"], outputs: [],
-    command: ["sh", "-ec", 'test "$PWD" = /workspace; test "$(cat link)" = "$1"; /bin/busybox chmod 0777 shared; rm base; printf same >same; printf %s "$2" >new; rm link; /bin/busybox ln -s new link', "sh", "original", id],
+    command: ["sh", "-ec", 'test "$(/bin/busybox awk \'$3 == "tmpfs" { print $2 }\' /proc/mounts)" = /dev/shm; ' +
+      "/bin/busybox grep -q ' / overlay .*upperdir=/run/fabric/work/upper' /proc/mounts; /bin/busybox grep -q ' / overlay .*redirect_dir=on' /proc/mounts; " +
+      'test "$PWD" = /workspace; test "$(cat link)" = "$1"; /bin/busybox chmod 0777 shared; rm base; printf same >same; printf %s "$2" >new; rm link; /bin/busybox ln -s new link', "sh", "original", id],
   }));
   const execute = async (out, expected, incremental = true) => {
     for (const group of groups) group.command[4] = expected;

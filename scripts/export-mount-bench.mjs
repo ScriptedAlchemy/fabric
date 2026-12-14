@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { diskBacking } from "@fabric/guest/disk-backing";
 import { runNativeJob } from "@fabric/guest/native-job";
 import { mainModule, nativeOptions } from "../packages/cli/src/build-dir.ts";
 
@@ -37,6 +38,8 @@ assert.ok(!externalRunner || (process.env.FABRIC_HOME && runnerSsh), "Set FABRIC
 assert.equal(process.platform, "linux");
 assert.ok(!values.wasm || process.arch === "arm64", "The Wasm guest needs an ARM64 benchmark binary");
 const benchRoot = resolve(values.directory);
+const destination = await diskBacking(benchRoot);
+if (destination.kind !== "disk") throw new Error(`The export directory must be on a local disk. ${destination.why}.`);
 const stage = await mkdtemp(join(benchRoot, ".mount-bench-"));
 const backing = externalRunner ? benchRoot : join(stage, "backing");
 const env = { ...process.env, FABRIC_HOME: externalRunner ? process.env.FABRIC_HOME : join(stage, "provider") };

@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 8
+	protocol    = 10
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -55,6 +55,26 @@ type rootSpec struct {
 	Serial string `json:"serial"`
 }
 
+type workSpec struct {
+	Serial        string `json:"serial"`
+	Bytes         uint64 `json:"bytes"`
+	MadeBy        string `json:"madeBy"`
+	Uuid          string `json:"uuid"`
+	BytesPerInode uint64 `json:"bytesPerInode"`
+}
+
+func (spec workSpec) guestFormats() (bool, error) {
+	switch {
+	case spec.BytesPerInode < 1024:
+		return false, fmt.Errorf("disk %s names no inode spacing", spec.Serial)
+	case spec.MadeBy == "guest" && spec.Uuid == "":
+		return true, nil
+	case spec.MadeBy == "host" && spec.Uuid != "":
+		return false, nil
+	}
+	return false, fmt.Errorf("disk %s does not say whether its host or this guest makes its filesystem", spec.Serial)
+}
+
 // Byte strings travel as base64 so that an argument is the bytes the caller gave.
 type job struct {
 	WorkspaceEdits   []workspaceEdit `json:"workspaceEdits"`
@@ -66,6 +86,7 @@ type job struct {
 	User             string          `json:"user"`
 	Mounts           []mount         `json:"mounts"`
 	Root             *rootSpec       `json:"root"`
+	Work             *workSpec       `json:"work"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -216,7 +237,6 @@ func setupSystem() {
 		{"devtmpfs", "/dev", "devtmpfs", "mode=0755", syscall.MS_NOSUID},
 		{"devpts", "/dev/pts", "devpts", "mode=0620,ptmxmode=0666", syscall.MS_NOSUID | syscall.MS_NOEXEC},
 		{"tmpfs", "/dev/shm", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
-		{"tmpfs", "/tmp", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
 		{"tmpfs", "/run", "tmpfs", "mode=0755", syscall.MS_NOSUID | syscall.MS_NODEV},
 	} {
 		_ = os.MkdirAll(entry.target, 0755)
@@ -296,33 +316,122 @@ func milliseconds(value syscall.Timeval) float64 {
 	return float64(value.Sec)*1000 + float64(value.Usec)/1000
 }
 
-// enterRoot makes the disk's filesystem this process's root: the image
-// read-only below, a tmpfs above for whatever the job writes, and the mounts
-// setupSystem made moved inside. A mount move and a chroot do this because
-// pivot_root cannot leave the initial RAM filesystem.
-func enterRoot(spec rootSpec, workspace bool) error {
-	device := ""
+const workMount = "/run/fabric/work"
+
+func findDisk(serial string) (string, error) {
+	found := ""
 	names, _ := filepath.Glob("/sys/block/vd*/serial")
 	for _, name := range names {
-		if text, err := os.ReadFile(name); err == nil && strings.TrimSpace(string(text)) == spec.Serial {
-			device = "/dev/" + filepath.Base(filepath.Dir(name))
+		if text, err := os.ReadFile(name); err == nil && strings.TrimSpace(string(text)) == serial {
+			if found != "" {
+				return "", fmt.Errorf("more than one disk has serial %s", serial)
+			}
+			found = filepath.Base(filepath.Dir(name))
 		}
 	}
-	if device == "" {
-		return fmt.Errorf("no disk with serial %s", spec.Serial)
+	if found == "" {
+		return "", fmt.Errorf("no disk with serial %s", serial)
 	}
-	const lower, scratch, root = "/run/fabric/lower", "/run/fabric/scratch", "/run/fabric/root"
-	upper, work := scratch+"/upper", scratch+"/work"
-	for _, directory := range []string{lower, scratch, root} {
+	return found, nil
+}
+
+func checkExt4(device string, spec workSpec) error {
+	file, err := os.Open(device)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	super := make([]byte, 1024)
+	if _, err := file.ReadAt(super, 1024); err != nil {
+		return fmt.Errorf("read the superblock of %s: %w", spec.Serial, err)
+	}
+	if binary.LittleEndian.Uint16(super[0x38:]) != 0xef53 {
+		return fmt.Errorf("disk %s holds no ext4 filesystem", spec.Serial)
+	}
+	id := super[0x68:0x78]
+	if uuid := fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16]); uuid != spec.Uuid {
+		return fmt.Errorf("disk %s holds filesystem %s, not %s", spec.Serial, uuid, spec.Uuid)
+	}
+	blocks := uint64(binary.LittleEndian.Uint32(super[0x04:]))
+	if binary.LittleEndian.Uint32(super[0x60:])&0x80 != 0 {
+		blocks |= uint64(binary.LittleEndian.Uint32(super[0x150:])) << 32
+	}
+	if size := blocks << (10 + binary.LittleEndian.Uint32(super[0x18:])); size != spec.Bytes {
+		return fmt.Errorf("the filesystem on disk %s spans %d bytes of %d", spec.Serial, size, spec.Bytes)
+	}
+	return nil
+}
+
+func prepareWork(spec workSpec) error {
+	format, err := spec.guestFormats()
+	if err != nil {
+		return err
+	}
+	name, err := findDisk(spec.Serial)
+	if err != nil {
+		return err
+	}
+	read := func(attribute string) string {
+		text, _ := os.ReadFile("/sys/block/" + name + "/" + attribute)
+		return strings.TrimSpace(string(text))
+	}
+	if read("ro") != "0" {
+		return fmt.Errorf("disk %s is read-only", spec.Serial)
+	}
+	if sectors, err := strconv.ParseUint(read("size"), 10, 64); err != nil || sectors*512 != spec.Bytes {
+		return fmt.Errorf("disk %s has %s sectors, not the %d bytes the host allocated", spec.Serial, read("size"), spec.Bytes)
+	}
+	device := "/dev/" + name
+	if format {
+		spacing := strconv.FormatUint(spec.BytesPerInode, 10)
+		if output, err := exec.Command("/bin/mke2fs", "-F", "-b", "4096", "-I", "256", "-i", spacing, "-m", "0", device).CombinedOutput(); err != nil {
+			return fmt.Errorf("format %s: %w: %s", spec.Serial, err, strings.TrimSpace(string(output)))
+		}
+	} else if err := checkExt4(device, spec); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(workMount, 0755); err != nil {
+		return err
+	}
+	if err := syscall.Mount(device, workMount, "ext4", 0, "nodiscard"); err != nil {
+		return fmt.Errorf("mount ext4 %s: %w", spec.Serial, err)
+	}
+	var usable syscall.Statfs_t
+	if err := syscall.Statfs(workMount, &usable); err != nil {
+		return err
+	}
+	const leastFreeShare = 4
+	if usable.Ffree < spec.Bytes/spec.BytesPerInode/leastFreeShare || usable.Bavail*uint64(usable.Bsize) < spec.Bytes/2 {
+		return fmt.Errorf("disk %s offers %d usable bytes and %d inodes of its %d bytes", spec.Serial, usable.Bavail*uint64(usable.Bsize), usable.Ffree, spec.Bytes)
+	}
+	return nil
+}
+
+// The initial RAM filesystem does not support pivot_root.
+func enterRoot(spec *rootSpec, workspace bool) error {
+	const lower, root = "/run/fabric/lower", "/run/fabric/root"
+	upper, work := workMount+"/upper", workMount+"/work"
+	for _, directory := range []string{lower, root} {
 		if err := os.MkdirAll(directory, 0755); err != nil {
 			return err
 		}
 	}
-	if err := syscall.Mount(device, lower, "ext4", syscall.MS_RDONLY, ""); err != nil {
-		return fmt.Errorf("mount ext4 %s: %w", spec.Serial, err)
-	}
-	if err := syscall.Mount("tmpfs", scratch, "tmpfs", 0, "mode=0755"); err != nil {
-		return fmt.Errorf("mount tmpfs: %w", err)
+	if spec != nil {
+		name, err := findDisk(spec.Serial)
+		if err != nil {
+			return err
+		}
+		if err := syscall.Mount("/dev/"+name, lower, "ext4", syscall.MS_RDONLY, ""); err != nil {
+			return fmt.Errorf("mount ext4 %s: %w", spec.Serial, err)
+		}
+	} else {
+		// A bind without MS_REC leaves out /proc, /sys, /dev and /run, so the lower holds only the image's files.
+		if err := syscall.Mount("/", lower, "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind the image's files: %w", err)
+		}
+		if err := syscall.Mount("", lower, "", syscall.MS_BIND|syscall.MS_REMOUNT|syscall.MS_RDONLY, ""); err != nil {
+			return fmt.Errorf("make the image's files read-only: %w", err)
+		}
 	}
 	for _, directory := range []string{upper, work} {
 		if err := os.Mkdir(directory, 0755); err != nil {
@@ -348,8 +457,17 @@ func enterRoot(spec rootSpec, workspace bool) error {
 			return fmt.Errorf("move %s: %w", system, err)
 		}
 	}
-	// An exported container has an empty /etc/hosts, because its runtime supplied the file.
-	if info, err := os.Stat(root + "/etc/hosts"); err != nil || info.Size() == 0 {
+	if spec == nil {
+		for _, directory := range []string{"/tmp", "/var/tmp"} {
+			if err := os.MkdirAll(root+directory, 0777); err != nil {
+				return err
+			}
+			if err := os.Chmod(root+directory, 0777|os.ModeSticky); err != nil {
+				return err
+			}
+		}
+	} else if info, err := os.Stat(root + "/etc/hosts"); err != nil || info.Size() == 0 {
+		// An exported container has an empty /etc/hosts, because its runtime supplied the file.
 		_ = os.MkdirAll(root+"/etc", 0755)
 		_ = os.WriteFile(root+"/etc/hosts", []byte("127.0.0.1 localhost\n::1 localhost\n"), 0644)
 	}
@@ -621,14 +739,22 @@ func run(control *port, work job) {
 			return
 		}
 	}
+	if work.Work == nil {
+		fail("job", errors.New("the job names no work disk"))
+		return
+	}
+	if err := prepareWork(*work.Work); err != nil {
+		fail("work", err)
+		return
+	}
 	var rootMs *float64
+	entering := time.Now()
+	if err := enterRoot(work.Root, work.WorkspaceChanges != nil); err != nil {
+		fail("root", err)
+		return
+	}
 	if work.Root != nil {
-		begun := time.Now()
-		if err := enterRoot(*work.Root, work.WorkspaceChanges != nil); err != nil {
-			fail("root", err)
-			return
-		}
-		elapsed := float64(time.Since(begun).Microseconds()) / 1000
+		elapsed := float64(time.Since(entering).Microseconds()) / 1000
 		rootMs = &elapsed
 	}
 	attached, err := attach(work.Mounts)

@@ -9,6 +9,7 @@ import { bytesPerMiB, minimumFreeMiB, minimumMemoryMiB } from "@fabric/bench/spe
 import type { SpeedHost, SpeedRow } from "@fabric/bench/speed";
 import { readHostAvailableMemoryMiB } from "@fabric/provider/host-memory";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { DiskBackingError, requireDisk } from "@fabric/guest/disk-backing";
 import { detectRdma } from "@fabric/guest/rdma";
 import { nodeAssetBase } from "./build-dir.ts";
 
@@ -31,10 +32,13 @@ async function swapUsedMiB() {
 
 export async function hostResources(directory = fabricHome()) {
   const path = await realpath(directory);
-  const disk = await statfs(path, { bigint: true });
-  if (path === "/dev/shm" || path.startsWith("/dev/shm/") || (linux && disk.type === 0x01021994n)) {
-    throw new Error("FABRIC_HOME must be on a disk filesystem");
+  try { await requireDisk(path, "Speed benchmark files"); }
+  catch (error) {
+    if (!(error instanceof DiskBackingError)) throw error;
+    const { kind, why } = error.backing;
+    throw new Error(`FABRIC_HOME must be on a disk filesystem: ${kind === "memory" ? why : `nothing shows that it would reach a disk: ${why}`}`, { cause: error });
   }
+  const disk = await statfs(path, { bigint: true });
   const availableMiB = readHostAvailableMemoryMiB();
   if (availableMiB === undefined) throw new Error("Could not read host available memory");
   return { availableMiB, freeMiB: Number(disk.bsize * disk.bavail / BigInt(bytesPerMiB)) };

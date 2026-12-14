@@ -19,7 +19,7 @@ export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5
   filesystemPageRelease: 26 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
-const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6, lockFile: 7, getLock: 8 } as const;
+const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6, lockFile: 7, getLock: 8, claimMapping: 9 } as const;
 const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const pathBytes = new TextEncoder();
 /** The most names one walk resolves, as in one 9P Twalk. */
@@ -27,6 +27,24 @@ export const peerWalkNames = 16;
 export const peerLockTypes = { read: 0, write: 1, unlock: 2 } as const;
 export const peerLockStatus = { success: 0, blocked: 1 } as const;
 export const peerLockWireBytes = 28;
+export const peerMappingClaimWireBytes = 12;
+
+/** The number a guest gives one of its page caches, from 1. A mount has one for each inode it holds of a file. */
+export function isPeerMappingCache(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
+}
+
+/**
+ * Names one mount of a filesystem client the owner holds no grant for, such as one reached with a bearer token
+ * alone. Peer mounts never carry it: there the owner knows each mount by the grant its handles belong to.
+ */
+export function newUnboundMountName(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function isUnboundMountName(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
 
 export interface PeerLockRequest {
   readonly type: 0 | 1 | 2;
@@ -105,6 +123,17 @@ export function encodePeerPath(op: string, args: readonly unknown[]) {
     view.setUint32(24, lock.procId, true);
     return body;
   }
+  if (code === 9) {
+    const claim = args.length === 2 && isRecord(args[1]) ? args[1] : undefined;
+    const { cache, ...unknown } = claim ?? {};
+    if (!isPeerMappingCache(cache) || Object.keys(unknown).length) throw new TypeError("Invalid peer mapping claim");
+    const body = new Uint8Array(peerMappingClaimWireBytes);
+    const view = new DataView(body.buffer);
+    body[0] = code;
+    view.setUint32(4, lockHandle(args[0]), true);
+    view.setUint32(8, cache, true);
+    return body;
+  }
   if (args.length !== (code === 3 || code === 6 ? 2 : 1) || typeof args[0] !== "string") throw new TypeError("Invalid peer path arguments");
   let text = args[0];
   let count = 0;
@@ -159,6 +188,14 @@ export function decodePeerPath(body: Uint8Array) {
     return code === 7
       ? { op: "lockFile", args: [String(id), { ...range, type, block: body[2] === 1 }] }
       : { op: "getLock", args: [String(id), { ...range, type }] };
+  }
+  if (code === 9) {
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    if (body.length !== peerMappingClaimWireBytes || body[2] !== 0 || body[3] !== 0) throw new TypeError("Invalid peer mapping claim");
+    const id = view.getUint32(4, true);
+    const cache = view.getUint32(8, true);
+    if (!id || !cache) throw new TypeError("Invalid peer mapping claim");
+    return { op: "claimMapping", args: [String(id), { cache }] };
   }
   const path = paths.decode(body.subarray(2));
   if (code === 1 || code === 5) return { op: code === 1 ? "getattr" : "readdir", args: [path] };

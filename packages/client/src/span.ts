@@ -77,6 +77,12 @@ interface Member {
   provider: SpanProvider;
   hello?: SpanHello;
   outstanding: number;
+  /** The processes this member reported running at its last load frame. Zero until it reports. */
+  running: number;
+  /** Spawns the hub has sent this member. The member numbers them by the order it receives them, and so does the hub. */
+  dispatched: number;
+  /** The numbers of the spawns no report counts yet and that have not exited. A report counts the first `started` of them. */
+  unreported: Set<number>;
   writer?: PeerJobWriter;
   sending: Promise<void>;
   writes: Set<Promise<void>>;
@@ -99,6 +105,8 @@ interface Process {
   argv0: string;
   label?: string;
   start: number;
+  /** The number the target counts this spawn by: the order it receives them in. */
+  seq: number;
   state: "running" | "exited";
   available: [number, number, number];
   closed: [boolean, boolean, boolean];
@@ -208,7 +216,7 @@ export function startSpan(options: SpanOptions): Span {
   const signal = AbortSignal.any([options.signal, cancelled.signal]);
   signal.throwIfAborted();
   const members = new Map(providers.map((provider): [ProviderId, Member] =>
-    [provider.id, { provider, outstanding: 0, frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false }]));
+    [provider.id, { provider, outstanding: 0, running: 0, dispatched: 0, unreported: new Set(), frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false }]));
   const selectedOrigin = members.get(options.origin);
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
@@ -227,6 +235,8 @@ export function startSpan(options: SpanOptions): Span {
   let closing = false;
   let active: Root | undefined;
   let turn = Promise.resolve();
+  /** Spawn frames received from the origin. The origin numbers its spawns by the order it sends them, and so does this. */
+  let routed = 0;
   let phase: Phase = "starting";
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const startupTimer = setTimeout(() => {
@@ -314,9 +324,10 @@ export function startSpan(options: SpanOptions): Span {
     const supervised = frame.supervise === true;
     const rootId = supervised ? frame.id : frame.root!;
     if (supervised) rootOwners.set(frame.id, {});
-    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), state: "running", supervised,
+    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), seq: ++target.dispatched, state: "running", supervised,
       rootId, available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
     target.outstanding++;
+    target.unreported.add(target.dispatched);
     root?.running.add(frame.id);
     root?.usedMembers.add(target);
     observeRouting();
@@ -349,6 +360,7 @@ export function startSpan(options: SpanOptions): Span {
   function end(id: string, process: Process, exit: SpanStatus) {
     process.state = "exited";
     process.target.outstanding--;
+    process.target.unreported.delete(process.seq);
     const record = { id, member: process.target.hello?.member ?? process.target.provider.name, provider: process.target.provider,
       argv0: process.argv0, ...(process.label !== undefined && { label: process.label }), start: process.start, end: now(), userMs: process.usage?.userMs ?? null,
       systemMs: process.usage?.systemMs ?? null, maxRssKiB: process.usage?.maxRssKiB ?? null, exit };
@@ -444,6 +456,20 @@ export function startSpan(options: SpanOptions): Span {
     }
   }
 
+  /**
+   * What the other members offer the origin: their vCPUs, and the processes they run. A member runs what it last reported
+   * and what the hub sent it that no report counts yet. `routed` tells the origin which of its spawns that includes.
+   */
+  function capacity(): SpanFrame {
+    let remote = 0, running = 0;
+    for (const peer of members.values()) {
+      if (peer === origin) continue;
+      remote += peer.hello!.cpus;
+      running += peer.running + peer.unreported.size;
+    }
+    return { t: "capacity", remote, running, routed };
+  }
+
   function deliver(member: Member, frame: SpanFrame) {
     if (phase === "failed") return;
     if (!member.hello) {
@@ -453,14 +479,24 @@ export function startSpan(options: SpanOptions): Span {
       if ([...members.values()].some(peer => !peer.hello)) return;
       clearTimeout(startupTimer);
       phase = "running";
-      const remote = [...members.values()].reduce((total, peer) => total + (peer === origin ? 0 : peer.hello!.cpus), 0);
-      relay(origin, { t: "capacity", remote });
+      relay(origin, capacity());
       ready.resolve();
       return;
     }
     if (frame.t === "hello" || frame.t === "capacity" || phase === "starting") throw new Error(`unexpected ${frame.t}`);
+    if (frame.t === "load") {
+      if (member === origin) throw new Error("unexpected load");
+      if (frame.started > member.dispatched) throw new Error("load counts spawns the hub never sent");
+      member.running = frame.running;
+      // The reading shows every spawn the member had started when it took it. A spawn it had not started is still ours to count.
+      for (const seq of member.unreported) if (seq <= frame.started) member.unreported.delete(seq);
+      // The origin compares its own load with these readings, so it hears each new one.
+      if (phase === "running") relay(origin, capacity());
+      return;
+    }
     if (frame.t === "spawn") {
       if (member !== origin || frame.supervise || processes.has(frame.id) || refused.has(frame.id)) throw new Error("unexpected spawn");
+      routed++;
       if (phase === "draining") return;
       const rootOwner = frame.root === undefined ? undefined : rootOwners.get(frame.root);
       if (!rootOwner) throw new Error(`spawn names unknown command ${frame.root}`);
@@ -472,9 +508,10 @@ export function startSpan(options: SpanOptions): Span {
         relay(origin, { t: "exit", id: frame.id, signal: 9 });
         return;
       }
-      // The member with the most free vCPUs takes the process. A burst may take a member past its vCPUs; its kernel shares them.
+      // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent it
+      // since. A burst may take a member past its vCPUs; its kernel shares them.
       let target: Member | undefined;
-      const free = (peer: Member) => peer.hello!.cpus - peer.outstanding;
+      const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
       for (const peer of members.values()) {
         if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
       }

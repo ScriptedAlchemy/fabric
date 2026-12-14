@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { fabricHome } from "@fabric/provider/provider-identity";
 import { enrolledPool } from "./enrollment.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { mainModule, resultsDir } from "./build-dir.ts";
+import { stagingDirectory } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 /** Without --across, the exporter and the other provider are two loopback providers on this machine. */
@@ -21,9 +22,9 @@ export async function mountBenchCommand(args: string[], signal: AbortSignal) {
     ? resultsDir : resolve(values.out);
   await using fixture = values.across ? undefined : await startLoopbackFleet(signal);
   if (fixture) await fixture.join("fleet-2");
-  const home = fixture?.home;
-  const root = await mkdtemp(join(tmpdir(), "fabric-mount-across-"));
-  const env = { ...process.env, ...(home && { FABRIC_HOME: home }) };
+  const home = fixture?.home ?? fabricHome();
+  const root = await mkdtemp(join(await stagingDirectory(home, "mount-bench"), "root-"));
+  const env = { ...process.env, ...(fixture && { FABRIC_HOME: fixture.home }) };
   const child = spawn(process.execPath, [mainModule, "share", root, "--as", "mount-bench", "--allow-all-members", "--mode", "rw", "--ttl", "30m"], {
     env, stdio: ["ignore", "pipe", "pipe"],
   });

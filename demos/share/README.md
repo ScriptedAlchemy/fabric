@@ -16,7 +16,7 @@ fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/input.bin
 fabric unshare fixtures
 ```
 
-`fabric share` stays until you interrupt it or run `fabric unshare`. Repeat `--allow` for each provider that may mount the export, or pass `--allow-all-members`. The exporting provider always receives grants for its own export. `fabric run --preset fleet` and `fabric batch` place a mount job only on a provider that receives grants for every export it mounts. The job waits for one of those providers to have room, and is refused before it starts when no ready provider receives grants. `--ttl` limits each grant. The default is 10 minutes.
+`fabric share` stays until you interrupt it or run `fabric unshare`. Repeat `--allow` for each provider that may mount the export, or pass `--allow-all-members`. The exporting provider always receives grants for its own export. `fabric run --preset fleet` and `fabric batch` place a mount job only on a provider that receives grants for every export it mounts. The job waits for one of those providers to have room, and is refused before it starts when no ready provider receives grants. `--ttl` sets how long each job has to bind its mount. The default is 10 minutes, and a mount that has bound keeps working after that.
 
 A batch line can carry the same mount:
 

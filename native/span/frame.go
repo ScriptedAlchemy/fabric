@@ -7,7 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -21,8 +24,24 @@ type Hello struct {
 	Arch   string `json:"arch"`
 }
 
+// Capacity tells the origin what the other members offer: their vCPUs, and how many processes they are running, summed.
+// Each member counts its own last reading plus the processes the hub sent it that the reading cannot show. Routed is how
+// many of the origin's spawn frames the hub had received when it built the frame, and all of them are in Running or have
+// exited, so the origin counts only the spawns it sent after those. The hub sends it when the span starts and again each
+// time a member reports a new reading.
 type Capacity struct {
-	Remote int `json:"remote"`
+	Remote  int `json:"remote"`
+	Running int `json:"running"`
+	Routed  int `json:"routed"`
+}
+
+// Load is a member's reading of its own guest: the runnable tasks it shows. Started is how many of the spawns the hub sent
+// it, counted in the order it received them, had started or failed to start when it took the reading, so the reading
+// shows each of them that still runs. Only members other than the origin send it, and only while they run a process or
+// show load.
+type Load struct {
+	Running int `json:"running"`
+	Started int `json:"started"`
 }
 
 type StdinMode string
@@ -124,6 +143,7 @@ type Stats struct {
 
 func (Hello) kind() string    { return "hello" }
 func (Capacity) kind() string { return "capacity" }
+func (Load) kind() string     { return "load" }
 func (Spawn) kind() string    { return "spawn" }
 func (In) kind() string       { return "in" }
 func (InEnd) kind() string    { return "in-end" }
@@ -151,6 +171,7 @@ const (
 
 type shape struct {
 	required, optional []string
+	integers           []string // the top-level fields that carry an integer, in any spelling the TypeScript codec accepts
 	decode             func([]byte) (Frame, error)
 }
 
@@ -161,15 +182,82 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 }
 
 var shapes = map[string]shape{
-	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, decodeInto[Hello]},
-	"capacity": {[]string{"remote"}, nil, decodeInto[Capacity]},
-	"spawn":    {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, decodeInto[Spawn]},
-	"in-end":   {[]string{"id"}, nil, decodeInto[InEnd]},
-	"signal":   {[]string{"id", "signal"}, nil, decodeInto[Signal]},
-	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, decodeInto[Exit]},
-	"stats":    {[]string{"id", "userMs", "systemMs", "elapsedMs", "maxRssKiB"}, nil, decodeInto[Stats]},
-	"credit":   {[]string{"id", "fd", "bytes"}, nil, decodeInto[Credit]},
-	"closed":   {[]string{"id", "fd"}, nil, decodeInto[Closed]},
+	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, []string{"cpus"}, decodeInto[Hello]},
+	"capacity": {[]string{"remote", "running", "routed"}, nil, []string{"remote", "running", "routed"}, decodeInto[Capacity]},
+	"load":     {[]string{"running", "started"}, nil, []string{"running", "started"}, decodeInto[Load]},
+	"spawn":    {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, []string{"uid", "gid", "umask"}, decodeInto[Spawn]},
+	"in-end":   {[]string{"id"}, nil, nil, decodeInto[InEnd]},
+	"signal":   {[]string{"id", "signal"}, nil, []string{"signal"}, decodeInto[Signal]},
+	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, []string{"status", "signal"}, decodeInto[Exit]},
+	"stats":    {[]string{"id", "userMs", "systemMs", "elapsedMs", "maxRssKiB"}, nil, nil, decodeInto[Stats]},
+	"credit":   {[]string{"id", "fd", "bytes"}, nil, []string{"fd", "bytes"}, decodeInto[Credit]},
+	"closed":   {[]string{"id", "fd"}, nil, []string{"fd"}, decodeInto[Closed]},
+}
+
+// wireInteger returns the canonical digits of a JSON number token whose exact value is an integer from 0 to 2^53-1, as
+// the TypeScript codec reads one: 1.0, 1e0 and 10e-1 are 1, and 2^53, -1 and 1.5 are not integers it accepts.
+func wireInteger(token []byte) ([]byte, bool) {
+	if len(token) == 0 || token[0] != '-' && (token[0] < '0' || token[0] > '9') {
+		return nil, false
+	}
+	if n, err := strconv.ParseUint(string(token), 10, 64); err == nil {
+		return token, n <= maxLimit
+	}
+	value, ok := new(big.Rat).SetString(string(token))
+	if !ok || !value.IsInt() || value.Sign() < 0 || value.Num().Cmp(big.NewInt(maxLimit)) > 0 {
+		return nil, false
+	}
+	return []byte(value.Num().String()), true
+}
+
+// duplicateKey returns an error when a JSON object anywhere in line repeats a key, which the TypeScript codec refuses
+// and encoding/json would read as the last one. The caller has checked that line is valid JSON.
+func duplicateKey(line []byte) error {
+	type level struct {
+		names   map[string]struct{} // nil for an array
+		wantKey bool
+	}
+	var stack []*level
+	valueDone := func() {
+		if n := len(stack); n > 0 && stack[n-1].names != nil {
+			stack[n-1].wantKey = true
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(line))
+	for {
+		token, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch t := token.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				stack = append(stack, &level{names: map[string]struct{}{}, wantKey: true})
+			case '[':
+				stack = append(stack, &level{})
+			default:
+				stack = stack[:len(stack)-1]
+				valueDone()
+			}
+		case string:
+			if n := len(stack); n > 0 && stack[n-1].names != nil && stack[n-1].wantKey {
+				top := stack[n-1]
+				if _, seen := top.names[t]; seen {
+					return fmt.Errorf("repeated field %q", t)
+				}
+				top.names[t] = struct{}{}
+				top.wantKey = false
+			} else {
+				valueDone()
+			}
+		default:
+			valueDone()
+		}
+	}
 }
 
 // Encode returns a control frame as a JSON line without its newline.
@@ -310,6 +398,29 @@ func Decode(line []byte) (Frame, error) {
 	if raw, present := fields["supervise"]; present && !bytes.Equal(raw, []byte("true")) {
 		return nil, fmt.Errorf("spawn supervise must be true when present")
 	}
+	if err := duplicateKey(line); err != nil {
+		return nil, fmt.Errorf("%s frame: %w", t, err)
+	}
+	rewritten := false
+	for _, name := range s.integers {
+		raw, present := fields[name]
+		if !present {
+			continue
+		}
+		digits, ok := wireInteger(raw)
+		if !ok {
+			return nil, fmt.Errorf("%s frame: %s is not an integer from 0 to 2^53-1", t, name)
+		}
+		if !bytes.Equal(digits, raw) {
+			fields[name], rewritten = digits, true
+		}
+	}
+	if rewritten {
+		var err error
+		if line, err = json.Marshal(fields); err != nil {
+			return nil, err
+		}
+	}
 	f, err := s.decode(line)
 	if err != nil {
 		return nil, fmt.Errorf("%s frame: %w", t, err)
@@ -344,8 +455,12 @@ func validate(f Frame) error {
 			return fmt.Errorf("member, kernel and arch must be set and cpus at least 1")
 		}
 	case Capacity:
-		if v.Remote < 0 {
-			return fmt.Errorf("negative remote capacity")
+		if v.Remote < 0 || v.Running < 0 || v.Routed < 0 {
+			return fmt.Errorf("negative remote capacity, load or routed count")
+		}
+	case Load:
+		if v.Running < 0 || v.Started < 0 {
+			return fmt.Errorf("negative load or started count")
 		}
 	case Spawn:
 		// Only the root command may leave its directory to the member: an empty cwd is the member's own.

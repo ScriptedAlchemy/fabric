@@ -47,6 +47,7 @@ type hubMember struct {
 	cmd   *exec.Cmd
 	to    *outbox[Frame]
 	hello chan Hello
+	cpus  int
 }
 
 // runHubLocal is a test-only hub: it starts members of the agent at --agent in this guest connected by pipes, runs the
@@ -72,6 +73,8 @@ func runHubLocal(args []string) int {
 
 	var mu sync.Mutex
 	owner := map[string]*hubMember{} // id of a redirected process -> the member that runs it
+	sent := map[string]int{}         // id of a redirected process that has not exited -> its number among the spawns sent
+	routed := 0                      // spawns received from the origin, which the origin numbers in the same order
 	rootExit := make(chan Exit, 1)
 	rootID := newProcessID()
 	rootStdin := newAllowance()
@@ -110,6 +113,7 @@ func runHubLocal(args []string) int {
 			err := frameReader(stdout, func(f Frame) {
 				switch v := f.(type) {
 				case Hello:
+					hm.cpus = v.CPUs
 					hm.hello <- v
 				case Spawn:
 					if v.Root != rootID {
@@ -123,8 +127,23 @@ func runHubLocal(args []string) int {
 					}
 					mu.Lock()
 					owner[v.ID] = members[1]
+					routed++
+					sent[v.ID] = routed
 					mu.Unlock()
 					members[1].to.push(v)
+				case Load:
+					// The proof's members share one kernel, so the origin sees that one reading as the other member's.
+					if len(members) == 2 && hm == members[1] {
+						mu.Lock()
+						running := v.Running
+						for _, seq := range sent {
+							if seq > v.Started {
+								running++ // sent to the member, and not yet in its reading
+							}
+						}
+						members[0].to.push(Capacity{Remote: members[1].cpus, Running: running, Routed: routed})
+						mu.Unlock()
+					}
 				case Credit:
 					if v.ID == rootID {
 						rootStdin.grant(v.Bytes)
@@ -162,6 +181,7 @@ func runHubLocal(args []string) int {
 					}
 					mu.Lock()
 					delete(owner, v.ID)
+					delete(sent, v.ID)
 					mu.Unlock()
 					members[0].to.push(f)
 				}

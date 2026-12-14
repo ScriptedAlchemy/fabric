@@ -1,3 +1,4 @@
+import { createExportFileTables } from "../src/file-locks.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,7 +33,7 @@ async function turn() {
 test("per-handle reads overlap, while mutations and close form barriers", async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-read-queue-"));
   await writeFile(join(root, "data"), "abcdefghijklmnop");
-  const operations = await createFilesystemOperations(root);
+  const operations = await createFilesystemOperations(root, createExportFileTables());
   t.after(async () => {
     await operations.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
@@ -115,7 +116,7 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
 test("a failed read rejects only its caller, and a read waiting for a slot still runs", async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-read-queue-"));
   await writeFile(join(root, "data"), "abcdefghijklmnop");
-  const operations = await createFilesystemOperations(root);
+  const operations = await createFilesystemOperations(root, createExportFileTables());
   t.after(async () => {
     await operations.close().catch(() => {});
     await rm(root, { recursive: true, force: true });

@@ -31,6 +31,52 @@ func costHintFromEnv(env []string) costHint {
 	return costHint{}
 }
 
+const costPrefix = "FABRIC_SPAN_COST="
+
+// initialOverhead is the estimate of what offloading one exec costs until a remote exit measures it. It is the high end
+// of the 49 to 148 ms the first Wasm forced execs took.
+const initialOverhead = 150 * time.Millisecond
+
+// heavyJobOverheadShare is how many times the offload overhead a hint must cover to declare a heavy job. Then a wrong
+// guess about where the job should run costs at most 1% of its work.
+const heavyJobOverheadShare = 100
+
+// overhead is the cost of offloading one exec: the measured setup and its deviation, or initialOverhead before any
+// remote exit measured one.
+func (p *placementCosts) overhead() time.Duration {
+	if p.setup > 0 {
+		return p.setup + p.deviation
+	}
+	return initialOverhead
+}
+
+// heavyFloor is the least CPU time a hint can declare for an exec to start a heavy job. It is 15 s with the initial
+// overhead estimate and falls as the measured overhead does.
+func (p *placementCosts) heavyFloor() time.Duration { return heavyJobOverheadShare * p.overhead() }
+
+// firstCostEntry returns the first FABRIC_SPAN_COST entry, the one costHintFromEnv reads.
+func firstCostEntry(env []string) string {
+	for _, entry := range env {
+		if strings.HasPrefix(entry, costPrefix) {
+			return entry
+		}
+	}
+	return ""
+}
+
+// declaresHeavyJob reports whether an exec with this hint and environment starts a heavy job. The hint must reach
+// floor. An exec whose first FABRIC_SPAN_COST entry is the one in its calling process's own start environment only
+// inherits its job's hint, so a job's children are never new jobs. start returns that entry, empty when the start
+// environment has none, and false when it cannot be read. An unreadable environment declares nothing. start is called
+// only for a hint at or above the floor.
+func declaresHeavyJob(hint costHint, floor time.Duration, env []string, start func() (string, bool)) bool {
+	if hint.cpu < floor {
+		return false
+	}
+	inherited, readable := start()
+	return readable && inherited != firstCostEntry(env)
+}
+
 type execCost struct {
 	hint  costHint
 	cpu   time.Duration // estimated useful serial work
@@ -51,12 +97,10 @@ func (c execCost) worthwhile(local, cpus, outstanding, capacity int) bool {
 		return false
 	}
 	cpu, known := c.estimate()
-	// A burst can precede the first remote exit. Use the high end of the
-	// Wasm forced-exec observations (49 to 148 ms) as a provisional budget
+	// A burst can precede the first remote exit. Use the initial overhead estimate
 	// only for CPU hints that exceed it, even under extreme local load.
-	const coldSetup = 150 * time.Millisecond
-	if c.setup == 0 && c.hint.cpu > coldSetup {
-		c.setup = coldSetup
+	if c.setup == 0 && c.hint.cpu > initialOverhead {
+		c.setup = initialOverhead
 	}
 	if !known || c.setup <= 0 {
 		return false
@@ -107,7 +151,7 @@ func (p *placementCosts) facts(family uint64, hint costHint) execCost {
 // A suitable decline needs a busy origin and a lighter peer with an idle vCPU.
 // A family stays due if a different probe is in flight or spacing forbids it.
 func (p *placementCosts) decide(f ExecFacts, family uint64, hint costHint, first bool) (Decision, bool) {
-	if first && f.Preference == PreferAny {
+	if first && f.Preference == PreferAny && !f.Declared {
 		p.attempt++
 	}
 	f.Cost = p.facts(family, hint)
@@ -116,7 +160,7 @@ func (p *placementCosts) decide(f ExecFacts, family uint64, hint costHint, first
 	if d.Reason != ReasonBreakEven {
 		return d, false
 	}
-	if family != 0 && !hint.local && f.Outstanding < f.RemoteCapacity {
+	if family != 0 && !hint.local && f.RemoteRunning < f.RemoteCapacity {
 		c := p.families[family]
 		if first && hint.cpu == 0 && c.known && c.declines < declinesBetweenReprobes {
 			c.declines++

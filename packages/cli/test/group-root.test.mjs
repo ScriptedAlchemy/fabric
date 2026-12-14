@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import nodeFs, { readdirSync } from "node:fs";
 import fs from "node:fs/promises";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { prepareContainerArchive } from "@fabric/guest/root-image";
+import { ambientTmpdir } from "../../../test/ambient-tmpdir.mjs";
 import { tar } from "../../../test/root-tar.mjs";
 import { prepareGroupRoot } from "../src/group-root.ts";
 
@@ -267,4 +269,52 @@ test("incremental capture tolerates cache eviction and never rereads unchanged f
   const index = (await readdir(cache)).find(name => name.endsWith(".index"));
   await writeFile(join(cache, index), "incomplete");
   assert.equal((await capture()).digest, edited.digest);
+});
+
+test("groups stage the workspace tar under the home, not the ambient temporary directory", async t => {
+    const { source, home, image } = await fixture(t);
+    const base = await image([{ path: "base", data: "base" }]);
+    await writeFile(join(source, "input"), "staged on disk");
+    const memory = await ambientTmpdir(t, "fabric-group-tmpdir-");
+    const opened = [];
+    const original = nodeFs.createWriteStream;
+    t.mock.method(nodeFs, "createWriteStream", (path, ...args) => {
+      opened.push({ path: String(path), ambient: readdirSync(memory) });
+      return original(path, ...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const result = await prepareGroupRoot(base, source, t.signal, home);
+    await using lease = result.prepared;
+    const staging = join(await realpath(home), "staging", "groups");
+    const tars = opened.filter(({ path }) => path.endsWith("workspace.tar"));
+    assert.equal(tars.length, 1, `one workspace tar was written. Opened: ${opened.map(({ path }) => path).join(", ")}`);
+    assert.ok(tars[0].path.startsWith(staging + "/"), `${tars[0].path} was not under the home's staging root ${staging}`);
+    assert.deepEqual(tars[0].ambient, [], "the ambient temporary directory was empty as the tar was opened");
+    assert.deepEqual(await readdir(memory), [], "and nothing was staged there afterwards");
+    assert.deepEqual(await readdir(join(home, "staging", "groups")), [], "the scratch directory is removed after the snapshot");
+  });
+
+test("groups refuse a workspace and the staging root or caches that contain each other, before creating anything", async t => {
+  const { directory, home, image } = await fixture(t);
+  const base = await image([{ path: "base", data: "base" }]);
+  await assert.rejects(prepareGroupRoot(base, directory, t.signal, home), /must not contain each other/);
+  await assert.rejects(lstat(join(home, "staging")), { code: "ENOENT" });
+  const inside = join(home, "group-archives", "checkout");
+  await mkdir(inside, { recursive: true });
+  await writeFile(join(inside, "input"), "input");
+  await assert.rejects(prepareGroupRoot(base, inside, t.signal, home), /must not contain each other/);
+  await assert.rejects(lstat(join(home, "staging")), { code: "ENOENT" });
+});
+
+test("groups refuse a staging leaf that links into the workspace, though the staging root above it is outside",
+  async t => {
+    const { directory, home, image } = await fixture(t);
+    const base = await image([{ path: "base", data: "base" }]);
+    const workspace = join(directory, "workspace");
+    await mkdir(workspace);
+    await mkdir(join(home, "staging"));
+    await symlink(workspace, join(home, "staging", "groups"));
+    await assert.rejects(prepareGroupRoot(base, workspace, t.signal, home), /must not contain each other/);
+    assert.deepEqual(await readdir(workspace), []);
 });

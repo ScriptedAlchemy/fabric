@@ -25,7 +25,7 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  workspaces, roots, directory: suppliedDirectory, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
+  workspaces, roots, workDisks, directory: suppliedDirectory, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
   const key = await providerIdentity(join(directory, "identity"));
   const token = randomBytes(32).toString("base64url");
@@ -51,7 +51,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
   const adapter = startGuest === null ? {} : { startGuest: async (job, context) => guestResult(job, await startGuest(job, context)) };
   const common = { membership, providerId: key.id, tls: { key: key.key, cert: key.cert,
     requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" }, ...adapter, guestBackends,
-    readAvailableMemoryMiB, roots };
+    readAvailableMemoryMiB, roots, ...(workDisks && { workDisks }) };
   server = workspaces ? await createWorkspaceServer({ ...common, workspaces, name: host.name ?? "test",
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,
     maxMemoryMiB: config.maxMemoryMiB, memoryBudgetMiB: config.memoryBudgetMiB })

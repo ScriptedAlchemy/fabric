@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants, createWriteStream } from "node:fs";
-import { access, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { remoteBase } from "./assets.ts";
+import { requireDisk } from "./disk-backing.ts";
 import { FabricUnavailableError } from "./errors.ts";
-import { resolveNative } from "./native.ts";
+import { cacheDirectory, resolveNative } from "./native.ts";
 import { field } from "@fabric/contract/wire";
 import type { NativeVmBackend } from "@fabric/contract";
 
@@ -49,6 +49,8 @@ export interface Disk {
   host: string;
   serial: string;
   readOnly: boolean;
+  /** Disable discard and write-zeroes on this disk in QEMU. */
+  reserved?: boolean;
 }
 
 export interface LocalImage {
@@ -75,10 +77,26 @@ interface ImageExit {
   signal: NodeJS.Signals | null;
 }
 
-async function imagePath(source: ImageSource, directory: string, name: string, base?: string | URL, signal?: AbortSignal) {
+function imageStaging() {
+  let directory: Promise<string> | undefined;
+  return {
+    directory: () => directory ??= (async () => {
+      const parent = join(cacheDirectory(), "images");
+      await mkdir(parent, { recursive: true, mode: 0o700 });
+      await requireDisk(parent, "Kernel and root images");
+      return mkdtemp(join(parent, "image-"));
+    })(),
+    async remove() {
+      const made = await directory?.catch(() => undefined);
+      if (made) await rm(made, { recursive: true, force: true });
+    },
+  };
+}
+
+async function imagePath(source: ImageSource, staging: () => Promise<string>, name: string, base?: string | URL, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const path = join(directory, name);
   if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
+    const path = join(await staging(), name);
     await writeFile(path, source instanceof ArrayBuffer ? new Uint8Array(source) : source, { mode: 0o600, signal });
     return path;
   }
@@ -90,6 +108,7 @@ async function imagePath(source: ImageSource, directory: string, name: string, b
     return fileURLToPath(url);
   }
   if (!["http:", "https:"].includes(url.protocol)) throw new TypeError(`Unsupported ${name} URL scheme ${url.protocol}`);
+  const path = join(await staging(), name);
   const response = await fetch(url, { signal: signal ?? null });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -106,10 +125,11 @@ export function qemuArguments(arch: string, { kernel, initrd, disks = [], append
     "-chardev", "stdio,id=console,signal=off", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console",
     "-kernel", kernel, "-append", append];
   if (initrd) args.push("-initrd", initrd);
-  for (const [index, { host, serial, readOnly }] of disks.entries()) {
+  for (const [index, { host, serial, readOnly, reserved }] of disks.entries()) {
     args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": `disk${index}`, "read-only": readOnly,
       file: { driver: "file", filename: host, "read-only": readOnly } }),
-      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}`);
+      // A discard or a zeroing request can punch a hole in the host's file. Without them the guest writes zeros.
+      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}${reserved ? ",discard=off,write-zeroes=off" : ""}`);
   }
   return args;
 }
@@ -207,13 +227,13 @@ export async function runLinuxImage(options: Partial<LinuxImageOptions> = {}) {
     if (kvm) throw new FabricUnavailableError("kvm", kvm);
     executable = process.arch === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
   } else throw new FabricUnavailableError("native-linux-image", `unsupported host ${process.platform}-${process.arch}`);
-  const directory = await mkdtemp(join(tmpdir(), "unkernel-image-"));
-  const cleanup = () => rm(directory, { recursive: true, force: true });
+  const staging = imageStaging();
+  const cleanup = () => staging.remove();
   try {
     const image: LocalImage = { append, cpus, memoryMiB,
-      kernel: await imagePath(kernel, directory, "kernel", assetBase, signal) };
-    if (initrd !== undefined) image.initrd = await imagePath(initrd, directory, "initrd", assetBase, signal);
-    if (root !== undefined) image.disks = [{ host: await imagePath(root, directory, "root", assetBase, signal), serial: "root", readOnly: true }];
+      kernel: await imagePath(kernel, staging.directory, "kernel", assetBase, signal) };
+    if (initrd !== undefined) image.initrd = await imagePath(initrd, staging.directory, "initrd", assetBase, signal);
+    if (root !== undefined) image.disks = [{ host: await imagePath(root, staging.directory, "root", assetBase, signal), serial: "root", readOnly: true }];
     signal?.throwIfAborted();
     const args = backend === "kvm" ? qemuArguments(process.arch, image)
       : ["boot", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), ...(image.disks ? ["--disks", JSON.stringify(image.disks)] : []),

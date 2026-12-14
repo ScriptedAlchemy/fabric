@@ -50,31 +50,39 @@ type redirect struct {
 	family    uint64
 	began     time.Time
 	probe     bool
+	declared  bool // the process runs a declared heavy job, counted in heavyRemote until it exits
 }
 
 // supervisor places the execs of supervised processes. One per member; one listener per supervised process.
 type supervisor struct {
-	m            *member
-	stub         *stubFile
-	stubID       [2]uint64 // device and inode of the stub file, as a caller must see it
-	sock         net.Listener
-	inspections  chan struct{} // bounds work across all listeners on this member
-	stopSampling chan struct{}
-	familySeed   maphash.Seed
+	m           *member
+	stub        *stubFile
+	stubID      [2]uint64 // device and inode of the stub file, as a caller must see it
+	sock        net.Listener
+	inspections chan struct{} // bounds work across all listeners on this member
+	familySeed  maphash.Seed
 
 	// Guarded by m.mu.
-	launchers map[int]bool                   // tgids whose next exec is the root command's own
-	stubs     map[int]bool                   // tgids of stubs that have checked in; their exec is local
-	rewritten map[int]*redirect              // by the exec's tid
-	started   map[int]*redirect              // by tgid, which the stub's pid becomes
-	pending   int                            // redirected processes that have not exited
-	rootStdio map[string]map[string]struct{} // pipe identities by root command
-	local     map[int]*localExec             // processes kept here by load, by tgid
-	waiting   int                            // tracked local processes recently observed waiting
-	costs     placementCosts
-	watches   map[int32]exitWatch
-	nextWatch int32
-	exits     int // epoll instance that reports when a watched task exits; open for the member's life
+	launchers   map[int]bool                   // tgids whose next exec is the root command's own
+	stubs       map[int]bool                   // tgids of stubs that have checked in; their exec is local
+	rewritten   map[int]*redirect              // by the exec's tid
+	started     map[int]*redirect              // by tgid, which the stub's pid becomes
+	pending     int                            // redirected processes that have not exited
+	unpushed    int                            // redirected execs whose spawn has not gone to the hub, and have not exited
+	pushed      int                            // spawn frames sent to the hub; the hub counts them in the order it receives them
+	unacked     map[int]struct{}               // numbers of spawns sent to the hub that no capacity frame has counted, and have not exited
+	rootStdio   map[string]map[string]struct{} // pipe identities by root command
+	local       map[int]*localExec             // processes kept here by load whose family the cost model learns, by tgid
+	heavy       int                            // tracked local processes that run a declared heavy job
+	heavyRemote int                            // redirected processes that run a declared heavy job and have not exited
+	runnable    int                            // runnable tasks the guest showed at the last reading
+	readAt      time.Time                      // when the last reading was claimed
+	kept        map[int]uint64                 // processes kept here by load since the last reading, by tgid, each with the number of its keeping
+	keptSeq     uint64                         // keepings numbered so far; a reading drops those numbered before it began
+	costs       placementCosts
+	watches     map[int32]exitWatch
+	nextWatch   int32
+	exits       int // epoll instance that reports when a watched task exits; open for the member's life
 }
 
 // exitWatch runs gone, with m.mu held, once the task behind pidfd exits. It closes pidfd when it owns it.
@@ -88,7 +96,7 @@ func newSupervisor(m *member) (*supervisor, error) {
 	s := &supervisor{m: m, launchers: map[int]bool{}, stubs: map[int]bool{},
 		rewritten: map[int]*redirect{}, started: map[int]*redirect{}, rootStdio: map[string]map[string]struct{}{},
 		local: map[int]*localExec{}, watches: map[int32]exitWatch{}, inspections: make(chan struct{}, maxExecInspections),
-		stopSampling: make(chan struct{}), familySeed: maphash.MakeSeed()}
+		familySeed: maphash.MakeSeed()}
 	// The socket comes first: when another supervisor in this network namespace holds it, /.s is that one's
 	// and must stay mounted.
 	sock, err := net.Listen("unix", stubSocket)
@@ -128,12 +136,10 @@ func newSupervisor(m *member) (*supervisor, error) {
 	s.stubID = [2]uint64{st.Dev, st.Ino}
 	go s.acceptStubs()
 	go s.reapExits()
-	go s.sampleLoad()
 	return s, nil
 }
 
 func (s *supervisor) close() {
-	close(s.stopSampling)
 	s.sock.Close()
 	s.stub.unmount()
 	s.m.mu.Lock()
@@ -214,14 +220,16 @@ func (s *supervisor) reapExits() {
 }
 
 // track counts a process kept here by load until it exits. The caller holds m.mu.
-func (s *supervisor) track(tgid int, family uint64) {
-	exec := &localExec{family: family, started: time.Now()}
+func (s *supervisor) track(tgid int, family uint64, declared bool) {
+	exec := &localExec{family: family, started: time.Now(), declared: declared}
 	if old := s.local[tgid]; old != nil {
 		if w, ok := s.watches[old.watch]; ok && !exited(w.pidfd) {
 			exec.watch = old.watch
-			if old.waiting {
-				s.waiting--
+			// A job stays declared through the execs of its process.
+			if !old.declared && declared {
+				s.heavy++
 			}
+			exec.declared = old.declared || declared
 			s.local[tgid] = exec
 			return
 		}
@@ -240,15 +248,19 @@ func (s *supervisor) track(tgid int, family uint64) {
 	})
 	if exec.watch != 0 {
 		s.local[tgid] = exec
+		if exec.declared {
+			s.heavy++
+		}
 	}
 }
 
-// untrack stops counting a process. The caller holds m.mu.
+// untrack stops counting a process, here and in the runnable tasks kept since the last reading. The caller holds m.mu.
 func (s *supervisor) untrack(tgid int) {
 	if exec := s.local[tgid]; exec != nil {
 		delete(s.local, tgid)
-		if exec.waiting {
-			s.waiting--
+		delete(s.kept, tgid)
+		if exec.declared {
+			s.heavy--
 		}
 		s.forget(exec.watch)
 	}
@@ -269,10 +281,45 @@ func (s *supervisor) drop(r *redirect) {
 		return
 	}
 	s.pending--
+	s.unpushed--
+	if r.declared {
+		s.heavyRemote--
+	}
 	if r.probe {
 		s.costs.probing = false
 	}
 }
+
+// pushSpawn queues a redirected process's spawn for its stub and then sends it to the hub. The stub's copy goes first: the
+// process's output and exit can come back as soon as the hub has the spawn, and a stub that reads one of them before its
+// spawn ends with status 255. It gives the spawn the number the hub will count it by, since the hub counts the spawns it
+// receives in this order. The caller holds m.mu, so that the order of the numbers is the order of the sends.
+func (s *supervisor) pushSpawn(link *stubLink, spawn Spawn) {
+	link.toStub.push(spawn)
+	s.pushed++
+	link.seq = s.pushed
+	s.unpushed--
+	if s.unacked == nil {
+		s.unacked = map[int]struct{}{}
+	}
+	s.unacked[link.seq] = struct{}{}
+	s.m.toHub.push(spawn)
+}
+
+// acknowledge takes the spawns a capacity frame already counted out of the execs the origin still counts itself. The
+// hub built the frame after it routed the first routed spawns, and its readings and its own count of what it sent include
+// them. The caller holds m.mu.
+func (s *supervisor) acknowledge(routed int) {
+	for seq := range s.unacked {
+		if seq <= routed {
+			delete(s.unacked, seq)
+		}
+	}
+}
+
+// unreported is the execs sent to other members that the last capacity frame cannot include: those not yet at the hub,
+// and those it routed after it built the frame, less those that have exited. The caller holds m.mu.
+func (s *supervisor) unreported() int { return s.unpushed + len(s.unacked) }
 
 // startSupervised runs a root command under the exec filter through the launcher role.
 func (m *member) startSupervised(st *starting) {
@@ -502,7 +549,6 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	// Without a peer, continue the original syscall without reading its arguments
 	// or descriptors. The kernel still checks the exec, exactly as on the host.
 	if m.capacity <= 0 {
-		s.track(tgid, 0)
 		m.mu.Unlock()
 		return local(ReasonNoRemoteSlot)
 	}
@@ -562,6 +608,8 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	argvMem := newExecMemory(mem, pageSize)
 	r.family = execFamily(s.familySeed, file, argvMem, argvArg)
 	hint := costHintFromEnv(env)
+	facts.Declared = s.declares(hint, env, func() (string, bool) { return startCostEntry(tgid) })
+	s.refreshLoad(time.Now(), readRunnable)
 	m.mu.Lock()
 	d, _ := s.place(facts, tgid, r.family, hint, true)
 	m.mu.Unlock()
@@ -643,30 +691,67 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	}
 	keep = true
 	s.rewritten[tid] = r
-	s.pending++
-	s.untrack(tgid)
-	if r.probe {
-		s.costs.startProbe(r.family)
-	} else if facts.Preference == PreferAny {
-		s.costs.update(r.family, func(c *familyCost) { c.warm = true })
-	}
+	s.countRedirect(r, tgid, facts, d)
 	r.watch = s.onExit(r.pidfd, false, func() { s.drop(r) })
 	return r, d, tgid
 }
 
+// declares reports whether an exec with this hint starts a heavy job, under the floor the measured overhead sets now.
+func (s *supervisor) declares(hint costHint, env []string, start func() (string, bool)) bool {
+	if hint.cpu <= 0 {
+		return false
+	}
+	s.m.mu.Lock()
+	floor := s.costs.heavyFloor()
+	s.m.mu.Unlock()
+	return declaresHeavyJob(hint, floor, env, start)
+}
+
+// countRedirect counts a process whose exec was rewritten to run the stub. A job that was declared stays declared when a
+// later exec of its process moves it. The caller holds m.mu.
+func (s *supervisor) countRedirect(r *redirect, tgid int, facts ExecFacts, d Decision) {
+	r.declared = facts.Declared
+	if exec := s.local[tgid]; exec != nil && exec.declared {
+		r.declared = true
+	}
+	s.pending++
+	s.unpushed++
+	if r.declared {
+		s.heavyRemote++
+	}
+	s.untrack(tgid)
+	delete(s.kept, tgid) // a process that was not tracked still stops counting here
+	if r.probe {
+		s.costs.startProbe(r.family)
+	} else if facts.Preference == PreferAny && d.Reason != ReasonDeclaredRemote {
+		s.costs.update(r.family, func(c *familyCost) { c.warm = true })
+	}
+}
+
 // place checks current capacity and counts a local decision while the member lock is held.
 func (s *supervisor) place(facts ExecFacts, tgid int, family uint64, hint costHint, first bool) (Decision, bool) {
-	facts.Local, facts.Outstanding, facts.RemoteCapacity = len(s.local), s.pending, s.m.capacity
-	facts.Waiting = s.waiting
-	if exec := s.local[tgid]; exec != nil {
-		facts.Local--
-		if exec.waiting {
-			facts.Waiting--
-		}
+	// A process that execs again is one process, and the exec being decided is not load on its own origin.
+	_, counted := s.kept[tgid]
+	facts.Running, facts.RemoteRunning, facts.RemoteCapacity = s.runnable+len(s.kept), s.m.remoteRunning+s.unreported(), s.m.capacity
+	if counted {
+		facts.Running--
+	}
+	facts.HeavyLocal, facts.HeavyRemote = s.heavy, s.heavyRemote
+	if exec := s.local[tgid]; exec != nil && exec.declared {
+		facts.HeavyLocal--
 	}
 	d, probe := s.costs.decide(facts, family, hint, first)
 	if countsAsLoad(d.Reason) {
-		s.track(tgid, family)
+		// track comes first: when the pid names a new process it untracks the old one, which takes the pid out of kept.
+		if family != 0 || facts.Declared {
+			s.track(tgid, family, facts.Declared)
+		}
+		if s.kept == nil {
+			s.kept = map[int]uint64{}
+		}
+		// A process kept again is numbered again: it is stopped at this exec, so a reading in flight may not show it.
+		s.keptSeq++
+		s.kept[tgid] = s.keptSeq
 	}
 	return d, probe
 }
@@ -808,15 +893,17 @@ func peerPid(conn *net.UnixConn) int {
 
 // stubLink relays the frames of one redirected process between its stub and the hub.
 type stubLink struct {
-	s       *supervisor
-	id      string
-	toStub  *outbox[Frame]
-	exited  bool
-	family  uint64
-	began   time.Time
-	probe   bool
-	stats   Stats
-	statsAt time.Time
+	s        *supervisor
+	id       string
+	toStub   *outbox[Frame]
+	exited   bool
+	family   uint64
+	began    time.Time
+	probe    bool
+	declared bool
+	seq      int // the number the hub counts the spawn by, from pushSpawn
+	stats    Stats
+	statsAt  time.Time
 }
 
 func (l *stubLink) deliver(f Frame) {
@@ -834,6 +921,10 @@ func (l *stubLink) deliver(f Frame) {
 		if !l.exited {
 			l.exited = true
 			l.s.pending--
+			delete(l.s.unacked, l.seq)
+			if l.declared {
+				l.s.heavyRemote--
+			}
 			if l.probe {
 				l.s.costs.probing = false
 			}
@@ -867,18 +958,17 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 	delete(s.started, pid)
 	s.forget(r.watch)
 	r.spawn.ID = newProcessID()
-	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame](), family: r.family, began: r.began, probe: r.probe}
+	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame](), family: r.family, began: r.began, probe: r.probe, declared: r.declared}
 	s.stubs[pid] = true
 	m.routes[link.id] = link
 	m.tally.redirected++
+	s.pushSpawn(link, r.spawn)
 	m.mu.Unlock()
 	go func() {
 		// The writer returns after the exit frame; the stub reads to end of file and then ends.
 		frameWriter(link.toStub, conn)
 		conn.CloseWrite()
 	}()
-	link.toStub.push(r.spawn)
-	m.toHub.push(r.spawn)
 	err := frameReader(conn, func(f Frame) {
 		switch v := f.(type) {
 		case Signal:

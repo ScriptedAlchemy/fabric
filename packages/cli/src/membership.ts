@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { access, readFile, unlink } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { connect } from "node:net";
 import type { Server } from "node:net";
 import { availableParallelism, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,7 +29,6 @@ import { openPeerMount } from "@fabric/client/peer-mount";
 import { filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerHandler } from "@fabric/peer";
-import type { NativeFileLocks } from "@fabric/peer/native";
 import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
@@ -42,8 +40,11 @@ import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
+import { DiskBackingError } from "@fabric/guest/disk-backing";
+import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
 import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
+import { listenControl } from "./control-socket.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
@@ -115,6 +116,8 @@ const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: GuestExecutionContext, maxSeconds: number,
   openMount: OpenJobMount): Promise<GuestExecutionResult> {
   const mounts = [];
+  const { workDisk } = job;
+  if (!workDisk) throw new Error("A native guest job needs the work disk its provider allocated");
   try {
     for (const mount of job.mounts ?? []) {
       const { close, transfer, ...fs } = await openMount(mount, signal);
@@ -122,7 +125,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
     }
     const env = job.env;
     const result = await nativeGuest([job.command, ...job.args], {
-      cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000,
+      cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000, workDisk,
       exportMounts: mounts.map(({ fs, guest, readOnly, immutable }) => ({ fs, guest, readOnly, immutable })),
       onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
       // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
@@ -154,7 +157,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
 }
 
 async function launch({ command, args, home }: Launch) {
-  const { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, name, workspaces } = parseProviderOptions(command, args);
+  const { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces } = parseProviderOptions(command, args);
   const cpus = availableParallelism();
   const concurrency = Math.min(cpus, maxJobs ?? cpus);
   const { host, port, advertise, links } = await listenAddress(values.listen ?? "0.0.0.0:0");
@@ -170,7 +173,6 @@ async function launch({ command, args, home }: Launch) {
   if (invite && saved && (invite.seed.id !== saved.seed.id || invite.fabricName !== saved.fabricName)) {
     throw new Error("This identity already joined a different fabric");
   }
-  const localPath = join(home, "control.sock");
   const stop = new AbortController();
   let enrollment: Enrollment | undefined;
   let address: ProviderAddress;
@@ -189,18 +191,7 @@ async function launch({ command, args, home }: Launch) {
     const current = await providers(signal);
     return new Set(current.map(provider => provider.id));
   }
-  let mountLocks: NativeFileLocks | undefined;
-  const files = await createFileExports({
-    exporter: id,
-    home,
-    get nativeLocks() { return mountLocks; },
-    origin() {
-      if (address === undefined) throw new MembershipError(503, "The provider is not listening");
-      return address.url;
-    },
-    liveMembers,
-    signal: stop.signal,
-  });
+  let fileOwner: Awaited<ReturnType<typeof createFileExports>> | undefined;
   let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
   let peers: PeerSessions | undefined;
   let applicationHost: ApplicationHost | undefined;
@@ -225,6 +216,8 @@ async function launch({ command, args, home }: Launch) {
         const revoked = await authority.revoke(membershipProviderId(request.url.slice("/members/".length)));
         membershipResponse(response, 200, { revoked });
       } else if (request.method === "POST" && request.url === "/exports") {
+        if (!fileOwner) throw new MembershipError(503, "The provider is not serving exports yet");
+        const files = fileOwner;
         try {
           const document = membershipWire.document(await readMembershipBody(request, membershipBodyLimit));
           const published = await files.publish(document, response);
@@ -245,7 +238,7 @@ async function launch({ command, args, home }: Launch) {
         const removed = await roots?.discard(sha256.value, job.value, membershipProviderId(owner));
         membershipResponse(response, 200, { removed: removed ?? false });
       } else if (request.method === "DELETE" && request.url?.startsWith("/exports/")) {
-        const removed = files.unpublish(decodeURIComponent(request.url.slice("/exports/".length)));
+        const removed = fileOwner?.unpublish(decodeURIComponent(request.url.slice("/exports/".length)));
         membershipResponse(response, removed ? 200 : 404, { removed });
       } else {
         membershipResponse(response, 404, {});
@@ -254,7 +247,7 @@ async function launch({ command, args, home }: Launch) {
       if (!response.destroyed) membershipResponse(response, error instanceof MembershipError ? error.status : 500, {});
     }
   });
-  await listenControl(control, localPath);
+  await using _control = await listenControl(control, home);
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
@@ -269,12 +262,11 @@ async function launch({ command, args, home }: Launch) {
       peers?.close();
       try {
         if (server?.listening) await server[Symbol.asyncDispose]();
-        await files.close();
+        await fileOwner?.close();
         await roots?.settled();
         await (authority ?? localScopes)?.settled();
       } finally {
         control.closeAllConnections();
-        await control[Symbol.asyncDispose]();
       }
     }
   };
@@ -291,7 +283,25 @@ async function launch({ command, args, home }: Launch) {
       detectRdma(nodeAssetBase, stop.signal),
       nativePeer(stop.signal),
     ]);
-    mountLocks = engine;
+    const workDisks = !native.available ? undefined : await openWorkDisks(join(home, "work-disks"), {
+      pendingBytes: filesystem => roots?.pendingBytes(filesystem) ?? 0,
+      reclaim: async (bytes, signal, filesystem) => { await roots?.reclaimDisk(bytes, signal, filesystem); },
+    }).then(disks => ({ supported: true as const, disks }), error => {
+      if (!(error instanceof WorkDiskUnsupported)) throw error;
+      return { supported: false as const, refusal: error };
+    });
+    if (workDisks && !workDisks.supported) process.stderr.write(`fabric: This provider refuses native guest jobs. ${workDisks.refusal.message}\n`);
+    const files = fileOwner = await createFileExports({
+      exporter: id,
+      home,
+      nativeLocks: engine,
+      origin() {
+        if (address === undefined) throw new MembershipError(503, "The provider is not listening");
+        return address.url;
+      },
+      liveMembers,
+      signal: stop.signal,
+    });
     const active = new Map(helper?.interfaces.map(link => [link.address, link.roce]));
     localLinks = links.map(link => {
       const roce = active.get(link.address);
@@ -327,11 +337,13 @@ async function launch({ command, args, home }: Launch) {
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
     const maxSeconds = 3600;
-    if (native.available && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
-      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { log: message => process.stderr.write(`${message}\n`), ...(rdma && {
-        rdma: { helper: rdma.helper, nativeDigest: native.imageDigest, memoryDirectory: "/dev/shm",
-          log: message => process.stderr.write(`${message}\n`) },
-      }) });
+    if (native.available && workDisks?.supported && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
+        ...(rdma && { rdma: { helper: rdma.helper, nativeDigest: native.imageDigest } }) }).catch(error => {
+        if (!(error instanceof DiskBackingError)) throw error;
+        process.stderr.write(`fabric: This provider keeps no root images. ${error.message}\n`);
+        return undefined;
+      });
     }
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch),
@@ -403,6 +415,10 @@ async function launch({ command, args, home }: Launch) {
     });
     server = await createWorkspaceServer({
       membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
+      ...(workDisks && { workDisks: { allocate: async signal => {
+        if (!workDisks.supported) throw workDisks.refusal;
+        return workDisks.disks.allocate(workDiskMiB, signal);
+      } } }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
@@ -566,29 +582,6 @@ export async function membershipCommand(command: string, args: string[]) {
     throw new Error(`Unknown membership command ${command}`);
   }
   return 0;
-}
-
-/**
- * Listens on the provider's control socket. A provider that crashed leaves its socket file behind;
- * when nothing answers on it, it is removed so a restart can listen. A live provider is never displaced.
- */
-export async function listenControl(server: Server, path: string): Promise<void> {
-  const listen = async () => {
-    server.listen(path);
-    await once(server, "listening");
-  };
-  try {
-    await listen();
-  } catch (error) {
-    if (!(error instanceof Error) || Reflect.get(error, "code") !== "EADDRINUSE") throw error;
-    const answered = await new Promise<boolean>(settle => {
-      const probe = connect(path, () => { probe.destroy(); settle(true); });
-      probe.once("error", () => settle(false));
-    });
-    if (answered) throw new Error(`Another Fabric provider is running with this FABRIC_HOME (${path} answers)`);
-    await unlink(path);
-    await listen();
-  }
 }
 
 async function rememberedPort(path: string): Promise<number | undefined> {

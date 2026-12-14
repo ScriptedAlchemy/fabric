@@ -88,7 +88,7 @@ export class FileGrantStore<T extends Grant> {
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       const now = Date.now();
-      // Yield between large expiry cohorts. Access still checks the grant's deadline immediately.
+      // Yield between large expiry cohorts. Mount admission checks the grant's deadline even before cleanup.
       for (let remaining = 256; remaining > 0; remaining--) {
         const entry = this.#expiry[0];
         if (!entry || entry.value.expiresAt > now) break;

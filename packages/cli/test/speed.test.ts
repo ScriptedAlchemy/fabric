@@ -103,15 +103,16 @@ test("tiny speed mode records enrolled Wasm and transport work, and removes its 
 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "speed-loopback-"));
   const scratch = join(dir, "scratch");
+  const home = join(dir, "home");
   const out = join(dir, "results");
   try {
     await mkdir(scratch);
     const result = await exec(process.execPath, [mainModule, "bench", "speed", "--size-mib", "1", "--local-providers", "2", "--out", out, "--json"],
-      { env: { ...process.env, TMPDIR: scratch }, timeout: 170_000, signal: t.signal, maxBuffer: 1024 * 1024 })
+      { env: { ...process.env, TMPDIR: scratch, FABRIC_HOME: home }, timeout: 170_000, signal: t.signal, maxBuffer: 1024 * 1024 })
       .catch(error => {
         if (error.code === 3 && typeof error.stdout === "string") return { stdout: error.stdout };
         // Exit 1 means a measurement failed. Name it, so the cause is in the test output and not in a deleted record.
-        if (error.code === 1 && typeof error.stdout === "string") {
+        if (error.code === 1 && typeof error.stdout === "string" && error.stdout.trim()) {
           const failed = (JSON.parse(error.stdout) as SpeedRecord).measurements.flatMap(row => row.status === "failed" ? [`${row.id}: ${row.reason}`] : []);
           throw new Error(`Speed measurements failed: ${failed.join("; ")}`, { cause: error });
         }
@@ -124,7 +125,8 @@ test("tiny speed mode records enrolled Wasm and transport work, and removes its 
     assert.equal(actual.providers.length, 2);
     assert.equal(actual.sizeMiB, 1);
     assert.equal((await readdir(out)).length, 1);
-    assert.deepEqual(await readdir(scratch), []);
+    assert.deepEqual(await readdir(join(home, "staging", "speed-bench")), [], "the loopback providers' directory under the caller's home is removed");
+    assert.deepEqual(await readdir(scratch), [], "and nothing was left in the ambient temporary directory");
     const measured = actual.measurements.filter(row => row.status === "measured");
     // The mode refuses a phase when this machine has under 20 GiB of memory or 50 GiB of disk free at that moment.
     // A busy machine can cross that line before or part-way through, so the rows a refusal removes are required only without one.

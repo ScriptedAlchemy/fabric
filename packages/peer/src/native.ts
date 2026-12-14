@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import type { PeerOperation } from "@fabric/contract/peer";
 import type { FileDescriptorBudget } from "./file-descriptors.ts";
 export { fileDescriptors, fileDescriptorLimitMessage } from "./file-descriptors.ts";
+export type { FileDescriptorBudget } from "./file-descriptors.ts";
 
 export const peerTimingBytes = 11 * 8;
 
@@ -59,7 +60,7 @@ export interface PeerEngine {
 export interface NativeFileLocks {
   readonly fileDescriptors?: FileDescriptorBudget;
   newLockOwner(): bigint;
-  fileLock(owner: bigint, device: bigint, inode: bigint, command: Uint8Array):
+  fileLock(owner: bigint, device: bigint, inode: bigint, writable: boolean, command: Uint8Array):
     { status: 0 | 1 } | { type: 0 | 1 | 2; start: number; length: number; procId: number; clientId: string };
   releaseFileLocks(owner: bigint, handle: number): void;
 }

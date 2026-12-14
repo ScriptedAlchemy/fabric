@@ -6,7 +6,7 @@
  * The host side is js/core/9p.ts (the SDK's vm.mount() and
  * createKernel({ mounts }) run kw9p through kwtty).
  *
- *   kw9p NAME MOUNTPOINT [ro] [nocache|immutable]
+ *   kw9p NAME MOUNTPOINT [ro] [mmap|immutable]
  *
  * Creates MOUNTPOINT (and its parents) if missing, refuses one that is
  * already a mount point (EBUSY), connects to the host (CID 2, port 564) and
@@ -17,17 +17,17 @@
  *
  * metatimeout (kernel patch "9p: add metatimeout") lets the guest reuse
  * names and attributes it has looked up for 1 s before it asks the host
- * again; writes still go to the host at each write(2). With nocache the
+ * again; writes still go to the host at each write(2). With mmap the
  * mount uses cache=mmap,directio instead: every lookup, stat, read and
  * write asks the host, so a change another client of the same files
  * finished shows at once, as on a native guest's export mount. cache=none
  * would do the same but refuses a shared writable mmap with EINVAL, which
  * programs such as the Linux build's relacheck need. A mapping's writes
- * reach the host when it is synced or unmapped. The kernel's 9p
- * client holds its own references to the socket, so kw9p exits after the
- * mount; unmounting closes the connection. Exit 0, or 1 with
- * "kw9p: <what>: <error> (errno N)" on stderr (the SDK maps N), 2 for bad
- * usage.
+ * reach the host when it is synced or unmapped. The kernel's 9p client
+ * holds its own references to the socket, so kw9p exits after the mount;
+ * unmounting closes the connection. Exit 0, or 1 with
+ * "kw9p: <what>: <error> (errno N)" on stderr (the SDK maps N), 2 for a
+ * cache mode this kw9p does not have, 3 for any other bad usage.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -42,8 +42,10 @@
 /* Maximum message size of Linux's fd transport, including P9_IOHDRSZ. */
 #define KW9P_OPTIONS "noxattr,access=client,msize=1048576"
 #define KW9P_CACHE "cache=readahead,metatimeout=1000"
-#define KW9P_NOCACHE "cache=mmap,directio"
+#define KW9P_MMAP "cache=mmap,directio"
 #define KW9P_IMMUTABLE "cache=loose,ignoreqv"
+#define KW9P_UNKNOWN_MODE 2
+#define KW9P_BAD_USAGE 3
 
 static int fail(const char *what, const char *arg)
 {
@@ -87,29 +89,38 @@ int main(int argc, char **argv)
 	struct stat st, pst;
 	int s;
 
-	int i, usage = argc < 3 || argc > 5 || !*argv[1] || strchr(argv[1], ',') || strlen(argv[1]) > 64 ||
-		    argv[2][0] != '/' || strlen(argv[2]) >= sizeof(path) - 4;
+	const char *unknown_mode = NULL;
+	int i, status = argc < 3 || argc > 5 || !*argv[1] || strchr(argv[1], ',') || strlen(argv[1]) > 64 ||
+		    argv[2][0] != '/' || strlen(argv[2]) >= sizeof(path) - 4 ? KW9P_BAD_USAGE : 0;
 
-	for (i = 3; !usage && i < argc; i++) {
-		if (!strcmp(argv[i], "ro") && !(flags & MS_RDONLY))
+	for (i = 3; !status && i < argc; i++) {
+		if (!strcmp(argv[i], "ro")) {
+			if (flags & MS_RDONLY)
+				status = KW9P_BAD_USAGE;
 			flags |= MS_RDONLY;
-		else if (!cache_mode && (!strcmp(argv[i], "nocache") || !strcmp(argv[i], "immutable")))
+		} else if (cache_mode) {
+			status = KW9P_BAD_USAGE;
+		} else if (!strcmp(argv[i], "mmap") || !strcmp(argv[i], "immutable")) {
 			cache_mode = argv[i];
-		else
-			usage = 1;
+		} else {
+			unknown_mode = argv[i];
+			status = KW9P_UNKNOWN_MODE;
+		}
 	}
-	if (cache_mode) {
-		if (!strcmp(cache_mode, "nocache"))
-			cache = KW9P_NOCACHE;
+	if (!status && cache_mode) {
+		if (!strcmp(cache_mode, "mmap"))
+			cache = KW9P_MMAP;
 		else if (flags & MS_RDONLY)
 			cache = KW9P_IMMUTABLE;
 		else
-			usage = 1;
+			status = KW9P_BAD_USAGE;
 	}
-	if (usage) {
-		fprintf(stderr, "usage: kwbox 9p NAME MOUNTPOINT [ro] [nocache|immutable]\n");
-		return 2;
-	}
+	if (status == KW9P_UNKNOWN_MODE)
+		fprintf(stderr, "kw9p: %s: no such cache mode\n", unknown_mode);
+	else if (status)
+		fprintf(stderr, "usage: kwbox 9p NAME MOUNTPOINT [ro] [mmap|immutable]\n");
+	if (status)
+		return status;
 	name = argv[1];
 	dir = argv[2];
 

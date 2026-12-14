@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { globSync } from "node:fs";
-import { matchesGlob, relative, resolve } from "node:path";
+import { globSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, matchesGlob, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readCurrentNativeImage } from "../test/native-image-check.mjs";
 
@@ -69,19 +70,25 @@ export function testCommands(argv = [], inventory = [...globSync(["test/**/*.tes
   return commands;
 }
 
+const suiteWorkDiskMiB = "256";
+
+export function runnerEnvironment(args, federationDirectory, home, environment = process.env) {
+  return { ...environment, FABRIC_HOME: home, FABRIC_WORK_DISK_MIB: environment.FABRIC_WORK_DISK_MIB ?? suiteWorkDiskMiB,
+    ...(args[0] === "--test" && federationDirectory !== undefined && { UNKERNEL_BUILD_DIR: federationDirectory }) };
+}
+
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && ["--help", "-h"].includes(argv[0])) console.log(usage);
   else {
+    let home;
     try {
       const commands = testCommands(argv);
       readCurrentNativeImage();
       const { configuredFederationDirectory } = await import("./federation-inputs.mjs");
+      home = mkdtempSync(join(tmpdir(), "fabric-test-home-"));
       for (const args of commands) {
-        // Checkout consumers such as the CLI read the shell setting rather than loading Rsbuild's env files.
-        const env = args[0] === "--test" && configuredFederationDirectory !== undefined
-          ? { ...process.env, UNKERNEL_BUILD_DIR: configuredFederationDirectory }
-          : process.env;
+        const env = runnerEnvironment(args, configuredFederationDirectory, home);
         const { status, error, signal } = spawnSync(process.execPath, args, { cwd: root, stdio: "inherit", env });
         if (error) throw error;
         if (signal) console.error(`Test runner exited on ${signal}`);
@@ -90,6 +97,8 @@ if (import.meta.main) {
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
+    } finally {
+      if (home) rmSync(home, { recursive: true, force: true });
     }
   }
 }

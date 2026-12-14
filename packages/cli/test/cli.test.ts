@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -66,7 +66,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
     [["doctor", "-h"], []],
     [["open", "-h"], [/^fabric open serves/m, /--no-browser/]],
     [["share", "--help"], [/^fabric share exports DIR/m, /^--mode is rw/m, /--snapshot publishes a read-only copy/,
-      /Keep the source unchanged until the snapshot ID is printed/]],
+      /Keep the source unchanged until the snapshot ID is printed/, /--ttl sets how long each job has to bind a mount/]],
     [["unshare", "--help"], [/or fabric unshare\.$/m]],
     [["shell", "--help"], []],
     [["bench"], [/^fabric bench exits 0/m]],
@@ -194,6 +194,17 @@ test("provider commands expose and validate guest memory budgets before identity
   }
 });
 
+test("provider commands expose and validate the size of a native guest's work disk", () => {
+  for (const command of ["up", "join"]) {
+    assert.match(call(command, "--help").stdout, /--work-disk-mib N/);
+    for (const size of ["-1", "1.5", "NaN", "", "15", "9007199254740992"]) {
+      const result = call(command, `--work-disk-mib=${size}`);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /--work-disk-mib must be an integer of at least 16/);
+    }
+  }
+});
+
 test("provider commands expose and validate the live host memory floor", () => {
   for (const command of ["up", "join"]) {
     assert.match(call(command, "--help").stdout, /--memory-floor-mib N/);
@@ -298,9 +309,22 @@ test("open reports a missing build before serving", () => {
   assert.doesNotMatch(result.stderr, /127\.0\.0\.1/);
 });
 
-test("a failed across-mount publication exits promptly with the share process diagnostic", () => {
+test("an across-mount publication refuses a home that is not a directory before it starts a share", () => {
   const home = join(missing, "mount-bench-home");
   writeFileSync(home, "not a provider directory");
+  const result = spawnSync(process.execPath, [bin, "bench", "mount", "--across", "--rounds", "1"], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 2);
+  assert.ok(result.stderr.includes(`Fabric cannot stage files under ${join(home, "staging", "mount-bench")}: ${home} is not a directory.`), result.stderr);
+  assert.doesNotMatch(result.stderr, /fabric share exited/);
+});
+
+test("a failed across-mount publication exits promptly with the share process diagnostic", () => {
+  const home = join(missing, "mount-bench-empty-home");
+  mkdirSync(home);
   const result = spawnSync(process.execPath, [bin, "bench", "mount", "--across", "--rounds", "1"], {
     encoding: "utf8", timeout: 8000, killSignal: "SIGKILL",
     env: { ...process.env, FABRIC_HOME: home },
@@ -310,6 +334,7 @@ test("a failed across-mount publication exits promptly with the share process di
   assert.equal(result.status, 2);
   assert.match(result.stderr, /fabric share exited .* before publishing/);
   assert.ok(result.stderr.includes(home), result.stderr);
+  assert.deepEqual(readdirSync(home).sort(), ["staging"], "the share started, so the export was staged under the home");
 });
 
 test("doctor names missing build inputs and portable refuses to run without them", () => {

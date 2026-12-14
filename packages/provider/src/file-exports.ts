@@ -17,6 +17,7 @@ import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ExportName, ExportSnapshotId, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
+import { createExportFileTables } from "./file-locks.ts";
 import { createFilesystemOperations, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
@@ -38,7 +39,7 @@ export async function readFileGrantBody(request: IncomingMessage, maxBytes = mem
   return Buffer.concat(chunks, size);
 }
 
-export const fileRefusals = ["unknown export", "expired grant", "wrong mode", "wrong recipient", "revoked member", "wrong snapshot"] as const;
+export const fileRefusals = ["unknown export", "wrong mode", "wrong recipient", "revoked member", "wrong snapshot"] as const;
 export type FileRefusal = (typeof fileRefusals)[number];
 
 export type ExportAudience = { readonly kind: "enrolled" } | { readonly kind: "providers"; readonly ids: readonly ProviderId[] };
@@ -67,7 +68,6 @@ const maxGrantTtlMs = 24 * 60 * 60 * 1000;
 const refusalStatus: Record<FileRefusal, number> = {
   "unknown export": 404,
   "wrong snapshot": 409,
-  "expired grant": 403,
   "wrong mode": 403,
   "wrong recipient": 403,
   "revoked member": 403,
@@ -175,10 +175,12 @@ export async function createFileExports(options: {
   readonly home: string;
   origin(): string;
   liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>>;
+  log?(message: string): void;
   signal?: AbortSignal;
   readonly nativeLocks?: NativeFileLocks | undefined;
 }) {
   const snapshots = await openExportSnapshots(options.home);
+  const tables = createExportFileTables(options.nativeLocks);
   type LiveExport = PublishedExport & {
     readonly url: string;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
@@ -257,23 +259,30 @@ export async function createFileExports(options: {
   }
 
   async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void) {
-    const key = hash(grant.token);
-    const issued = grants.get(key);
+    const issued = grants.get(hash(grant.token));
     const entry = published.get(grant.export);
     if (!entry) throw filesystemAccessError(404, "unknown export");
-    if (!issued || issued.export !== grant.export || issued.job !== grant.job || issued.mode !== grant.mode ||
-        grant.exporter !== options.exporter || grant.url !== entry.url || issued.expiresAt !== grant.expiresAt || grant.snapshot !== entry.snapshot) {
-      throw filesystemAccessError(403, "Invalid grant for this export and job");
+    const invalid = () => filesystemAccessError(403, "Invalid grant for this export and job");
+    if (grant.exporter !== options.exporter || grant.url !== entry.url || grant.snapshot !== entry.snapshot ||
+        (issued && (issued.export !== grant.export || issued.job !== grant.job || issued.mode !== grant.mode || issued.expiresAt !== grant.expiresAt))) {
+      throw invalid();
     }
-    if (issued.audience !== recipient) throw filesystemAccessError(403, "wrong recipient");
-    if (issued.expiresAt <= Date.now()) throw filesystemAccessError(403, "expired grant");
-    const lease = await leases.bind(recipient, issued.expiresAt, binding.stop.signal, renew).catch(error => {
+    if (issued && issued.audience !== recipient) throw filesystemAccessError(403, "wrong recipient");
+    function checkGrantDeadline() {
+      if (grant.expiresAt > Date.now()) return;
+      const message = `Mount grant for export ${grant.export} and job ${grant.job} expired at ${new Date(grant.expiresAt).toISOString()}`;
+      (options.log ?? console.error)(message);
+      throw filesystemAccessError(403, message);
+    }
+    checkGrantDeadline();
+    if (!issued) throw invalid();
+    const lease = await leases.bind(recipient, binding.stop.signal, renew).catch(error => {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
     binding.lease = lease;
     const check = (admissions?: LeaseAdmissions) => {
-      if (closing || published.get(grant.export) !== entry || grants.get(key) !== issued) {
-        throw filesystemAccessError(403, "Mount grant is no longer current");
+      if (closing || published.get(entry.name) !== entry) {
+        throw filesystemAccessError(403, "The mount export was withdrawn");
       }
       try {
         if (admissions) lease.admit(admissions);
@@ -283,9 +292,10 @@ export async function createFileExports(options: {
       }
     };
     check();
+    checkGrantDeadline();
     binding.export = entry;
     lease.signal.addEventListener("abort", () => abandon(binding, lease.signal.reason), { once: true });
-    const access = { scope: binding.scope, mode: issued.mode, expiresAt: issued.expiresAt, check: () => check() };
+    const access = { scope: binding.scope, mode: issued.mode, check };
     return { entry, lease, check, access };
   }
 
@@ -546,7 +556,7 @@ export async function createFileExports(options: {
         const copy = await (id ? snapshots.copy(source, signal) : Promise.resolve(undefined)).finally(() => hold?.off("close", end));
         const description = { ...requested, exporter: options.exporter, url, ...(id && { snapshot: id.value }) };
         try {
-          const server = await createFilesystemOperations(copy?.directory ?? source, options.nativeLocks);
+          const server = await createFilesystemOperations(copy?.directory ?? source, tables);
           if (signal.aborted || hold?.destroyed) {
             await server.close();
             throw new MembershipError(503, "The export publication ended");
@@ -580,7 +590,9 @@ export async function createFileExports(options: {
       const held = holders.get(parsed.value);
       holders.delete(parsed.value);
       held?.end();
-      const closed = Promise.allSettled([...bindings].flatMap(binding => binding.export === entry ? [release(binding)] : []))
+      const removed = [...bindings].filter(binding => binding.export === entry);
+      for (const binding of removed) binding.lease?.close(new Error("The mount export was withdrawn"));
+      const closed = Promise.allSettled(removed.map(binding => release(binding)))
         .then(() => entry.close()).catch(() => {});
       retiring.add(closed);
       void closed.then(() => retiring.delete(closed));

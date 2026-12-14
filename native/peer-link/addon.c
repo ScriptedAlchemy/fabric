@@ -1027,21 +1027,29 @@ static napi_value new_lock_owner(napi_env env, napi_callback_info info)
 
 static napi_value file_lock(napi_env env, napi_callback_info info)
 {
-    napi_value args[4], result;
-    size_t argc = 4, length;
+    napi_value args[5], result;
+    size_t argc = 5, length;
     void *body;
     uint64_t owner, device, inode;
+    bool writable;
     struct path_command command = { 0 };
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-    if (argc != 4 || !uint64(env, args[0], &owner) || !owner ||
+    if (argc != 5 || !uint64(env, args[0], &owner) || !owner ||
         !uint64(env, args[1], &device) || !uint64(env, args[2], &inode) ||
-        napi_get_buffer_info(env, args[3], &body, &length) != napi_ok ||
+        napi_get_value_bool(env, args[3], &writable) != napi_ok ||
+        napi_get_buffer_info(env, args[4], &body, &length) != napi_ok ||
         path_command(body, length, &command) ||
-        (command.operation != path_lock && command.operation != path_get_lock)) return throw_error(env, EINVAL);
+        (command.operation != path_lock && command.operation != path_get_lock &&
+            command.operation != path_claim_mapping)) return throw_error(env, EINVAL);
     napi_create_object(env, &result);
-    if (command.operation == path_lock) {
-        const int status = peer_locks_apply(owner, command.handle, device, inode, &command.lock);
-        if (status == 2) return throw_error(env, ENOMEM);
+    if (command.operation == path_claim_mapping) {
+        if (!writable) return throw_error(env, EBADF);
+        const enum peer_locks_outcome status = peer_locks_claim_mapping(owner, command.handle, device, inode, command.cache);
+        if (status == peer_locks_no_memory) return throw_error(env, ENOMEM);
+        field(env, result, "status", status);
+    } else if (command.operation == path_lock) {
+        const enum peer_locks_outcome status = peer_locks_apply(owner, command.handle, device, inode, &command.lock);
+        if (status == peer_locks_no_memory) return throw_error(env, ENOMEM);
         field(env, result, "status", status);
     } else {
         struct lock_answer answer;

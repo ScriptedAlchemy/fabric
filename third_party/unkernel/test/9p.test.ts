@@ -394,6 +394,23 @@ test("qid.version changes with the data; qid.path is stable across renames and m
 	assert.notEqual((await p.walk(0, ["a"])).qids[0]!.path, b.path);
 });
 
+test("a ctime change affects the fallback qid.version at the same mtime and size", async () => {
+	const { mount } = setup();
+	const attrs: FsAttr = { type: "file", size: 70, ino: 7, dev: 1, mtimeMs: 1_577_836_800_000, ctimeMs: 1_577_836_800_000 };
+	const files = new Map<string, FsAttr>([["/", { type: "dir", ino: 1, dev: 1 }], ["/f", attrs]]);
+	const fs: Fs = {
+		getattr: (p) => { const a = files.get(p); if (!a) throw new FsError("ENOENT"); return a; },
+		readdir: () => [{ name: "f", type: "file" }],
+		open: () => ({ read: () => new Uint8Array(0) }),
+	};
+	const { c } = await mount(fs);
+	const before = (await c.getattr((await c.walk(0, ["f"])).fid)).qid.version;
+	files.set("/f", { ...attrs, ctimeMs: attrs.ctimeMs! + 5 });
+	const after = (await c.getattr((await c.walk(0, ["f"])).fid)).qid.version;
+	assert.notEqual(after, before, "a rewrite under a restored mtime still changes the version");
+	assert.notEqual(after, 0, "the file stays cacheable");
+});
+
 test("the export root's qid.path does not come from the backend's inode number, so a guest restored onto another directory keeps its mount root; other files keep theirs", async () => {
 	const { mount } = setup();
 	const rootWith = (ino: number): Fs => ({
@@ -807,6 +824,169 @@ test("9P2000.L Tlock reads four flag bytes before the range and owner", async ()
 		assert.deepEqual(requests, [{ type: 0, block: true, start: 0, length: 0, procId: 3686, clientId: "guest" }]);
 	} finally {
 		await c.clunk(fid);
+	}
+});
+
+test("a Tlock with the mapping flag claims the file for one guest page cache, never as a byte range lock", async () => {
+	const fs = new MemoryFs({ index: "pages", plain: "pages" });
+	const locks: unknown[] = [], claims: Array<{ mount: object; cache: number }> = [];
+	let refuse = false;
+	const backend = (claiming: boolean): Fs => ({
+		getattr: p => fs.getattr(p),
+		readdir: p => fs.readdir(p),
+		open: (p, flags) => ({
+			...fs.open(p, flags),
+			claimMapping: undefined,
+			lock(request) { locks.push(request); return { status: 0 }; },
+			...(claiming && p === "/index" && { claimMapping(from) { claims.push(from); return { status: refuse ? 1 : 0 }; } }),
+		}),
+	});
+	const s = setup();
+	const { c } = await s.mount(backend(true));
+	const { c: other } = await s.mount(backend(true));
+	const tlock = (fid: number, type: number, flags: number, start = 0, length = 0, procId = 5) =>
+		new Enc().u32(fid).u8(type).u32(flags).u64(start).u64(length).u32(procId).str("guest");
+	const fid = await c.open("index", O_RDWR), far = await other.open("index", O_RDWR), plain = await c.open("plain", O_RDWR);
+	const reader = await c.open("index", O_RDONLY);
+	try {
+		await assert.rejects(c.rpc(T.lock, tlock(reader, 1, 0x100)), errno(9));
+		assert.equal((await c.rpc(T.lock, tlock(fid, 1, 0x100))).u8(), 0);
+		assert.equal((await other.rpc(T.lock, tlock(far, 1, 0x100))).u8(), 0);
+		assert.equal(claims.length, 2);
+		assert.deepEqual(claims.map(claim => claim.cache), [5, 5]);
+		assert.notEqual(claims[0]!.mount, claims[1]!.mount, "two mounts whose guests chose one number are two page caches");
+		refuse = true;
+		assert.equal((await c.rpc(T.lock, tlock(fid, 1, 0x100, 0, 0, 6))).u8(), 1, "a refused claim answers as a held lock does: EAGAIN in the guest");
+		assert.deepEqual(locks, [], "no claim reached the byte range locks");
+		await assert.rejects(c.rpc(T.lock, tlock(plain, 1, 0x100)), errno(95));
+		for (const [type, flags, start, length, procId] of [[0, 0x100, 0, 0, 5], [2, 0x100, 0, 0, 5], [1, 0x101, 0, 0, 5],
+			[1, 0x100, 1, 0, 5], [1, 0x100, 0, 1, 5], [1, 0x100, 0, 0, 0], [1, 0x200, 0, 0, 5], [1, 2, 0, 0, 5]] as const) {
+			await assert.rejects(c.rpc(T.lock, tlock(fid, type, flags, start, length, procId)), errno(22), `type ${type} flags ${flags}`);
+		}
+		assert.equal(claims.length, 3);
+		assert.deepEqual(locks, []);
+	} finally {
+		await c.clunk(fid);
+		await c.clunk(plain);
+		await c.clunk(reader);
+		await other.clunk(far);
+	}
+});
+
+test("independently loaded 9p servers keep distinct page caches on the same backend", async t => {
+	const copy = await import(new URL("../js/core/9p.ts?independent", import.meta.url).href);
+	const fs = new MemoryFs({ index: "pages" });
+	const first = setup();
+	const secondVsock = new FakeVsock();
+	const second = copy.serve9p(secondVsock) as ReturnType<typeof serve9p>;
+	t.after(() => { first.srv.close(); second.close(); });
+	const { c } = await first.mount(fs);
+	const exp = second.add(fs);
+	const other = new Client(secondVsock.open());
+	await other.mount(exp.name);
+	const a = await c.open("index", O_RDWR), sibling = await c.open("index", O_RDWR);
+	const b = await other.open("index", O_RDWR);
+	const claim = async (client: Client, fid: number) => (await client.rpc(T.lock,
+		new Enc().u32(fid).u8(1).u32(0x100).u64(0).u64(0).u32(1).str("guest"))).u8();
+	assert.equal(await claim(c, a), 0);
+	assert.equal(await claim(c, sibling), 0);
+	assert.equal(await claim(other, b), 1);
+	await c.clunk(a);
+	assert.equal(await claim(other, b), 1);
+	await c.clunk(sibling);
+	assert.equal(await claim(other, b), 0);
+});
+
+test("independently loaded nodeFs clients arbitrate the same host inode", async t => {
+	const directory = mkdtempSync(joinPath(tmpdir(), "nodefs-mapping-"));
+	t.after(() => rmSync(directory, { recursive: true, force: true }));
+	writeFileSync(joinPath(directory, "index"), "pages");
+	const copy = await import(new URL("../js/node/nodefs.ts?independent", import.meta.url).href);
+	const first = nodeFs(directory), second = copy.nodeFs(directory) as Fs;
+	const flags = { read: true, write: true, append: false, truncate: false };
+	const reader = await first.open("/index", { ...flags, write: false });
+	const a = await first.open("/index", flags), b = await second.open("/index", flags);
+	t.after(async () => { await Promise.all([a.close?.(), b.close?.(), reader.close?.()]); });
+	const left = { mount: {}, cache: 1 }, right = { mount: {}, cache: 1 };
+	assert.throws(() => reader.claimMapping!(left), { code: "EBADF" });
+	assert.deepEqual(await a.claimMapping!(left), { status: 0 });
+	assert.deepEqual(await b.claimMapping!(right), { status: 1 });
+	await a.close!();
+	assert.deepEqual(await b.claimMapping!(right), { status: 0 });
+});
+
+test("9p retires a mapping request only after its backend settles", async t => {
+	for (const [end, rejected] of [["timeout", false], ["flush", true], ["disconnect", false]] as const) {
+		await t.test(end, async t => {
+			if (end === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
+			const { srv, mount } = setup();
+			const fs = new MemoryFs({ index: "pages" });
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			const backendClosed = Promise.withResolvers<void>();
+			const order: string[] = [];
+			let first = true;
+			const backend: Fs = {
+				getattr: p => fs.getattr(p), readdir: p => fs.readdir(p),
+				open(p, flags) {
+					const file = fs.open(p, flags);
+					if (!first) return file;
+					first = false;
+					return {
+						...file,
+						async claimMapping(from) {
+							entered.resolve();
+							await release.promise;
+							order.push("claim settled");
+							if (rejected) throw new FsError("EIO");
+							return file.claimMapping!(from);
+						},
+						close() { order.push("file closed"); file.close!(); closed.resolve(); },
+					};
+				},
+				close() { order.push("backend closed"); backendClosed.resolve(); },
+			};
+			t.after(() => { release.resolve(); srv.close(); });
+			const { c, exp } = await mount(backend, { timeout: end === "timeout" ? 50 : 0 });
+			const { c: other } = await mount(fs);
+			const a = await c.open("index", O_RDWR), sibling = await c.open("index", O_RDWR);
+			const b = await other.open("index", O_RDWR);
+			const claimBody = (fid: number) => new Enc().u32(fid).u8(1).u32(0x100).u64(0).u64(0).u32(1).str("guest");
+			const claim = (client: Client, fid: number) => client.rpc(T.lock, claimBody(fid));
+			assert.equal((await claim(c, sibling)).u8(), 0);
+			const slowTag = 1000;
+			const answer = end === "timeout" ? assert.rejects(c.rpc(T.lock, claimBody(a), slowTag), errno(110)) : undefined;
+			if (!answer) c.send(claimBody(a).frame(T.lock, slowTag));
+			await entered.promise;
+			if (end === "timeout") {
+				t.mock.timers.tick(50);
+				await answer;
+			}
+			if (end === "flush") await c.rpc(T.flush, new Enc().u16(slowTag));
+			if (end !== "disconnect") assert.match(srv.exportBusy(exp) ?? "", /claim|request in flight/);
+			let clunk: Promise<void> | undefined;
+			if (end === "disconnect") {
+				const disconnected = Promise.withResolvers<void>();
+				exp.onConnection = connected => { if (!connected) disconnected.resolve(); };
+				c.end();
+				await disconnected.promise;
+				exp.remove();
+			}
+			else {
+				clunk = c.clunk(a);
+				await c.clunk(sibling);
+				assert.match(srv.exportBusy(exp) ?? "", /claim|request in flight/);
+			}
+			await turn();
+			assert.deepEqual(order, []);
+			release.resolve();
+			await closed.promise;
+			if (end === "disconnect") await backendClosed.promise;
+			else await clunk;
+			assert.deepEqual(order.slice(0, 2), ["claim settled", "file closed"]);
+			assert.equal((await claim(other, b)).u8(), 0, "the other mount can claim after the retiring file closes");
+		});
 	}
 });
 
@@ -1387,6 +1567,64 @@ function hostFor(g: GuestVsock, more?: Map<number, GuestVsock>): VsockHost {
 	return host;
 }
 
+test("an open file that holds a mapping claim blocks the snapshot point until it clunks", async () => {
+	const fs = new MemoryFs({ index: "pages", computed: () => "read-only" });
+	const g = new GuestVsock(4200);
+	const guests = new Map<number, GuestVsock>([[4200, g]]);
+	const host = hostFor(g, guests);
+	const srv = serve9p(host);
+	const exp = srv.add(fs);
+	await g.connect();
+	const c = new Client(g);
+	await c.mount(exp.name);
+	const far = new GuestVsock(4201);
+	far.send = (pkt) => queueMicrotask(() => host.receive(pkt));
+	guests.set(4201, far);
+	await far.connect();
+	const other = new Client(far);
+	const otherExport = srv.add(fs);
+	await other.mount(otherExport.name);
+	const tlock = (fid: number, cache: number) => new Enc().u32(fid).u8(1).u32(0x100).u64(0).u64(0).u32(cache).str("guest");
+	const index = await c.open("index", O_RDWR);
+	const sibling = (await c.walk(0, ["index"])).fid;
+	await c.lopen(sibling, O_RDWR);
+	const mapped = await other.open("index", O_RDWR);
+	const computed = await c.open("computed");
+	await tick(5);
+	assert.equal(srv.exportBusy(exp), undefined);
+
+	await assert.rejects(c.rpc(T.lock, tlock(computed, 1)), errno(9));
+	await tick(5);
+	assert.equal(srv.exportBusy(exp), undefined, "a backend that cannot arbitrate leaves no blocker");
+
+	assert.equal((await c.rpc(T.lock, tlock(index, 1))).u8(), 0);
+	await tick(5);
+	assert.match(srv.exportBusy(exp) ?? "", /\/index: an open file holds the owner's claim/);
+	assert.equal((await c.rpc(T.lock, tlock(index, 1))).u8(), 0, "asking again changes nothing");
+	assert.equal((await c.rpc(T.lock, tlock(sibling, 1))).u8(), 0, "a sibling open file of the same page cache");
+	assert.equal((await other.rpc(T.lock, tlock(mapped, 1))).u8(), 1);
+	await tick(5);
+	assert.equal(srv.exportBusy(otherExport), undefined, "a refused claim leaves no blocker");
+	assert.equal(dec.decode(await other.read(mapped, 0, 5)), "pages", "a refused guest reads and writes as before");
+
+	await c.clunk(index);
+	await tick(5);
+	assert.ok(srv.exportBusy(exp), "the sibling still holds the claim");
+	await c.clunk(sibling);
+	await tick(5);
+	assert.equal(srv.exportBusy(exp), undefined, "the last close releases the restriction");
+	assert.equal(srv.saveExport(exp).name, exp.name, "and the snapshot point takes the session");
+	assert.equal((await other.rpc(T.lock, tlock(mapped, 1))).u8(), 0, "the file is handed over");
+
+	const reused = (await c.walk(0, ["index"], index)).fid;
+	await c.lopen(reused, O_RDWR);
+	await tick(5);
+	assert.equal(srv.exportBusy(exp), undefined, "a reused fid number inherits no claim");
+	await c.clunk(reused);
+	await c.clunk(computed);
+	await other.clunk(mapped);
+});
+
 test("snapshot of an export: the session and its connection are saved when quiet and restored on a new host; open files reopen by path; gone, replaced or orphaned ones answer ESTALE", async () => {
 	const ESTALE = 116;
 	const fs = new MemoryFs({ "keep.txt": "kept", "gone.txt": "g", "replaced.txt": "old", "orphan.txt": "o", dir: { a: "1", b: "2", c: "3", d: "4" }, was: {}, swapped: { f: "1" } });
@@ -1484,11 +1722,14 @@ test("snapshot of an export: the session and its connection are saved when quiet
 });
 
 test("snapshot mount checks: each saved mount path given, read-only as saved; others are mounted as at boot", () => {
-	const saved = { next: 3, mounts: [{ path: "/a", readOnly: false, export: {} as never }, { path: "/b", readOnly: true, export: {} as never }] };
+	const saved = { next: 3, mounts: [{ path: "/a", readOnly: false, export: { mappingClaims: 1 } as never }, { path: "/b", readOnly: true, export: {} as never }] };
 	const tree = { "f.txt": "x" };
 	assert.equal(snapshotMountMismatch(saved, parseMounts({ "/a": tree, "/b": { fs: tree, readOnly: true }, "/c": tree }, true)), null);
 	assert.match(snapshotMountMismatch(saved, parseMounts({ "/a": tree }, true))!, /has a host file system at \/b, which this machine is not given/);
 	assert.match(snapshotMountMismatch(saved, parseMounts({ "/a": tree, "/b": tree }, true))!, /\/b is read-only in the snapshot/);
 	assert.match(snapshotMountMismatch(saved, parseMounts({ "/a": { fs: tree, readOnly: true }, "/b": { fs: tree, readOnly: true } }, true))!, /\/a is not read-only/);
 	assert.equal(snapshotMountMismatch(undefined, []), null);
+	const legacy = { ...saved, mounts: saved.mounts.map(m => ({ ...m, export: {} as never })) };
+	assert.match(snapshotMountMismatch(legacy, parseMounts({ "/a": tree }, true)) ?? "", /saved before shared writable mapping claims/);
+	assert.match(snapshotMountMismatch(legacy, undefined) ?? "", /saved before shared writable mapping claims/);
 });

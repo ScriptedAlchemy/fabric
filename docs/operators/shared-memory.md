@@ -2,7 +2,9 @@
 
 These demos map one memory region into two programs and check that a write by one is visible to the other. They run on one machine.
 
-Fabric does not share memory between machines. In a [span](../span.md#what-span-does-not-do), `/dev/shm` is private to each member, and a shared writable mapping is not coherent between members.
+Fabric does not share memory between machines. In a [span](../span.md#what-span-does-not-do), `/dev/shm` is private to each member. A file on span storage can be mapped shared and writable by one member at a time: while one member holds such a mapping, `mmap` on another fails with `EAGAIN`.
+
+All publications and transport routes of an enrolled export owner share the claim. Independent providers serving the same host file have independent claims. A live bound job retains the claim through grant expiry and idle cleanup. Closing the file or retiring the mount releases it. Applications must coordinate ordinary file writes with mapped writes. With the standalone bearer-token filesystem server, orderly client cleanup closes the open files. If a client disappears without closing them, its claims persist until the server shuts down.
 
 | Demo | Sharing | You need |
 | --- | --- | --- |

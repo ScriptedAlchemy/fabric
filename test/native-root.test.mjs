@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
-import { RootArchiveError, prepareRoot } from "@fabric/guest/root-image";
+import { cachedRootSource, RootArchiveError, prepareContainerRoot, prepareRoot } from "@fabric/guest/root-image";
 import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
@@ -152,6 +152,34 @@ vm("a second use of an archive is a cache hit that builds nothing, and a replace
   assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 1);
 });
 
+test("local and container root lookups refuse a linked image inside a disk cache", { skip: !probe.available ? probe.reason : process.platform !== "linux" && "needs KVM" }, async t => {
+  const directory = await scratch(t);
+  const memory = await mkdtemp("/dev/shm/fabric-root-leaf-");
+  t.after(() => rm(memory, { recursive: true, force: true }));
+  const archive = join(directory, "root.tar");
+  await writeFile(archive, tar([{ path: "version", data: "one\n" }]));
+  for (const container of [false, true]) {
+    const cacheDir = join(directory, container ? "container" : "local");
+    const prepare = () => container ? prepareContainerRoot("sha256:" + "a".repeat(64), "linux/arm64", "test",
+      path => copyFile(archive, path), { cacheDir }) : prepareRoot(archive, { cacheDir });
+    await using first = await prepare();
+    assert.equal(first.cache, "miss");
+    const [key] = (await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name));
+    const entry = join(cacheDir, key), leaf = join(entry, "root.img");
+    const target = join(memory, key), bytes = (await stat(first.image)).size;
+    await writeFile(target, "");
+    await truncate(target, bytes);
+    await rm(leaf);
+    await symlink(target, leaf);
+    if (!container) assert.equal(await cachedRootSource(archive, cacheDir), undefined);
+    await using replacement = await prepare();
+    assert.equal(replacement.cache, "miss");
+    assert.equal((await stat(target)).blocks, 0);
+    assert.equal(await inspect(first.image, "cat version"), "one\n");
+    assert.equal(await inspect(replacement.image, "cat version"), "one\n");
+  }
+});
+
 vm("two processes that use a new archive at once build one image between them", async t => {
   const directory = await scratch(t);
   const archive = join(directory, "root.tar"), cacheDir = join(directory, "roots");
@@ -235,7 +263,7 @@ grep ' / / ' /proc/self/mountinfo | cut -d' ' -f6,9; stat -c %a / /dev/shm /tmp;
   assert.equal(plain.rootMs, undefined);
 });
 
-vm("what a guest writes to its root stays in RAM, and the image is the same bytes afterwards", async t => {
+vm("what a guest writes to its root goes to its work disk, more than its memory holds, and the image is the same bytes afterwards", async t => {
   const { root } = await busyboxImage(t);
   const before = digest(await readFile(root.image));
   const written = await runNativeJob("sh", ["-ec",
@@ -244,6 +272,19 @@ vm("what a guest writes to its root stays in RAM, and the image is the same byte
   assert.equal(digest(await readFile(root.image)), before);
   const next = await runNativeJob("sh", ["-c", "cat /etc/os-release; ls /work /usr/local/bin"], { root });
   assert.equal(next.stdout.toString(), "ID=fabric-test-root\n/usr/local/bin:\ntool\n\n/work:\n");
+
+  const line = "fabric root job line\n", bytes = 384 * 2 ** 20;
+  const expected = createHash("sha256");
+  for (let left = bytes; left > 0;) {
+    const block = Buffer.from(line.repeat(4096)).subarray(0, left);
+    expected.update(block);
+    left -= block.length;
+  }
+  const large = await runNativeJob("sh", ["-ec", `awk '$3 == "tmpfs" { print "tmpfs", $2 }' /proc/mounts
+yes 'fabric root job line' | head -c ${bytes} > /work/big; sha256sum /work/big | cut -d' ' -f1
+df -k /work | awk 'NR == 2 { print $1, ($2 > 650000 && $2 <= 786432) }'`], { root, memoryMiB: 256, workDiskMiB: 768, timeoutMs: 300_000 });
+  assert.equal(large.stdout.toString(), `tmpfs /dev/shm\n${expected.digest("hex")}\noverlay 1\n`, large.stderr.toString());
+  assert.equal(digest(await readFile(root.image)), before);
 });
 
 vm("a host directory mounts inside the root, and a running guest keeps its image when the archive is replaced", async t => {

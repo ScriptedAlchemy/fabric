@@ -27,6 +27,8 @@ test("a Span seed publishes its complete trees with modes and hard links", async
     frame({ path: "home/link", kind: "hardlink", mode: 0o640, target: "home/config/file" }));
   await publishSpanSeed(exported, staging, t.signal);
   assert.deepEqual(await readdir(exported), ["trees"]);
+  // The guest chooses the modes inside the trees, setuid included. The directory that holds them stays its owner's alone.
+  assert.equal((await stat(join(exported, "trees"))).mode & 0o7777, 0o700);
   const file = join(exported, "trees/home/config/file"), link = join(exported, "trees/home/link");
   assert.equal(await readFile(link, "utf8"), content);
   assert.equal((await stat(link)).ino, (await stat(file)).ino);

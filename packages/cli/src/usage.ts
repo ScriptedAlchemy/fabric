@@ -4,9 +4,9 @@ export class UsageError extends Error {}
 
 export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
 
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--no-announce]
   fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--max-jobs N] [--no-announce]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--no-announce]
   fabric ls
   fabric route PROVIDER
   fabric approve PROVIDER_ID --workspace-commands
@@ -18,7 +18,7 @@ export const serviceUsage = `  fabric service install up|join [OPTIONS]
   fabric service uninstall`;
 
 export const serviceNotes = `fabric service install records the up or join command and its FABRIC_HOME, and installs a per-user service that runs that command and restarts it on failure.
-The service runs the same Node binary and CLI entry that performed the install. Options are the ones up and join accept, including --name, --listen, --max-jobs, --memory-floor-mib and --fabric-name.
+The service runs the same Node binary and CLI entry that performed the install. Options are the ones up and join accept, including --name, --listen, --max-jobs, --memory-floor-mib, --work-disk-mib and --fabric-name.
 On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
 A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
 

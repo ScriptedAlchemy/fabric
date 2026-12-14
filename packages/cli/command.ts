@@ -85,8 +85,9 @@ read-only, so a write there fails with "Read-only file system" instead of reachi
 read-write export where the command writes anything it keeps, such as a build's output. /dev/shm is private to
 each member: an exec whose path, arguments, environment or working directory name /dev/shm stays on its member.
 A FIFO or a Unix socket cannot be created on span storage, so a program that binds a socket under /tmp, /var/tmp or
-the home directory, such as Chromium, fails in a span. A shared writable mapping is not coherent between processes
-on different members.
+the home directory, such as Chromium, fails in a span. One member at a time can map a file on span storage shared
+and writable. While it does, the same mmap on another member fails with EAGAIN, which a SQLite database in WAL mode
+reports as "disk I/O error" until the first member has closed the database.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
 Batch files accept guest shell commands or JSON objects, one job per line.
@@ -110,7 +111,8 @@ This provider always receives grants for its own exports. --allow adds a recipie
 fleet places a job with --mount only on a provider that receives grants for every export it mounts.
 --mode is rw by default for live exports. --snapshot publishes a read-only copy and prints its snapshot ID.
 Keep the source unchanged until the snapshot ID is printed. The copy is not atomic against writes.
---ttl limits each job grant. The default is 10m, and the maximum is 24h.
+--ttl sets how long each job has to bind a mount after its grant is issued. The default is 10m, and the maximum is 24h.
+A bound mount lasts until the job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 ${benchHelp}
 ${serviceNotes}
 `;

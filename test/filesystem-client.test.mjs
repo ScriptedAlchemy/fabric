@@ -247,6 +247,37 @@ test("read-ahead versions change on same-size rewrites with preserved mtime", as
   }
 });
 
+test("bearer filesystem mounts keep distinct claims and close them after abort", async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-bearer-mapping-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "index"), "pages");
+  const token = "test-filesystem-token";
+  await using server = await createFilesystemServer({ root, token });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const controller = new AbortController();
+  const fs = openFilesystem(origin, { token, signal: controller.signal });
+  const second = openFilesystem(origin, { token });
+  const flags = { read: true, write: true, append: false, truncate: false };
+  const cache = { mount: {}, cache: 1 }, independent = { mount: {}, cache: 1 };
+  try {
+    const a = await fs.open("/index", flags), sibling = await fs.open("/index", flags);
+    const other = await second.open("/index", flags);
+    assert.deepEqual(await a.claimMapping(cache), { status: 0 });
+    assert.deepEqual(await sibling.claimMapping(independent), { status: 1 });
+    assert.deepEqual(await sibling.claimMapping(cache), { status: 0 });
+    assert.deepEqual(await other.claimMapping(cache), { status: 1 });
+    await a.close();
+    assert.deepEqual(await other.claimMapping(cache), { status: 1 });
+    controller.abort();
+    await fs.close();
+    assert.deepEqual(await other.claimMapping(cache), { status: 0 });
+  } finally {
+    await Promise.all([fs.close(), second.close()]);
+  }
+});
+
 test("a provider walk and open answer what a getattr per name and an open then getattr answer, in one request each", async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-walk-"));
   t.after(() => rm(root, { recursive: true, force: true }));

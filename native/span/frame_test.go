@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -73,11 +74,50 @@ func TestSpawnWireBudget(t *testing.T) {
 	}
 }
 
+// The vectors in testdata/load-frames.json are read by packages/contract/test/span.test.ts too. Both codecs accept the
+// same lines and refuse the same lines: an integer field takes any spelling of an integer from 0 to 2^53-1, and a
+// repeated field is refused wherever it is.
+func TestControlIntegerVectorsAgreeWithTheTypeScriptCodec(t *testing.T) {
+	data, err := os.ReadFile("testdata/load-frames.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []struct {
+		Line   string
+		Accept bool
+		Frame  map[string]any
+		Why    string
+	}
+	if err := json.Unmarshal(data, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vectors {
+		f, err := Decode([]byte(v.Line))
+		if !v.Accept {
+			if err == nil {
+				t.Errorf("accepted %s (%s)", v.Line, v.Why)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("refused %s: %v", v.Line, err)
+			continue
+		}
+		var got map[string]any
+		if err := json.Unmarshal(Encode(f), &got); err != nil || !reflect.DeepEqual(got, v.Frame) {
+			t.Errorf("%s decoded as %s, want %v", v.Line, Encode(f), v.Frame)
+		}
+	}
+	if len(vectors) < 50 {
+		t.Fatalf("only %d vectors", len(vectors))
+	}
+}
+
 func TestFrameRoundTrip(t *testing.T) {
 	frames := []Frame{
 		Hello{Member: "a", CPUs: 5, Kernel: "6.12.120", Arch: "aarch64"},
-		Capacity{Remote: 0},
-		Capacity{Remote: 3},
+		Capacity{Remote: 3, Running: 2, Routed: 5},
+		Load{Running: 7, Started: 3},
 		Spawn{ID: wireProcessID, Root: wireOtherID, Path: "/bin/sh", Argv: []string{"sh", "-c", "exit 3"}, Env: []string{}, Cwd: "/", Stdin: StdinEOF},
 		Spawn{ID: wireProcessID, Path: "/bin/sh", Argv: []string{}, Env: []string{"A=1"}, Cwd: "/work", Stdin: StdinStream, Supervise: true},
 		Spawn{ID: wireProcessID, Path: "sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "", Stdin: StdinNull, Supervise: true},
@@ -109,7 +149,9 @@ func TestFrameRoundTrip(t *testing.T) {
 
 func TestFrameWireShape(t *testing.T) {
 	cases := map[string]Frame{
-		`{"t":"hello","member":"a","cpus":5,"kernel":"k","arch":"aarch64"}`:                                                                             Hello{"a", 5, "k", "aarch64"},
+		`{"t":"hello","member":"a","cpus":5,"kernel":"k","arch":"aarch64"}`: Hello{"a", 5, "k", "aarch64"},
+		`{"t":"capacity","remote":3,"running":2,"routed":5}`:                Capacity{Remote: 3, Running: 2, Routed: 5},
+		`{"t":"load","running":7,"started":3}`:                              Load{Running: 7, Started: 3},
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","path":"/bin/sh","argv":["sh"],"env":[],"cwd":"/","stdin":"stream","supervise":true}`: Spawn{ID: wireProcessID, Path: "/bin/sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "/", Stdin: StdinStream, Supervise: true},
 		`{"t":"exit","id":"00112233-4455-6677-8899-aabbccddeeff","status":0}`:                                                                           Exit{ID: wireProcessID, Status: ptr(0)},
 		`{"t":"credit","id":"00112233-4455-6677-8899-aabbccddeeff","fd":0,"bytes":1048576}`:                                                             Credit{ID: wireProcessID, FD: 0, Bytes: 1 << 20},
@@ -141,8 +183,6 @@ func TestFrameRejects(t *testing.T) {
 		`{"t":"hello","member":"","cpus":1,"kernel":"k","arch":"a"}`,
 		`{"t":"hello","member":"a","cpus":1,"kernel":"k"}`,
 		`{"t":"hello","member":"a","cpus":1,"kernel":"k","arch":"a","extra":1}`,
-		`{"t":"capacity","remote":-1}`,
-		`{"t":"capacity","remote":null}`,
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","root":"fedcba98-7654-3210-0123-456789abcdef","path":"/bin/sh","argv":["sh"],"env":[],"cwd":"/"}`,
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","root":"fedcba98-7654-3210-0123-456789abcdef","path":"/bin/sh","argv":["sh"],"env":[],"cwd":"/","stdin":"stream"}`,
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","path":"/bin/sh","argv":["sh"],"env":[],"cwd":"/","stdin":"eof-pipe","supervise":true}`,
@@ -266,7 +306,6 @@ func FuzzDecode(f *testing.F) {
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","path":"/bin/sh","argv":["sh","-c","x"],"env":["A=1"],"cwd":"/","stdin":"stream","supervise":true}`,
 		`{"t":"exit","id":"00112233-4455-6677-8899-aabbccddeeff","error":"x"}`,
 		`{"t":"stats","id":"00112233-4455-6677-8899-aabbccddeeff","userMs":1e3,"systemMs":0.5,"elapsedMs":1e3,"maxRssKiB":10}`,
-		`{"t":"capacity","remote":1}`,
 		`{"t":"credit","id":"00112233-4455-6677-8899-aabbccddeeff","fd":1,"bytes":65536}`,
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","root":"fedcba98-7654-3210-0123-456789abcdef","path":"/x","argv":[],"env":[],"cwd":"/","stdin":"null-device","groups":[],"rlimits":[{"resource":7,"soft":null,"hard":3}]}`,
 	} {

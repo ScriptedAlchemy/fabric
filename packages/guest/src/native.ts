@@ -44,7 +44,7 @@ async function manifest(base?: string | URL, signal?: AbortSignal): Promise<unkn
   }
 }
 
-function cacheDirectory() {
+export function cacheDirectory() {
   return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "unkernel-fabric");
 }
 

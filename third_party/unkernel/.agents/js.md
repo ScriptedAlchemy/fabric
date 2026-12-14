@@ -307,14 +307,17 @@ parts that are easy to get wrong.
   parked and a 9p request holds its task (killable wait) until answered,
   so the sessions are quiet
   there; one that is not (`MountTable.snapshotBusy()`, through
-  `VsockDevice.hostBusy`) makes the snapshot point busy. Per mount: its
+  `VsockDevice.hostBusy`) makes the snapshot point busy. A pending shared
+  writable mapping claim or an open file holding one also blocks the snapshot.
+  Per mount: its
   path, read-only flag, export name, the vsock connection's ports and
   credit counters (`Connection.saveState()`), msize and the fids (path,
   type, for an open file how it was opened and its qid.path, a directory
   listing being read). The files are not copied: `createKernel({
   restore, mounts })` must give a file system for each saved path,
   read-only as saved (`snapshotMountMismatch()`, checked before boot;
-  `vsock.raw` refuses such a snapshot). Before the kernel
+  `vsock.raw` refuses such a snapshot). A writable mount needs the saved
+  export version from a server that enforced the claim barrier. Before the kernel
   runs, `MountTable.restore()` serves each under the saved name on the
   connection `VsockHost.adopt()` takes over, opens the open files again
   by path (`Session.restore()`) and sets `VsockDevice.keep` (in worker
@@ -1601,7 +1604,18 @@ parts that are easy to get wrong.
     allows it only with CACHE_WRITEBACK), so sqlite in WAL mode and LMDB
     do not work on a cached mount. An uncached mount (`cache: "none"`)
     uses `cache=mmap,directio`, which allows it and writes the mapping to
-    the host when it is synced or unmapped.
+    the host when it is synced or unmapped. Before the mmap the kernel
+    claims the file from the host (patch "9p: let one page cache at a
+    time map a file shared and writable": a Tlock with flag
+    P9_LOCK_FLAGS_MAP_CLAIM, 0x100, the page cache's number in proc_id,
+    answered by `FsFile.claimMapping`), because two page caches that
+    each map the file lose each other's writes. A second guest's mmap
+    fails with EAGAIN until the first has closed the file, and a mount
+    whose backend has no `claimMapping` fails it with EOPNOTSUPP.
+    MemoryFs and nodeFs() arbitrate; a mount of one MemoryFs at two
+    paths is two page caches. kw9p names this mode `mmap` and exits 2
+    for a mode it does not have, so a bundle built before the patch
+    fails vm.mount() with ENODEV rather than map unclaimed.
   - Files the guest creates get the backend's gid, not the guest's.
 - Benchmark: `node test/9p-bench.ts [--worker] [--no-jit] [--node]
   [--quick]` (MemoryFs or nodeFs, tmpfs as baseline, 16 MiB files, a

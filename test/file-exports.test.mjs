@@ -1,22 +1,26 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, fork } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair } from "node:stream";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { membershipWire } from "@fabric/contract/membership";
 import { PeerSessions } from "@fabric/peer";
 import { PeerFrames } from "@fabric/peer/frames";
 import { LeaseAdmissions } from "@fabric/peer/lease";
 import { decodePeerFilesystemPage, encodePeerHeader, encodePeerPath, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { openPeerMount } from "@fabric/client/peer-mount";
+import { PeerJobClient } from "@fabric/client/peer-jobs";
+import { redeemInvite } from "@fabric/client/discovery-enrollment";
 import { filesystemFromOperations } from "../packages/client/src/filesystem-client.ts";
 import { createFileExports, mountTeardownMs } from "@fabric/provider/file-exports";
 import { computeMembership } from "@fabric/provider/membership-service";
@@ -27,9 +31,13 @@ import { guestArchitecture } from "@fabric/contract";
 import { hostLinks, sharesIpv4Subnet } from "@fabric/contract/transports";
 import { detectRdma } from "@fabric/guest/rdma";
 import { hostMemorySampler } from "../packages/provider/src/host-memory.ts";
-import { nodeAssetBase } from "../packages/cli/src/build-dir.ts";
+import { mainModule, nodeAssetBase } from "../packages/cli/src/build-dir.ts";
+import { localControl } from "../packages/cli/src/enrollment.ts";
+import { publishExport } from "../packages/cli/src/share.ts";
 import { prepareWasm } from "../packages/cli/src/local.ts";
 import { nativePeer } from "../packages/cli/src/peer.ts";
+import { resolveNative } from "@fabric/guest/native";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 import { checkDirectoryCancellation } from "./fixtures/peer-directory-cancellation.mjs";
 
@@ -50,7 +58,7 @@ async function document(response) {
   return { status: response.statusCode, body: JSON.parse(text) };
 }
 
-async function openFabric(t, beforeMemberView = () => {}, rdma) {
+async function openFabric(t, beforeMemberView = () => {}, rdma, nativeLocks = rdma?.engine) {
   const dir = await mkdtemp(join(tmpdir(), "fabric-files-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, "fixtures");
@@ -59,11 +67,13 @@ async function openFabric(t, beforeMemberView = () => {}, rdma) {
   const seedKey = await providerIdentity(join(dir, "seed"));
   const authority = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "seed", "files");
   let address;
+  const logs = [];
   const files = await createFileExports({
     exporter: seedKey.id,
     home: join(dir, "seed"),
     origin: () => address.url,
-    nativeLocks: rdma?.engine,
+    log: message => logs.push(message),
+    nativeLocks,
     liveMembers: async () => {
       await beforeMemberView();
       return new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]);
@@ -81,10 +91,15 @@ async function openFabric(t, beforeMemberView = () => {}, rdma) {
     }),
     offer: () => ({ provider: seedKey.id, freeCores: 1, freeSlots: 1, freeMemoryMiB: 64, freeGuestBudgetMiB: 64, at: Date.now() }),
   });
+  const guestBackend = { kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false };
   const server = await createWorkspaceServer({
-    membership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1,
+    membership, files, providerId: seedKey.id, name: "seed", workspaces: { work: dir }, cpus: 1, guestBackends: [guestBackend],
     tls: { cert: seedKey.cert, key: seedKey.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
-    startGuest: () => { throw new Error("This test does not run guests"); },
+    async startGuest({ mounts }, { signal }) {
+      const mount = await files.openLocal(mounts[0].grant, signal);
+      await mount.close();
+      throw new Error("This test does not run guests");
+    },
   });
   // Each command the exporter answers, by operation: a remote member pays one round trip for each.
   const served = [];
@@ -96,6 +111,7 @@ async function openFabric(t, beforeMemberView = () => {}, rdma) {
     start: (_local, _remote, ...args) => rdma.engine.start(rdma.address, rdma.address, ...args),
   }, memory: { floorMiB: 20_480, sample: hostMemorySampler() } };
   const accepting = new PeerSessions({ key: seedKey, localLinks: rdma ? [link(listener)] : [], native, admit: async () => true, handle: (session, frame, body, signal) => {
+    if (frame.operation === peerOperation.job) return server.handlePeer(session, frame, body, signal);
     served.push(frame.operation === peerOperation.path && !frame.handle ? `path:${body[0]}` : `op:${frame.operation}`);
     return files.handlePeer(session, frame, body, signal);
   } });
@@ -132,7 +148,226 @@ async function openFabric(t, beforeMemberView = () => {}, rdma) {
     }
     return openPeerMount(sender, address, grant, grant, t.signal);
   }
-  return { root, files, seedKey, authority, enroll, post, mount, served };
+  const drop = key => senders.get(key.id)?.close();
+  return { dir, root, files, seedKey, authority, enroll, post, mount, drop, served, logs, address };
+}
+
+async function localMount(fabric, grant, signal) {
+  const local = await fabric.files.openLocal(grant, signal);
+  const fs = filesystemFromOperations((op, args, transfer) => local.execute({
+    op, args: transfer instanceof Uint8Array ? [...args, Buffer.from(transfer)] : args,
+  }), signal);
+  return { ...fs, close: local.close };
+}
+
+async function localRdma(t) {
+  const [{ helper }, engine] = await Promise.all([detectRdma(nodeAssetBase, t.signal), nativePeer(t.signal)]);
+  if (!helper || !engine) return t.skip("needs RDMA");
+  const [{ address, roce: device }] = helper.interfaces;
+  const requester = hostLinks().find(link => link.address !== address && !link.address.startsWith("127.") && sharesIpv4Subnet(link, address, 1));
+  if (!requester) return t.skip("needs RDMA with two unicast addresses for a local peer pair");
+  return { address, requester: requester.address, device, engine };
+}
+
+for (const [name, protocol] of [["own provider", null], ["pinned TLS peer", "tls"], ["native peer", "rdma"]]) {
+  test(`an established mount outlives its bind grant on the ${name}`, async t => {
+    const rdma = protocol === "rdma" ? await localRdma(t) : undefined;
+    if (protocol === "rdma" && !rdma) return;
+    const fabric = await openFabric(t, undefined, rdma);
+    const member = protocol ? await fabric.enroll("writer") : fabric.seedKey;
+    const mount = grant => protocol ? fabric.mount(member, grant) : localMount(fabric, grant, t.signal);
+    const ttlMs = 60_000;
+    t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: Date.now() });
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs });
+    const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
+    assert.equal(grant.status, 200, JSON.stringify(grant.body));
+    const fs = await mount(grant.body);
+    const flags = { read: true, write: true, truncate: false, append: false };
+    const held = await fs.open("/hello", flags);
+    try {
+      assert.equal(protocol && fs.transfer("/work")?.protocol, protocol);
+      t.mock.timers.tick(ttlMs);
+      assert.equal(Buffer.from(await held.read(0, 5)).toString(), "hello");
+      await held.write(0, Buffer.from("world"));
+      const reopened = await fs.open("/hello", flags);
+      assert.equal(Buffer.from(await reopened.read(0, 5)).toString(), "world");
+      await reopened.close();
+      const created = await fs.create("/new", 0o644);
+      await created.write(0, Buffer.from("after expiry"));
+      await created.close();
+      assert.equal(await readFile(join(fabric.root, "new"), "utf8"), "after expiry");
+      const expiry = `Mount grant for export fixtures and job ${job} expired at ${new Date(grant.body.expiresAt).toISOString()}`;
+      await assert.rejects(mount(grant.body), { code: "EACCES", message: expiry });
+      assert.deepEqual(fabric.logs, [expiry]);
+      assert.equal(fabric.files.unpublish("fixtures"), true);
+      await assert.rejects(fs.getattr("/hello"), { code: "EACCES" });
+    } finally {
+      await fs.close();
+      t.mock.timers.reset();
+    }
+  });
+}
+
+for (const route of ["local", "tls", "rdma"]) {
+  test(`a quiet writable mapping outlives its bind grant and retains ownership on ${route}`, async t => {
+    const rdma = route === "rdma" ? await localRdma(t) : undefined;
+    if (route === "rdma" && !rdma) return;
+    const fabric = await openFabric(t, undefined, rdma);
+    const holder = route === "local" ? fabric.seedKey : await fabric.enroll("holder");
+    const other = await fabric.enroll("next-holder");
+    const mount = grant => route === "local" ? localMount(fabric, grant, t.signal) : fabric.mount(holder, grant);
+    await link(join(fabric.root, "hello"), join(fabric.root, "alias"));
+    t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: Date.now() });
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+    async function issue(key, name) {
+      const grant = await fabric.post(key, "/v1/files/grants", { export: "fixtures", audience: key.id, job: name, mode: "rw" });
+      assert.equal(grant.status, 200, JSON.stringify(grant.body));
+      return grant.body;
+    }
+    const grant = await issue(holder, "job-held");
+    const fs = await mount(grant);
+    const flags = { read: true, write: true, truncate: false, append: false };
+    const claim = file => file.claimMapping({ mount: {}, cache: 1 });
+    try {
+      const held = await fs.open("/hello", flags);
+      if (route !== "local") assert.equal(fs.transfer("/work")?.protocol, route);
+      assert.deepEqual(await claim(held), { status: 0 });
+      const idle = await fs.open("/hello", flags);
+      t.mock.timers.setTime(grant.expiresAt + 30 * 60_000);
+      t.mock.timers.tick(60_000);
+      await immediate();
+      const expiry = `Mount grant for export fixtures and job job-held expired at ${new Date(grant.expiresAt).toISOString()}`;
+      await assert.rejects(mount(grant), { code: "EACCES", message: expiry });
+      assert.deepEqual(fabric.logs, [expiry]);
+      if (route !== "rdma") {
+        await assert.rejects(idle.read(0, 5), { code: "EBADF" });
+      }
+      const next = await fabric.mount(other, await issue(other, "job-next"));
+      try {
+        const contender = await next.open("/alias", flags);
+        assert.equal(next.transfer("/work")?.protocol, rdma ? "rdma" : "tls");
+        assert.deepEqual(await claim(contender), { status: 1 });
+        await held.write(0, Buffer.from("world"));
+        await held.fsync();
+        await fs.close();
+        assert.deepEqual(await claim(contender), { status: 0 });
+        assert.equal(Buffer.from(await contender.read(0, 5)).toString(), "world");
+        await contender.close();
+      } finally { await next.close(); }
+    } finally {
+      t.mock.timers.reset();
+      await fs.close();
+    }
+  });
+}
+
+// The native engine admits each operation against a deadline on its own monotonic clock, which mocked timers do not move.
+// This waits for the grant's real deadline, so it fails if the engine still ends a bound mount with its grant.
+test("a native peer mount outlives its bind grant on the engine's own clock", async t => {
+  const rdma = await localRdma(t);
+  if (!rdma) return;
+  const fabric = await openFabric(t, undefined, rdma);
+  const member = await fabric.enroll("writer");
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs: 500 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
+  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  const fs = await fabric.mount(member, grant.body);
+  try {
+    const flags = { read: true, write: true, truncate: false, append: false };
+    const held = await fs.open("/hello", flags);
+    assert.equal(fs.transfer("/work")?.protocol, "rdma");
+    while (Date.now() <= grant.body.expiresAt) await delay(20);
+    assert.equal(Buffer.from(await held.read(0, 5)).toString(), "hello");
+    await held.write(0, Buffer.from("world"));
+    await held.close();
+    const reopened = await fs.open("/hello", flags);
+    assert.equal(Buffer.from(await reopened.read(0, 5)).toString(), "world");
+    await reopened.close();
+    await assert.rejects(fabric.mount(member, grant.body), { code: "EACCES" });
+  } finally {
+    await fs.close();
+  }
+});
+
+test("an expired file grant names its deadline in the job failure and the exporter log", async t => {
+  const fabric = await openFabric(t);
+  const { seedKey, authority, address } = fabric;
+  const client = new PeerJobClient({ key: seedKey });
+  t.after(() => client.close());
+  const id = randomUUID();
+  const ttlMs = 60_000;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  try {
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: "enrolled", ttlMs });
+    const grant = await fabric.post(seedKey, "/v1/files/grants", { export: "fixtures", audience: seedKey.id, job: id, mode: "ro" });
+    assert.equal(grant.status, 200);
+    t.mock.timers.tick(ttlMs);
+    const result = await client.submit(address, { kind: "guest", id, grant: authority.issue(authority.self.credential, seedKey.id, "guest-jobs"),
+      job: { isolation: "guest", where: { kind: "any" }, command: "true", cpus: 1, memoryMiB: 64,
+        mounts: [{ export: "fixtures", at: "/work", mode: "ro" }] }, mountGrants: [grant.body],
+    }, { signal: t.signal, onEvent() {} });
+    const reason = `Mount grant for export fixtures and job ${id} expired at ${new Date(grant.body.expiresAt).toISOString()}`;
+    assert.deepEqual(result.outcome, { status: "lost", provider: seedKey.id, reason });
+    assert.deepEqual(fabric.logs, [reason]);
+  } finally { t.mock.timers.reset(); }
+});
+
+test("a mounted snapshot remains readable after grant expiry", async t => {
+  const fabric = await openFabric(t);
+  const member = await fabric.enroll("reader");
+  const published = await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: "enrolled",
+    ttlMs: 60_000, snapshot: true });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job,
+    mode: "ro", snapshot: published.snapshot });
+  assert.equal(grant.status, 200);
+  const fs = await fabric.mount(member, grant.body);
+  t.mock.timers.enable({ apis: ["Date"], now: grant.body.expiresAt });
+  try {
+    await writeFile(join(fabric.root, "hello"), "new source");
+    const file = await fs.open("/hello", { read: true, write: false, truncate: false, append: false });
+    assert.equal(Buffer.from(await file.read(0, 16)).toString(), "hello");
+    await file.close();
+    await assert.rejects(fs.create("/new", 0o644), { code: "EROFS" });
+  } finally {
+    t.mock.timers.reset();
+    await fs.close();
+  }
+});
+
+for (const loss of ["member removal", "lease expiry"]) {
+  test(`an established peer mount ends on ${loss} after grant expiry`, async t => {
+    let now = process.hrtime.bigint();
+    t.mock.method(process.hrtime, "bigint", () => now);
+    let viewError;
+    const fabric = await openFabric(t, () => { if (viewError) throw viewError; });
+    const member = await fabric.enroll("reader");
+    const ttlMs = 60_000;
+    t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: Date.now() });
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs });
+    const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
+    assert.equal(grant.status, 200);
+    const fs = await fabric.mount(member, grant.body);
+    try {
+      t.mock.timers.tick(ttlMs);
+      assert.equal((await fs.getattr("/hello")).size, 5);
+      if (loss === "member removal") {
+        assert.equal(await fabric.authority.revoke(member.id), true);
+        t.mock.timers.tick(250);
+        await immediate();
+      } else {
+        viewError = new Error("The seed is unavailable");
+        now += 750_000_000n;
+        t.mock.timers.tick(250);
+        await immediate();
+        assert.equal((await fs.getattr("/hello")).size, 5);
+        now += 250_000_000n;
+      }
+      await assert.rejects(fs.getattr("/hello"), { code: "EACCES", message: loss === "member removal" ? /revoked/ : /lease expired/ });
+    } finally {
+      await fs.close();
+      t.mock.timers.reset();
+    }
+  });
 }
 
 test("a guest holds 4096 files on its provider's export and a peer export", {
@@ -155,12 +390,9 @@ test("a guest holds 4096 files on its provider's export and a peer export", {
     await t.test(name, async t => {
       let owner = fabric;
       if (protocol === "rdma") {
-        const [{ helper }, engine] = await Promise.all([detectRdma(nodeAssetBase, t.signal), nativePeer(t.signal)]);
-        if (!helper || !engine) return t.skip("needs RDMA");
-        const [{ address, roce: device }] = helper.interfaces;
-        const requester = hostLinks().find(link => link.address !== address && !link.address.startsWith("127.") && sharesIpv4Subnet(link, address, 1));
-        if (!requester) return t.skip("needs RDMA with two unicast addresses for a local peer pair");
-        owner = await openFabric(t, undefined, { address, requester: requester.address, device, engine });
+        const rdma = await localRdma(t);
+        if (!rdma) return;
+        owner = await openFabric(t, undefined, rdma);
       }
       const key = protocol ? await owner.enroll("reader") : owner.seedKey;
       if (!owner.files.list().length) {
@@ -170,11 +402,7 @@ test("a guest holds 4096 files on its provider's export and a peer export", {
       assert.equal(grant.status, 200, JSON.stringify(grant.body));
       const vm = await machine.boot(kernel, { cpus: 1, memoryMiB: 256, signal: t.signal });
       try {
-        const fs = !protocol ? await (async () => {
-          const local = await owner.files.openLocal(grant.body, t.signal);
-          const fs = filesystemFromOperations((op, args) => local.execute({ op, args }), t.signal);
-          return { ...fs, close: local.close };
-        })() : await owner.mount(key, grant.body);
+        const fs = protocol ? await owner.mount(key, grant.body) : await localMount(owner, grant.body, t.signal);
         try {
           await vm.mount("/work", fs, { readOnly: true });
           const result = await vm.exec("/work/hold-files", [], { signal: t.signal, user: "root" });
@@ -297,7 +525,7 @@ test("file grants name the refusal for an unknown export, the wrong mode, the wr
   const allowed = await fabric.enroll("allowed");
   const other = await fabric.enroll("other");
   await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: [allowed.id], ttlMs: 60_000 });
-  await fabric.files.publish({ name: "brief", directory: fabric.root, mode: "rw", allow: [allowed.id], ttlMs: 30 });
+  await fabric.files.publish({ name: "brief", directory: fabric.root, mode: "rw", allow: [allowed.id], ttlMs: 60_000 });
 
   const unknown = await fabric.post(allowed, "/v1/files/grants", { export: "missing", audience: allowed.id, job, mode: "ro" });
   assert.equal(unknown.status, 404);
@@ -317,8 +545,9 @@ test("file grants name the refusal for an unknown export, the wrong mode, the wr
 
   const expiring = await fabric.post(allowed, "/v1/files/grants", { export: "brief", audience: allowed.id, job, mode: "rw" });
   assert.equal(expiring.status, 200);
-  await delay(40);
-  await assert.rejects(fabric.mount(allowed, expiring.body), { code: "EACCES" });
+  t.mock.timers.enable({ apis: ["Date"], now: expiring.body.expiresAt });
+  try { await assert.rejects(fabric.mount(allowed, expiring.body), { code: "EACCES", message: /expired/i }); }
+  finally { t.mock.timers.reset(); }
 
   const alive = await fabric.post(allowed, "/v1/files/grants", { export: "fixtures", audience: allowed.id, job: "job-two", mode: "ro" });
   assert.equal(alive.status, 200);
@@ -342,7 +571,7 @@ test("a file grant can mount again after close until expiry or unpublication", a
   }
   // Deadline checks must refuse immediately even before the cleanup timer has run.
   t.mock.timers.enable({ apis: ["Date"], now: grant.body.expiresAt });
-  try { await assert.rejects(fabric.files.openLocal(grant.body, t.signal), /expired grant/); }
+  try { await assert.rejects(fabric.files.openLocal(grant.body, t.signal), /Mount grant .* expired at/); }
   finally { t.mock.timers.reset(); }
   assert.equal(fabric.files.unpublish("fixtures"), true);
   await assert.rejects(fabric.mount(member, grant.body), /unknown export/);
@@ -466,6 +695,179 @@ test("two sessions each keep their own open file on one export", async t => {
   await mine.close();
   assert.equal(await readFile(join(fabric.root, "theirs"), "utf8"), "MEMBER");
   assert.equal(await readFile(join(fabric.root, "mine"), "utf8"), "exporter");
+});
+
+for (const table of ["TypeScript", "native"]) {
+  test(`the exporter's own mount, a member's mount and a second mount of the member's each claim a mapping as another page cache (${table} table)`, async t => {
+    const engine = table === "native" ? await nativePeer(t.signal) : undefined;
+    if (table === "native" && !engine) return t.skip("needs the native peer engine");
+    const fabric = await openFabric(t, undefined, undefined, engine);
+    const [member, lost] = [await fabric.enroll("reader"), await fabric.enroll("lost")];
+    await writeFile(join(fabric.root, "index"), "pages");
+    await link(join(fabric.root, "index"), join(fabric.root, "index-link"));
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: [member.id, lost.id], ttlMs: 60_000 });
+    const grant = async (key, name) => {
+      const issued = await fabric.post(key, "/v1/files/grants", { export: "fixtures", audience: key.id, job: name, mode: "rw" });
+      assert.equal(issued.status, 200, JSON.stringify(issued.body));
+      return issued.body;
+    };
+    const mounted = [];
+    t.after(() => Promise.all(mounted.map(fs => fs.close().catch(() => {}))));
+    const peer = async (key, name) => { const fs = await fabric.mount(key, await grant(key, name)); mounted.push(fs); return fs; };
+    const local = await fabric.files.openLocal(await grant(fabric.seedKey, "job-own"), t.signal);
+    const own = { ...filesystemFromOperations((op, args) => local.execute({ op, args }), t.signal), close: local.close };
+    mounted.push(own);
+    const [far, alias, gone] = [await peer(member, "job-peer"), await peer(member, "job-alias"), await peer(lost, "job-lost")];
+    const flags = { read: true, write: true, truncate: false, append: false };
+    const claim = file => file.claimMapping({ mount: {}, cache: 1 });
+    const [first, second] = [await own.open("/index", flags), await own.open("/index", flags)];
+    const [theirs, aliased, dying] = [await far.open("/index-link", flags), await alias.open("/index", flags), await gone.open("/index", flags)];
+
+    assert.deepEqual(await claim(first), { status: 0 });
+    assert.deepEqual(await claim(second), { status: 0 }, "a second open file of the same page cache");
+    assert.deepEqual(await claim(theirs), { status: 1 }, "the peer route reaches the same owner, through a hard link too");
+    await first.close();
+    assert.deepEqual(await claim(theirs), { status: 1 }, "each open file keeps its claim to its own close");
+    await second.close();
+    assert.deepEqual(await claim(theirs), { status: 0 }, "the last close hands the file to the peer");
+    const again = await own.open("/index", flags);
+    assert.deepEqual(await claim(again), { status: 1 }, "the exporter's own mount now waits");
+    assert.deepEqual(await claim(aliased), { status: 1 }, "a second mount by the same member is another page cache");
+    await theirs.close();
+    assert.deepEqual(await claim(dying), { status: 0 });
+    assert.deepEqual(await claim(again), { status: 1 });
+    fabric.drop(lost);
+    while ((await claim(again)).status === 1) await new Promise(resolve => setImmediate(resolve));
+    await assert.rejects(claim(dying));
+    assert.deepEqual(await claim(aliased), { status: 1 });
+  });
+}
+
+for (const table of ["TypeScript", "native"]) {
+  test(`one file published twice by one export owner has one mapping claim (${table} table)`, async t => {
+    const engine = table === "native" ? await nativePeer(t.signal) : undefined;
+    if (table === "native" && !engine) return t.skip("needs the native peer engine");
+    const fabric = await openFabric(t, undefined, undefined, engine);
+    const member = await fabric.enroll("reader");
+    const aliases = join(fabric.dir, "aliases");
+    await mkdir(aliases);
+    await writeFile(join(fabric.root, "index"), "pages");
+    await link(join(fabric.root, "index"), join(aliases, "same-file"));
+    for (const [name, directory] of [["fixtures", fabric.root], ["aliases", aliases]]) {
+      await fabric.files.publish({ name, directory, mode: "rw", allow: [member.id], ttlMs: 60_000 });
+    }
+    const mounted = [];
+    t.after(() => Promise.all(mounted.map(fs => fs.close().catch(() => {}))));
+    const peer = async (name, job) => {
+      const issued = await fabric.post(member, "/v1/files/grants", { export: name, audience: member.id, job, mode: "rw" });
+      assert.equal(issued.status, 200, JSON.stringify(issued.body));
+      const fs = await fabric.mount(member, issued.body);
+      mounted.push(fs);
+      return fs;
+    };
+    const [published, alias, third] = [await peer("fixtures", "job-a"), await peer("aliases", "job-b"), await peer("fixtures", "job-c")];
+    const flags = { read: true, write: true, truncate: false, append: false };
+    const claim = file => file.claimMapping({ mount: {}, cache: 1 });
+    const [first, second, spare] = [await published.open("/index", flags), await alias.open("/same-file", flags), await third.open("/index", flags)];
+
+    assert.deepEqual(await claim(first), { status: 0 });
+    assert.deepEqual(await claim(second), { status: 1 }, "the same file under another publication of this owner");
+    fabric.files.unpublish("aliases");
+    assert.deepEqual(await claim(spare), { status: 1 }, "unpublishing the alias left the holder its claim");
+    await first.close();
+    assert.deepEqual(await claim(spare), { status: 0 }, "the last close hands the file over");
+  });
+}
+
+test("an enrolled provider starts its TLS exports on the same lock table as native mounts", {
+  skip: unixSocketUnavailable || needsFederationBuild,
+}, async t => {
+  const { path: addon } = await resolveNative("fabric-peer-link", { base: nodeAssetBase, signal: t.signal });
+  if (!addon) return t.skip("needs the native peer engine");
+  const directory = await mkdtemp(join(tmpdir(), "fabric-startup-locks-"));
+  const root = join(directory, "shared"), home = join(directory, "provider");
+  const aliasRoot = join(directory, "alias");
+  await mkdir(root);
+  await mkdir(aliasRoot);
+  const file = join(root, "index");
+  await writeFile(file, "pages");
+  await link(file, join(aliasRoot, "same-file"));
+  const lock = { type: 1, block: false, start: 0, length: 0, procId: 1 };
+  const requests = [encodePeerPath("claimMapping", ["1", { cache: 1 }]), encodePeerPath("lockFile", ["1", lock])];
+  const preload = join(directory, "native-contender.mjs");
+  await writeFile(preload, `import { createRequire } from "node:module";
+const engine = createRequire(import.meta.url)(${JSON.stringify(addon)});
+const requests = ${JSON.stringify(requests.map(bytes => [...bytes]))}.map(bytes => Buffer.from(bytes));
+process.on("message", ({ device, inode }) => {
+  const owner = engine.newLockOwner();
+  try {
+    process.send(requests.map(request => engine.fileLock(owner, BigInt(device), BigInt(inode), true, request).status));
+  } finally { engine.releaseFileLocks(owner, 1); }
+});`);
+  const provider = fork(mainModule, ["up", "--listen", "127.0.0.1:0", "--no-announce", "--memory-floor-mib", "20480"], {
+    execArgv: ["--import", preload], env: { ...process.env, FABRIC_HOME: home }, stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  const exited = once(provider, "exit");
+  t.after(async () => {
+    provider.kill("SIGTERM");
+    if (provider.connected) provider.disconnect();
+    await exited;
+    await rm(directory, { recursive: true, force: true });
+  });
+  let output = "", diagnostic = "";
+  provider.stderr.setEncoding("utf8").on("data", chunk => { diagnostic += chunk; });
+  const ready = Promise.withResolvers();
+  provider.stdout.setEncoding("utf8").on("data", chunk => {
+    output += chunk;
+    if (/^Fabric .* at https:\/\/127\.0\.0\.1:\d+\r?\n/m.test(output)) ready.resolve();
+  });
+  const failed = exited.then(([code, signal]) => { throw new Error(`Provider stopped (${signal ?? code}). ${diagnostic.trim()}`); });
+  await Promise.race([ready.promise, failed]);
+  const { self } = await localControl(home, "GET", "/", membershipWire.local);
+  const key = await providerIdentity(home);
+  const other = await providerIdentity(join(directory, "member"));
+  const invite = await localControl(home, "POST", "/invite", membershipWire.invite, { scopes: ["guest-jobs"] });
+  await redeemInvite(invite, self, { id: other.id, url: "https://127.0.0.1:9" }, "contender", other);
+  const { response } = await publishExport(home, { name: "fixtures", directory: root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+  const { response: aliasResponse } = await publishExport(home, { name: "alias", directory: aliasRoot, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+  t.after(() => { response.destroy(); aliasResponse.destroy(); });
+  async function connectMount(member, name) {
+    const session = new PeerSessions({ key: member, localLinks: [], admit: async () => false, handle: async () => ({}) });
+    t.after(() => session.close());
+    const issued = await document(await pinnedRequest(self, "/v1/files/grants", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ export: name, audience: member.id, job, mode: "rw" }),
+    }, member));
+    assert.equal(issued.status, 200, JSON.stringify(issued.body));
+    return openPeerMount(session, self, issued.body, issued.body, t.signal);
+  }
+  const mount = await connectMount(key, "fixtures");
+  const alias = await connectMount(other, "alias");
+  const flags = { read: true, write: true, append: false, truncate: false };
+  try {
+    const opened = await mount.open("/index", flags);
+    const next = await alias.open("/same-file", flags);
+    const { dev, ino } = await stat(file, { bigint: true });
+    const contend = async () => {
+      const answer = once(provider, "message", { signal: t.signal });
+      provider.send({ device: String(dev), inode: String(ino) });
+      return (await Promise.race([answer, failed]))[0];
+    };
+    assert.equal(mount.transfer("/shared")?.protocol, "tls");
+    assert.equal(alias.transfer("/alias")?.protocol, "tls");
+    assert.deepEqual(await opened.claimMapping({ mount: {}, cache: 1 }), { status: 0 });
+    assert.deepEqual(await opened.lock(lock), { status: 0 });
+    assert.deepEqual(await next.claimMapping({ mount: {}, cache: 1 }), { status: 1 });
+    assert.deepEqual(await next.lock(lock), { status: 1 });
+    assert.deepEqual(await contend(), [1, 1]);
+    await opened.close();
+    assert.deepEqual(await contend(), [0, 0]);
+    assert.deepEqual(await next.claimMapping({ mount: {}, cache: 1 }), { status: 0 });
+    assert.deepEqual(await next.lock(lock), { status: 0 });
+    await next.close();
+  } finally {
+    await Promise.all([mount.close(), alias.close()]);
+  }
 });
 
 test("over a peer session a walk of any depth and an open with its attributes are one exchange each", async t => {

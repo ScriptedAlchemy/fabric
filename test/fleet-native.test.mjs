@@ -5,6 +5,7 @@ import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { checkNative } from "../packages/cli/src/local.ts";
+import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../packages/cli/src/enrollment.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
@@ -20,6 +21,29 @@ async function temporary(t, prefix) {
   return path;
 }
 
+async function temporaryIn(t, parent, prefix) {
+  const path = await mkdtemp(join(parent, prefix));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  return path;
+}
+
+async function enrolled(home) {
+  const pool = await enrolledPool(home);
+  await pool.registry.refresh();
+  const [view] = pool.registry.list();
+  assert.equal(view?.state, "ready");
+  return { pool, capabilities: view.capabilities };
+}
+
+async function providerIn(t, root) {
+  const membership = localMembership(root);
+  t.after(() => membership.close());
+  await membership.up("alone", {});
+  const home = membership.home("alone");
+  const fabric = { home, run: args => membership.call("alone", ...args) };
+  return { fabric, ...await enrolled(home) };
+}
+
 /** One loopback provider. `env` applies to the provider process only. */
 async function fleet(t, env = {}, providerArgs = []) {
   const saved = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
@@ -33,11 +57,7 @@ async function fleet(t, env = {}, providerArgs = []) {
     }
   }
   t.after(() => fabric[Symbol.asyncDispose]());
-  const pool = await enrolledPool(fabric.home);
-  await pool.registry.refresh();
-  const [view] = pool.registry.list();
-  assert.equal(view?.state, "ready");
-  return { fabric, pool, capabilities: view.capabilities };
+  return { fabric, ...await enrolled(fabric.home) };
 }
 
 function receipt(stderr) {
@@ -155,6 +175,40 @@ test("a fleet job runs in Wasm and the receipt says why when the provider's nati
   assert.equal(fallback.from, "native-vm");
   assert.match(fallback.why, /manifest\.json/);
 });
+
+for (const [failure, start, refusal] of [
+  ["whose home is in memory", async t => providerIn(t, await temporaryIn(t, "/dev/shm", "fabric-no-disk-")),
+    /Native guests keep their files on a local disk\. \/dev\/shm\/fabric-no-disk-\S+work-disks is on tmpfs\. Put FABRIC_HOME on a local disk\./],
+  ["without mkfs.ext4", async t => {
+    const shims = await temporary(t, "fabric-no-mkfs-");
+    await writeFile(join(shims, "mkfs.ext4"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+    return fleet(t, { PATH: `${shims}:${process.env.PATH}` });
+  }, /cannot make\. mkfs\.ext4 -V failed: .*Install util-linux and e2fsprogs/],
+]) {
+  test(`a provider ${failure} refuses native jobs, pinned or not, and still runs a job that names Wasm`, {
+    skip: built || (native.available && process.platform === "linux" ? false : "needs a native VM and /dev/shm"), timeout: 120_000,
+  }, async t => {
+    const { fabric, pool, capabilities } = await start(t);
+    assert.deepEqual(capabilities.backends.map(backend => backend.kind), ["wasm", "native-vm"]);
+    assert.deepEqual(capabilities.unavailable, []);
+    await assert.rejects(fabric.run(["run", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, refusal);
+      assert.doesNotMatch(error.stderr, /fabric: receipt/, "the job ran nowhere");
+      return true;
+    });
+    const where = { kind: "provider", id: capabilities.id };
+    const [pinned] = await pool.schedule([guest("native-vm", 512, where, 0)], { deadlineMs: 1000 });
+    assert.equal(pinned.outcome.status, "queued", JSON.stringify(pinned.outcome));
+    assert.match(JSON.stringify(pinned.refusals), refusal);
+
+    const [portable] = await pool.schedule([guest("wasm", 256, where, 0)], { deadlineMs: 20_000 });
+    assert.deepEqual([portable.outcome.status, portable.outcome.exitCode, portable.outcome.receipt?.backend.kind, portable.outcome.receipt?.fallback],
+      ["done", 0, "wasm", undefined], JSON.stringify(portable.outcome));
+    const local = await fabric.run(["run", "--preset", "portable", "--", "uname", "-s"]);
+    assert.equal(local.stdout, "Linux\n");
+  });
+}
 
 test("a fleet run writes a native guest's output as it arrives and in full", {
   skip: built || (native.available ? false : native.reason), timeout: 120_000,

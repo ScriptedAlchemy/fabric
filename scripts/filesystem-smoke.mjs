@@ -3,7 +3,6 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -15,6 +14,8 @@ import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 import { bootNodeMachine, loadNodeRemote } from "@fabric/client/node";
 import { filesystemBytesType, filesystemWriteHeader } from "@fabric/contract";
 import { serve } from "@fabric/provider/serve";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { stagingDirectory } from "../packages/cli/src/staging.ts";
 
 const runNative = promisify(execFile);
 
@@ -84,7 +85,7 @@ dd if=/work/live bs=${blockBytes} count=1 2>/dev/null | sha256sum`;
 }
 
 export async function checkSharedFilesystem(dist, { nodeOnly = false } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-"));
+  const root = await mkdtemp(join(await stagingDirectory(fabricHome(), "filesystem-smoke"), "root-"));
   const token = randomBytes(32).toString("hex");
   let hosting, storage, browser, page, node;
   try {

@@ -11,3 +11,4 @@ native/span/shim/*.bin
 test/rstest/@mf-types/
 
 /.mf/diagnostics/
+/.tc.??????/

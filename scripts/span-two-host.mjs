@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { isIPv4 } from "node:net";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { stagingDirectory } from "../packages/cli/src/staging.ts";
+import { peerCleanedUp, peerJoinCommand, shellQuote as sh } from "./peer-staging.mjs";
 
 const exec = promisify(execFile);
 const { values: args } = parseArgs({ options: {
@@ -34,8 +36,7 @@ assert.notEqual(args.listen, args["peer-listen"]);
 assert.ok(["arm64", "arm64-64k"].includes(args["image-variant"]), "Expected --image-variant arm64 or arm64-64k");
 
 const out = resolve(args.out);
-await mkdir(out);
-const scratch = await mkdtemp(join(tmpdir(), "fabric-span-two-host-"));
+const scratch = await mkdtemp(join(await stagingDirectory(fabricHome(), "span-two-host"), "run-"));
 const shared = join(scratch, "share");
 const home = join(scratch, "home");
 const cliPath = "packages/cli/dist/cli/main.mjs";
@@ -51,7 +52,6 @@ const id = randomUUID().slice(0, 8);
 const origin = `span-a-${id}`, peer = `span-b-${id}`, share = `span-check-${id}`;
 const sshArgs = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5",
   "-o", "ServerAliveCountMax=2", args.peer];
-const sh = value => `'${value.replaceAll("'", "'\\''")}'`;
 const remote = command => exec("ssh", [...sshArgs, command]);
 const env = { ...process.env, FABRIC_HOME: home, FABRIC_NATIVE_IMAGE_DIR: imageDir };
 delete env.UNKERNEL_BUILD_DIR;
@@ -103,6 +103,7 @@ const hash = buffer => createHash("sha256").update(buffer).digest("hex");
 const status = ({ code, signal }) => code ?? signal;
 let joining;
 let imageHash;
+let ownsOutput = false;
 
 async function run(arm, file) {
   const dest = join(out, `${basename(file, ".sh")}.${arm}`);
@@ -159,8 +160,13 @@ const interrupt = () => {
   joining?.child.stdin.end();
   for (const child of children) if (child !== joining?.child) child.kill("SIGTERM");
 };
-for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, interrupt);
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => {
+  process.exitCode = 1;
+  interrupt();
+});
 try {
+  await mkdir(out);
+  ownsOutput = true;
   const files = (await readdir(args.probes)).filter(name => /^[\w-]+\.sh$/.test(name)).sort();
   assert.ok(files.length, "No probes found");
   await mkdir(shared);
@@ -196,43 +202,13 @@ try {
   const invite = join(scratch, "invite");
   const issued = await fabric(["invite", "--out", invite]).done;
   assert.equal(issued.code, 0, issued.stderr);
-  // The invite goes over stdin and is neither logged nor put in the remote command line. Keep
-  // stdin open after its single encoded line; EOF tells the peer supervisor to clean up.
-  const joinScript = `set -eu
-umask 077
-dir=$(mktemp -d)
-pid=
-cleanup() {
-  if [ -n "$pid" ]; then
-    kill "$pid" 2>/dev/null || :
-    for ((i=0; i<50; i++)); do kill -0 "$pid" 2>/dev/null || break; sleep .1; done
-    if kill -0 "$pid" 2>/dev/null; then
-      echo "peer provider needed SIGKILL" >&2
-      kill -KILL "$pid" 2>/dev/null || :
-    fi
-    wait "$pid" || :
-  fi
-  rm -rf -- "$dir"
-  echo "peer cleanup complete"
-}
-trap cleanup EXIT
-trap 'exit 143' INT TERM HUP
-IFS= read -r invite
-printf %s "$invite" | base64 -d > "$dir/invite"
-export FABRIC_HOME="$dir/home" FABRIC_NATIVE_IMAGE_DIR=${sh(imageDir)}
-unset UNKERNEL_BUILD_DIR
-cd ${sh(args["peer-build"])}
-${sh(args["peer-node"])} ${sh(cliPath)} join --invite-file "$dir/invite" --name ${sh(peer)} --listen ${sh(`${args["peer-listen"]}:0`)} --no-announce </dev/null &
-pid=$!
-# Poll only to notice failed startup; otherwise the parent's stream controls lifetime.
-while kill -0 "$pid" 2>/dev/null; do
-  if IFS= read -r -t 1 stop; then break; else rc=$?; [ "$rc" -gt 128 ] || break; fi
-done
-`;
-  joining = start("ssh", [...sshArgs, `bash -c ${sh(joinScript)}`],
-  { stdio: ["pipe", "pipe", "pipe"], ready: readiness, label: "peer join" });
-  joining.child.stdin.write((await readFile(invite)).toString("base64") + "\n");
+  const joinCommand = peerJoinCommand({ build: args["peer-build"], node: args["peer-node"], cli: cliPath,
+    imageDir, label: "span-two-host", name: peer, listen: `${args["peer-listen"]}:0` });
+  const encodedInvite = (await readFile(invite)).toString("base64");
   await rm(invite);
+  joining = start("ssh", [...sshArgs, joinCommand],
+    { stdio: ["pipe", "pipe", "pipe"], ready: readiness, label: "peer join" });
+  joining.child.stdin.write(encodedInvite + "\n");
   await joining.waitReady();
   const membership = await fabric(["ls"]).done;
   assert.equal(membership.code, 0, membership.stderr);
@@ -269,9 +245,11 @@ done
   }, 20_000);
   const settled = await Promise.allSettled(completions).finally(() => clearTimeout(timer));
   const peerExit = joining && await joining.done.catch(() => undefined);
-  const peerClean = peerExit?.code === 0 && peerExit.stdout.split("\n").includes("peer cleanup complete")
-    && !peerExit.stderr.includes("peer provider needed SIGKILL");
-  await writeFile(join(out, "cleanup.json"), JSON.stringify({ escalated, peerClean: joining ? !!peerClean : null }) + "\n");
-  await rm(scratch, { recursive: true, force: true });
+  const peerClean = peerExit && peerCleanedUp(peerExit);
+  try {
+    if (ownsOutput) await writeFile(join(out, "cleanup.json"), JSON.stringify({ escalated, peerClean: joining ? !!peerClean : null }) + "\n");
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
   if (escalated.length || (joining && !peerClean) || settled.some(item => item.status === "rejected")) process.exitCode = 1;
 }

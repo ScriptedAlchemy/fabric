@@ -2,7 +2,7 @@
 
 You work on two projects. [Rspack](https://github.com/web-infra-dev/rspack) is a bundler written in Rust and TypeScript. [T3 Code](https://github.com/pingdotgg/t3code) is a TypeScript monorepo. You have two 20-core ARM64 Linux machines: `alpha` on your desk and `beta` beside it.
 
-Every command and output on this page ran on December 13, 2026. The timed runs used two GX10 machines. The [record](../demos/cluster/results/span-developer-day-2026-12-13.json) lists each run, the load on each host and the attempts that failed.
+The main walkthrough ran on GX10 hosts on December 13 and 14, 2026. It also cites a December 12 Groups run and a December 13 run with a busy Acer GN100 as the second host. The `check.sh` times in the table below were measured at `62d8fbe2`. That script sent the build to the second machine with `FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory. The script on this page declares both jobs with `FABRIC_SPAN_COST` and keeps their files on disk. It ran twice across two GX10s with 16,384 MiB per guest. Those runs are described below. The [day's record](../demos/cluster/results/span-developer-day-2026-12-13.json) lists each run at `62d8fbe2`, the load on each host and the attempts that failed. The [limits record](../demos/cluster/results/span-limits-2026-12-13.json) holds the runs of the script on this page.
 
 ## The numbers first
 
@@ -14,7 +14,7 @@ Each row is the same work on one machine and on two. Every machine in these runs
 | The Rspack build inside it | 258 s and 273 s | 209 s and 219 s | The same 4 runs |
 | The T3 Code tests inside it | 278 s and 289 s | 237 s and 270 s | The same 4 runs |
 | The same script with a busy second machine | | 344 s | 1 |
-| One shell starts 80 workers that each hash 1 GiB | 92.43 s | 46.71 s | 6 each, [recorded the same day](../demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines) |
+| One shell starts 80 workers that each hash 1 GiB | 92.43 s | 46.71 s | 6 each at `eeec94b5`, [recorded the same day](../demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines) |
 
 - The second machine took the build. The build finished about 50 seconds sooner, and the whole script finished 7 to 55 seconds sooner.
 - The tests set the finish time in every run. They are one test runner, and its workers stay in one guest.
@@ -41,7 +41,7 @@ Both machines are ready, and Fabric selected the RoCE link between them. The lis
 Your checkouts live in `~/src` on alpha. Share that directory and leave the command running:
 
 ```sh
-fabric share ~/src --as src --allow-all-members --ttl 24h
+fabric share ~/src --as src --allow-all-members
 ```
 
 ```text
@@ -49,9 +49,15 @@ Exporting /home/you/src as "src" from SHA256:95e9…4ad0, read-write.
 Mount grants are issued to every member, including members that join later. Each job gets its own grant, valid for that job only.
 ```
 
-Every guest that mounts `src` reads and writes these files. An edit you save on alpha is in the guest at its next read.
+Every guest that mounts `src` reads and writes these files. An edit you save on alpha is in the guest at its next read. A job keeps the directory until it ends.
 
-`--ttl 24h` sets how long one job may use the directory. The default is 10 minutes, and a job that runs longer loses its files.
+The historical guest kept its own writable files in memory. Current native guests put their writable layer on a provider work disk. For the walkthrough, publish a directory for each job's output so both members can read it. Each `fabric share` runs until you stop it, so start these two in the background:
+
+```sh
+mkdir -p ~/out/build ~/out/tests
+fabric share ~/out/build --as build-out --allow-all-members &
+fabric share ~/out/tests --as test-tmp --allow-all-members &
+```
 
 ## Put your tools in an image
 
@@ -69,18 +75,18 @@ docker build -t dev:tools --build-arg BASE=developer-mix:local scripts/developer
 ## Build one project
 
 ```sh
-fabric span --image dev:tools --mount src:/work --cwd /work/rspack --cpus 20 --memory-mib 28672 \
-  --env CARGO_TARGET_DIR=/dev/shm/target -- pnpm run build:cli:dev
+fabric span --provider alpha --image dev:tools --mount src:/work --cwd /work/rspack --cpus 20 --memory-mib 28672 \
+  --env CARGO_TARGET_DIR=/work/rspack/target-default -- pnpm run build:cli:dev
 ```
 
 ```text
-    Finished `dev` profile [unoptimized] target(s) in 1m 19s
+    Finished `dev` profile [unoptimized] target(s) in 18m 59s
 packages/rspack-cli build: Done
 ```
 
-The build ran in the guest on alpha and took 4 minutes 33 seconds from command to exit. Fabric booted both guests from the 12 GB image in about half a second each, because the image was already on both machines. The first use of an image takes about two minutes to export and send.
+The build ran in the guest on alpha and took 23 minutes 40 seconds from command to exit, in one run at `f7dd107f`. Fabric booted the guest from the 12 GB image in about half a second, because the image was already on the machine. The first use of an image takes about two minutes to export and send.
 
-`CARGO_TARGET_DIR=/dev/shm/target` keeps cargo's output in the guest's own memory. Without it the build also passes, with cargo's output in `~/src/rspack/target` on alpha. That run took 16 minutes 40 seconds, and cargo's part took 13 minutes 36 seconds. [It is recorded](../demos/cluster/results/span-limits-2026-12-13.json).
+`CARGO_TARGET_DIR` names a new directory beside the checkout, on alpha's disk. Ordinary reads on the shared directory go directly to alpha. Mapped pages can still be cached. [Issue 154](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/154) tracks that cost, and the [request counts](../demos/cluster/BENCHMARKS.md#what-a-shared-directory-costs-each-file) show where it goes. At `62d8fbe2` the same build with cargo's output in guest memory took 4 minutes 33 seconds. [Both runs are recorded](../demos/cluster/results/span-limits-2026-12-13.json).
 
 ## Build one project and test the other at once
 
@@ -89,57 +95,64 @@ This is the script you run before you push. It builds Rspack and runs three T3 C
 ```sh
 #!/bin/sh
 # check.sh: build Rspack and test T3 Code at the same time.
+# Each job keeps its output in its own shared directory on disk, mounted at /scratch/build and /scratch/tests. The tests use
+# SQLite, which needs every connection in one guest, so everything the tests job starts stays in the guest that job runs in.
 case ${1-} in
-build) cd rspack && CARGO_TARGET_DIR=/dev/shm/target exec pnpm run build:cli:dev ;;
-tests) cd t3code && TMPDIR=/dev/shm exec pnpm --filter @t3tools/shared --filter @t3tools/contracts --filter @t3tools/provider-core test ;;
+build) cd rspack && CARGO_TARGET_DIR=/scratch/build/target exec pnpm run build:cli:dev ;;
+tests) cd t3code && TMPDIR=/scratch/tests FABRIC_SPAN=local exec pnpm --filter @t3tools/shared --filter @t3tools/contracts --filter @t3tools/provider-core test ;;
 *)
   job() {
     start=$(date +%s)
-    sh check.sh "$1" >"$1.log" 2>&1
+    FABRIC_SPAN_COST=cpu:10m sh check.sh "$1" >"$1.log" 2>&1
     code=$?
     echo "$1: exit $code after $(($(date +%s) - start)) s"
     return "$code"
   }
-  (export FABRIC_SPAN=remote; job build) &
-  build=$!
   job tests &
   tests=$!
+  job build &
+  build=$!
   wait "$build"; failed=$?
   wait "$tests" || failed=1
   exit "$failed"
 esac
 ```
 
-Three lines in it are about Fabric:
+Four settings in it are about Fabric:
 
 | Line | Does |
 | --- | --- |
-| `export FABRIC_SPAN=remote` | Starts the build in the other machine's guest. With one machine, the build stays local. |
-| `CARGO_TARGET_DIR=/dev/shm/target` | Keeps cargo's output in guest memory. On the shared directory, cargo took 13 minutes 36 seconds in place of 1 minute 19 seconds. |
-| `TMPDIR=/dev/shm` | Keeps the tests' temporary files in guest memory. A span's `/tmp` is shared storage and refuses sockets. |
+| `FABRIC_SPAN_COST=cpu:10m` | Declares the job heavy: it will use about ten minutes of CPU. Span balances declared jobs across the machines by how many each is running for its vCPUs. With one machine, both stay local. |
+| `CARGO_TARGET_DIR=/scratch/build/target` | Keeps cargo's output in the build's own directory on disk. |
+| `TMPDIR=/scratch/tests` | Keeps the tests' temporary files in the tests' own directory on disk. |
+| `FABRIC_SPAN=local` | Keeps every process the tests start in the tests' guest. The tests use SQLite, and a database in WAL mode needs all its connections in one guest. |
 
 Run it across both machines:
 
 ```sh
-fabric span --image dev:tools --mount src:/work --cwd /work --cpus 20 --memory-mib 28672 \
-  --record check.jsonl -- sh check.sh
+fabric span --image dev:tools --mount src:/work --mount build-out:/scratch/build --mount test-tmp:/scratch/tests \
+  --cwd /work --cpus 20 --memory-mib 28672 --record check.jsonl -- sh check.sh
 ```
+
+The runs below asked for `--memory-mib 16384` in place of the 28,672 above, because other tenants held memory on both machines. This is one run at `69e09202`:
 
 ```text
-build: exit 0 after 209 s
-tests: exit 0 after 237 s
+tests: exit 0 after 417 s
+build: exit 0 after 888 s
 ```
 
-The tests ran beside the checkout on alpha, and the Rust build ran on beta. The logs are in `~/src/build.log` and `~/src/tests.log`, and the built Rspack is in `~/src/rspack`.
+Cargo finished in 10 minutes 57 seconds and all 1,576 tests passed. Span kept one job on alpha and sent the other to beta. The log durations place the tests on alpha and the build on beta. The process records name `sh` without its arguments. The script does not choose which: each job runs `date` before its command, so either can reach Span first. An earlier run at `14c4c20d` placed them the other way round and took 1,312 s against this run's 916 s, under a different load. The logs are in `~/src/build.log` and `~/src/tests.log`, and the built Rspack is in `~/src/rspack`.
 
-To run the same script on one machine, add `--provider alpha`:
+To run the same script on one machine, add `--provider alpha`. On one machine the declarations move nothing. This is one run of this script at `f7dd107f` with `--memory-mib 16384`:
 
 ```text
-build: exit 0 after 258 s
-tests: exit 0 after 278 s
+tests: exit 0 after 667 s
+build: exit 0 after 1747 s
 ```
 
-With a machine to itself, cargo finished in 1 minute 14 seconds. Beside the tests it took 1 minute 32 seconds. All 1,576 tests passed in every run.
+Cargo finished in 24 minutes 19 seconds and all 1,576 tests passed. At `62d8fbe2`, an earlier script ran the build and tests in 258 s and 278 s with cargo output and test temporary files in guest memory. [The limits record](../demos/cluster/results/span-limits-2026-12-13.json) holds both runs with files on disk.
+
+The one-machine run and the two-machine run differ in commit and in the load on their hosts. They show that the script works either way, and they do not compare one machine with two.
 
 ## See what ran where
 
@@ -147,17 +160,17 @@ The receipt on stderr lists each guest. The [helper in the Span guide](span.md#c
 
 ```text
 alpha vCPUs 20 processes 1
-beta vCPUs 20 processes 3
+beta vCPUs 20 processes 1
 total vCPUs 40
 ```
 
-Beta ran three processes: the build and the two `date` calls around it. `check.jsonl` has one line for each. This is the build's line, without its two ID fields:
+Beta ran one process for alpha: the build job. Everything that job started ran in beta's guest too. `check.jsonl` has a line for it and a line for the script itself on alpha. The line attributed to the build is shown here with the two ID fields omitted.
 
 ```text
-{"member":"beta","argv0":"sh","start":1797203903309.9773,"end":1797204112387.0112,"userMs":539286.542,"systemMs":76026.194,"maxRssKiB":3401480,"exit":{"status":0}}
+{"member":"beta","argv0":"sh","start":1797263729332.5952,"end":1797264618130.4937,"userMs":488055.896,"systemMs":135549.95,"maxRssKiB":3400832,"exit":{"status":0}}
 ```
 
-The build used 539 seconds of user CPU time on beta in 209 seconds of wall time. A program inside the span sees 20 CPUs, the count of its own guest. The span has 40.
+The build used 488 seconds of user CPU time and 136 seconds of system time on beta in 888 seconds of wall time. A program inside the span sees 20 CPUs, the count of its own guest. The span has 40.
 
 ## Edit on the host, rerun in the guest
 
@@ -182,7 +195,7 @@ The guest read the new contents on its next read, and so did a process on beta. 
 
 ## What Span spreads by itself
 
-In `check.sh` you chose the machine with `FABRIC_SPAN=remote`. Span chooses by itself when one command starts more processes than the first guest has CPUs. In a [run recorded the same day](../demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines), one shell started 80 workers that each hashed 1 GiB. Span put 40 on each machine, and the command took 46.71 seconds in place of 92.43.
+In `check.sh` you named no machine. You declared each job heavy with `FABRIC_SPAN_COST=cpu:10m`, and Span put one on each guest. For other work Span chooses by itself when one command starts more processes than the first guest has CPUs. In a [run recorded on December 13](../demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines) at `eeec94b5`, one shell started 80 workers that each hashed 1 GiB. Span put 40 on each machine, and the command took 46.71 seconds in place of 92.43. Span has since begun to read each guest's load, and that run has not been repeated.
 
 A build tool's own workers do not spread. Cargo's `rustc` processes and a test runner's forked workers stay beside their parent. [Where a process runs](span.md#where-a-process-runs)
 
@@ -199,11 +212,11 @@ On December 12, a [Groups run](../demos/cluster/results/developer-mix-2026-12-12
 
 ## Limits found on real projects
 
-These limits appeared in this session. Each one has the workaround used above.
+These limits appeared in these sessions. Each one has what to do about it.
 
 | Limit | What you see | Workaround |
 | --- | --- | --- |
-| A span's `/tmp` is shared storage | A SQLite test timed out, and a span refuses sockets there | Point `TMPDIR` at `/dev/shm` |
-| Shared files are uncached | The full T3 Code suite ran slowly on the second machine, and six tests hit 60-second timeouts. Cargo took ten times as long with its output on the shared directory | Run file-heavy jobs beside the checkout and send CPU-heavy jobs away. Point `CARGO_TARGET_DIR` at `/dev/shm` |
-| A job's grant on a shared directory lasts 10 minutes by default | At 600 seconds a build's linker failed with "Permission denied" | Pass `--ttl 24h` to `fabric share` |
-| Span counts processes, not CPU use | Two heavy commands both stay in the first guest | Mark one with `FABRIC_SPAN=remote` |
+| A span's `/tmp` is shared storage | A SQLite database there committed about 200 times a second, and a span refuses sockets there | Give each job its own shared directory on disk and point `TMPDIR` at it |
+| A SQLite database in WAL mode needs all its connections on one member | A connection on another member receives `SQLITE_IOERR_SHMMAP` while the first holds the index mapping. [Issue 180](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/180) | Keep every process that opens the database on one member with `FABRIC_SPAN=local`, or use `journal_mode=DELETE` |
+| Ordinary reads and writes on shared files go directly to the owner | The full T3 Code suite ran slowly on the second machine, and six tests hit 60-second timeouts. A build with cargo's output on a shared directory took 17 to 29 minutes | Run file-heavy jobs beside the checkout and send CPU-heavy jobs away. [Issue 154](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/154) tracks the cost |
+| Span reads load, and a job that has not started working shows none | Two heavy commands that start in the same millisecond both stay in the first guest | Give each the same `FABRIC_SPAN_COST=cpu:10m` |

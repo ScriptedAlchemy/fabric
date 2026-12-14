@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { open, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { decodePeerFilesystemPage, encodePeerPath, peerOperation } from "@fabric/contract/peer";
+import { createExportFileTables } from "@fabric/provider/file-locks";
 import { createFilesystemOperations } from "@fabric/provider/filesystem-provider";
 
 const [root, addon, address] = process.argv.slice(2);
 const engine = addon ? createRequire(addon)(addon) : undefined;
-const files = await createFilesystemOperations(root, engine);
+const files = await createFilesystemOperations(root, createExportFileTables(engine));
 const flags = { read: true, write: false, truncate: false, append: false };
 const opening = { op: "open", args: ["/hello", flags] };
 const expected = "Too many open filesystem handles (limit 16 from RLIMIT_NOFILE minus 64 reserved descriptors)";

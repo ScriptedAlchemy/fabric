@@ -377,6 +377,7 @@ static bool valid_lease(const struct handle *handle)
 
 static uint64_t idle_handle_deadline(const struct handle *handle)
 {
+    if (handle->holds_map_claim) return UINT64_MAX;
     return handle->last_used + 30ULL * 60 * 1000000000;
 }
 
@@ -579,7 +580,8 @@ static uint32_t request_handle(const struct frame *frame)
     uint32_t id = 0;
     if (frame->length == 6 && (*command == path_close || *command == path_file_getattr))
         memcpy(&id, command + 2, sizeof(id));
-    if (frame->length == 28 && (*command == path_lock || *command == path_get_lock))
+    if ((frame->length == 28 && (*command == path_lock || *command == path_get_lock)) ||
+        (frame->length == 12 && *command == path_claim_mapping))
         memcpy(&id, command + 4, sizeof(id));
     return id;
 }
@@ -773,7 +775,8 @@ static void *disk_work(void *opaque)
         if (work.mount) {
             char *body = (void *)(result + 1);
             error = !admitted ? ETIMEDOUT : path_execute(&work.path, work.mount->root, work.fd, work.path.handle,
-                work.lock_owner, work.mount->writable, work.mount->path, work.mount->device, work.mount->inode,
+                work.lock_owner, work.mount->writable, work.handle && work.handle->writable,
+                work.mount->path, work.mount->device, work.mount->inode,
                 body + sizeof(uint32_t), &path);
         } else if (!admitted) {
             result->error = ETIMEDOUT;
@@ -789,6 +792,7 @@ static void *disk_work(void *opaque)
         result->read_ns += now() - check.time;
         pthread_mutex_lock(&e->lock);
         if (work.mount) complete_path(e, &work, result, &path, error);
+        if (work.handle && path.claimed) work.handle->holds_map_claim = true;
         if (work.handle && !error && admitted && (work.mount ? work.path.operation == path_close : result->op == op_close)) {
             remove_handle(e, work.handle);
             worker->work.handle = NULL;
@@ -868,7 +872,8 @@ static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned
                 *job = (struct read_work){ .path = command, .handle = handle, .mount = mount, .fd = handle ? handle->fd : -1,
                     .lock_owner = mount->lock_owner,
                     .waiting = true, .lane = index, .send_slot = tx, .receive_slot = rx, .received = arrived,
-                    .exclusive = command.operation == path_close || command.operation == path_lock };
+                    .exclusive = command.operation == path_close || command.operation == path_lock ||
+                        command.operation == path_claim_mapping };
                 pthread_cond_broadcast(&e->disk_ready);
                 return request_handed;
             }
@@ -1245,7 +1250,7 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
             free_directory_page(&e->pages[j]);
         }
         if (mount->retiring) e->notify(e);
-        if (mount->lock_owner) peer_locks_release_handle(mount->lock_owner, 0);
+        if (mount->lock_owner) peer_locks_release_mount_ranges(mount->lock_owner);
     }
     while (e->expiry_count) {
         struct handle *handle = e->expiry[0];
@@ -1350,7 +1355,7 @@ void link_release(struct engine *e)
         struct native_mount *mount = &e->mounts[i];
         while (mount->handles) close_handle(e, mount->handles);
         if (mount->scope && mount->root >= 0) {
-            peer_locks_release_handle(mount->lock_owner, 0);
+            peer_locks_release_mount_ranges(mount->lock_owner);
             close(mount->root);
         }
         mount->root = -1;

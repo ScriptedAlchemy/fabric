@@ -81,12 +81,13 @@ Span applies the first row that matches:
 | Starts while the origin has a free vCPU | On the origin |
 | Starts while the origin is full and another guest has room | In the other guest, when the expected CPU time exceeds the cost of starting it there |
 
-The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span does not count them when it decides whether the origin is full. Two heavy commands in one script both stay on the origin unless you mark one with `FABRIC_SPAN=remote`.
+The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span cannot move them, and it still counts them: the origin counts the runnable tasks its guest kernel shows, so it sees `rustc` workers and test-runner workers it does not track. Two heavy commands that start in the same millisecond have not loaded the origin yet, and both stay there unless you declare them.
 
 Two environment variables change placement:
 
 - `FABRIC_SPAN=remote COMMAND` sends that command to another guest. Its workers run there too. Export the variable only in the command you want to send, because every exec on the origin that inherits it goes to the other guest.
-- `FABRIC_SPAN_COST=cpu:5s COMMAND` tells Span the command needs about 5 seconds of CPU. Span then places a burst of them without probing one first.
+- `FABRIC_SPAN_COST=cpu:5s COMMAND` tells Span the command needs about 5 seconds of CPU. Span uses it as the CPU estimate when the origin is full, and places a burst of them without probing one first.
+- `FABRIC_SPAN_COST=cpu:10m COMMAND` with 15 seconds or more declares a heavy job. Mark each heavy command in a script with the same hint and name no machine. Span puts each declared job on the guest with the smaller share of declared jobs per CPU, the origin first on a tie, and so the first goes to the origin and the second to another guest. A declared job lasts as long as the process that declared it. Its children inherit the hint and are placed by the ordinary rules. Below 15 seconds the hint is an estimate only.
 
 The [agent notes](../native/span/README.md#placement-rule) list every case.
 
@@ -116,7 +117,7 @@ Every guest in a span sees the same files, except in `/dev/shm`:
 - A file one guest finished writing reads in full in another guest at its next open.
 - Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
 - Shared files are uncached, so each read on another machine crosses the network. Run file-heavy work beside the files.
-- A job may use a shared directory for 10 minutes unless `fabric share` was started with `--ttl`. After that, every file operation in the job fails with "Permission denied".
+- `--ttl` on `fabric share` sets how long a guest has to bind its mount after the grant is issued. The default is 10 minutes. Once mounted, the directory stays available until the member job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 
 ## A shell in a span
 
@@ -153,6 +154,7 @@ The two IDs differ because the third line ran in the other guest.
 
 - It does not move a running process. Threads stay in their process's guest.
 - It does not share memory between guests. `/dev/shm` is private to each guest.
+- It does not let two guests map one file shared and writable at once. While one guest holds such a mapping, `mmap` in another fails with `EAGAIN`. A bound job retains the claim after its grant expires, until the file closes or the binding ends. Coordinate ordinary writes with mapped writes in the application. Native SQLite in WAL mode maps its index this way. A connection from another guest reports `disk I/O error` until the holder closes it. Keep connections together with `FABRIC_SPAN=local` or use `journal_mode=DELETE`.
 - It cannot create a FIFO or a Unix socket in `/tmp`, `/var/tmp` or home. A program that binds one there, such as Chromium, fails in a span.
 - It does not connect guest networks. Each guest has only loopback, so a server and its client must share a guest. Start both under `FABRIC_SPAN=local`.
 - It does not make short tasks faster. Starting a process in another guest can take longer than running it on the origin.

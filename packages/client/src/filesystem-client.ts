@@ -1,4 +1,5 @@
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
+import { newUnboundMountName } from "@fabric/contract/peer";
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 
 export interface FsLockRequest { type: 0 | 1 | 2; block: boolean; start: number; length: number; procId: number; clientId?: string }
@@ -152,12 +153,26 @@ export function openFilesystem(origin: string | URL, { token, fetch: fetcher = g
     return body.result;
   }
 
-  return filesystemFromOperations(request, lifetime);
+  const names = new WeakMap<object, string>();
+  return filesystemFromOperations(request, lifetime, { mountName(mount) {
+    let name = names.get(mount);
+    if (!name) names.set(mount, name = newUnboundMountName());
+    return name;
+  } });
 }
 
 export type FilesystemOperation = (op: string, args: readonly unknown[], transfer?: "read" | Uint8Array<ArrayBuffer>) => Promise<unknown>;
 
-export function filesystemFromOperations(request: FilesystemOperation, lifetime?: AbortSignal) {
+export interface FilesystemOperationsOptions {
+  /**
+   * Names each of this filesystem's mounts to an owner that holds no grant for them, from
+   * newUnboundMountName(). Without it a mapping claim carries no mount name, which is what an owner that knows
+   * its mounts by their grants requires.
+   */
+  readonly mountName?: (mount: object) => string;
+}
+
+export function filesystemFromOperations(request: FilesystemOperation, lifetime?: AbortSignal, { mountName }: FilesystemOperationsOptions = {}) {
   const handles = new Set<() => Promise<void>>();
   const opening = new Set<Promise<unknown>>();
   let closed = false;
@@ -208,6 +223,8 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
         setattr: async (attrs: FsSetAttr) => acknowledge(await fileCall("fileSetattr", attrs)),
         fsync: async () => acknowledge(await fileCall("fsync")),
         lock: async (request: FsLockRequest) => result(await fileCall("lockFile", request), isLockResult),
+        claimMapping: async ({ mount, cache }: { mount: object; cache: number }) =>
+          result(await fileCall("claimMapping", mountName ? { cache, mount: mountName(mount) } : { cache }), isLockResult),
         getLock: async (request: Omit<FsLockRequest, "type" | "block"> & { type: 0 | 1 }) =>
           result(await fileCall("getLock", request), isGetLock),
         close,

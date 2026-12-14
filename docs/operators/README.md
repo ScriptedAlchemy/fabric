@@ -113,4 +113,5 @@ Fabric grants each kind of access separately. None of these walkthroughs runs `f
 - Press Ctrl-C in each terminal that runs `fabric up`, `fabric join`, `fabric share` or `fabric open`.
 - Run `fabric service uninstall` if you installed a provider service.
 - Delete the lab directory. It holds the `.a` and `.b` state directories.
-- Delete `FABRIC_HOME/roots` and `FABRIC_HOME/image-archives` to drop cached images after their jobs have ended. The default `FABRIC_HOME` is `~/.fabric`.
+- Delete `FABRIC_HOME/roots` and `FABRIC_HOME/image-archives` to drop cached images after their jobs have ended. The default `FABRIC_HOME` is `~/.fabric`. `FABRIC_HOME/work-disks` empties itself as guests end.
+- Keep `FABRIC_HOME` on a local disk. Fabric stages the files a span, a group or a benchmark writes under `FABRIC_HOME/staging`. On Linux it refuses to start one unless it can show that directory reaches a disk, so a home on `/dev/shm`, on a network or FUSE filesystem, or on a container's own overlay is refused with the reason. Each command removes its own staging directory when it ends. A command that was killed leaves its directory there. Delete it once nothing from that command is still running.

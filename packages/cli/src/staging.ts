@@ -1,0 +1,57 @@
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { field } from "@fabric/contract/wire";
+import { DiskBackingError, requireDisk } from "@fabric/guest/disk-backing";
+import { UsageError } from "./usage.ts";
+
+export function stagingPath(home: string, label: string) {
+  if (!/^[a-z][a-z0-9-]*$/.test(label)) throw new TypeError(`Invalid staging label: ${JSON.stringify(label)}.`);
+  return join(resolve(home), "staging", label);
+}
+
+async function nearestRealDirectory(path: string): Promise<{ directory: string; missing: string[] }> {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    let real;
+    try {
+      real = await realpath(current);
+      if (!(await lstat(real)).isDirectory()) throw new UsageError(`Fabric cannot stage files under ${path}: ${current} is not a directory.`);
+    }
+    catch (error) {
+      const code = field(error, "code");
+      if (!["ENOENT", "ENOTDIR", "EACCES"].includes(String(code)) || dirname(current) === current) throw error;
+      missing.unshift(current.slice(dirname(current).length + 1));
+      current = dirname(current);
+      continue;
+    }
+    return { directory: real, missing };
+  }
+}
+
+async function requireStagingDisk(real: string, shown: string) {
+  try { await requireDisk(real, "Staged files"); }
+  catch (error) {
+    if (!(error instanceof DiskBackingError)) throw error;
+    const { kind, why } = error.backing;
+    throw new UsageError(`Fabric cannot stage files in ${shown}: ${kind === "memory" ? why : `nothing shows that they would reach a disk: ${why}`}. ` +
+      "Set FABRIC_HOME to a directory on a local disk.", { cause: error });
+  }
+}
+
+export async function stagingDirectory(home: string, label: string): Promise<string> {
+  const path = stagingPath(home, label);
+  const { directory, missing } = await nearestRealDirectory(path);
+  const staged = join(directory, ...missing);
+  try {
+    await requireStagingDisk(directory, staged);
+    await mkdir(staged, { recursive: true, mode: 0o700 });
+    const leaf = await realpath(staged);
+    await requireStagingDisk(leaf, staged);
+    return leaf;
+  } catch (error) {
+    if (field(error, "code") !== "EACCES") throw error;
+    const blocked = field(error, "path") ?? staged;
+    throw new UsageError(`Fabric cannot stage files under ${path}: Permission denied at ${String(blocked)}.`, { cause: error });
+  }
+}

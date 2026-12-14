@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { readdirSync, readFileSync } from "node:fs";
-import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { chmod, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
+import { FabricUnavailableError } from "@fabric/guest/errors";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNativeImage, driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks,
   validateMounts } from "@fabric/guest/native-job";
+import { openWorkDisks, releaseWorkDisk, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 readCurrentNativeImage();
@@ -100,7 +102,7 @@ function inputAck(sequence, accepted = true) {
   return frame;
 }
 
-const hello = { protocol: nativeJobProtocol, kernel: "6.12.0", arch: "arm64" };
+const hello = { protocol: 10, kernel: "6.12.0", arch: "arm64" };
 const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
 const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
 
@@ -124,15 +126,7 @@ test("a simulated agent runs a job through the host's control stream", async () 
   assert.equal(result.stdout.toString(), "out");
 });
 
-test("a protocol 4 agent or image is refused before a job is dispatched", async t => {
-  const vm = simulatedVm();
-  const ran = simulate(vm);
-  vm.send(["H", { ...hello, protocol: 4 }]);
-  await assert.rejects(ran, /Unsupported native job protocol/);
-  const sent = [];
-  for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
-  assert.deepEqual(sent, []);
-
+test("legacy agents and image manifests are refused before a job is dispatched", async t => {
   const directory = await mkdtemp(join(tmpdir(), "native-image-protocol-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -144,9 +138,20 @@ test("a protocol 4 agent or image is refused before a job is dispatched", async 
   }
   const manifest = agentProtocol => writeFile(join(directory, "manifest.json"), JSON.stringify({
     format: 1, architecture, pageSize: 4096, agentProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
-  await manifest(4);
-  await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol 4 and this host speaks ${nativeJobProtocol}`));
-  await manifest(nativeJobProtocol);
+  for (const [label, protocol] of [["published", 8], ["disk-only", 9], ["mapping-only", 9]]) {
+    await t.test(label, async () => {
+      const vm = simulatedVm();
+      const ran = simulate(vm);
+      vm.send(["H", { ...hello, protocol }], ["S", startedGuest], ["X", exited]);
+      await assert.rejects(ran, /Unsupported native job protocol/);
+      const sent = [];
+      for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
+      assert.deepEqual(sent, []);
+      await manifest(protocol);
+      await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol ${protocol} and this host speaks 10`));
+    });
+  }
+  await manifest(10);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
 });
 
@@ -450,12 +455,15 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
   const image = { kernel: "Image", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 };
   assert.ok(!qemuJobArguments("arm64", image).includes("-blockdev"));
   const args = qemuJobArguments("arm64", { ...image, disks: [
-    { host: "/data/root.img", serial: "fabric-root", readOnly: true }, { host: "/data/scratch,1.img", serial: "scratch", readOnly: false }] });
+    { host: "/data/root.img", serial: "fabric-root", readOnly: true }, { host: "/data/scratch,1.img", serial: "scratch", readOnly: false },
+    { host: "/data/work.img", serial: "fabric-work", readOnly: false, reserved: true }] });
   const blockdevs = args.flatMap((arg, index) => args[index - 1] === "-blockdev" ? [JSON.parse(arg)] : []);
   assert.deepEqual(blockdevs, [
     { driver: "raw", "node-name": "disk0", "read-only": true, file: { driver: "file", filename: "/data/root.img", "read-only": true } },
     { driver: "raw", "node-name": "disk1", "read-only": false, file: { driver: "file", filename: "/data/scratch,1.img", "read-only": false } },
+    { driver: "raw", "node-name": "disk2", "read-only": false, file: { driver: "file", filename: "/data/work.img", "read-only": false } },
   ]);
+  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=fabric-root"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk1,serial=scratch"));
   const directory = await mkdtemp(join(tmpdir(), "native-job-disks-"));
@@ -647,14 +655,14 @@ kill -KILL $$`, "sh", ...args], { env: { VALUE: "x\ny" }, cwd: "/tmp" });
   assert.equal(terminated.signal, "SIGTERM");
 });
 
-vm("native VM cancels promptly and waits for its helper to disappear", async () => {
+vm("native VM cancels promptly and waits for its helper to disappear", async t => {
   const controller = new AbortController();
-  const before = await readdir(tmpdir());
+  const { directory } = await workDirectory(t);
   let timer;
   let started;
   let pid;
   try {
-    await assert.rejects(runNativeJob("sleep", ["60"], { signal: controller.signal, onEvent: ({ type }) => {
+    await assert.rejects(runNativeJob("sleep", ["60"], { workDiskDir: directory, signal: controller.signal, onEvent: ({ type }) => {
       if (type !== "started") return;
       started = performance.now();
       const helper = probe.hypervisor === "vz" ? "unkernel-vz" : "qemu-system";
@@ -664,8 +672,7 @@ vm("native VM cancels promptly and waits for its helper to disappear", async () 
     assert.ok(performance.now() - started < 2000);
     assert.ok(pid);
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    assert.deepEqual((await readdir(tmpdir())).filter(name => /^fabric-kvm|^unkernel-image-/.test(name)),
-      before.filter(name => /^fabric-kvm|^unkernel-image-/.test(name)));
+    assert.deepEqual(await readdir(directory), []);
   } finally {
     clearTimeout(timer);
   }
@@ -844,6 +851,201 @@ vm("a disk written by one guest is read read-only by the next, each found by its
     assert.equal(digest(await readFile(other)), digest(Buffer.alloc(1 << 20, "o")));
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+const MiB = 2 ** 20;
+
+async function workDirectory(t) {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-work-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return { directory, disks: await openWorkDisks(directory, { floorBytes: 0 }) };
+}
+
+vm("a plain guest writes to its work disk: more than its memory, up to the disk's size, and the host finds the bytes there", async t => {
+  const { directory, disks } = await workDirectory(t);
+  const disk = await disks.allocate(1024, t.signal);
+  const held = await open(disk.path, "r");
+  t.after(() => held.close());
+  const line = "fabric work disk line\n", bytes = 768 * MiB, marker = `marker-${randomUUID()}`;
+  const expected = createHash("sha256");
+  for (let left = bytes; left > 0;) {
+    const block = Buffer.from(line.repeat(4096)).subarray(0, left);
+    expected.update(block);
+    left -= block.length;
+  }
+  assert.equal(Buffer.byteLength(line.repeat(4096)) % line.length, 0);
+  const result = await runNativeJob("sh", ["-c", `set -e
+awk '$3 == "tmpfs" { print "tmpfs", $2 }' /proc/mounts
+stat -c '%a %n' / /tmp /var/tmp /dev/shm
+df -k /tmp | awk 'NR == 2 { print "tmp", $1, ($2 > 870000 && $2 <= 1048576) }'
+df -k / | awk 'NR == 2 { print "root", $1, ($2 > 870000 && $2 <= 1048576) }'
+awk '/MemTotal/ { print "memory below disk", $2 < 600000 }' /proc/meminfo
+yes 'fabric work disk line' | head -c ${bytes} > /tmp/big
+sha256sum /tmp/big | cut -d' ' -f1
+if dd if=/dev/zero of=/var/tmp/fill bs=1048576 2>/dev/shm/fill.err; then echo "the fill fit"; fi
+grep -o 'No space left on device' /dev/shm/fill.err | head -n 1
+rm /var/tmp/fill
+echo ${marker} > /tmp/marker
+mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo
+ln /tmp/marker /tmp/link; mv /tmp/link /var/tmp/moved; cat /var/tmp/moved
+echo ${marker}-root > /at-root; cat /at-root
+ls /init
+sync
+`], { workDisk: disk, memoryMiB: 512, timeoutMs: 300_000 });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.deepEqual(result.stdout.toString().trimEnd().split("\n"), [
+    "tmpfs /dev/shm",
+    "755 /", "1777 /tmp", "1777 /var/tmp", "1777 /dev/shm",
+    "tmp overlay 1", "root overlay 1", "memory below disk 1",
+    expected.digest("hex"),
+    "No space left on device",
+    "fifo", marker, `${marker}-root`, "/init",
+  ]);
+  assert.deepEqual(await readdir(directory), []);
+  const after = await held.stat();
+  assert.equal(after.nlink, 0);
+  assert.ok(after.blocks * 512 >= disk.bytes, `the guest's deletions returned blocks to the host: ${after.blocks * 512} of ${disk.bytes} bytes remain`);
+  const count = text => Number(execFileSync("grep", ["-a", "-c", text, `/proc/${process.pid}/fd/${held.fd}`], { encoding: "utf8" }).trim());
+  assert.ok(count(marker) >= 2, "the marker files are on the host's disk file");
+  // A line that straddles two of the file's extents is not one line in the raw image.
+  const lines = count("fabric work disk line");
+  assert.ok(lines >= 0.99 * bytes / line.length, `${lines} of ${bytes / line.length} lines of the large file are on the host's disk file`);
+});
+
+vm("a guest formats a work disk when the host assigns it the format step", async t => {
+  const { directory } = await workDirectory(t);
+  const disk = { path: join(directory, "blank.img"), bytes: 64 * MiB, filesystem: { madeBy: "guest" } };
+  await writeFile(disk.path, Buffer.alloc(disk.bytes), { mode: 0o600 });
+  const held = await open(disk.path, "r");
+  t.after(() => held.close());
+  const marker = `marker-${randomUUID()}`;
+  const result = await runNativeJob("sh", ["-c", `df -k /tmp | awk 'NR == 2 { print $1, ($2 > 50000 && $2 <= 65536) }'
+stat -f -c '%c' /tmp; echo ${marker} > /tmp/marker; mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo; sync`], { workDisk: disk });
+  assert.equal(result.stdout.toString(), "overlay 1\n8192\nfifo\n", result.stderr.toString());
+  assert.deepEqual(await readdir(directory), []);
+  assert.equal(execFileSync("grep", ["-a", "-c", marker, `/proc/${process.pid}/fd/${held.fd}`], { encoding: "utf8" }).trim(), "1");
+});
+
+vm("a guest that discards and trims its whole work disk returns no block to the host", async t => {
+  const { disks } = await workDirectory(t);
+  const disk = await disks.allocate(64, t.signal);
+  const held = await open(disk.path, "r");
+  t.after(() => held.close());
+  const result = await runNativeJob("sh", ["-c", `for d in /sys/block/vd*; do if [ "$(cat "$d/serial")" = fabric-work ]; then dev=/dev/\${d##*/}; fi; done
+head -c 33554432 /dev/urandom > /tmp/data; rm /tmp/data; sync
+# Writing into the middle of a small preallocated file makes ext4 zero the rest of it on the device.
+i=0; while [ $i -lt 64 ]; do fallocate -l 16384 /tmp/hole$i; echo x | dd of=/tmp/hole$i bs=4096 seek=1 conv=notrunc 2>/dev/null; i=$((i + 1)); done; sync
+cat "/sys/block/\${dev##*/}/queue/discard_max_bytes" "/sys/block/\${dev##*/}/queue/write_zeroes_max_bytes"
+fstrim / 2>/dev/null; fstrim /tmp 2>/dev/null
+blkdiscard "$dev" 2>/dev/null; echo "discard $?"`], { workDisk: disk });
+  assert.equal(result.stdout.toString(), "0\n0\ndiscard 1\n", result.stderr.toString());
+  const after = await held.stat();
+  assert.ok(after.blocks * 512 >= disk.bytes, `${after.blocks * 512} of ${disk.bytes} bytes remain allocated`);
+});
+
+test("a VM whose process is killed takes its work disk with it", {
+  skip: probe.hypervisor === "kvm" ? false : "needs KVM, where the host sees which files the VM holds open",
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-work-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const owner = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { runNativeJob } from "@fabric/guest/native-job";
+    await runNativeJob("sleep", ["600"], { workDiskDir: process.argv[1], workDiskMiB: 64, timeoutMs: 700_000,
+      onEvent: ({ type }) => { if (type === "started") process.stdout.write("started\\n"); } });
+  `, directory], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => owner.kill("SIGKILL"));
+  await once(owner.stdout, "data");
+  while ((await readdir(directory)).length) await new Promise(resolve => setImmediate(resolve));
+  let qemu;
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    let fields;
+    try { fields = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch { continue; }
+    if (Number(fields.slice(fields.lastIndexOf(")") + 2).split(" ")[1]) === owner.pid) qemu = Number(entry);
+  }
+  assert.ok(qemu, "the VM is a child of the process that started it");
+  const open = readdirSync(`/proc/${qemu}/fd`).map(descriptor => {
+    try { return readlinkSync(`/proc/${qemu}/fd/${descriptor}`); } catch { return ""; }
+  });
+  assert.ok(open.some(target => target.startsWith(directory) && target.endsWith(" (deleted)")), "the running VM holds its unlinked disk");
+  owner.kill("SIGKILL");
+  await once(owner, "close");
+  while (existsSync(`/proc/${qemu}`)) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await readdir(directory), []);
+});
+
+vm("a guest whose work disk is not the one its host made runs nothing", async t => {
+  const { directory, disks } = await workDirectory(t);
+  const refused = async (change, message) => {
+    const disk = await change(await disks.allocate(64, t.signal));
+    const events = [];
+    await assert.rejects(runNativeJob("true", [], { workDisk: disk, onEvent: ({ type }) => events.push(type) }), error => {
+      assert.equal(error.stage, "work", error.message);
+      assert.ok(!(error instanceof FabricUnavailableError), "a disk failure is not a missing backend, so no caller falls back to Wasm");
+      assert.match(error.message, message);
+      return true;
+    });
+    assert.ok(events.includes("booted") && !events.includes("started"), events.join(" "));
+    assert.deepEqual(await readdir(directory), []);
+  };
+  const disk = await disks.allocate(64, t.signal);
+  const badSize = { ...disk, bytes: disk.bytes * 2 };
+  const events = [];
+  try {
+    await assert.rejects(runNativeJob("true", [], { workDisk: badSize, onEvent: event => events.push(event.type) }),
+      { name: "WorkDiskUnsupported", message: /does not hold 134217728 fully allocated bytes/ });
+    assert.deepEqual(events, []);
+    assert.equal((await stat(disk.path)).size, disk.bytes);
+  } finally { await releaseWorkDisk(disk); }
+  const other = randomUUID();
+  await refused(disk => ({ ...disk, filesystem: { madeBy: "host", uuid: other } }), new RegExp(`holds filesystem [0-9a-f-]{36}, not ${other}`));
+  await refused(({ filesystem, ...disk }) => disk, /does not say whether its host or this guest makes its filesystem/);
+  await refused(disk => ({ ...disk, filesystem: { madeBy: "host" } }), /does not say whether its host or this guest makes its filesystem/);
+  await refused(async disk => {
+    const file = await open(disk.path, "r+");
+    try { await file.write(Buffer.alloc(2048), 0, 2048, 0); }
+    finally { await file.close(); }
+    return disk;
+  }, /holds no ext4 filesystem/);
+});
+
+test("a native job whose work disk directory is in memory starts no VM", { skip: probe.available && process.platform === "linux" ? false : "needs a native VM and /dev/shm" }, async t => {
+  const directory = await mkdtemp("/dev/shm/native-job-work-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const events = [];
+  await assert.rejects(runNativeJob("true", [], { workDiskDir: directory, onEvent: ({ type }) => events.push(type) }),
+    error => error instanceof WorkDiskUnsupported && !(error instanceof FabricUnavailableError));
+  assert.deepEqual(events, []);
+  assert.deepEqual(await readdir(directory), []);
+});
+
+test("a substituted or sparse supplied work disk is refused without boot or removing the replacement", {
+  skip: !probe.available ? probe.reason : process.platform !== "linux" && "needs KVM",
+}, async t => {
+  const { directory, disks } = await workDirectory(t);
+  const memory = await mkdtemp("/dev/shm/fabric-work-leaf-");
+  t.after(() => rm(memory, { recursive: true, force: true }));
+  const blank = join(memory, "empty");
+  await writeFile(blank, "");
+  for (const kind of ["sparse", "memory", "substitute"]) {
+    const work = await disks.allocate(16, t.signal);
+    const moved = join(directory, "original-" + kind);
+    await rename(work.path, moved);
+    if (kind === "memory") await symlink(blank, work.path);
+    else if (kind === "substitute") await writeFile(work.path, Buffer.alloc(work.bytes));
+    else {
+      await writeFile(work.path, "");
+      await truncate(work.path, work.bytes);
+    }
+    const events = [];
+    await assert.rejects(runNativeJob("true", [], { workDisk: kind === "substitute" ? work : { ...work },
+      onEvent: event => events.push(event.type) }), WorkDiskUnsupported);
+    assert.deepEqual(events, []);
+    assert.ok(existsSync(work.path));
+    assert.equal((await stat(blank)).size, 0);
+    await releaseWorkDisk(work);
+    assert.ok(existsSync(work.path));
   }
 });
 

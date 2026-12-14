@@ -1,0 +1,544 @@
+[
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":0,\"running\":0,\"routed\":0}",
+  "accept": true,
+  "frame": {
+   "t": "capacity",
+   "remote": 0,
+   "running": 0,
+   "routed": 0
+  }
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":3,\"running\":2,\"routed\":5}",
+  "accept": true,
+  "frame": {
+   "t": "capacity",
+   "remote": 3,
+   "running": 2,
+   "routed": 5
+  }
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":9007199254740991,\"running\":9007199254740991,\"routed\":9007199254740991}",
+  "accept": true,
+  "frame": {
+   "t": "capacity",
+   "remote": 9007199254740991,
+   "running": 9007199254740991,
+   "routed": 9007199254740991
+  }
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":3,\"running\":1.0,\"routed\":1e0}",
+  "accept": true,
+  "frame": {
+   "t": "capacity",
+   "remote": 3,
+   "running": 1,
+   "routed": 1
+  }
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1E1,\"running\":100e-2,\"routed\":0.0}",
+  "accept": true,
+  "frame": {
+   "t": "capacity",
+   "remote": 10,
+   "running": 1,
+   "routed": 0
+  }
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":0,\"started\":0}",
+  "accept": true,
+  "frame": {
+   "t": "load",
+   "running": 0,
+   "started": 0
+  }
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":7,\"started\":3}",
+  "accept": true,
+  "frame": {
+   "t": "load",
+   "running": 7,
+   "started": 3
+  }
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":9007199254740991,\"started\":9007199254740991}",
+  "accept": true,
+  "frame": {
+   "t": "load",
+   "running": 9007199254740991,
+   "started": 9007199254740991
+  }
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1.0,\"started\":1e0}",
+  "accept": true,
+  "frame": {
+   "t": "load",
+   "running": 1,
+   "started": 1
+  }
+ },
+ {
+  "line": "{\"t\":\"load\",\"started\":2,\"running\":5}",
+  "accept": true,
+  "frame": {
+   "t": "load",
+   "running": 5,
+   "started": 2
+  }
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":9007199254740992,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: 2^53"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1e16,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: 1e16"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":9007199254740993,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: 2^53+1"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1e400,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: beyond a double"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":-1,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: negative"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1.5,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: fraction"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1.0000000000000001,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: fraction that rounds to 1"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":null,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: null"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":\"1\",\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: string"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":true,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: boolean"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":[1],\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 1: array"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":9007199254740992,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: 2^53"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1e16,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: 1e16"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":9007199254740993,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: 2^53+1"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1e400,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: beyond a double"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":-1,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: negative"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1.5,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: fraction"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1.0000000000000001,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: fraction that rounds to 1"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":null,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: null"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":\"1\",\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: string"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":true,\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: boolean"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":[1],\"routed\":1}",
+  "accept": false,
+  "why": "capacity field 2: array"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":9007199254740992}",
+  "accept": false,
+  "why": "capacity field 3: 2^53"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1e16}",
+  "accept": false,
+  "why": "capacity field 3: 1e16"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":9007199254740993}",
+  "accept": false,
+  "why": "capacity field 3: 2^53+1"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1e400}",
+  "accept": false,
+  "why": "capacity field 3: beyond a double"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":-1}",
+  "accept": false,
+  "why": "capacity field 3: negative"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1.5}",
+  "accept": false,
+  "why": "capacity field 3: fraction"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1.0000000000000001}",
+  "accept": false,
+  "why": "capacity field 3: fraction that rounds to 1"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":null}",
+  "accept": false,
+  "why": "capacity field 3: null"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":\"1\"}",
+  "accept": false,
+  "why": "capacity field 3: string"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":true}",
+  "accept": false,
+  "why": "capacity field 3: boolean"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":[1]}",
+  "accept": false,
+  "why": "capacity field 3: array"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":9007199254740992,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: 2^53"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1e16,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: 1e16"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":9007199254740993,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: 2^53+1"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1e400,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: beyond a double"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":-1,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: negative"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1.5,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: fraction"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1.0000000000000001,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: fraction that rounds to 1"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":null,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: null"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":\"1\",\"started\":1}",
+  "accept": false,
+  "why": "load field 1: string"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":true,\"started\":1}",
+  "accept": false,
+  "why": "load field 1: boolean"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":[1],\"started\":1}",
+  "accept": false,
+  "why": "load field 1: array"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":9007199254740992}",
+  "accept": false,
+  "why": "load field 2: 2^53"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":1e16}",
+  "accept": false,
+  "why": "load field 2: 1e16"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":9007199254740993}",
+  "accept": false,
+  "why": "load field 2: 2^53+1"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":1e400}",
+  "accept": false,
+  "why": "load field 2: beyond a double"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":-1}",
+  "accept": false,
+  "why": "load field 2: negative"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":1.5}",
+  "accept": false,
+  "why": "load field 2: fraction"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":1.0000000000000001}",
+  "accept": false,
+  "why": "load field 2: fraction that rounds to 1"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":null}",
+  "accept": false,
+  "why": "load field 2: null"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":\"1\"}",
+  "accept": false,
+  "why": "load field 2: string"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":true}",
+  "accept": false,
+  "why": "load field 2: boolean"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":[1]}",
+  "accept": false,
+  "why": "load field 2: array"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1}",
+  "accept": false,
+  "why": "missing routed"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"routed\":1}",
+  "accept": false,
+  "why": "missing running"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "missing remote"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1,\"extra\":1}",
+  "accept": false,
+  "why": "extra field"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"running\":2,\"routed\":1}",
+  "accept": false,
+  "why": "repeated running"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"remote\":1,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "repeated remote with equal values"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1,\"routed\":1}",
+  "accept": false,
+  "why": "repeated routed"
+ },
+ {
+  "line": "{\"t\":\"capacity\",\"t\":\"capacity\",\"remote\":1,\"running\":1,\"routed\":1}",
+  "accept": false,
+  "why": "repeated t"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1}",
+  "accept": false,
+  "why": "missing started"
+ },
+ {
+  "line": "{\"t\":\"load\",\"started\":1}",
+  "accept": false,
+  "why": "missing running"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":1,\"extra\":1}",
+  "accept": false,
+  "why": "extra field"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"running\":2,\"started\":1}",
+  "accept": false,
+  "why": "repeated running"
+ },
+ {
+  "line": "{\"t\":\"load\",\"running\":1,\"started\":1,\"started\":1}",
+  "accept": false,
+  "why": "repeated started"
+ },
+ {
+  "line": "{\"t\":\"load\",\"t\":\"load\",\"running\":1,\"started\":1}",
+  "accept": false,
+  "why": "repeated t"
+ },
+ {
+  "line": "{\"t\":\"hello\",\"member\":\"a\",\"cpus\":2.0,\"kernel\":\"k\",\"arch\":\"aarch64\"}",
+  "accept": true,
+  "frame": {
+   "t": "hello",
+   "member": "a",
+   "cpus": 2,
+   "kernel": "k",
+   "arch": "aarch64"
+  }
+ },
+ {
+  "line": "{\"t\":\"credit\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"fd\":1.0,\"bytes\":1e3}",
+  "accept": true,
+  "frame": {
+   "t": "credit",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "fd": 1,
+   "bytes": 1000
+  }
+ },
+ {
+  "line": "{\"t\":\"signal\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"signal\":9.0}",
+  "accept": true,
+  "frame": {
+   "t": "signal",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "signal": 9
+  }
+ },
+ {
+  "line": "{\"t\":\"exit\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"status\":0.0}",
+  "accept": true,
+  "frame": {
+   "t": "exit",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "status": 0
+  }
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"null-device\",\"uid\":5e0,\"umask\":18.0}",
+  "accept": true,
+  "frame": {
+   "t": "spawn",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "root": "fedcba98-7654-3210-0123-456789abcdef",
+   "path": "/x",
+   "argv": [
+    "x"
+   ],
+   "env": [],
+   "cwd": "/",
+   "stdin": "null-device",
+   "uid": 5,
+   "umask": 18
+  }
+ },
+ {
+  "line": "{\"t\":\"hello\",\"member\":\"a\",\"cpus\":9007199254740992,\"kernel\":\"k\",\"arch\":\"aarch64\"}",
+  "accept": false,
+  "why": "hello cpus above 2^53-1"
+ },
+ {
+  "line": "{\"t\":\"hello\",\"member\":\"a\",\"cpus\":1,\"cpus\":1,\"kernel\":\"k\",\"arch\":\"aarch64\"}",
+  "accept": false,
+  "why": "repeated cpus"
+ },
+ {
+  "line": "{\"t\":\"credit\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"fd\":1,\"bytes\":1,\"bytes\":1}",
+  "accept": false,
+  "why": "repeated bytes"
+ },
+ {
+  "line": "{\"t\":\"credit\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"fd\":0,\"bytes\":1.5}",
+  "accept": false,
+  "why": "fraction"
+ },
+ {
+  "line": "{\"t\":\"signal\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"signal\":1e400}",
+  "accept": false,
+  "why": "beyond a double"
+ },
+ {
+  "line": "{\"t\":\"exit\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"status\":-1}",
+  "accept": false,
+  "why": "negative status"
+ },
+ {
+  "line": "{\"t\":\"exit\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"status\":256.0}",
+  "accept": false,
+  "why": "status above 255 in another spelling"
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"null-device\",\"uid\":1,\"uid\":1}",
+  "accept": false,
+  "why": "repeated uid"
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"null-device\",\"rlimits\":[{\"resource\":7,\"resource\":7,\"soft\":null,\"hard\":3}]}",
+  "accept": false,
+  "why": "repeated field inside an rlimit"
+ }
+]

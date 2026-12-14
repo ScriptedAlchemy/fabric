@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <infiniband/verbs.h>
 #include "verbs-common.h"
+#include <linux/magic.h>
 #include <poll.h>
 #include <pthread.h>
 #include <rdma/rdma_cma.h>
@@ -18,15 +19,17 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
 enum {
     digest_bytes = 32, tag_bytes = 16, max_links = 2, queues_per_link = 4, max_lanes = max_links * queues_per_link,
     message_bytes = 1 << 20, chunk_bytes = 8 << 20,
-    depth = 32, setup_ms = 15000, io_ms = 15000,
+    depth = 32, lane_overhead_bytes = 1 << 20, setup_ms = 15000, io_ms = 15000,
     probe_wait_ms = 60, unavailable = 75
 };
+_Static_assert(chunk_bytes % message_bytes == 0, "a message never spans a chunk");
 
 struct link {
     struct sockaddr_in local, peer;
@@ -39,6 +42,8 @@ struct session {
     uint64_t probe_ns;
     unsigned links, lanes, raw_bytes, raw_reads;
     uint8_t *mapping;
+    size_t mapped;
+    int file;
     uint8_t secret[digest_bytes], archive[digest_bytes], data_key[digest_bytes];
     struct link link[max_links];
     atomic_bool failed, progress;
@@ -50,7 +55,9 @@ struct lane {
     struct session *session;
     unsigned index;
     uint8_t *base;
-    size_t bytes;
+    size_t registered, first, bytes;
+    unsigned slots;
+    uint64_t owner[depth];
     struct rdma_cm_id *id;
     struct rdma_event_channel *events;
     struct ibv_cq *cq;
@@ -147,16 +154,48 @@ static bool memory_available(size_t bytes, unsigned long floor_mib)
     return kib / 1024 > floor_mib && bytes / 1024 <= kib - floor_mib * 1024;
 }
 
-static bool map_file(struct session *s, const char *path)
+static bool on_memory_filesystem(int file)
 {
-    int file = open(path, s->receiver ? O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC : O_RDONLY | O_CLOEXEC, 0600);
-    if (file < 0) return false;
+    struct statfs backing;
+    return fstatfs(file, &backing) || backing.f_type == TMPFS_MAGIC || backing.f_type == RAMFS_MAGIC ||
+        backing.f_type == HUGETLBFS_MAGIC;
+}
+
+static bool open_source(struct session *s, const char *path)
+{
     struct stat info;
-    bool sized = s->receiver ? !ftruncate(file, (off_t)s->bytes)
-                             : !fstat(file, &info) && S_ISREG(info.st_mode) && (uint64_t)info.st_size == s->bytes;
-    if (sized) s->mapping = mmap(NULL, s->bytes, s->receiver ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, file, 0);
-    close(file);
-    return sized && s->mapping != MAP_FAILED;
+    s->file = open(path, O_RDONLY | O_CLOEXEC);
+    return s->file >= 0 && !fstat(s->file, &info) && S_ISREG(info.st_mode) && (uint64_t)info.st_size == s->bytes;
+}
+
+static bool preallocate_destination(struct session *s, int fd)
+{
+    struct stat info;
+    s->file = fd;
+    return !fstat(fd, &info) && S_ISREG(info.st_mode) && !info.st_size && !on_memory_filesystem(fd) &&
+        !fallocate(fd, 0, 0, (off_t)s->bytes);
+}
+
+static bool write_all(int file, const uint8_t *bytes, size_t length, off_t offset)
+{
+    while (length) {
+        ssize_t n = pwrite(file, bytes, length, offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        bytes += n, length -= n, offset += n;
+    }
+    return true;
+}
+
+static bool read_all(int file, uint8_t *bytes, size_t length, off_t offset)
+{
+    while (length) {
+        ssize_t n = pread(file, bytes, length, offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        bytes += n, length -= n, offset += n;
+    }
+    return true;
 }
 
 static bool wait_cm(struct rdma_event_channel *events, struct session *s, struct rdma_cm_event **event, uint64_t until)
@@ -200,13 +239,12 @@ static bool setup_queue(struct lane *lane)
         .cap = { .max_send_wr = depth + 1, .max_recv_wr = depth + 1, .max_send_sge = 1, .max_recv_sge = 1 }
     };
     if (rdma_create_qp(id, NULL, &queue)) { perror("rdma_create_qp"); return false; }
-    /* Pin separate stripe ranges concurrently. Populate avoids serial faults inside ibv_reg_mr. */
-    (void)madvise(lane->base, lane->bytes, MADV_HUGEPAGE);
-    if (madvise(lane->base, lane->bytes, lane->session->receiver ? MADV_POPULATE_WRITE : MADV_POPULATE_READ) &&
-        errno != EINVAL) { perror("madvise populate"); return false; }
-    int access = lane->session->raw_bytes ? IBV_ACCESS_LOCAL_WRITE
-        : lane->session->receiver ? IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_RELAXED_ORDERING : 0;
-    lane->data = ibv_reg_mr(id->pd, lane->base, lane->bytes, access);
+    /* Populate avoids serial faults inside ibv_reg_mr. Write access pins the lane's own pages, never a shared zero page. */
+    (void)madvise(lane->base, lane->registered, MADV_HUGEPAGE);
+    if (madvise(lane->base, lane->registered, MADV_POPULATE_WRITE) && errno != EINVAL) { perror("madvise populate"); return false; }
+    int access = IBV_ACCESS_LOCAL_WRITE |
+        (lane->session->receiver && !lane->session->raw_bytes ? IBV_ACCESS_RELAXED_ORDERING : 0);
+    lane->data = ibv_reg_mr(id->pd, lane->base, lane->registered, access);
     if (!lane->data) { perror("ibv_reg_mr data"); return false; }
     if (lane->session->raw_bytes) return true;
     lane->control = ibv_reg_mr(id->pd, lane->proof, sizeof(lane->proof) + sizeof(lane->ack), IBV_ACCESS_LOCAL_WRITE);
@@ -243,19 +281,6 @@ struct chunk_digests {
     size_t size, offset;
 };
 
-static bool chunk_tag(EVP_CIPHER_CTX *cipher, const uint8_t key[digest_bytes], unsigned lane, size_t chunk,
-    const uint8_t *bytes, size_t length, uint8_t tag[tag_bytes])
-{
-    uint8_t nonce[12] = { lane };
-    for (unsigned i = 0; i < 8; i++) nonce[11 - i] = chunk >> (i * 8);
-    int written;
-    uint8_t unused[16];
-    return EVP_EncryptInit_ex(cipher, EVP_aes_256_gcm(), NULL, key, nonce) &&
-        EVP_EncryptUpdate(cipher, NULL, &written, bytes, length) &&
-        EVP_EncryptFinal_ex(cipher, unused, &written) &&
-        EVP_CIPHER_CTX_ctrl(cipher, EVP_CTRL_GCM_GET_TAG, tag_bytes, tag);
-}
-
 static bool open_digests(struct lane *lane, struct chunk_digests *digests)
 {
     size_t chunks = (lane->bytes + chunk_bytes - 1) / chunk_bytes;
@@ -267,18 +292,21 @@ static bool open_digests(struct lane *lane, struct chunk_digests *digests)
     return true;
 }
 
-static bool digest_received(struct lane *lane, struct chunk_digests *digests, size_t received)
+static bool digest_next(struct lane *lane, struct chunk_digests *digests, const uint8_t *bytes, size_t length)
 {
-    while (digests->offset < received) {
-        size_t offset = digests->offset;
-        size_t length = smaller(chunk_bytes, lane->bytes - offset);
-        if (length > received - offset) break;
-        size_t chunk = offset / chunk_bytes;
-        if (!chunk_tag(digests->cipher, lane->session->data_key, lane->index, chunk, lane->base + offset,
-            length, digests->tags + 1 + chunk * tag_bytes)) return false;
-        digests->offset += length;
+    size_t chunk = digests->offset / chunk_bytes;
+    int written;
+    uint8_t unused[16];
+    if (digests->offset % chunk_bytes == 0) {
+        uint8_t nonce[12] = { lane->index };
+        for (unsigned i = 0; i < 8; i++) nonce[11 - i] = chunk >> (i * 8);
+        if (!EVP_EncryptInit_ex(digests->cipher, EVP_aes_256_gcm(), NULL, lane->session->data_key, nonce)) return false;
     }
-    return true;
+    if (!EVP_EncryptUpdate(digests->cipher, NULL, &written, bytes, length)) return false;
+    digests->offset += length;
+    if (digests->offset % chunk_bytes && digests->offset != lane->bytes) return true;
+    return EVP_EncryptFinal_ex(digests->cipher, unused, &written) &&
+        EVP_CIPHER_CTX_ctrl(digests->cipher, EVP_CTRL_GCM_GET_TAG, tag_bytes, digests->tags + 1 + chunk * tag_bytes);
 }
 
 static bool digest_proof(struct lane *lane, struct chunk_digests *digests, uint8_t proof[digest_bytes])
@@ -298,10 +326,50 @@ static size_t message_length(struct lane *lane, size_t index)
     return smaller(message_bytes, lane->bytes - index * message_bytes);
 }
 
+static uint8_t *ring_slot(struct lane *lane, size_t message)
+{
+    return lane->base + (message % lane->slots) * message_bytes;
+}
+
+static bool claim_slot(struct lane *lane, size_t message)
+{
+    uint64_t *owner = &lane->owner[message % lane->slots];
+    if (*owner) {
+        fail(lane->session, "ring slot reused while posted");
+        return false;
+    }
+    *owner = message + 1;
+    return true;
+}
+
+static void release_slot(struct lane *lane, size_t message)
+{
+    lane->owner[message % lane->slots] = 0;
+}
+
+static bool start_writeback(int file, off_t offset, size_t length)
+{
+    return !sync_file_range(file, offset, length, SYNC_FILE_RANGE_WRITE);
+}
+
+static bool finish_writeback(int file, off_t offset, size_t length)
+{
+    return !sync_file_range(file, offset, length, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+}
+
+static bool bound_dirty(struct lane *lane, size_t written)
+{
+    int file = lane->session->file;
+    size_t current_chunk = (written - 1) / chunk_bytes * chunk_bytes;
+    if (!start_writeback(file, lane->first + current_chunk, written - current_chunk)) return false;
+    return current_chunk < chunk_bytes || finish_writeback(file, lane->first + current_chunk - chunk_bytes, chunk_bytes);
+}
+
 static bool receive_next(struct lane *lane, size_t next, size_t messages)
 {
     if (next == messages) return receive(lane, lane->proof, sizeof(lane->proof), lane->control->lkey, next);
-    return receive(lane, lane->base + next * message_bytes, message_length(lane, next), lane->data->lkey, next);
+    return claim_slot(lane, next) &&
+        receive(lane, ring_slot(lane, next), message_length(lane, next), lane->data->lkey, next);
 }
 
 static bool receive_payload(struct lane *lane, size_t posted, size_t messages, struct chunk_digests *digests)
@@ -316,10 +384,17 @@ static bool receive_payload(struct lane *lane, size_t posted, size_t messages, s
             if (wc[i].status != IBV_WC_SUCCESS || wc[i].opcode != IBV_WC_RECV) return false;
             if (done == 0) atomic_store(&lane->session->progress, true);
             if (wc[i].wr_id != done || wc[i].byte_len != length) return false;
+            if (done < messages) {
+                if (!digest_next(lane, digests, ring_slot(lane, done), length)) return false;
+                if (!write_all(lane->session->file, ring_slot(lane, done), length, lane->first + done * message_bytes) ||
+                    ((digests->offset % chunk_bytes == 0 || digests->offset == lane->bytes) && !bound_dirty(lane, digests->offset))) {
+                    fail(lane->session, "could not write the destination file");
+                    return false;
+                }
+                release_slot(lane, done);
+            }
             if (posted <= messages && !receive_next(lane, posted++, messages)) return false;
         }
-        // Replenish the receive queue first so the NIC can land the next chunk during hashing.
-        if (!digest_received(lane, digests, smaller(done * message_bytes, lane->bytes))) return false;
     }
     return true;
 }
@@ -330,17 +405,35 @@ static bool sent(struct lane *lane, uint64_t tag)
     return completions(lane, &wc, 1) == 1 && wc.status == IBV_WC_SUCCESS && wc.opcode == IBV_WC_SEND && wc.wr_id == tag;
 }
 
-static bool send_payload(struct lane *lane, size_t messages)
+static size_t sends_confirmed_before(const struct lane *lane, size_t index, size_t messages)
 {
-    for (size_t index = 0; index < messages; index++) {
-        /* Keep a window of sends queued with one completion for each half window. */
-        if (index >= depth && index % (depth / 2) == 0 && !sent(lane, index - depth / 2 - 1)) return false;
+    if (index == messages) return messages;
+    bool slot_was_used = index >= lane->slots;
+    return slot_was_used ? index - lane->slots + 1 : 0;
+}
+
+static bool send_payload(struct lane *lane, size_t messages, struct chunk_digests *digests)
+{
+    struct session *s = lane->session;
+    size_t confirmed = 0;
+    for (size_t index = 0; index <= messages; index++) {
+        size_t needed = sends_confirmed_before(lane, index, messages);
+        while (confirmed < needed) {
+            size_t signaled = smaller((confirmed / (depth / 2) + 1) * (depth / 2), messages) - 1;
+            if (!sent(lane, signaled)) return false;
+            for (; confirmed <= signaled; confirmed++) release_slot(lane, confirmed);
+        }
+        if (index == messages) break;
+        size_t length = message_length(lane, index);
+        uint8_t *slot = ring_slot(lane, index);
+        if (!claim_slot(lane, index)) return false;
+        if (!read_all(s->file, slot, length, lane->first + index * message_bytes)) {
+            fail(s, "the source file is unreadable or shorter than announced");
+            return false;
+        }
         bool signaled = (index + 1) % (depth / 2) == 0 || index + 1 == messages;
-        if (!post_send(lane, lane->base + index * message_bytes, message_length(lane, index), lane->data->lkey, index, signaled)) return false;
-    }
-    size_t first = messages > depth ? ((messages - depth + depth / 2 - 1) / (depth / 2)) * (depth / 2) : 0;
-    for (size_t index = first; index < messages; index += depth / 2) {
-        if (!sent(lane, smaller(index + depth / 2, messages) - 1)) return false;
+        if (!digest_next(lane, digests, slot, length) ||
+            !post_send(lane, slot, length, lane->data->lkey, index, signaled)) return false;
     }
     return true;
 }
@@ -375,20 +468,18 @@ static void *receive_lane(void *opaque)
         fail(s, "RDMA receive interrupted or wrong message length");
         return NULL;
     }
-    lane->ack = CRYPTO_memcmp(lane->proof, proof, sizeof(lane->proof)) == 0;
+    bool verified = CRYPTO_memcmp(lane->proof, proof, sizeof(lane->proof)) == 0;
+    lane->ack = verified && !fdatasync(s->file);
     bool acknowledged = post_send(lane, &lane->ack, 1, lane->control->lkey, 0, true) && sent(lane, 0);
-    if (!lane->ack) fail(s, "RDMA chunk digest mismatch");
+    if (!verified) fail(s, "RDMA chunk digest mismatch");
+    else if (!lane->ack) fail(s, "could not sync the verified stripe to disk");
     else if (!acknowledged) fail(s, "could not acknowledge verified stripe");
     return NULL;
 }
 
 static bool prepare_bulk_sender(struct lane *lane)
 {
-    struct chunk_digests digests = { 0 };
-    bool verified = open_digests(lane, &digests) && digest_received(lane, &digests, lane->bytes) &&
-        digest_proof(lane, &digests, lane->proof);
-    close_digests(&digests);
-    return verified && receive(lane, &lane->ack, 1, lane->control->lkey, 0);
+    return receive(lane, &lane->ack, 1, lane->control->lkey, 0);
 }
 
 static bool connect_lane(struct lane *lane, bool (*prepare)(struct lane *))
@@ -422,7 +513,11 @@ static void *send_lane(void *opaque)
     if (atomic_load(&s->failed)) return NULL;
     atomic_store(&s->progress, true);
     size_t messages = (lane->bytes + message_bytes - 1) / message_bytes;
-    if (!send_payload(lane, messages)) {
+    struct chunk_digests digests = { 0 };
+    bool complete = open_digests(lane, &digests) && send_payload(lane, messages, &digests) &&
+        digest_proof(lane, &digests, lane->proof);
+    close_digests(&digests);
+    if (!complete) {
         fail(s, "RDMA send interrupted");
         return NULL;
     }
@@ -592,7 +687,7 @@ static int run_channel(struct session *s, struct lane *lanes, void *(*request)(v
     }
     uint64_t end = now();
     for (unsigned index = 0; index < s->lanes; index++) destroy_lane(&lanes[index]);
-    munmap(s->mapping, s->bytes);
+    munmap(s->mapping, s->mapped);
     OPENSSL_cleanse(s->secret, sizeof(s->secret));
     OPENSSL_cleanse(s->data_key, sizeof(s->data_key));
     if (atomic_load(&s->failed)) return atomic_load(&s->progress) ? 1 : unavailable;
@@ -688,13 +783,13 @@ static int raw_pages(int argc, char **argv)
     s.raw_reads = reads;
     s.lanes = lanes;
     size_t slot = 2 * s.raw_bytes;
-    s.bytes = slot * s.lanes;
+    s.bytes = s.mapped = slot * s.lanes;
     if (!memory_available(s.bytes, floor)) return unavailable;
     s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (s.mapping == MAP_FAILED) return unavailable;
     struct lane requests[queues_per_link] = { 0 };
     for (unsigned i = 0; i < s.lanes; i++) requests[i] = (struct lane) {
-        .session = &s, .index = i, .base = s.mapping + slot * i, .bytes = slot
+        .session = &s, .index = i, .base = s.mapping + slot * i, .registered = slot
     };
     return run_channel(&s, requests, request_raw_pages, serve_raw_pages);
 }
@@ -703,7 +798,7 @@ static int probe(int argc, char **argv)
 {
     const uint8_t context[] = "fabric RoCEv2 round trip";
     const bool listener = !strcmp(argv[1], "probe-listen");
-    struct session s = { .receiver = listener, .probe = true, .links = 1, .lanes = 1, .raw_bytes = 1, .raw_reads = 4, .bytes = 4096 };
+    struct session s = { .receiver = listener, .probe = true, .links = 1, .lanes = 1, .raw_bytes = 1, .raw_reads = 4, .bytes = 4096, .mapped = 4096 };
     if (argc != (listener ? 4 : 6) ||
         !read_link(&s.link[0], argv[2], listener ? "0.0.0.0" : argv[3], listener ? "0" : argv[4], listener) ||
         !read_secret(&s, context, sizeof(context) - 1)) return 2;
@@ -712,7 +807,7 @@ static int probe(int argc, char **argv)
     if ((!floor && strcmp(floor_text, "0")) || floor > UINT32_MAX || !memory_available(s.bytes, floor)) return unavailable;
     s.mapping = mmap(NULL, s.bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (s.mapping == MAP_FAILED) return unavailable;
-    struct lane lane = { .session = &s, .base = s.mapping, .bytes = s.bytes };
+    struct lane lane = { .session = &s, .base = s.mapping, .registered = s.bytes };
     if (!listener) return run_channel(&s, &lane, request_raw_pages, serve_raw_pages);
     struct rdma_event_channel *events = rdma_create_event_channel();
     if (events && listen_links(&s, events)) {
@@ -731,7 +826,7 @@ static int probe(int argc, char **argv)
             if (lane.events && !rdma_migrate_id(id, lane.events)) serve_raw_pages(&lane);
             else rdma_reject(id, NULL, 0);
             destroy_lane(&lane);
-            lane = (struct lane) { .session = &s, .base = s.mapping, .bytes = s.bytes };
+            lane = (struct lane) { .session = &s, .base = s.mapping, .registered = s.bytes };
             atomic_store(&s.failed, false);
         }
     }
@@ -741,9 +836,38 @@ static int probe(int argc, char **argv)
     return unavailable;
 }
 
+static size_t plan_pinned_rings(struct session *s, struct lane *lanes)
+{
+    size_t chunks = (s->bytes + chunk_bytes - 1) / chunk_bytes;
+    s->lanes = smaller(chunks, s->links * queues_per_link);
+    s->mapped = 0;
+    for (unsigned index = 0; index < s->lanes; index++) {
+        struct lane *lane = &lanes[index];
+        size_t end = smaller((index + 1) * chunks / s->lanes * chunk_bytes, s->bytes);
+        lane->session = s;
+        lane->index = index;
+        lane->first = index * chunks / s->lanes * chunk_bytes;
+        lane->bytes = end - lane->first;
+        lane->slots = smaller(depth, (lane->bytes + message_bytes - 1) / message_bytes);
+        lane->registered = (size_t)lane->slots * message_bytes;
+        s->mapped += lane->registered;
+    }
+    return s->mapped + (size_t)s->lanes * lane_overhead_bytes;
+}
+
+static int show_pinned_mib(const char *bytes, const char *links)
+{
+    struct session s = { .bytes = decimal(bytes), .links = decimal(links) };
+    struct lane lanes[max_lanes] = { 0 };
+    if ((!s.bytes && strcmp(bytes, "0")) || s.bytes > 64ULL << 30 || !s.links || s.links > max_links) return 2;
+    printf("%zu\n", plan_pinned_rings(&s, lanes) >> 20);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "devices")) return show_devices();
+    if (argc == 4 && !strcmp(argv[1], "pinned-mib")) return show_pinned_mib(argv[2], argv[3]);
     pid_t parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent || parent == 1) return 1;
     if (argc >= 2 && (!strcmp(argv[1], "probe-listen") || !strcmp(argv[1], "probe-connect"))) return probe(argc, argv);
@@ -756,25 +880,26 @@ int main(int argc, char **argv)
     if (!s.bytes || s.bytes > 64ULL << 30 || !hex(argv[4], s.archive)) return 2;
     if (!read_secret(&s, s.archive, digest_bytes)) return 2;
     s.links = (argc - 6) / 3;
-    size_t chunks = (s.bytes + chunk_bytes - 1) / chunk_bytes;
-    s.lanes = smaller(chunks, s.links * queues_per_link);
     for (unsigned index = 0; index < s.links; index++) {
         if (!read_link(&s.link[index], argv[6 + 3 * index], argv[7 + 3 * index], argv[8 + 3 * index], s.receiver)) return 2;
     }
     unsigned long long floor = decimal(argv[5]);
     if ((!floor && strcmp(argv[5], "0")) || floor > UINT32_MAX) return 2;
-    if (!memory_available(s.bytes, floor) || !map_file(&s, argv[2])) {
-        fail(&s, "the file could not be mapped above the host memory floor");
+    struct lane lanes[max_lanes] = { 0 };
+    size_t pinned = plan_pinned_rings(&s, lanes);
+    if (!memory_available(pinned, floor) || !(s.receiver ? (!strcmp(argv[2], "3") && preallocate_destination(&s, 3)) : open_source(&s, argv[2]))) {
+        fail(&s, "the file could not be opened on disk above the host memory floor");
         return unavailable;
     }
-    struct lane lanes[max_lanes] = { 0 };
+    s.mapping = mmap(NULL, s.mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (s.mapping == MAP_FAILED) {
+        fail(&s, "the transfer rings could not be allocated");
+        return unavailable;
+    }
+    uint8_t *ring = s.mapping;
     for (unsigned index = 0; index < s.lanes; index++) {
-        size_t first = index * chunks / s.lanes * chunk_bytes;
-        size_t end = smaller((index + 1) * chunks / s.lanes * chunk_bytes, s.bytes);
-        lanes[index].session = &s;
-        lanes[index].index = index;
-        lanes[index].base = s.mapping + first;
-        lanes[index].bytes = end - first;
+        lanes[index].base = ring;
+        ring += lanes[index].registered;
     }
     return run_channel(&s, lanes, send_lane, receive_lane);
 }

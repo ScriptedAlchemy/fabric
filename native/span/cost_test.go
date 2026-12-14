@@ -9,27 +9,26 @@ import (
 func TestPlaceBreakEven(t *testing.T) {
 	const ms = time.Millisecond
 	for _, c := range []struct {
-		name                   string
-		local, waiting, remote int
-		cost                   execCost
-		want                   Decision
+		name            string
+		running, remote int
+		cost            execCost
+		want            Decision
 	}{
-		{"short CPU", 4, 0, 0, execCost{cpu: 2 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
-		{"long CPU", 4, 0, 0, execCost{cpu: 150 * ms, known: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
-		{"slow offload", 4, 0, 0, execCost{cpu: 150 * ms, known: true, setup: 50 * ms}, Decision{Local, ReasonBreakEven}},
-		{"large shared read", 8, 0, 0, execCost{hint: costHint{local: true}, setup: ms}, Decision{Local, ReasonBreakEven}},
-		{"waiting leaves free CPU", 6, 3, 0, execCost{cpu: 150 * ms, known: true, setup: ms}, Decision{Local, ReasonFreeCPU}},
-		{"waiting alone is not CPU work", 4, 0, 0, execCost{known: true, setup: ms}, Decision{Local, ReasonBreakEven}},
-		{"other member loaded", 4, 0, 4, execCost{hint: costHint{cpu: time.Second}, setup: ms}, Decision{Local, ReasonLessLoaded}},
-		{"near threshold stays local", 4, 0, 0, execCost{cpu: 48 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
-		{"above lower threshold stays remote", 4, 0, 0, execCost{cpu: 48 * ms, known: true, warm: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
-		{"cold hint with little saving", 4, 0, 0, execCost{hint: costHint{cpu: 250 * ms}}, Decision{Local, ReasonBreakEven}},
-		{"explicit CPU hint", 4, 0, 0, execCost{hint: costHint{cpu: 90 * ms}, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
-		{"unmeasured family", 4, 0, 0, execCost{setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
+		{"short CPU", 4, 0, execCost{cpu: 2 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
+		{"long CPU", 4, 0, execCost{cpu: 150 * ms, known: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
+		{"slow offload", 4, 0, execCost{cpu: 150 * ms, known: true, setup: 50 * ms}, Decision{Local, ReasonBreakEven}},
+		{"large shared read", 8, 0, execCost{hint: costHint{local: true}, setup: ms}, Decision{Local, ReasonBreakEven}},
+		{"no CPU work in the estimate", 4, 0, execCost{known: true, setup: ms}, Decision{Local, ReasonBreakEven}},
+		{"other member loaded", 4, 4, execCost{hint: costHint{cpu: time.Second}, setup: ms}, Decision{Local, ReasonLessLoaded}},
+		{"near threshold stays local", 4, 0, execCost{cpu: 48 * ms, known: true, setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
+		{"above lower threshold stays remote", 4, 0, execCost{cpu: 48 * ms, known: true, warm: true, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
+		{"cold hint with little saving", 4, 0, execCost{hint: costHint{cpu: 250 * ms}}, Decision{Local, ReasonBreakEven}},
+		{"explicit CPU hint", 4, 0, execCost{hint: costHint{cpu: 90 * ms}, setup: 10 * ms}, Decision{Remote, ReasonBusy}},
+		{"unmeasured family", 4, 0, execCost{setup: 10 * ms}, Decision{Local, ReasonBreakEven}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 4, Local: c.local, Waiting: c.waiting,
-				RemoteCapacity: 4, Outstanding: c.remote, Cost: c.cost}
+			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 4, Running: c.running,
+				RemoteCapacity: 4, RemoteRunning: c.remote, Cost: c.cost}
 			if got := Place(f); got != c.want {
 				t.Fatalf("got %+v, want %+v", got, c.want)
 			}
@@ -38,7 +37,7 @@ func TestPlaceBreakEven(t *testing.T) {
 	if !countsAsLoad(ReasonBreakEven) {
 		t.Fatal("a process kept for cost must still contribute to origin load")
 	}
-	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 20, Local: 12, RemoteCapacity: 20}
+	f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 20, Running: 12, RemoteCapacity: 20}
 	if got := Place(f); got != (Decision{Local, ReasonFreeCPU}) {
 		t.Fatalf("a modest burst on 20 vCPUs went %+v", got)
 	}
@@ -124,6 +123,9 @@ func TestCostHintFromEnv(t *testing.T) {
 	}
 }
 
+// A cold burst takes the ordinary rule and splits by vCPUs. A hint of cpu:5s is below the cold floor of 15 s, so it
+// declares no heavy job here, and the 5 vCPU origin and 10 vCPUs elsewhere share 80 execs 27 to 53. The same hint above
+// a measured floor declares a job and alternates the members, which TestBurstOfFiveSecondHintsOnBothSidesOfTheFloor covers.
 func TestPlaceColdBurst(t *testing.T) {
 	for _, c := range []struct {
 		name                  string
@@ -131,7 +133,7 @@ func TestPlaceColdBurst(t *testing.T) {
 		hint                  string
 		wantLocal, wantRemote int
 	}{
-		{"two peers", 10, "cpu:5s", 27, 53},
+		{"two peers, a hint below the cold floor", 10, "cpu:5s", 27, 53},
 		{"one peer", 5, "cpu:1s", 40, 40},
 		{"short CPU", 10, "cpu:1ms", 79, 1},
 		{"unknown", 10, "", 79, 1},
@@ -151,18 +153,18 @@ func TestPlaceColdBurst(t *testing.T) {
 				}
 				reasons[d.Reason]++
 				if d.Where == Remote {
-					f.Outstanding++
+					f.RemoteRunning++
 					if probe {
 						p.startProbe(family)
 					} else {
 						p.update(family, func(c *familyCost) { c.warm = true })
 					}
 				} else if countsAsLoad(d.Reason) {
-					f.Local++
+					f.Running++
 				}
 			}
-			if f.Local != c.wantLocal || f.Outstanding != c.wantRemote {
-				t.Fatalf("got %d local and %d remote, want %d and %d: %v", f.Local, f.Outstanding, c.wantLocal, c.wantRemote, reasons)
+			if f.Running != c.wantLocal || f.RemoteRunning != c.wantRemote {
+				t.Fatalf("got %d local and %d remote, want %d and %d: %v", f.Running, f.RemoteRunning, c.wantLocal, c.wantRemote, reasons)
 			}
 		})
 	}
@@ -185,7 +187,7 @@ func TestPlaceColdHintWithProbeInFlight(t *testing.T) {
 	var p placementCosts
 	p.startProbe(1)
 	f := busyProbeFacts()
-	f.Local = 1000
+	f.Running = 1000
 	for _, c := range []struct {
 		hint time.Duration
 		want Reason
@@ -199,5 +201,53 @@ func TestPlaceColdHintWithProbeInFlight(t *testing.T) {
 		if d.Reason != c.want || probe {
 			t.Errorf("hint %v got %+v, probe %v, want %s", c.hint, d, probe, c.want)
 		}
+	}
+}
+
+func TestHeavyFloorIsOneHundredTimesTheOffloadOverhead(t *testing.T) {
+	var p placementCosts
+	if got := p.heavyFloor(); got != 15*time.Second {
+		t.Fatalf("with the initial estimate the floor is %v, want 15s", got)
+	}
+	p.observeRemote(1, 70*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, false)
+	if p.overhead() != 20*time.Millisecond || p.heavyFloor() != 2*time.Second {
+		t.Fatalf("after a 20 ms setup the overhead is %v and the floor %v", p.overhead(), p.heavyFloor())
+	}
+	// A varying setup raises the floor with its deviation.
+	p.observeRemote(1, 150*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, false)
+	if p.overhead() <= 20*time.Millisecond || p.heavyFloor() != 100*p.overhead() {
+		t.Fatalf("after a slower setup the overhead is %v and the floor %v", p.overhead(), p.heavyFloor())
+	}
+}
+
+func TestDeclaresHeavyJobOnlyAtTheFloorAndNeverByInheritance(t *testing.T) {
+	const floor = 15 * time.Second
+	cost := func(value string) []string { return []string{"HOME=/root", "FABRIC_SPAN_COST=" + value} }
+	for _, c := range []struct {
+		name     string
+		env      []string
+		start    string
+		readable bool
+		reads    int
+		want     bool
+	}{
+		{"just below the floor", cost("cpu:14.999s"), "", true, 0, false},
+		{"at the floor", cost("cpu:15s"), "", true, 1, true},
+		{"far above the floor", cost("cpu:10m"), "", true, 1, true},
+		{"the hint of the job the process runs", cost("cpu:10m"), "FABRIC_SPAN_COST=cpu:10m", true, 1, false},
+		{"another job's value is a new declaration", cost("cpu:10m"), "FABRIC_SPAN_COST=cpu:20m", true, 1, true},
+		{"an environment that cannot be read", cost("cpu:10m"), "", false, 1, false},
+		{"no hint", []string{"HOME=/root"}, "", true, 0, false},
+		{"an io hint", cost("io"), "", true, 0, false},
+		{"a malformed hint", cost("cpu:soon"), "", true, 0, false},
+		{"the first entry decides", append(cost("cpu:1s"), "FABRIC_SPAN_COST=cpu:10m"), "", true, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reads := 0
+			start := func() (string, bool) { reads++; return c.start, c.readable }
+			if got := declaresHeavyJob(costHintFromEnv(c.env), floor, c.env, start); got != c.want || reads != c.reads {
+				t.Fatalf("declared %v after %d reads, want %v after %d", got, reads, c.want, c.reads)
+			}
+		})
 	}
 }

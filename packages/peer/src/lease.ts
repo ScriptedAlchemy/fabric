@@ -40,17 +40,15 @@ export class MembershipLease {
   readonly #controller = new AbortController();
   readonly signal: AbortSignal = this.#controller.signal;
   readonly recipient: ProviderId;
-  readonly #grantDeadline: bigint;
   readonly #now: () => bigint;
   readonly #release: () => void;
   #deadline: bigint;
 
-  constructor(recipient: ProviderId, startingDeadline: bigint, grantDeadline: bigint, now: () => bigint, release: () => void) {
+  constructor(recipient: ProviderId, startingDeadline: bigint, now: () => bigint, release: () => void) {
     this.recipient = recipient;
-    this.#grantDeadline = grantDeadline;
     this.#now = now;
     this.#release = release;
-    this.#deadline = startingDeadline < grantDeadline ? startingDeadline : grantDeadline;
+    this.#deadline = startingDeadline;
   }
 
   get deadline() { return this.#deadline; }
@@ -79,7 +77,7 @@ export class MembershipLease {
       this.close(new Error("Mount membership lease expired"));
       return;
     }
-    if (deadline > this.#deadline) this.#deadline = deadline < this.#grantDeadline ? deadline : this.#grantDeadline;
+    if (deadline > this.#deadline) this.#deadline = deadline;
   }
 
   close(reason = new Error("Mount closed")) {
@@ -113,11 +111,10 @@ export class MembershipLeases {
     return { view, deadline };
   }
 
-  async bind(recipient: ProviderId, expiresAt: number, signal: AbortSignal, updateEngine: (deadline: bigint) => void) {
-    const grantDeadline = this.#now() + BigInt(Math.max(0, expiresAt - Date.now())) * 1_000_000n;
+  async bind(recipient: ProviderId, signal: AbortSignal, updateEngine: (deadline: bigint) => void) {
     const { view, deadline } = await this.#request(signal);
     if (!view.has(recipient)) throw new Error("Mount member revoked");
-    const lease = new MembershipLease(recipient, deadline, grantDeadline, this.#now, () => {
+    const lease = new MembershipLease(recipient, deadline, this.#now, () => {
       this.#active.delete(lease);
       updateEngine(0n);
       signal.removeEventListener("abort", abort);

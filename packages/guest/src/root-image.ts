@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, link, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { basename, join, posix } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,8 +10,10 @@ import { decodeJsonText, guestRootBuilder, parseGuestRoot, parseSha256 } from "@
 import type { GuestRoot } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 import { runNativeJob } from "./native-job.ts";
-import type { NativeJobOptions } from "./native-job.ts";
+import type { RunNativeJobOptions } from "./native-job.ts";
+import { DiskBackingError, requireDisk } from "./disk-backing.ts";
 import { tryRootBuildLock } from "./root-build-lock.ts";
+import { alive } from "./work-disk.ts";
 
 /** The archive cannot become a root: it is missing, not a file, compressed, not a tar, or holds an entry the builder cannot unpack. */
 export class RootArchiveError extends Error {
@@ -38,7 +42,7 @@ interface RootImageLease extends AsyncDisposable { readonly image: string }
 /** A root image ready to attach. Keep its lease until every boot/transfer using it has ended. `sha256` is the archive's. */
 export type PreparedRoot = RootImageLease & { sha256: string } & ({ cache: "hit" } | { cache: "miss"; buildMs: number });
 
-export interface PrepareRootOptions extends Pick<NativeJobOptions, "imageDir" | "assetBase" | "checkoutHints" | "signal"> {
+export interface PrepareRootOptions extends Pick<RunNativeJobOptions, "imageDir" | "assetBase" | "checkoutHints" | "signal" | "workDiskDir"> {
   /** Where images are kept. The CLI passes FABRIC_HOME/roots. */
   cacheDir: string;
   /** Called once when this call starts building, which can take minutes for a large archive. */
@@ -321,10 +325,13 @@ sync
 umount /image
 `;
 
-async function buildImage(source: string, archive: string, image: string, bytesPerInode: number, scan: ArchiveScan,
-  native: Omit<PrepareRootOptions, "cacheDir" | "onBuild">) {
+/** The work disk of a root builder's VM. The builder unpacks onto the image disk, so this one holds a mount point. */
+export const builderWorkDiskMiB = 64;
+type BuilderOptions = Omit<PrepareRootOptions, "cacheDir" | "onBuild"> & Pick<RunNativeJobOptions, "workDisk">;
+
+async function buildImage(source: string, archive: string, image: string, bytesPerInode: number, scan: ArchiveScan, native: BuilderOptions) {
   const build = await runNativeJob("sh", ["-c", buildScript, "fabric-root", String(bytesPerInode)], {
-    ...native, ...guestRootBuilder, timeoutMs: 3_600_000, input: symlinkOwners(scan.symlinks),
+    workDiskMiB: builderWorkDiskMiB, ...native, ...guestRootBuilder, timeoutMs: 3_600_000, input: symlinkOwners(scan.symlinks),
     disks: [{ host: image, serial: "fabric-image", readOnly: false }, { host: source, serial: "fabric-archive", readOnly: true }],
   });
   if (build.exitCode !== 0) {
@@ -345,15 +352,36 @@ function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }) {
   return createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
 }
 
-async function pinImage(image: string, cacheDir: string, key: string): Promise<RootImageLease> {
+async function cacheFile(path: string) {
+  const info = await cacheStat(path);
+  return info?.isFile() ? info : undefined;
+}
+
+async function cacheStat(path: string) {
+  try { return await lstat(path, { bigint: true }); }
+  catch (error) {
+    if (field(error, "code") !== "ENOENT") throw error;
+  }
+}
+
+async function pinImage(image: string, cacheDir: string, key: string, expected: BigIntStats): Promise<RootImageLease | undefined> {
   // Keep the link on the cache filesystem, outside the directory a newer build sweeps.
   const directory = join(cacheDir, `${key}.${process.pid}.${randomUUID()}.pin`);
   await mkdir(directory, { mode: 0o700 });
   const pinned = join(directory, basename(image));
-  try { await link(image, pinned); }
-  catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
+  let kept = false;
+  try {
+    await requireDisk(image, cacheContents);
+    await link(image, pinned);
+    const info = await cacheFile(pinned);
+    if (!info || info.dev !== expected.dev || info.ino !== expected.ino || info.size !== expected.size || info.mtimeNs !== expected.mtimeNs) return;
+    await requireDisk(pinned, cacheContents);
+    kept = true;
+  } catch (error) {
+    if (!(error instanceof DiskBackingError) && !["ENOENT", "EXDEV"].includes(String(field(error, "code")))) throw error;
+    return;
+  } finally {
+    if (!kept) await rm(directory, { recursive: true, force: true });
   }
   let closing: Promise<void> | undefined;
   return { image: pinned, [Symbol.asyncDispose]() {
@@ -368,18 +396,22 @@ export async function cachedRootSource(archive: string, cacheDir: string) {
   if (!info.isFile()) return;
   const key = localRootKey(source, info);
   const directory = join(cacheDir, key);
-  const manifest = await cached(directory);
+  try { await requireDisk(cacheDir, cacheContents); }
+  catch (error) {
+    if (field(error, "code") === "ENOENT") return;
+    throw error;
+  }
+  const image = join(directory, "root.img");
+  const facts = await cacheEntryFile(directory, "root.img");
+  if (!facts) return;
+  const manifest = await cached(directory, facts);
   if (!manifest || manifest.source.path !== source || manifest.source.bytes !== Number(info.size) ||
       manifest.source.mtimeNs !== String(info.mtimeNs) || !parseSha256(manifest.builtWith).ok) return;
   const root = parseGuestRoot({ sha256: manifest.source.sha256, archiveBytes: manifest.source.bytes, imageBytes: manifest.image.bytes });
   if (!root.ok) return;
   const builder = rootBuilderIdentity(manifest.builtWith);
-  try { return { ...await pinImage(join(directory, "root.img"), cacheDir, key), root: root.value, builder }; }
-  catch (error) {
-    // A concurrent replacement can sweep the entry before the atomic link. Treat that as a cache miss.
-    if (field(error, "code") === "ENOENT") return;
-    throw error;
-  }
+  const pin = await pinImage(image, cacheDir, key, facts);
+  if (pin) return { ...pin, root: root.value, builder };
 }
 
 /** Inspect the archive before placement so a provider can reserve the exact staging footprint. */
@@ -400,21 +432,16 @@ export async function inspectRootArchive(path: string, signal?: AbortSignal) {
 }
 
 /** Build a staged fleet root. The upload owns these paths and publishes the image after this returns. */
-export async function buildFleetRoot(archive: string, image: string, root: GuestRoot, native: Omit<PrepareRootOptions, "cacheDir" | "onBuild">) {
+export async function buildFleetRoot(archive: string, file: FileHandle, image: string, root: GuestRoot, native: BuilderOptions) {
   const started = performance.now();
   const scan = await scanArchive(archive, native.signal);
   if (scan.sha256 !== root.sha256) throw new RootArchiveError("The uploaded root archive SHA-256 does not match the request.");
   const size = imageSize(root.archiveBytes, scan.entries);
   if (size.bytes !== root.imageBytes) throw new RootArchiveError("The uploaded root archive does not match the declared image size.");
-  const file = await open(image, "wx", 0o600);
-  try {
-    await file.truncate(size.bytes);
-    await buildImage(archive, "the uploaded archive", image, size.bytesPerInode, scan, native);
-    await file.sync();
-    return Math.round(performance.now() - started);
-  } finally {
-    await file.close();
-  }
+  await file.truncate(size.bytes);
+  await buildImage(archive, "the uploaded archive", image, size.bytesPerInode, scan, native);
+  await file.sync();
+  return Math.round(performance.now() - started);
 }
 
 function manifestAt(value: unknown): RootManifest | undefined {
@@ -428,24 +455,25 @@ function manifestAt(value: unknown): RootManifest | undefined {
     source: { path: source.path, bytes: source.bytes, mtimeNs: source.mtimeNs, sha256: source.sha256, entries: source.entries } };
 }
 
+async function cacheEntryFile(directory: string, file: string) {
+  const entry = await cacheStat(directory);
+  if (!entry?.isDirectory()) return;
+  const info = await cacheFile(join(directory, file));
+  if (info?.dev === entry.dev) return info;
+}
+
 /** The manifest of a complete cache entry, or undefined when the directory holds none. */
-async function cached(directory: string) {
+async function cached(directory: string, info: BigIntStats) {
   try {
-    const decoded = decodeJsonText(await readFile(join(directory, "root.json"), "utf8"));
+    const path = join(directory, "root.json");
+    const metadata = await cacheFile(path);
+    if (metadata?.dev !== info.dev) return;
+    const decoded = decodeJsonText(await readFile(path, "utf8"));
     const manifest = decoded.ok ? manifestAt(decoded.value) : undefined;
-    return manifest && (await stat(join(directory, "root.img"))).size === manifest.image.bytes ? manifest : undefined;
+    return manifest && Number(info.size) === manifest.image.bytes && parseSha256(manifest.builtWith).ok ? manifest : undefined;
   } catch (error) {
     if (field(error, "code") === "ENOENT") return undefined;
     throw error;
-  }
-}
-
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return field(error, "code") === "EPERM";
   }
 }
 
@@ -484,6 +512,13 @@ function containerSource(identity: string, platform: ContainerPlatform) {
   return `docker:${identity} ${platform}`;
 }
 
+async function exportedArchive(archive: string) {
+  const info = await cacheFile(archive);
+  if (!info) throw new RootArchiveError(`The exported archive ${archive} is not a regular cache file.`);
+  await requireDisk(archive, cacheContents);
+  return info;
+}
+
 /** An immutable container image can be reused before its filesystem is exported. */
 export async function prepareContainerRoot(identity: string, platform: ContainerPlatform, reference: string,
   exportArchive: (archive: string) => Promise<void>, options: PrepareRootOptions): Promise<PreparedRoot> {
@@ -493,7 +528,7 @@ export async function prepareContainerRoot(identity: string, platform: Container
     const archive = join(partial, "root.tar");
     try {
       await exportArchive(archive);
-      return await use(archive, await stat(archive, { bigint: true }));
+      return await use(archive, await exportedArchive(archive));
     } finally {
       await rm(archive, { force: true });
     }
@@ -518,9 +553,12 @@ interface ArchiveManifest {
 /** A container image's exported filesystem, kept for later runs. Hold the lease until every reader of `archive` has finished. */
 export type PreparedArchive = AsyncDisposable & { readonly archive: string; readonly root: GuestRoot; readonly cache: "hit" | "miss" };
 
-async function cachedArchive(directory: string): Promise<ArchiveManifest | undefined> {
+async function cachedArchive(directory: string, info: BigIntStats): Promise<ArchiveManifest | undefined> {
   try {
-    const decoded = decodeJsonText(await readFile(join(directory, "archive.json"), "utf8"));
+    const path = join(directory, "archive.json");
+    const metadata = await cacheFile(path);
+    if (metadata?.dev !== info.dev) return;
+    const decoded = decodeJsonText(await readFile(path, "utf8"));
     const value = decoded.ok ? decoded.value : undefined;
     if (!isRecord(value) || value.format !== 1 || typeof value.source !== "string" || typeof value.reference !== "string" ||
         typeof value.platform !== "string" || typeof value.builtAt !== "string") return undefined;
@@ -529,8 +567,7 @@ async function cachedArchive(directory: string): Promise<ArchiveManifest | undef
     if (!isRecord(file)) return undefined;
     const { bytes, mtimeNs, ino } = file;
     if (!root.ok || typeof bytes !== "number" || typeof mtimeNs !== "string" || typeof ino !== "string") return undefined;
-    const info = await stat(join(directory, "root.tar"), { bigint: true });
-    if (!info.isFile() || info.size !== BigInt(bytes) || String(info.mtimeNs) !== mtimeNs || String(info.ino) !== ino ||
+    if (Number(info.size) !== bytes || String(info.mtimeNs) !== mtimeNs || String(info.ino) !== ino ||
         bytes !== root.value.archiveBytes) return undefined;
     return { format: 1, source: value.source, reference: value.reference, platform: value.platform, root: root.value,
       file: { bytes, mtimeNs, ino }, builtAt: value.builtAt };
@@ -555,14 +592,15 @@ export async function prepareContainerArchive(identity: string, platform: Contai
     file: "root.tar",
     read: cachedArchive,
     async replaces(directory) {
-      const other = await cachedArchive(directory);
+      const info = await cacheEntryFile(directory, "root.tar");
+      const other = info && await cachedArchive(directory, info);
       return other?.reference === reference && other.platform === platform;
     },
     async build(partial) {
       const archive = join(partial, "root.tar");
       await exportArchive(archive);
+      const info = await exportedArchive(archive);
       const scan = await scanArchive(archive, signal);
-      const info = await stat(archive, { bigint: true });
       const archiveBytes = Number(info.size);
       const root = parseGuestRoot({ sha256: scan.sha256, archiveBytes, imageBytes: imageSize(archiveBytes, scan.entries).bytes });
       if (!root.ok) throw new RootArchiveError(`The exported filesystem of ${reference}: ${root.error.message}`);
@@ -585,7 +623,10 @@ async function prepare(key: string, source: string, label: string,
   const { manifest, cache, ...lease } = await prepareEntry(cacheDir, key, {
     file: "root.img",
     read: cached,
-    replaces: async directory => (await cached(directory))?.source.path === source,
+    async replaces(directory) {
+      const info = await cacheEntryFile(directory, "root.img");
+      return !!info && (await cached(directory, info))?.source.path === source;
+    },
     build(partial) {
       const started = performance.now();
       return withArchive(partial, async (archive, info, verify) => {
@@ -613,12 +654,14 @@ async function prepare(key: string, source: string, label: string,
     : { ...lease, sha256: manifest.source.sha256, cache, buildMs: manifest.buildMs };
 }
 
+const cacheContents = "Root images and container archives";
+
 /** How one kind of cache entry is read, built and superseded. */
 interface CacheRecipe<M> {
   /** The file in the entry that a lease keeps. */
   file: string;
   /** The manifest of a complete entry in the directory, or undefined when it holds none. */
-  read(directory: string): Promise<M | undefined>;
+  read(directory: string, info: BigIntStats): Promise<M | undefined>;
   /** Write a complete entry into an empty directory. */
   build(partial: string): Promise<M>;
   /** Whether another complete entry is an earlier version of this one, which publishing this one removes. */
@@ -634,19 +677,19 @@ async function prepareEntry<M>(cacheDir: string, key: string, recipe: CacheRecip
   type Entry = RootImageLease & { manifest: M; cache: "hit" | "miss" };
   const directory = join(cacheDir, key);
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  await requireDisk(cacheDir, cacheContents);
   await using pins = new AsyncDisposableStack();
   const deliver = (entry: Entry): Entry => {
     const lifetime = pins.move();
     return { ...entry, [Symbol.asyncDispose]: () => lifetime.disposeAsync() };
   };
   const hit = async (): Promise<Entry | undefined> => {
-    const manifest = await recipe.read(directory);
+    const info = await cacheEntryFile(directory, recipe.file);
+    if (!info) return;
+    const manifest = await recipe.read(directory, info);
     if (!manifest) return;
-    try { return { ...await pinImage(join(directory, recipe.file), cacheDir, key), manifest, cache: "hit" }; }
-    catch (error) {
-      if (field(error, "code") === "ENOENT") return;
-      throw error;
-    }
+    const pin = await pinImage(join(directory, recipe.file), cacheDir, key, info);
+    if (pin) return { ...pin, manifest, cache: "hit" };
   };
   let lock: Disposable | undefined;
   while (!lock) {
@@ -675,7 +718,10 @@ async function prepareEntry<M>(cacheDir: string, key: string, recipe: CacheRecip
       await mkdir(partial, { mode: 0o700 });
       const manifest = await recipe.build(partial);
       // Pin while the unpublished entry is still ours, before another version can sweep it.
-      const pin = pins.use(await pinImage(join(partial, recipe.file), cacheDir, key));
+      const info = await cacheEntryFile(partial, recipe.file);
+      const pinned = info && await pinImage(join(partial, recipe.file), cacheDir, key, info);
+      if (!pinned) throw new RootArchiveError(`Cannot lease the cache file ${join(partial, recipe.file)}.`);
+      const pin = pins.use(pinned);
       signal?.throwIfAborted();
       await rm(directory, { recursive: true, force: true });
       await rename(partial, directory);

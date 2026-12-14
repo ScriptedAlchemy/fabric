@@ -18,6 +18,8 @@ import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
+import type { WorkDisk } from "@fabric/guest/work-disk";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
 
@@ -35,6 +37,8 @@ export interface GuestExecutionJob {
   workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: GuestJob["workspaceChanges"];
   root?: { image: string };
+  /** The native VM's disk, allocated before the job was admitted. The adapter that boots the VM takes it over. */
+  workDisk?: WorkDisk;
   mounts?: readonly (Omit<Mount, "export"> & { grant: MountGrant })[];
 }
 
@@ -92,7 +96,7 @@ export interface ProviderLimits {
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
 type ExecuteJob = (cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent,
-  root?: GuestRootImage) => Promise<ContractOutcome>;
+  root?: GuestRootImage, workDisk?: WorkDisk) => Promise<ContractOutcome>;
 
 interface WorkspaceStream {
   prepare(job: ProcessJob, id: JobId, provider: ProviderId, transfer: JobTransfer): Promise<
@@ -118,6 +122,8 @@ export interface JobServerOptions {
   /** Available local guest backends. With no adapter, this server serves only workspace jobs. */
   guestBackends?: readonly GuestReceipt["backend"][];
   roots?: GuestRoots;
+  /** Allocates the disk of each guest job that runs in a native VM, before the job is admitted. */
+  workDisks?: { allocate(signal: AbortSignal): Promise<WorkDisk> };
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
 }
 
@@ -342,7 +348,7 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; 
 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
-  host = {}, workspaceStream, guestBackends, files, roots, readAvailableMemoryMiB }: JobServerOptions) {
+  host = {}, workspaceStream, guestBackends, files, roots, workDisks, readAvailableMemoryMiB }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
@@ -421,11 +427,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     if (active.has(id)) throw failure(409, "JobActive", "This job is already active");
     const controller = new AbortController();
     const timeoutMs = Math.min(config.maxSeconds * 1000, requestedTimeout ?? Infinity);
-    const timer = setTimeout(() => controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError")), timeoutMs);
+    let deadlinePassed = false;
+    const timer = setTimeout(() => {
+      deadlinePassed = true;
+      controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError"));
+    }, timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
     active.set(id, { cpus, memoryMiB, controller, scope, member });
-    return { cpus, controller, release: () => { clearTimeout(timer); active.delete(id); } };
+    return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearTimeout(timer); active.delete(id); } };
   }
 
   function cancelOnDisconnect(response: ServerResponse, controller: AbortController) {
@@ -500,7 +510,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       job.backend === undefined && (nativeVmUnsupported({ memoryMiB }) !== undefined ||
         !guestBackends?.some(backend => backend.kind === "native-vm")));
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
-    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB,
+    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB, native: job.isolation === "guest" && !mustUseWasm,
       cpuLimit: mustUseWasm ? Math.min(maxJobCpus, wasmCpuStateLimit(memoryMiB)) : maxJobCpus };
 
     async function prepareWorkspace(): Promise<ExecuteJob> {
@@ -545,10 +555,10 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
         env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
       const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
-      return async (cpus, context, send, root) => {
+      return async (cpus, context, send, root, workDisk) => {
         send({ type: "accepted", job: id, provider: self });
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }), ...(backend && { backend }), ...(mounts && { mounts }),
-          ...(root && { root: { image: root.image } }) },
+          ...(root && { root: { image: root.image } }), ...(workDisk && { workDisk }) },
           { ...context, onEvent: event => {
             if (event.type === "output" && (event.stream === "stdout" || event.stream === "stderr") && event.data instanceof Uint8Array) {
               const data = Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength);
@@ -599,8 +609,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
   async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId,
     run: Awaited<ReturnType<typeof prepareRun>>, admitted: ReturnType<typeof admit>,
-    input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined) {
+    input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined, workDisk: WorkDisk | undefined) {
     await using pinnedRoot = root;
+    await using _workDisk = workDisk && { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
     const { cpus, controller, release } = admitted;
     if (session.frames.signal.aborted) {
       // The submitter left before the job started.
@@ -618,7 +629,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     let outcome: ContractOutcome;
     try {
       signal.throwIfAborted();
-      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), pinnedRoot);
+      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), pinnedRoot, workDisk);
     } catch (error) {
       outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
@@ -677,16 +688,30 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       claim.signal.throwIfAborted();
       const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit);
       const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
-      const root = digest ? roots?.acquire(digest, id, member) : undefined;
-      if (digest && !root) {
+      let root: GuestRootImage | undefined;
+      let workDisk: WorkDisk | undefined;
+      try {
+        root = digest ? roots?.acquire(digest, id, member) : undefined;
+        if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
+        const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
+        if (run.native && workDisks) workDisk = await workDisks.allocate(preparing);
+        preparing.throwIfAborted();
+      } catch (error) {
         admitted.release();
-        throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
+        try { if (workDisk) await releaseWorkDisk(workDisk); }
+        finally { await root?.[Symbol.asyncDispose](); }
+        if (admitted.deadlinePassed()) {
+          throw failure(503, "WorkDiskTimeout", `The job's ${admitted.timeoutMs / 1000} s deadline passed while this provider prepared its work disk`);
+        }
+        if (error instanceof WorkDiskRefused) throw failure(429, "Busy", error.message);
+        if (error instanceof WorkDiskUnsupported) throw failure(503, "WorkDiskUnavailable", error.message);
+        throw error;
       }
       const input = stdin ? jobStdin(AbortSignal.any([admitted.controller.signal, session.frames.signal])) : undefined;
       jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
-      setImmediate(() => void streamPeerJob(session, frame.stream, id, run, admitted, input, root)
+      setImmediate(() => void streamPeerJob(session, frame.stream, id, run, admitted, input, root, workDisk)
         .finally(() => jobs.delete(frame.stream)));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {

@@ -30,6 +30,7 @@ export interface WorkspaceServerOptions {
   guestBackends?: JobServerOptions["guestBackends"];
   files?: JobServerOptions["files"];
   roots?: JobServerOptions["roots"];
+  workDisks?: JobServerOptions["workDisks"];
 };
 
 const workspaceName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -117,7 +118,7 @@ export async function runInWorkspace(job: ProcessJob, { cwd, signal, env, output
 
 export async function createWorkspaceServer({ membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
   maxJobCpus = cpus, concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, memoryBudgetMiB,
-  tls, guestBackends, files, roots: guestRoots, memoryFloorMiB, readAvailableMemoryMiB }: WorkspaceServerOptions) {
+  tls, guestBackends, files, roots: guestRoots, workDisks, memoryFloorMiB, readAvailableMemoryMiB }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, maxJobCpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, maxJobCpus, concurrency and maxSeconds must be positive integers");
@@ -148,7 +149,7 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
   }
 
   return createJobServer({
-    membership, providerId, ...(files && { files }), ...(guestRoots && { roots: guestRoots }), tls, host: { name, cores: cpus },
+    membership, providerId, ...(files && { files }), ...(guestRoots && { roots: guestRoots }), ...(workDisks && { workDisks }), tls, host: { name, cores: cpus },
     ...(guestBackends && { guestBackends }),
     ...(readAvailableMemoryMiB && { readAvailableMemoryMiB }),
     limits: { maxCpus: maxJobCpus, cpuBudget: cpus, concurrency, maxSeconds, maxMemoryMiB,

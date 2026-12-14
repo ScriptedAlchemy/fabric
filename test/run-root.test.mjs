@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -84,6 +84,39 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   const withoutRoot = await fabric(home, "--", "sh", "-c", 'echo "$PATH"; ls /init');
   assert.equal(withoutRoot.stdout, "/bin\n/init\n", withoutRoot.stderr);
   assert.equal("root" in withoutRoot.receipt, false);
+});
+
+test("a local run that cannot have a work disk fails, and runs in Wasm only when the caller asks for it", {
+  skip: needsFederationBuild || (probe.available && process.platform === "linux" ? false : "needs a native VM and /dev/shm"), timeout: 180_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "run-no-disk-"));
+  const memory = await mkdtemp("/dev/shm/run-no-disk-");
+  t.after(() => Promise.all([directory, memory].map(path => rm(path, { recursive: true, force: true }))));
+  const shims = join(directory, "shims");
+  await mkdir(shims);
+  await writeFile(join(shims, "mkfs.ext4"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+  const cases = [
+    { home: memory, env: {}, why: /Native guests keep their files on a local disk\. .*work-disks is on tmpfs\./ },
+    { home: join(directory, "home"), env: { PATH: `${shims}:${process.env.PATH}` }, why: /cannot make\. mkfs\.ext4 -V failed: .*Install util-linux and e2fsprogs/ },
+  ];
+  for (const { home, env, why } of cases) {
+    const run = (...args) => new Promise(resolve => {
+      execFile(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...process.env, ...env, FABRIC_HOME: home } },
+        (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
+    });
+    const refused = await run("--", "uname", "-s");
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.equal(refused.stdout, "");
+    assert.match(refused.stderr, why);
+    assert.match(refused.stderr, /Pass --preset portable to run in the Wasm guest instead/);
+    assert.doesNotMatch(refused.stderr, /Falling back to wasm|fabric: receipt/);
+
+    const portable = await run("--preset", "portable", "--", "uname", "-s");
+    assert.equal(portable.status, 0, portable.stderr);
+    assert.equal(portable.stdout, "Linux\n");
+    assert.match(portable.stderr, /"backend":\{"kind":"wasm"/);
+  }
+  assert.deepEqual(await readdir(join(memory, "work-disks")).catch(() => []), []);
 });
 
 test("--cwd, --env, --user and --timeout reach a wasm guest", {

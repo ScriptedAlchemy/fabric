@@ -387,6 +387,7 @@ export interface MountGrant {
   readonly exporter: ProviderId;
   readonly url: string;
   readonly token: string;
+  /** Unix time in milliseconds by which the job must bind the mount. */
   readonly expiresAt: number;
 }
 

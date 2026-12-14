@@ -11,17 +11,16 @@ import { isAbsolute, parse, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Fs, FsAttr, FsFile, FsSetAttr } from "@fabric/guest/filesystem";
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
-import { isPeerWalkName, peerWalkNames } from "@fabric/contract/peer";
+import { isPeerMappingCache, isPeerWalkName, isUnboundMountName, peerLockStatus, peerWalkNames } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import { fileAttributesVersion } from "@fabric/peer";
-import { fileDescriptors, fileDescriptorLimitMessage } from "@fabric/peer/native";
-import type { NativeFileLocks } from "@fabric/peer/native";
-import { createFileLocks } from "./file-locks.ts";
+import { fileDescriptorLimitMessage } from "@fabric/peer/native";
+import { createExportFileTables } from "./file-locks.ts";
+import type { ExportFileTables, OpenFileLocks } from "./file-locks.ts";
 
 export interface FilesystemAccess {
   readonly scope: string;
   readonly mode: "ro" | "rw";
-  readonly expiresAt: number;
   readonly check?: () => void;
   readonly nextHandle?: () => number;
   readonly native?: NativeHandles;
@@ -49,7 +48,8 @@ interface OpenHandle {
   lastUsed: number;
   queue: HandleQueue;
   access: FilesystemAccess | undefined;
-  locks?: ReturnType<ReturnType<typeof createFileLocks>>;
+  locks?: OpenFileLocks;
+  holdsMapClaim?: true;
   closing?: Promise<void>;
 }
 
@@ -196,6 +196,15 @@ function nativeFile(native: NativeHandles, id: number) {
   };
 }
 
+function mappingMount(access: FilesystemAccess | undefined, mount: unknown): string {
+  if (access) {
+    if (mount !== undefined) throw new RequestError("EINVAL", "A bound mount does not name itself");
+    return access.scope;
+  }
+  if (!isUnboundMountName(mount)) throw new RequestError("EINVAL", "Invalid mapping mount");
+  return `client:${mount}`;
+}
+
 function digest(value: string) {
   return createHash("sha256").update(value).digest();
 }
@@ -204,7 +213,7 @@ export function filesystemAccessError(status: number, message: string) {
   return Object.assign(new Error(message), { status, code: "EACCES" });
 }
 
-export async function createFilesystemOperations(root: string, nativeLocks?: NativeFileLocks) {
+export async function createFilesystemOperations(root: string, tables: ExportFileTables) {
   if (typeof root !== "string" || !isAbsolute(root)) throw new TypeError("A filesystem provider needs an absolute directory");
   const directory = await realpath(root);
   const identity = await lstat(directory, { bigint: true });
@@ -215,9 +224,8 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
   // A mount numbers its own handles, so a handle number names a file only together with the mount that opened it.
   // Two mounts of one export both open handle 1. Keyed by the number alone, the second replaced the first.
   const handles = new Map<string, OpenHandle>();
-  const descriptors = nativeLocks?.fileDescriptors ?? fileDescriptors;
+  const { descriptors, openLocks } = tables;
   const descriptorLimit = () => new RequestError("EMFILE", fileDescriptorLimitMessage(descriptors.fileDescriptorLimit()), 503);
-  const openLocks = createFileLocks(nativeLocks);
   const handleKey = (permission: FilesystemAccess | undefined, handle: string) =>
     permission === undefined ? handle : `${permission.scope}/${handle}`;
   let stopping = false;
@@ -274,7 +282,7 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
         const attr = cacheAttributes(await file.getattr());
         const handle = id === undefined ? randomUUID() : String(id);
         const locks = attr.dev !== undefined && attr.ino !== undefined
-          ? openLocks(attr.dev, attr.ino, permission?.scope ?? handle, handle) : undefined;
+          ? openLocks(attr.dev, attr.ino, permission?.scope ?? handle, handle, !!file.write) : undefined;
         handles.set(handleKey(permission, handle), {
           file, lastUsed: Date.now(), queue: createHandleQueue(), access: permission, ...(locks && { locks }),
         });
@@ -410,6 +418,15 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
       const procId = integer(value.procId, 0xffffffff);
       return entry.locks.query({ type, start, length, procId });
     },
+    claimMapping(entry, request) {
+      if (!entry.file.write) throw new RequestError("EBADF", "Handle is read-only");
+      if (!entry.locks) throw new RequestError("EINVAL", "Mapped file has no stable identity");
+      const { cache, mount, ...unknown } = object(request);
+      if (!isPeerMappingCache(cache) || Object.keys(unknown).length) throw new RequestError("EINVAL", "Invalid mapping claim");
+      const result = entry.locks.claimMapping(cache, mappingMount(entry.access, mount));
+      if (result.status === peerLockStatus.success) entry.holdsMapClaim = true;
+      return result;
+    },
     async fileGetattr({ file }) { return cacheAttributes(await file.getattr()); },
     fileSetattr({ file }, attr) { return file.setattr(attributes(attr)); },
     fsync({ file }) { return file.fsync(); },
@@ -419,7 +436,6 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
     if (stopping) throw new RequestError("ESHUTDOWN", "The filesystem provider is shutting down", 503);
     if (!permission) return;
     permission.check?.();
-    if (permission.expiresAt <= Date.now()) throw new RequestError("EACCES", "Mount grant has expired", 403);
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
 
@@ -533,7 +549,7 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
   const timer = setInterval(() => {
     const cutoff = Date.now() - handleTtlMs;
     for (const [handle, entry] of handles) {
-      if (entry.lastUsed <= cutoff || (entry.access && entry.access.expiresAt <= Date.now())) {
+      if (!entry.holdsMapClaim && entry.lastUsed <= cutoff) {
         void closeFile(handle).catch(() => {});
       }
     }
@@ -570,7 +586,7 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
 
 export async function createFilesystemServer({ root, token, allowOrigins = [], tls }: FilesystemServerOptions) {
   if (typeof token !== "string" || token.length < 16) throw new TypeError("A filesystem provider needs a bearer token of at least 16 characters");
-  const files = await createFilesystemOperations(root);
+  const files = await createFilesystemOperations(root, createExportFileTables());
   const authorization = digest(`Bearer ${token}`);
   const origins = new Set(allowOrigins);
   const allowedHeaders = ["authorization", "content-type", filesystemWriteHeader].join(", ");

@@ -117,7 +117,9 @@ configuration took less time in one of five pairs.
 
 With the new setup estimate, Span split 80 hash workers evenly across the two
 GB10s. Adding the M1 Ultra Mac Studio gave it 26 workers in every round.
-The two GB10s together had the shortest median command time.
+The two GB10s together had the shortest median command time. These rounds ran
+at `eeec94b5`, when Span judged load by the processes its supervisor tracked.
+Span now reads each guest's runnable tasks, and the rounds have not been repeated.
 
 | Guests in placement order | Workers | Median | Range over six rounds |
 | --- | --- | ---: | ---: |
@@ -149,12 +151,68 @@ start of `fabric span` to its exit. All four runs exited 0 and passed every test
 job finished last in every run, so it bounded the gain. With a loaded Acer GN100 as the
 second machine, at a one-minute load of 20.72 before the run, the script took 344.4 s.
 
-The script names the machine for the build with `FABRIC_SPAN=remote`. It keeps cargo's
-output and the tests' temporary files in guest memory. These times say nothing about
+The script at `62d8fbe2` named the machine for the build with `FABRIC_SPAN=remote`. It kept
+cargo's output and the tests' temporary files in guest memory. These times say nothing about
 automatic placement or about builds that write to the shared directory. Other tenants
 ran on every host. The [record](results/span-developer-day-2026-12-13.json) includes the
 load samples and the attempts that failed, and [a day with Fabric](../../docs/day-to-day.md)
 has the commands.
+
+## What a shared directory costs each file
+
+Counters at the 9P server, the guest agent bridge and the export owner recorded message types, bytes and outstanding requests for [issue 154](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/154). Each count comes from one guest running the whole job, with its export served locally or over RoCEv2. The [record](results/shared-file-cost-2026-12-14.json) holds every count, the method and a list of what is missing.
+
+The job is the mix benchmark's package job: extract a tar of 2,048 files of about 90 bytes onto the shared directory, then verify them with `sha256sum`. The guest has 4 vCPUs and 4096 MiB. Each count is what one run sent.
+
+| For each file | Extract | Verify |
+| --- | ---: | ---: |
+| 9P messages from the guest | 23.0 | 9.0 |
+| Operations the directory's owner ran | 19.0 | 7.0 |
+| Most requests in flight | 1 | 1 |
+
+- Extract sent 7 walks, 5 clunks, 4 `getattr`, 3 `setattr`, 2 reads, 1 create and 1 write for each file. Verify sent 3 reads, 2 clunks, 2 walks, 1 `getattr` and 1 open.
+- One extractor had one request in flight at a time, so each message waited for the one before it.
+- A guest on another machine sent the same 47,131 extract messages over RoCEv2. The count belongs to the guest and the tool, not to the link.
+- The 3 `setattr` requests a file are `tar` restoring owner, mode and time. Nothing counted what else that restore sends.
+
+A real build asks for different work. One Rspack development build with cargo's target directory on the shared directory, in a guest of 20 vCPUs on one host, was counted under two guest cache modes. The first is how a span mounts a directory. The second, `cache=loose`, caches pages, attributes and names and never revalidates, so no span can ship with it. The two builds also differ in guest image, fixture copy and time of day.
+
+| 9P messages on the directory | As spans mount it | `cache=loose` |
+| --- | ---: | ---: |
+| All | 5,070,451 | 875,871 |
+| read | 1,117,323 | 4,522 |
+| `getattr` | 1,014,290 | 69,993 |
+| walk | 933,556 | 261,618 |
+| write | 814,580 | 21,886 |
+| `readdir` | 141,516 | 141,516 |
+| open | 137,208 | 136,521 |
+| Bytes read | 28.08 GB | 0.12 GB |
+| Bytes written | 5.06 GB | 5.06 GB |
+| Arrivals that found 16 requests in flight | 432,841 | 76,480 |
+
+- As spans mount it, the build read 28.08 GB to write 5.06 GB. Ordinary reads and writes used `cache=mmap,directio` and reached the owner directly. Mapped pages could still be cached.
+- The same 5.06 GB went out in 814,580 writes in one mode and 21,886 in the other.
+- With the cache on, the walks, `readdir`, opens and `getattr` are what remained.
+
+What this does not show: the speed of either workload on one machine or two, the host load of any run, a second run of any profile except the extract, or the requests a cache that revalidates would send.
+
+## Span limits found on real projects
+
+The [record](results/span-limits-2026-12-13.json) holds the runs behind four fixes and one open issue. The open and build runs through the one-machine `check.sh` row each used one member on one GX10. The final row contains two functional runs on two hosts.
+
+| Limit | Before | After |
+| --- | --- | --- |
+| A span from an image with 1.9 GB in its home directory | Did not open in 360 s at `62d8fbe2` | Opened in 32.4, 32.8 and 35.6 s at `19c2ea72` |
+| An Rspack build with cargo's target directory on a shared directory | Exit 1 at 3 m 18 s with "Too many open files" at `62d8fbe2` | Exit 0 after 999.8 s at `1a6aac79` |
+| The same build on a share with the default 10-minute grant | Exit 1 at 600.4 s with "Permission denied" at `1a6aac79` | Exit 0 after 1,420.5 s at `f7dd107f` |
+| `check.sh` with separate build and test output directories on disk, on one machine | | Exit 0 after 1,749.2 s at `f7dd107f`, in a 16,384 MiB guest |
+| The same script on two machines, each job declared with `FABRIC_SPAN_COST=cpu:10m` | | Exit 0 after 1,311.9 s at `14c4c20d` and 916.2 s at `69e09202`, in two 16,384 MiB guests |
+
+The builds ran hours apart under different load. Their times show what a shared target directory costs on that host and do not compare commits.
+
+The last row is two runs across GX10 `9cebe9226ac5` and GX10 `22fff1fabc70`. Each placed one declared job on each machine, and every process a placed job started ran on its own machine. All 1,576 tests passed in both, and cargo finished in 15 m 56 s and 10 m 57 s. The command logs and process durations indicate that the first kept the build on the origin and the second kept the tests there. The records identify the placed processes as `sh` and omit their arguments. Both runs predate disk-backed root transfer. The runs show that the script works on two machines, and which job each run placed where. They differ from the row above in commit, load and placement, so they do not compare one machine with two, and they differ from each other in commit, load and placement, so the pair is not a measurement of placement either.
+
+The historical WAL result at `4288c231` used two machines before mapping claims. With a SQLite database in WAL mode, a writer on one GX10 and a connection on the other that held a read transaction, the writer committed 3,000 to 4,355 rows and one row was left when the reader closed, in 6 of 6 runs on a span's `/tmp` and on a mounted directory. No query failed and the integrity check passed. A polling reader, a reader on the writer's own member and a rollback journal lost nothing. [Issue 180](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/180) tracks it.
 
 ## Matched Span commands on two GB10 hosts
 

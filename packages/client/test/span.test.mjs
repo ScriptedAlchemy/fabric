@@ -173,7 +173,7 @@ test("span waits for hello, places by free vCPUs and relays binary streams and s
   await beta.hello();
   assert.equal(alpha.pending, 0);
   await gamma.hello();
-  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 3 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 3, running: 0, routed: 0 });
   const root = await alpha.next();
   assert.deepEqual(root, { t: "spawn", id: root.id, ...command, stdin: "stream", supervise: true });
   await inputPulled.promise;
@@ -238,7 +238,7 @@ test("one span runs commands in turn on the same members and reports each comman
   const second = span.run({ ...command, argv: ["/bin/sh", "-ec", "exit 3"] },
     { output: (fd, bytes) => { outputs.push(["second", fd, bytes.toString()]); } });
   await Promise.all([alpha.hello(), beta.hello()]);
-  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 1 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 1, running: 0, routed: 0 });
   const root = await alpha.next();
   assert.deepEqual(root, { t: "spawn", id: root.id, ...command, stdin: "null-device", supervise: true });
   await alpha.emit(spawn(processId("child"), root.id));
@@ -1154,4 +1154,162 @@ test("a long persistent session keeps routing indexes bounded by live work and s
   assert.equal(report.error, undefined);
   assert.equal(report.records.length, commands * 2 + 2);
   assert.equal(report.records.filter(record => record.id === liveRoot.id).length, 1);
+});
+
+test("the hub tells the origin what the other members report and sends a spawn to the one with the lower reading", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 2, gamma: 2 });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 4, running: 0, routed: 0 });
+  const root = await alpha.next();
+  // Both peers have 2 vCPUs and the hub has sent them nothing, but beta's guest shows two runnable tasks.
+  await beta.emit({ t: "load", running: 2, started: 0 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 4, running: 2, routed: 0 });
+  await alpha.emit(spawn(processId("first"), root.id));
+  assert.deepEqual(await gamma.next(), spawn(processId("first"), root.id));
+  // Gamma has not reported, so the hub counts what it sent: gamma has one free vCPU left and beta none.
+  await alpha.emit(spawn(processId("second"), root.id));
+  assert.deepEqual(await gamma.next(), spawn(processId("second"), root.id));
+  // Beta's reading drops to nothing. The frame still counts the two spawns the hub sent gamma, which gamma has not reported.
+  await beta.emit({ t: "load", running: 0, started: 0 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 4, running: 2, routed: 2 });
+  await alpha.emit(spawn(processId("third"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("third"), root.id));
+  // Gamma's report shows the two spawns it had started, so the frame counts them once, by its reading, and beta's third by the hub.
+  await gamma.emit({ t: "load", running: 2, started: 2 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 4, running: 3, routed: 3 });
+  for (const id of ["first", "second", "third"]) {
+    const member = id === "third" ? beta : gamma;
+    await member.exit(processId(id), { status: 0 });
+    assert.equal((await alpha.next()).t, "stats");
+    assert.equal((await alpha.next()).t, "exit");
+  }
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  await span.ended();
+});
+
+// Ends every process a test placed, so that the span can close.
+async function finish(alpha, root, result, span, exits) {
+  for (const [member, id] of exits) {
+    await member.exit(processId(id), { status: 0 });
+    assert.equal((await alpha.next()).t, "stats");
+    assert.equal((await alpha.next()).t, "exit");
+  }
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  await span.ended();
+}
+
+test("a report from one peer does not erase what the hub sent another", async t => {
+  const { members, span, result } = scripted(t, { alpha: 2, beta: 8, gamma: 2 });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
+  await alpha.next(); // capacity
+  const root = await alpha.next();
+  for (const id of ["one", "two", "three"]) {
+    await alpha.emit(spawn(processId(id), root.id));
+    assert.deepEqual(await beta.next(), spawn(processId(id), root.id));
+  }
+  // Gamma shows one runnable task. Beta has reported nothing, so its three spawns still count.
+  await gamma.emit({ t: "load", running: 1, started: 0 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 10, running: 4, routed: 3 });
+  await finish(alpha, root, result, span, [[beta, "one"], [beta, "two"], [beta, "three"]]);
+});
+
+test("a report built before the hub sent a spawn leaves that spawn counted", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 1, gamma: 1 });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
+  await alpha.next(); // capacity
+  const root = await alpha.next();
+  await alpha.emit(spawn(processId("one"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("one"), root.id));
+  // Beta took this reading before the spawn reached it, so the report arrives after the spawn left the hub and shows none of it.
+  await beta.emit({ t: "load", running: 0, started: 0 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 2, running: 1, routed: 1 });
+  // Beta's one vCPU is taken by the spawn it has not shown, so the next one goes to gamma.
+  await alpha.emit(spawn(processId("two"), root.id));
+  assert.deepEqual(await gamma.next(), spawn(processId("two"), root.id));
+  // A report built after the spawn arrived shows it in the reading, and counts it once.
+  await beta.emit({ t: "load", running: 1, started: 1 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 2, running: 2, routed: 2 });
+  await finish(alpha, root, result, span, [[beta, "one"], [gamma, "two"]]);
+});
+
+test("the last reading wins between spawns, and a spawn that exits before a report is not counted by it", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 2 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next(); // capacity
+  const root = await alpha.next();
+  await alpha.emit(spawn(processId("one"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("one"), root.id));
+  // The spawn ends before any report. A report that counts it afterwards has nothing left to take out.
+  await beta.exit(processId("one"), { status: 0 });
+  assert.equal((await alpha.next()).t, "stats");
+  assert.equal((await alpha.next()).t, "exit");
+  await beta.emit({ t: "load", running: 0, started: 1 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 2, running: 0, routed: 1 });
+  // Two reports with no spawn between them: the second reading replaces the first.
+  await beta.emit({ t: "load", running: 3, started: 1 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 2, running: 3, routed: 1 });
+  await beta.emit({ t: "load", running: 1, started: 1 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 2, running: 1, routed: 1 });
+  await finish(alpha, root, result, span, []);
+});
+
+test("a member cannot report starting spawns the hub never sent", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next(); // capacity
+  await alpha.next(); // root
+  await beta.emit({ t: "load", running: 0, started: 1 });
+  assert.match((await result).exit.error, /provider beta.*never sent/);
+});
+
+test("the origin may not report load", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next(); // capacity
+  await alpha.next(); // root
+  await alpha.emit({ t: "load", running: 1, started: 0 });
+  assert.match((await result).exit.error, /provider alpha.*unexpected load/);
+});
+
+test("a placed process that exits before its member's next report stops counting as the member's load", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 2, gamma: 2 });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
+  await alpha.next(); // capacity
+  const root = await alpha.next();
+  // Beta takes the first spawn, being first of two equal members, and gamma the second.
+  await alpha.emit(spawn(processId("one"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("one"), root.id));
+  await alpha.emit(spawn(processId("two"), root.id));
+  assert.deepEqual(await gamma.next(), spawn(processId("two"), root.id));
+  // Beta's process sleeps and ends with no report. The hub stops counting it, so beta is the free member again.
+  await beta.exit(processId("one"), { status: 0 });
+  assert.equal((await alpha.next()).t, "stats");
+  assert.equal((await alpha.next()).t, "exit");
+  await alpha.emit(spawn(processId("three"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("three"), root.id));
+  // Both members now count one placed process and tie, so the first takes the next.
+  await alpha.emit(spawn(processId("four"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("four"), root.id));
+  // A report ends the count of what was sent before it: gamma shows its process, and beta still has two sent.
+  await gamma.emit({ t: "load", running: 2, started: 1 });
+  assert.deepEqual(await alpha.next(), { t: "capacity", remote: 4, running: 4, routed: 4 });
+  await alpha.emit(spawn(processId("five"), root.id));
+  assert.deepEqual(await beta.next(), spawn(processId("five"), root.id));
+  for (const [member, id] of [[gamma, "two"], [beta, "three"], [beta, "four"], [beta, "five"]]) {
+    await member.exit(processId(id), { status: 0 });
+    assert.equal((await alpha.next()).t, "stats");
+    assert.equal((await alpha.next()).t, "exit");
+  }
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  await span.ended();
 });

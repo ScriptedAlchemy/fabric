@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { containerImage, containerPlan, containerTools } from "../scripts/test-container.mjs";
@@ -26,9 +32,73 @@ test("the container runner isolates the host and pins its image", () => {
   assert.deepEqual(containerPlan([], { kvm: true }).filter((_, at, all) => all[at - 1] === "--device"), ["/dev/kvm"]);
 });
 
+test("each container run removes only its own temporary files, including on failure", async () => {
+  const fixture = await realpath(await mkdtemp(join(tmpdir(), "fabric-container-")));
+  const children = [];
+  try {
+    await mkdir(join(fixture, ".test-container"));
+    await writeFile(join(fixture, ".test-container/sentinel"), "preexisting");
+    await mkdir(join(fixture, "scripts"));
+    await writeFile(join(fixture, "scripts/test.mjs"), `
+      import { writeFileSync } from "node:fs";
+      import { resolve } from "node:path";
+      const status = process.argv.at(-1);
+      const scratch = resolve(process.env.TMPDIR);
+      writeFileSync(resolve(scratch, status), status);
+      console.log(scratch);
+      for await (const _ of process.stdin) break;
+      process.exitCode = Number(status);
+    `);
+
+    const start = async status => {
+      const plan = containerPlan([status]);
+      const env = { ...process.env, TMPDIR: fixture };
+      for (const value of plan.filter((_, index) => plan[index - 1] === "--env")) {
+        const [key, setting] = value.split("=", 2);
+        env[key] = setting.replaceAll("/work/", "./");
+      }
+      const script = plan.at(-1).replaceAll("/work/", "./");
+      assert.ok(!script.includes("/work"));
+      const child = spawn("bash", ["-c", script], {
+        cwd: fixture, env, stdio: ["pipe", "pipe", "inherit"],
+      });
+      const closed = once(child, "close");
+      children.push({ child, closed });
+      const directory = await Promise.race([
+        once(createInterface({ input: child.stdout }), "line").then(([line]) => line),
+        closed.then(([code]) => { throw new Error(`Container fixture exited before reporting its temporary directory (${code})`); }),
+      ]);
+      return { child, closed, directory };
+    };
+
+    const first = await start("0");
+    const second = await start("42");
+    assert.equal(dirname(first.directory), fixture);
+    assert.equal(dirname(second.directory), fixture);
+    const ownedFiles = [join(first.directory, "0"), join(second.directory, "42")];
+    assert.deepEqual(await Promise.all(ownedFiles.map(file => readFile(file, "utf8"))), ["0", "42"]);
+    first.child.stdin.end();
+    assert.deepEqual(await first.closed, [0, null]);
+    const sentinel = join(fixture, ".test-container/sentinel");
+    assert.deepEqual((await Promise.allSettled([ownedFiles[1], sentinel].map(file => readFile(file, "utf8"))))
+      .map(result => result.status === "fulfilled" ? result.value : result.reason.path), ["42", "preexisting"]);
+    await assert.rejects(readdir(first.directory), { code: "ENOENT" });
+
+    second.child.stdin.end();
+    assert.deepEqual(await second.closed, [42, null]);
+    assert.equal(await readFile(sentinel, "utf8"), "preexisting");
+    await assert.rejects(readdir(second.directory), { code: "ENOENT" });
+    assert.deepEqual((await readdir(fixture)).sort(), [".test-container", "scripts"]);
+  } finally {
+    for (const { child } of children) child.stdin.end();
+    await Promise.allSettled(children.map(({ closed }) => closed));
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("the container runner forwards selectors to the Node project and refuses the others", () => {
   const command = containerPlan(["packages/provider/test/workspace-termination.test.ts", "--kvm"]).at(-1);
-  assert.match(command, /node scripts\/test\.mjs --project node 'packages\/provider\/test\/workspace-termination\.test\.ts'/);
+  assert.match(command, /^node scripts\/test\.mjs --project node 'packages\/provider\/test\/workspace-termination\.test\.ts'$/m);
   assert.ok(!command.includes("--kvm"), "the device flag is not a test selector");
   assert.match(containerPlan(["test/sp'oof.test.mjs"]).at(-1), /'test\/sp'\\''oof\.test\.mjs'/);
   for (const argument of ["--project", "--project=browser"]) {

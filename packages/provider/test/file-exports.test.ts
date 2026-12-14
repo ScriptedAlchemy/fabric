@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, link, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import fs, { chmod, link, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parseProviderId } from "@fabric/contract";
+import { diskBacking, DiskBackingError } from "@fabric/guest/disk-backing";
 import { createFileExports } from "../src/file-exports.ts";
 import { openExportSnapshots } from "../src/export-snapshot.ts";
 
@@ -17,9 +19,9 @@ async function exportsFixture(t: test.TestContext) {
   await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(directory)]);
   const exporter = parseProviderId(`SHA256:${"1".repeat(64)}`);
   assert.ok(exporter.ok);
-  const open = () => createFileExports({
+  const open = (state = home) => createFileExports({
     exporter: exporter.value,
-    home,
+    home: state,
     origin: () => "https://127.0.0.1:7700",
     liveMembers: async () => new Set([exporter.value]),
   });
@@ -77,6 +79,7 @@ test("a snapshot has independent bytes, keeps links and modes, and releases its 
   const snapshot = await snapshots.copy(original);
   t.after(snapshot.close);
   const saved = join(snapshot.directory, "bin", "tool");
+  if (process.platform === "linux") assert.equal((await diskBacking(saved)).kind, "disk");
   await writeFile(join(directory, "tool"), "version two");
   const attributes = await stat(saved);
   assert.equal(attributes.mode & 0o777, 0o755);
@@ -100,6 +103,82 @@ test("a snapshot has independent bytes, keeps links and modes, and releases its 
   assert.equal(files.unpublish(publication.name), true);
   await files.close();
   assert.deepEqual(await readdir(snapshots.path), []);
+});
+
+const needsLinux = process.platform === "linux" ? false : "needs /dev/shm and Linux filesystem types";
+
+test("a memory-backed provider refuses a snapshot and can reuse its name for a live share", { skip: needsLinux }, async t => {
+  const { open, publication } = await exportsFixture(t);
+  await writeFile(join(publication.directory, "empty"), "");
+  const home = await mkdtemp("/dev/shm/fabric-exports-");
+  try {
+    const files = await open(home);
+    try {
+      await assert.rejects(files.publish({ ...publication, snapshot: true }),
+        error => error instanceof DiskBackingError && error.backing.kind === "memory");
+      assert.deepEqual(files.list(), []);
+      const live = await files.publish({ ...publication, mode: "rw" });
+      assert.equal(live.name, publication.name);
+      assert.equal(live.snapshot, undefined);
+      assert.deepEqual(await readdir(join(home, "export-snapshots")), []);
+    } finally {
+      await files.close();
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a snapshot refuses a replaced store and leaves both directories intact", { skip: needsLinux }, async t => {
+  const { files, home, publication } = await exportsFixture(t);
+  await writeFile(join(publication.directory, "empty"), "");
+  const store = join(home, "export-snapshots");
+  const original = join(home, "original-snapshots");
+  const memory = await mkdtemp("/dev/shm/fabric-exports-");
+  t.after(() => rm(memory, { recursive: true, force: true }));
+  await writeFile(join(store, "keep"), "original");
+  await writeFile(join(memory, "keep"), "");
+  await rename(store, original);
+  await symlink(memory, store);
+
+  const request = { ...publication, snapshot: true };
+  await assert.rejects(files.publish(request), /private snapshot store/);
+  assert.deepEqual(files.list(), []);
+  assert.equal(await readlink(store), memory);
+  assert.deepEqual(await readdir(memory), ["keep"]);
+  assert.deepEqual(await readdir(original), ["keep"]);
+
+  await rm(store);
+  await mkdir(store, { mode: 0o700 });
+  await assert.rejects(files.publish(request), /private snapshot store/);
+  assert.deepEqual(await readdir(store), []);
+  await rm(store, { recursive: true });
+  await rename(original, store);
+  assert.equal(await readFile(join(store, "keep"), "utf8"), "original");
+  assert.ok((await files.publish(request)).snapshot);
+  await files.close();
+  assert.deepEqual(await readdir(store), ["keep"]);
+});
+
+test("a snapshot refuses a generation whose backing cannot be verified", { skip: needsLinux }, async t => {
+  const { files, home, publication } = await exportsFixture(t);
+  const store = join(home, "export-snapshots");
+  await writeFile(join(publication.directory, "empty"), "");
+  const statfs = fs.statfs;
+  const reported = t.mock.method(fs, "statfs", async (path: string, options: { bigint: true }) => {
+    const info = await statfs(path, options);
+    return path.startsWith(store + "/") ? { ...info, type: 0n } : info;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(files.publish({ ...publication, snapshot: true }),
+      error => error instanceof DiskBackingError && error.backing.kind === "unverified");
+    assert.deepEqual(files.list(), []);
+    assert.deepEqual(await readdir(store), []);
+  } finally {
+    reported.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 const publisher = `

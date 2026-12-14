@@ -14,7 +14,7 @@ test("membership leases expire from request start and discard late replies", asy
   const updates: bigint[] = [];
   const audit = new LeaseAdmissions();
   try {
-    const lease = await manager.bind(a, Date.now() + 60_000, new AbortController().signal, end => updates.push(end));
+    const lease = await manager.bind(a, new AbortController().signal, end => updates.push(end));
     assert.equal(lease.deadline, 1n + second);
     now += 250_000_000n;
     const joined = Promise.withResolvers<ReadonlySet<typeof a>>();
@@ -48,12 +48,11 @@ test("a shared view renews current members and immediately revokes missing membe
     return members;
   }, () => now);
   const signal = new AbortController().signal;
-  const expires = Date.now() + 60_000;
   const aUpdates: bigint[] = [];
   const bUpdates: bigint[] = [];
   try {
-    const leaseA = await manager.bind(a, expires, signal, end => aUpdates.push(end));
-    const leaseB = await manager.bind(b, expires, signal, end => bUpdates.push(end));
+    const leaseA = await manager.bind(a, signal, end => aUpdates.push(end));
+    const leaseB = await manager.bind(b, signal, end => bUpdates.push(end));
     now += 250_000_000n;
     members = new Set([a]);
     await manager.refresh();
@@ -63,7 +62,7 @@ test("a shared view renews current members and immediately revokes missing membe
     failure = new Error("seed stopped");
     await manager.refresh();
     assert.equal(leaseA.deadline, now + second);
-    await assert.rejects(manager.bind(a, expires, signal, () => {}), /seed stopped/);
+    await assert.rejects(manager.bind(a, signal, () => {}), /seed stopped/);
     now += second;
     assert.throws(() => leaseA.check(), /expired/);
     assert.equal(aUpdates.at(-1), 0n);

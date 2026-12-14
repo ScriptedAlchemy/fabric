@@ -57,7 +57,18 @@ export interface SpanUsage {
 }
 
 export type SpanFrame = SpanHello | SpanSpawn
-  | { t: "capacity"; remote: number }
+  /**
+   * What the other members offer the origin: their vCPUs, and the processes they run, summed. A member counts its last
+   * reading plus the processes the hub sent it that the reading cannot show. `routed` is how many of the origin's spawns
+   * the hub had received when it built the frame. `running` counts all of them, so the origin adds only its later spawns.
+   */
+  | { t: "capacity"; remote: number; running: number; routed: number }
+  /**
+   * A member's reading of its own guest, the runnable tasks it shows. `started` is how many of the spawns the hub sent it,
+   * in the order it received them, had started or failed to start when it took the reading. Members other than the origin
+   * send it.
+   */
+  | { t: "load"; running: number; started: number }
   | { t: "in"; id: string; data: Uint8Array }
   | { t: "in-end"; id: string }
   | { t: "out"; id: string; fd: 1 | 2; data: Uint8Array }
@@ -102,8 +113,15 @@ function control(value: unknown): SpanFrame | undefined {
     return;
   }
   if (t === "capacity") {
-    const remote = record.remote;
-    if (only("remote") && integer(remote, 0)) return { t, remote };
+    const remote = record.remote, running = record.running, routed = record.routed;
+    if (only("remote", "running", "routed") && integer(remote, 0) && integer(running, 0) && integer(routed, 0)) {
+      return { t, remote, running, routed };
+    }
+    return;
+  }
+  if (t === "load") {
+    const running = record.running, started = record.started;
+    if (only("running", "started") && integer(running, 0) && integer(started, 0)) return { t, running, started };
     return;
   }
   const id = record.id;

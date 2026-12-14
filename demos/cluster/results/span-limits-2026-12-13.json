@@ -1,86 +1,456 @@
 {
-  "scope": "Two Span limits before and after their fixes, on one physical ARM64 host with native KVM guests: how long a span takes to open from an image whose home directory holds 1.9 GB, and whether an Rspack development build passes with cargo's target directory on a shared export. Every run is one member with 20 vCPUs and 28,672 MiB on GX10 9cebe9226ac5, so nothing here crosses a machine or measures placement. Other tenants ran on the host. The open times are three runs after the fix against one run before it that did not finish, so they show that the span opens and roughly how long it takes, not a ratio. Each build result is one run. The build times show what a shared target directory costs on this host and say nothing about a second machine.",
+  "scope": "Span limits before and after their fixes, on physical ARM64 hosts with native KVM guests: how long a span takes to open from an image whose home directory holds 1.9 GB, whether an Rspack development build passes with cargo's target directory on a shared export and what it costs there, whether a job keeps its shared directory past its grant's lifetime, and what happens to a SQLite database in WAL mode with connections on two members. Every open and build run except disk-check-2m-1 and disk-check-2m-2 is one member on GX10 9cebe9226ac5, so none of those crosses a machine or measures placement. Other tenants ran on the host. The open times are three runs after the fix against one run before it that did not finish, so they show that the span opens and roughly how long it takes, not a ratio. Each build result is one run, and the builds ran hours apart under different load, so their times show what a shared target directory costs on this host and are not a comparison of commits. The runs named disk-tests-alone and disk-check-1 used guests of 16,384 MiB and are functional evidence only. disk-check-2m-1 and disk-check-2m-2 are two runs of the script across GX10 9cebe9226ac5 and GX10 22fff1fabc70 in two guests of 16,384 MiB. They are functional evidence that the script works on two machines and where Span placed its two declared jobs. They placed the two jobs opposite ways round. Each differs from disk-check-1 in commit, host load and placement, and they differ from each other in the same three, so no pair of them is a comparison. The WAL runs are also on two machines. They count rows and time nothing.",
   "method": [
     "Host: GX10 9cebe9226ac5, 20 cores, Linux 7.0.0-1027-nvidia. The host identity is the first 12 hex digits of the SHA-256 of /etc/machine-id. One temporary provider, alpha, started with --memory-floor-mib 20480. Each timed run held the host's timed lock, which excludes other guarded work on that host and does not exclude the owner's other jobs. load is /proc/loadavg before and after the run.",
     "Images: developer-mix:local is scripts/developer-mix/Dockerfile at Rspack adef82d5ce8b676bf980cf019ca89b5c4a9ac973 and T3 Code 1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d, with 1.9 GB of Rust toolchain and caches in /root. fabric-day:tools is scripts/developer-mix/span/Dockerfile on top of it, which moves the toolchains to /opt and leaves /root empty. Each image's root was staged on the provider by an earlier span before its timed runs.",
     "Open time: the wall time of fabric span --provider alpha --image IMAGE --cpus 20 --memory-mib 28672 --deadline DURATION -- nproc from process start to exit. A run passes when it exits 0 and prints 20. scratchMiB is du -sm of the span's scratch directory, sampled every 15 seconds.",
     "open-base ran Fabric 62d8fbe2 with --deadline 6m. open-packed-1 to open-packed-3 ran the CLI and span agent of 19c2ea72 against a provider of 62d8fbe2. The change between them is in the CLI and the agent only. tools-open-1 to tools-open-3 and both builds ran Fabric 1a6aac79 for the CLI, the agent and the provider.",
     "Build: both checkouts were copied out of the image to a directory on the host and shared with fabric share DIR --as src --allow-all-members. The timed command was fabric span --provider alpha --image fabric-day:tools --mount src:/work --cwd /work/rspack --cpus 20 --memory-mib 28672 --deadline 15m -- pnpm run build:cli:dev, from process start to exit. build-shared used the share's default grant lifetime of 10 minutes and cargo's default target directory, /work/rspack/target, which did not exist. build-shared-24h used a share restarted with --ttl 24h and --env CARGO_TARGET_DIR=/work/rspack/target-shared, a new directory on the same export. A build passes when the span exits 0 and cargo prints Finished.",
-    "For comparison, span-developer-day-2026-12-13.json records the same build at 62d8fbe2 with the target directory on the shared export, which failed after 3 minutes 18 seconds with Too many open files, and with CARGO_TARGET_DIR=/dev/shm/target, which passed in 4 minutes 33 seconds with cargo finishing in 1 minute 19 seconds. Those ran on the other GX10, 22fff1fabc70."
+    "For comparison, span-developer-day-2026-12-13.json records the same build at 62d8fbe2 with the target directory on the shared export, which failed after 3 minutes 18 seconds with Too many open files, and with CARGO_TARGET_DIR=/dev/shm/target, which passed in 4 minutes 33 seconds with cargo finishing in 1 minute 19 seconds. Those ran on the other GX10, 22fff1fabc70.",
+    "build-default-share ran Fabric f7dd107f for the CLI, the agent and the provider, with the share started by fabric share DIR --as src --allow-all-members and no --ttl, so each job's grant lasted the default 10 minutes. It set --env CARGO_TARGET_DIR=/work/rspack/target-default, a new directory on the same export.",
+    "disk-tests-alone and disk-check-1 ran Fabric f7dd107f in one timed window, with two more directories on the host's disk shared as build-out and test-tmp and mounted at /scratch/build and /scratch/tests, in a one-member span of 20 vCPUs and 16,384 MiB. Both directories are on ext4 on /dev/nvme0n1p2. The first ran sh check.sh tests alone. The second ran sh check.sh, which builds Rspack with CARGO_TARGET_DIR=/scratch/build/target and runs the three T3 Code test packages with TMPDIR=/scratch/tests and FABRIC_SPAN=local at the same time. Cargo target files and test temporary files were directed to these two disk-backed directories. The script of that run, SHA-256 92f8b57078f7aa3ff8e2f8f674ded82a3210581a55a813f97e3d3f9fd9d99bbd, is scripts/developer-mix/span/check.sh at this commit: it starts the tests first, and it starts each job with FABRIC_SPAN_COST=cpu:10m. On one member no mark moves a process, as the agent's line shows: every exec is no-remote-slot.",
+    "WAL across members: Fabric 4288c231 on both hosts, provider alpha on GX10 9cebe9226ac5 and provider beta on GX10 22fff1fabc70, RoCEv2 selected, native guests of 4 vCPUs and 4096 MiB, Node 24.24.0 with node:sqlite. The writer ran on alpha and committed single-row transactions for about 8 seconds with synchronous=NORMAL. A reader on beta opened a read transaction before the writer started and held it. Each run counted the rows the writer committed, the rows a fresh connection on alpha read right after the writer ended, and the rows fresh connections on both members read after the held reader closed. Counts include one seed row. The process records and boot IDs of every run show the writer and the reader on different providers. Three runs with the database on the span's /tmp and three with it on a mounted fabric share export. The other three scenarios, a held reader on the writer's own member, a polling reader on the other member, and a reader that starts after the writer ends, lost nothing in three runs each on each storage. A first investigation on one host measured the commit rates under sqliteCommitsPerSecond, as medians of five alternating runs in a guest of 4 vCPUs.",
+    "disk-check-2m-1 ran Fabric 14c4c20d5f425d2207b858e303b9dc29f6eefe55 for the CLI, the agent and both providers, with provider alpha on GX10 9cebe9226ac5 as the origin and provider beta on GX10 22fff1fabc70, identified by the SHA-256 of each /etc/machine-id. The command was fabric span --provider alpha --provider beta --image fabric-day:tools --mount src:/work --mount build-out:/scratch/build --mount test-tmp:/scratch/tests --cwd /work --cpus 20 --memory-mib 16384 --deadline 15m --record FILE -- sh check.sh, under the shared host guard on both hosts and with other tenants running. The script is scripts/developer-mix/span/check.sh at that commit, SHA-256 92f8b57078f7aa3ff8e2f8f674ded82a3210581a55a813f97e3d3f9fd9d99bbd: each job starts as FABRIC_SPAN_COST=cpu:10m sh check.sh NAME, the tests job first, and the tests job sets FABRIC_SPAN=local for what it starts. build-out and test-tmp were two new empty directories on ext4 on the origin's /dev/nvme0n1p2. The time runs from the start of fabric span to its exit and includes sending the 14 GB root image to beta, which had not held it. The process records and agent accounting identify the member for each shell. The command logs and shell durations indicate which job it ran. Both runs predate disk-backed root transfer. The load on the second host was read two minutes after the start and again after the end. disk-check-2m-2 ran the same command and the same script at 69e09202, with two new empty directories under scratch3 on the same disk, after the root image had been removed from the second host so it was sent again. 14c4c20d is not an ancestor of the commit that holds this record. It is this branch's commit \"Say once whether Span counts a build tool's workers\" before the branch was rebased onto later commits of the branch it depends on and two defects in the origin's accounting were fixed. The two differ in documentation, in this record, in three test files and in native/span/load_linux.go and native/span/supervisor_linux.go.",
+    "19c2ea72 is the historical seed change corresponding to ff894f30. f7dd107f is the historical grant change corresponding to c076ccd4, from a branch that also held four placement commits. The later integration combines those changes with storage and mapping ownership. Every run at f7dd107f is one member, where no placement rule moves a process."
   ],
   "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
   "initramfsSha256": "10e418703bcd0ee111921b95ab07cd7bfc99f589dd46311be231656c1e2fa682",
   "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
   "host": "GX10 9cebe9226ac5, 20 cores, Linux 7.0.0-1027-nvidia",
   "summary": {
-    "openSecondsWithHome": { "at62d8fbe2": "did not open in 360", "at19c2ea72": [35.59, 32.81, 32.4] },
-    "openSecondsEmptyHome": { "at1a6aac79": [0.92, 0.95, 0.93] },
+    "openSecondsWithHome": {
+      "at62d8fbe2": "did not open in 360",
+      "at19c2ea72": [
+        35.59,
+        32.81,
+        32.4
+      ]
+    },
+    "openSecondsEmptyHome": {
+      "at1a6aac79": [
+        0.92,
+        0.95,
+        0.93
+      ]
+    },
     "buildOnSharedTarget": {
       "defaultGrant": "exit 1 at 600.4 s, linker refused with Permission denied",
-      "grant24h": "exit 0 after 999.8 s, cargo finished in 13m 36s"
-    }
+      "grant24h": "exit 0 after 999.8 s, cargo finished in 13m 36s",
+      "defaultGrantAfterTheFix": "exit 0 after 1420.5 s at f7dd107f, cargo finished in 18m 59s"
+    },
+    "diskBackedCheckScriptOneMachine": "exit 0 after 1749.2 s, tests after 667 s, build after 1747 s, cargo finished in 24m 19s",
+    "walAcrossMembers": "a held reader on another member left 1 row of about 3,000 to 4,400 committed, in 6 of 6 runs",
+    "diskBackedCheckScriptTwoMachines": "exit 0 after 1311.9 s at 14c4c20d, tests after 622 s on the other machine, build after 1251 s on the origin, cargo finished in 15m 56s; exit 0 after 916.2 s at 69e09202, tests after 417 s on the origin, build after 888 s on the other machine, cargo finished in 10m 57s; one run each"
   },
   "runs": [
     {
-      "name": "open-base", "fabricCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
-      "started": "2026-12-14T01:19:19Z", "loadBefore": "15.81 18.11 13.96", "loadAfter": "9.64 15.08 14.24", "availableGiB": 82,
-      "exit": 1, "wallSeconds": 360.43,
+      "name": "open-base",
+      "fabricCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21",
+      "image": "developer-mix:local",
+      "started": "2026-12-14T01:19:19Z",
+      "loadBefore": "15.81 18.11 13.96",
+      "loadAfter": "9.64 15.08 14.24",
+      "availableGiB": 82,
+      "exit": 1,
+      "wallSeconds": 360.43,
       "error": "Span timed out waiting for member alpha on provider alpha to send hello",
       "guestBootedMs": 453,
-      "scratchMiB": { "at15s": 315, "at45s": 506, "at105s": 540, "at225s": 630, "at345s": 720 }
+      "scratchMiB": {
+        "at15s": 315,
+        "at45s": 506,
+        "at105s": 540,
+        "at225s": 630,
+        "at345s": 720
+      }
     },
     {
-      "name": "open-packed-1", "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff", "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
-      "started": "2026-12-14T01:46:31Z", "loadBefore": "4.95 13.43 15.13", "loadAfter": "3.98 12.26 14.68", "availableGiB": 85,
-      "exit": 0, "output": "20", "wallSeconds": 35.59, "agentDeliveryMs": 34847, "guestBootMs": 278,
-      "scratchMiB": { "at15s": 507, "at30s": 1849 }
+      "name": "open-packed-1",
+      "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff",
+      "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21",
+      "image": "developer-mix:local",
+      "started": "2026-12-14T01:46:31Z",
+      "loadBefore": "4.95 13.43 15.13",
+      "loadAfter": "3.98 12.26 14.68",
+      "availableGiB": 85,
+      "exit": 0,
+      "output": "20",
+      "wallSeconds": 35.59,
+      "agentDeliveryMs": 34847,
+      "guestBootMs": 278,
+      "scratchMiB": {
+        "at15s": 507,
+        "at30s": 1849
+      }
     },
     {
-      "name": "open-packed-2", "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff", "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
-      "started": "2026-12-14T01:47:07Z", "loadBefore": "3.98 12.26 14.68", "loadAfter": "3.72 11.41 14.32", "availableGiB": 85,
-      "exit": 0, "output": "20", "wallSeconds": 32.81, "agentDeliveryMs": 32079, "guestBootMs": 293,
-      "scratchMiB": { "at15s": 573, "at30s": 2312 }
+      "name": "open-packed-2",
+      "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff",
+      "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21",
+      "image": "developer-mix:local",
+      "started": "2026-12-14T01:47:07Z",
+      "loadBefore": "3.98 12.26 14.68",
+      "loadAfter": "3.72 11.41 14.32",
+      "availableGiB": 85,
+      "exit": 0,
+      "output": "20",
+      "wallSeconds": 32.81,
+      "agentDeliveryMs": 32079,
+      "guestBootMs": 293,
+      "scratchMiB": {
+        "at15s": 573,
+        "at30s": 2312
+      }
     },
     {
-      "name": "open-packed-3", "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff", "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
-      "started": "2026-12-14T01:47:40Z", "loadBefore": "3.72 11.41 14.32", "loadAfter": "3.54 10.50 13.91", "availableGiB": 85,
-      "exit": 0, "output": "20", "wallSeconds": 32.4, "agentDeliveryMs": 31727, "guestBootMs": 290,
-      "scratchMiB": { "at15s": 589, "at30s": 2354 }
+      "name": "open-packed-3",
+      "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff",
+      "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21",
+      "image": "developer-mix:local",
+      "started": "2026-12-14T01:47:40Z",
+      "loadBefore": "3.72 11.41 14.32",
+      "loadAfter": "3.54 10.50 13.91",
+      "availableGiB": 85,
+      "exit": 0,
+      "output": "20",
+      "wallSeconds": 32.4,
+      "agentDeliveryMs": 31727,
+      "guestBootMs": 290,
+      "scratchMiB": {
+        "at15s": 589,
+        "at30s": 2354
+      }
     },
     {
-      "name": "tools-open-1", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
-      "started": "2026-12-14T02:45:03Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "7.96 7.62 7.65", "availableGiB": 81,
-      "exit": 0, "output": "20", "wallSeconds": 0.92, "agentDeliveryMs": 649, "guestBootMs": 300
+      "name": "tools-open-1",
+      "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2",
+      "image": "fabric-day:tools",
+      "started": "2026-12-14T02:45:03Z",
+      "loadBefore": "7.96 7.62 7.65",
+      "loadAfter": "7.96 7.62 7.65",
+      "availableGiB": 81,
+      "exit": 0,
+      "output": "20",
+      "wallSeconds": 0.92,
+      "agentDeliveryMs": 649,
+      "guestBootMs": 300
     },
     {
-      "name": "tools-open-2", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
-      "started": "2026-12-14T02:45:04Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "7.96 7.62 7.65", "availableGiB": 81,
-      "exit": 0, "output": "20", "wallSeconds": 0.95
+      "name": "tools-open-2",
+      "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2",
+      "image": "fabric-day:tools",
+      "started": "2026-12-14T02:45:04Z",
+      "loadBefore": "7.96 7.62 7.65",
+      "loadAfter": "7.96 7.62 7.65",
+      "availableGiB": 81,
+      "exit": 0,
+      "output": "20",
+      "wallSeconds": 0.95
     },
     {
-      "name": "tools-open-3", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
-      "started": "2026-12-14T02:45:05Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "7.96 7.62 7.65", "availableGiB": 82,
-      "exit": 0, "output": "20", "wallSeconds": 0.93
+      "name": "tools-open-3",
+      "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2",
+      "image": "fabric-day:tools",
+      "started": "2026-12-14T02:45:05Z",
+      "loadBefore": "7.96 7.62 7.65",
+      "loadAfter": "7.96 7.62 7.65",
+      "availableGiB": 82,
+      "exit": 0,
+      "output": "20",
+      "wallSeconds": 0.93
     },
     {
-      "name": "build-shared", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
-      "shareGrant": "10m, the default", "cargoTargetDir": "/work/rspack/target",
-      "started": "2026-12-14T02:45:06Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "8.30 9.51 8.55", "availableGiB": 82,
-      "exit": 1, "wallSeconds": 600.43,
+      "name": "build-shared",
+      "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2",
+      "image": "fabric-day:tools",
+      "shareGrant": "10m, the default",
+      "cargoTargetDir": "/work/rspack/target",
+      "started": "2026-12-14T02:45:06Z",
+      "loadBefore": "7.96 7.62 7.65",
+      "loadAfter": "8.30 9.51 8.55",
+      "availableGiB": 82,
+      "exit": 1,
+      "wallSeconds": 600.43,
       "error": "/usr/bin/ld: cannot open output file /work/rspack/target/aarch64-unknown-linux-gnu/debug/build/rspack_node/36a25999bc36607c/out/librspack_node.so: Permission denied",
       "cause": "The job's mount grant expired 600 seconds after it was issued. packages/provider/src/filesystem-provider.ts refuses an operation on an expired grant with EACCES. Every crate had compiled. Too many open files did not appear.",
-      "targetFiles": 6620, "targetSize": "2.2G",
+      "targetFiles": 6620,
+      "targetSize": "2.2G",
       "agent": "member=alpha spawned=0 supervised=1 exec-local=2837 exec-remote=0 reasons=agent:1,no-remote-slot:2836 outstanding=0"
     },
     {
-      "name": "build-shared-24h", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
-      "shareGrant": "24h", "cargoTargetDir": "/work/rspack/target-shared",
-      "started": "2026-12-14T03:13:59Z", "loadBefore": "4.32 6.97 8.17", "loadAfter": "3.51 4.11 5.69", "availableGiB": 85,
-      "exit": 0, "wallSeconds": 999.85,
+      "name": "build-shared-24h",
+      "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2",
+      "image": "fabric-day:tools",
+      "shareGrant": "24h",
+      "cargoTargetDir": "/work/rspack/target-shared",
+      "started": "2026-12-14T03:13:59Z",
+      "loadBefore": "4.32 6.97 8.17",
+      "loadAfter": "3.51 4.11 5.69",
+      "availableGiB": 85,
+      "exit": 0,
+      "wallSeconds": 999.85,
       "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 13m 36s",
       "output": "packages/rspack-cli build: Done",
-      "targetFiles": 6622, "targetSize": "2.5G",
+      "targetFiles": 6622,
+      "targetSize": "2.5G",
       "agent": "member=alpha spawned=0 supervised=1 exec-local=3010 exec-remote=0 reasons=agent:1,no-remote-slot:3009 outstanding=0"
+    },
+    {
+      "name": "build-default-share",
+      "fabricCommit": "f7dd107f929b4b619ad3c22b41f21a24d155af34",
+      "image": "fabric-day:tools",
+      "shareGrant": "10m, the default",
+      "cargoTargetDir": "/work/rspack/target-default",
+      "started": "2026-12-14T09:18:09Z",
+      "loadBefore": "7.86 16.28 11.54",
+      "loadAfter": "3.35 3.82 6.07",
+      "availableGiB": 50,
+      "exit": 0,
+      "wallSeconds": 1420.47,
+      "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 18m 59s",
+      "output": "packages/rspack-cli build: Done",
+      "agent": "member=alpha spawned=0 supervised=1 exec-local=3010 exec-remote=0 reasons=agent:1,no-remote-slot:3009 outstanding=0"
+    },
+    {
+      "name": "disk-tests-alone",
+      "fabricCommit": "f7dd107f929b4b619ad3c22b41f21a24d155af34",
+      "image": "fabric-day:tools",
+      "guestMemoryMiB": 16384,
+      "tmpdir": "/scratch/tests, the export test-tmp",
+      "started": "2026-12-14T10:00:05Z",
+      "loadBefore": "5.86 7.10 8.44",
+      "loadAfter": "6.38 8.35 8.89",
+      "availableGiB": 57,
+      "exit": 0,
+      "wallSeconds": 420.13,
+      "tests": [
+        "142 passed (142)",
+        "1288 passed | 2 skipped (1290)",
+        "146 passed (146)"
+      ],
+      "agent": "member=alpha spawned=0 supervised=1 exec-local=233 exec-remote=0 reasons=agent:1,no-remote-slot:232 outstanding=0"
+    },
+    {
+      "name": "disk-check-1",
+      "fabricCommit": "f7dd107f929b4b619ad3c22b41f21a24d155af34",
+      "image": "fabric-day:tools",
+      "guestMemoryMiB": 16384,
+      "cargoTargetDir": "/scratch/build/target, the export build-out",
+      "tmpdir": "/scratch/tests, the export test-tmp",
+      "started": "2026-12-14T10:07:05Z",
+      "loadBefore": "6.38 8.35 8.89",
+      "loadAfter": "3.66 4.99 6.30",
+      "availableGiB": 41,
+      "exit": 0,
+      "wallSeconds": 1749.23,
+      "output": [
+        "tests: exit 0 after 667 s",
+        "build: exit 0 after 1747 s"
+      ],
+      "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 24m 19s",
+      "tests": [
+        "142 passed (142)",
+        "1288 passed | 2 skipped (1290)",
+        "146 passed (146)"
+      ],
+      "buildOutputOnDisk": "2.5G",
+      "agent": "member=alpha spawned=0 supervised=1 exec-local=3251 exec-remote=0 reasons=agent:1,no-remote-slot:3250 outstanding=0"
+    },
+    {
+      "name": "disk-check-2m-1",
+      "fabricCommit": "14c4c20d5f425d2207b858e303b9dc29f6eefe55",
+      "hosts": [
+        "GX10 9cebe9226ac5, provider alpha, origin",
+        "GX10 22fff1fabc70, provider beta"
+      ],
+      "image": "fabric-day:tools",
+      "guestMemoryMiB": 16384,
+      "guestCpus": 20,
+      "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+      "scriptSha256": "92f8b57078f7aa3ff8e2f8f674ded82a3210581a55a813f97e3d3f9fd9d99bbd",
+      "cargoTargetDir": "/scratch/build/target, the export build-out",
+      "tmpdir": "/scratch/tests, the export test-tmp",
+      "started": "2026-12-14T10:47:47Z",
+      "loadBefore": "31.10 30.02 21.22",
+      "loadAfter": "3.28 6.07 12.87",
+      "availableGiB": 86,
+      "secondHostLoad": {
+        "at 2026-12-14T10:49:57Z": "29.76 24.52 17.92, 51 GiB available",
+        "after the run": "18.19 24.29 23.95"
+      },
+      "exit": 0,
+      "wallSeconds": 1311.91,
+      "output": [
+        "tests: exit 0 after 622 s",
+        "build: exit 0 after 1251 s"
+      ],
+      "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 15m 56s",
+      "tests": [
+        "142 passed (142)",
+        "1288 passed | 2 skipped (1290)",
+        "146 passed (146)"
+      ],
+      "buildOutputOnDisk": "2.5G in 6,622 files",
+      "placement": "The build job stayed on alpha and the tests job ran on beta. The record lists one process on beta, argv0 sh, from 1797245328782 to 1797245950504 ms, 621.7 s, which is the tests job's 622 s.",
+      "members": [
+        {
+          "provider": "alpha",
+          "onlineCpus": 20,
+          "processes": 1,
+          "cpuMs": 905709.768
+        },
+        {
+          "provider": "beta",
+          "onlineCpus": 20,
+          "processes": 1,
+          "cpuMs": 996932.867,
+          "transfers": "job over TLS, root and four mounts over RoCEv2"
+        }
+      ],
+      "placedProcess": {
+        "member": "beta",
+        "argv0": "sh",
+        "userMs": 285698.476,
+        "systemMs": 711234.391,
+        "maxRssKiB": 292132,
+        "exit": 0
+      },
+      "agents": [
+        "member=alpha spawned=0 supervised=1 exec-local=3019 exec-remote=1 reasons=agent:1,declared-local:1,declared-remote:1,free-cpu:81,inherited-descriptor:2751,pipeline:131,stdin-local:53 outstanding=0",
+        "member=beta spawned=1 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+      ],
+      "notShown": "Whether the tests job's FABRIC_SPAN=local holds its processes on a busy origin: in this run the tests job ran on the other member, where nothing is placed again. Which job stays on the origin in other runs. Any time for a guest of 28,672 MiB.",
+      "secondHostLoadSource": "Read with a read-only command in the lead's session on 2026-12-14, two minutes after the run began and again after it ended. No file on either host retains it. The readings are copied in reports/swarm-a-lead-runs/README.md of this run's working directory."
+    },
+    {
+      "name": "disk-check-2m-2",
+      "fabricCommit": "69e092021931be21b0b4227d075bd0f3c9f699e8",
+      "hosts": [
+        "GX10 9cebe9226ac5, provider alpha, origin",
+        "GX10 22fff1fabc70, provider beta"
+      ],
+      "image": "fabric-day:tools",
+      "guestMemoryMiB": 16384,
+      "guestCpus": 20,
+      "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+      "scriptSha256": "92f8b57078f7aa3ff8e2f8f674ded82a3210581a55a813f97e3d3f9fd9d99bbd",
+      "cargoTargetDir": "/scratch/build/target, the export build-out",
+      "tmpdir": "/scratch/tests, the export test-tmp",
+      "started": "2026-12-14T15:55:02Z",
+      "loadBefore": "20.41 15.85 12.11",
+      "loadAfter": "6.35 9.37 12.20",
+      "availableGiB": 60,
+      "secondHostLoad": {
+        "after the run": "5.88 5.87 5.89"
+      },
+      "exit": 0,
+      "wallSeconds": 916.17,
+      "output": [
+        "tests: exit 0 after 417 s",
+        "build: exit 0 after 888 s"
+      ],
+      "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 10m 57s",
+      "tests": [
+        "142 passed (142)",
+        "1288 passed | 2 skipped (1290)",
+        "146 passed (146)"
+      ],
+      "buildOutputOnDisk": "2.5G in 6,622 files",
+      "placement": "The tests job stayed on alpha and the build job ran on beta, the other way round from disk-check-2m-1. The record lists one process on beta, argv0 sh, from 1797263729332 to 1797264618130 ms, 888.8 s, which is the build job's 888 s, and whose 3,400,832 KiB of peak resident memory is cargo's.",
+      "members": [
+        {
+          "provider": "alpha",
+          "onlineCpus": 20,
+          "processes": 1,
+          "cpuMs": 279486.804
+        },
+        {
+          "provider": "beta",
+          "onlineCpus": 20,
+          "processes": 1,
+          "cpuMs": 623605.846,
+          "transfers": "job over TLS, root and four mounts over RoCEv2"
+        }
+      ],
+      "placedProcess": {
+        "member": "beta",
+        "argv0": "sh",
+        "userMs": 488055.896,
+        "systemMs": 135549.95,
+        "maxRssKiB": 3400832,
+        "exit": 0
+      },
+      "agents": [
+        "member=alpha spawned=0 supervised=1 exec-local=239 exec-remote=1 reasons=agent:1,declared-local:1,declared-remote:1,opt-out:232,pipeline:4 outstanding=0",
+        "member=beta spawned=1 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+      ],
+      "notShown": "Why this run took 916 s against disk-check-2m-1's 1,312 s. The two differ in commit, in host load and in which job each placed, and each is one run. Any time for a guest of 28,672 MiB.",
+      "secondHostLoadSource": "Read with a read-only command in the lead's session on 2026-12-14, after the run ended. No file on either host retains it. The readings are copied in reports/swarm-a-lead-runs/README.md of this run's working directory."
     }
-  ]
+  ],
+  "walAcrossMembers": {
+    "issue": "https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/180",
+    "heldReaderOnTheOtherMember": {
+      "tmp": {
+        "committed": [
+          3020,
+          3000,
+          3025
+        ],
+        "writerMemberAfterTheWriterEnds": [
+          3021,
+          3001,
+          3026
+        ],
+        "otherMemberDuringAndAfter": [
+          1,
+          1,
+          1
+        ],
+        "bothMembersAfterTheReaderCloses": [
+          1,
+          1,
+          1
+        ],
+        "integrityCheck": "ok"
+      },
+      "mountedExport": {
+        "committed": [
+          4355,
+          3595,
+          3815
+        ],
+        "writerMemberAfterTheWriterEnds": [
+          4356,
+          3596,
+          3816
+        ],
+        "otherMemberDuringAndAfter": [
+          1,
+          1,
+          1
+        ],
+        "bothMembersAfterTheReaderCloses": [
+          1,
+          1,
+          1
+        ],
+        "integrityCheck": "ok",
+        "rowsInTheFileOnTheExportingHost": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    "controls": {
+      "lockingModeExclusive": "the writer committed 0 rows and failed with database is locked",
+      "journalModeDelete": "with the reader released after 2.5 s the writer committed 230 rows and both members read 231; with a polling reader 385 committed and 386 read"
+    },
+    "sqliteCommitsPerSecond": {
+      "note": "one host, one member, medians of five alternating runs",
+      "spanTmp": 193,
+      "mountedExport": 132,
+      "guestMemory": 249880
+    }
+  }
 }

@@ -34,7 +34,7 @@ These rules apply to a live mount:
 
 - A mount source is `.`, `./directory` or an absolute path. It is writable unless you append `:ro`.
 - The mount hides any image files at its destination.
-- Writes outside a mount stay in guest RAM, count against `--memory-mib` and disappear when the VM stops.
+- Writes to the root overlay use the guest's private disk space and disappear when the VM stops. The guest still uses reclaimable RAM for cached files. [Work disks](../reference.md#work-disks)
 - On macOS, files owned by your user appear as owned by root in the guest. On Linux, the guest sees the host's numeric owners.
 - Fabric applies the image's environment, working directory and user. Override them with `--env`, `--cwd` and `--user`. A command after `--` replaces the image's entrypoint and command.
 

@@ -9,7 +9,7 @@ import (
 var cpuBurstCost = execCost{hint: costHint{cpu: time.Second}, setup: time.Millisecond}
 
 func busyProbeFacts() ExecFacts {
-	return ExecFacts{PathLen: 30, StubPathLen: 19, CPUs: 4, Local: 4, RemoteCapacity: 4}
+	return ExecFacts{PathLen: 30, StubPathLen: 19, CPUs: 4, Running: 4, RemoteCapacity: 4}
 }
 
 func TestPlaceMeasuresAChangedFamilyAgain(t *testing.T) {
@@ -104,11 +104,11 @@ func TestPlaceDueProbeRespectsEligibilityAndSpacing(t *testing.T) {
 	}{
 		{func(f *ExecFacts) { f.Preference = PreferLocal }, costHint{}, ReasonOptOut},
 		{func(f *ExecFacts) { f.Preference = PreferRemote }, costHint{local: true}, ReasonOptIn},
-		{func(f *ExecFacts) { f.Waiting = 1 }, costHint{}, ReasonFreeCPU},
+		{func(f *ExecFacts) { f.Running = 3 }, costHint{}, ReasonFreeCPU},
 		{func(f *ExecFacts) { f.RemoteCapacity = 0 }, costHint{}, ReasonNoRemoteSlot},
 		{func(f *ExecFacts) { f.StdioPipe = true }, costHint{}, ReasonPipeline},
-		{func(f *ExecFacts) { f.Outstanding = 4 }, costHint{}, ReasonLessLoaded},
-		{func(f *ExecFacts) { f.Local = 8; f.Outstanding = 4 }, costHint{}, ReasonBreakEven},
+		{func(f *ExecFacts) { f.RemoteRunning = 4 }, costHint{}, ReasonLessLoaded},
+		{func(f *ExecFacts) { f.Running = 8; f.RemoteRunning = 4 }, costHint{}, ReasonBreakEven},
 		{func(f *ExecFacts) {}, costHint{local: true}, ReasonBreakEven},
 		{func(f *ExecFacts) {}, costHint{cpu: time.Millisecond}, ReasonBreakEven},
 		{func(f *ExecFacts) {}, costHint{cpu: time.Second}, ReasonBusy},
@@ -138,7 +138,7 @@ func TestPlaceDueProbeRespectsEligibilityAndSpacing(t *testing.T) {
 }
 
 func TestPlace(t *testing.T) {
-	busy := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 2, Local: 2, RemoteCapacity: 3, Cost: cpuBurstCost}
+	busy := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 2, Running: 2, RemoteCapacity: 3, Cost: cpuBurstCost}
 	with := func(edit func(*ExecFacts)) ExecFacts {
 		f := busy
 		edit(&f)
@@ -150,21 +150,21 @@ func TestPlace(t *testing.T) {
 		want  Decision
 	}{
 		{"busy origin with a free remote slot", busy, Decision{Remote, ReasonBusy}},
-		{"free vCPU", with(func(f *ExecFacts) { f.Local = 1 }), Decision{Local, ReasonFreeCPU}},
-		{"other members as loaded per vCPU", with(func(f *ExecFacts) { f.Outstanding = 3 }), Decision{Local, ReasonLessLoaded}},
-		{"other members over their vCPUs but lighter than the origin", with(func(f *ExecFacts) { f.Outstanding = 4; f.Local = 3 }), Decision{Remote, ReasonBusy}},
+		{"free vCPU", with(func(f *ExecFacts) { f.Running = 1 }), Decision{Local, ReasonFreeCPU}},
+		{"other members as loaded per vCPU", with(func(f *ExecFacts) { f.RemoteRunning = 3 }), Decision{Local, ReasonLessLoaded}},
+		{"other members over their vCPUs but lighter than the origin", with(func(f *ExecFacts) { f.RemoteRunning = 4; f.Running = 3 }), Decision{Remote, ReasonBusy}},
 		{"no capacity frame yet", with(func(f *ExecFacts) { f.RemoteCapacity = 0 }), Decision{Local, ReasonNoRemoteSlot}},
 		{"stdin is a terminal", with(func(f *ExecFacts) { f.StdinTTY = true }), Decision{Local, ReasonTTY}},
 		{"inherited descriptor above fd 2", with(func(f *ExecFacts) { f.InheritsDescriptor = true }), Decision{Local, ReasonInherited}},
 		{"a pipeline's own pipe on fd 0, 1 or 2", with(func(f *ExecFacts) { f.StdioPipe = true }), Decision{Local, ReasonPipeline}},
-		{"a pipeline's own pipe with a free vCPU", with(func(f *ExecFacts) { f.StdioPipe = true; f.Local = 0 }), Decision{Local, ReasonPipeline}},
+		{"a pipeline's own pipe with a free vCPU", with(func(f *ExecFacts) { f.StdioPipe = true; f.Running = 0 }), Decision{Local, ReasonPipeline}},
 		{"FABRIC_SPAN=remote in a pipeline", with(func(f *ExecFacts) { f.StdioPipe = true; f.Preference = PreferRemote }), Decision{Remote, ReasonOptIn}},
 		{"path shorter than the stub path", with(func(f *ExecFacts) { f.PathLen = 2 }), Decision{Local, ReasonShortPath}},
 		{"path as long as the stub path", with(func(f *ExecFacts) { f.PathLen = 3 }), Decision{Remote, ReasonBusy}},
 		{"FABRIC_SPAN=local", with(func(f *ExecFacts) { f.Preference = PreferLocal }), Decision{Local, ReasonOptOut}},
-		{"FABRIC_SPAN=remote with a free vCPU", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Local = 0 }), Decision{Remote, ReasonOptIn}},
+		{"FABRIC_SPAN=remote with a free vCPU", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Running = 0 }), Decision{Remote, ReasonOptIn}},
 		{"FABRIC_SPAN=remote without a slot", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.RemoteCapacity = 0 }), Decision{Local, ReasonNoRemoteSlot}},
-		{"FABRIC_SPAN=remote past the other members' vCPUs", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Outstanding = 9 }), Decision{Remote, ReasonOptIn}},
+		{"FABRIC_SPAN=remote past the other members' vCPUs", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.RemoteRunning = 9 }), Decision{Remote, ReasonOptIn}},
 		{"FABRIC_SPAN=remote with a terminal", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.StdinTTY = true }), Decision{Local, ReasonTTY}},
 		{"supervisor fact wins over opt-in", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Blocked = ReasonNotRunnable }), Decision{Local, ReasonNotRunnable}},
 		{"wire budget wins over opt-in", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.Blocked = ReasonWireLimit }), Decision{Local, ReasonWireLimit}},
@@ -181,9 +181,9 @@ func placeAll(f *ExecFacts) Where {
 	d := Place(*f)
 	switch {
 	case d.Where == Remote:
-		f.Outstanding++
+		f.RemoteRunning++
 	case countsAsLoad(d.Reason):
-		f.Local++
+		f.Running++
 	}
 	return d.Where
 }
@@ -197,14 +197,15 @@ func TestPlaceSplitsABurst(t *testing.T) {
 		{5, 10, 90, 30, 60},
 		{2, 3, 3, 2, 1},
 		{5, 5, 4, 4, 0},
+		{20, 20, 80, 40, 40},
 	} {
 		f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: c.cpus, RemoteCapacity: c.remote, Cost: cpuBurstCost}
 		for range c.jobs {
 			placeAll(&f)
 		}
-		if f.Local != c.local || f.Outstanding != c.out {
+		if f.Running != c.local || f.RemoteRunning != c.out {
 			t.Errorf("%d jobs on %d+%d vCPUs: got %d local and %d remote, want %d and %d",
-				c.jobs, c.cpus, c.remote, f.Local, f.Outstanding, c.local, c.out)
+				c.jobs, c.cpus, c.remote, f.Running, f.RemoteRunning, c.local, c.out)
 		}
 	}
 }
@@ -220,13 +221,13 @@ func TestPlaceHoldsASteadyJobCount(t *testing.T) {
 		// Jobs end in an order that mixes the members unevenly.
 		k := (i * 7) % len(running)
 		if running[k] == Remote {
-			f.Outstanding--
+			f.RemoteRunning--
 		} else {
-			f.Local--
+			f.Running--
 		}
 		running[k] = placeAll(&f)
-		if f.Local != 5 || f.Outstanding != 5 {
-			t.Fatalf("after %d replacements: %d local and %d remote, want 5 and 5", i+1, f.Local, f.Outstanding)
+		if f.Running != 5 || f.RemoteRunning != 5 {
+			t.Fatalf("after %d replacements: %d local and %d remote, want 5 and 5", i+1, f.Running, f.RemoteRunning)
 		}
 	}
 }
@@ -245,8 +246,8 @@ func TestPlaceKeepsAPipelineWithItsJob(t *testing.T) {
 			}
 		}
 	}
-	if f.Local != 10 || f.Outstanding != 10 {
-		t.Errorf("got %d local and %d remote jobs, want 10 and 10", f.Local, f.Outstanding)
+	if f.Running != 10 || f.RemoteRunning != 10 {
+		t.Errorf("got %d local and %d remote jobs, want 10 and 10", f.Running, f.RemoteRunning)
 	}
 }
 
@@ -268,5 +269,68 @@ func TestPreferenceFromEnv(t *testing.T) {
 	}
 	if got := preferenceFromEnv([]string{"FABRIC_SPAN=remote", "FABRIC_SPAN=local"}); got != PreferRemote {
 		t.Errorf("the first FABRIC_SPAN entry decides, as getenv reads it, got %v", got)
+	}
+}
+
+func declaredFacts(cpus, capacity, local, remote int) ExecFacts {
+	return ExecFacts{PathLen: 30, StubPathLen: 19, CPUs: cpus, RemoteCapacity: capacity, Declared: true, HeavyLocal: local, HeavyRemote: remote}
+}
+
+func TestPlaceSendsADeclaredJobToTheSmallerShare(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		facts ExecFacts
+		want  Decision
+	}{
+		{"an idle origin keeps the first declared job", declaredFacts(20, 20, 0, 0), Decision{Local, ReasonDeclaredLocal}},
+		{"the next one goes to the idle peer", declaredFacts(20, 20, 1, 0), Decision{Remote, ReasonDeclaredRemote}},
+		{"a tie favors the origin", declaredFacts(20, 20, 1, 1), Decision{Local, ReasonDeclaredLocal}},
+		{"a 20 vCPU origin keeps the first of 40 vCPUs elsewhere", declaredFacts(20, 40, 0, 0), Decision{Local, ReasonDeclaredLocal}},
+		{"the second goes away", declaredFacts(20, 40, 1, 0), Decision{Remote, ReasonDeclaredRemote}},
+		{"the third goes away too", declaredFacts(20, 40, 1, 1), Decision{Remote, ReasonDeclaredRemote}},
+		{"equal shares come back to the origin", declaredFacts(20, 40, 1, 2), Decision{Local, ReasonDeclaredLocal}},
+		{"two each on equal members", declaredFacts(4, 4, 2, 2), Decision{Local, ReasonDeclaredLocal}},
+		{"a peer with a smaller share takes it though the origin has free vCPUs", declaredFacts(20, 20, 3, 0), Decision{Remote, ReasonDeclaredRemote}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Place(c.facts); got != c.want {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestPlaceKeepsADeclaredJobLocalWithoutAPeerAndLetsTheFixedRulesDecideFirst(t *testing.T) {
+	noPeer := declaredFacts(4, 0, 0, 0)
+	noPeerBusy := declaredFacts(4, 0, 0, 0)
+	noPeerBusy.Running = 4
+	with := func(edit func(*ExecFacts)) ExecFacts {
+		f := declaredFacts(20, 20, 1, 0)
+		edit(&f)
+		return f
+	}
+	for _, c := range []struct {
+		name  string
+		facts ExecFacts
+		want  Decision
+	}{
+		{"no peer capacity and a free vCPU", noPeer, Decision{Local, ReasonFreeCPU}},
+		{"no peer capacity and a full origin", noPeerBusy, Decision{Local, ReasonNoRemoteSlot}},
+		{"FABRIC_SPAN=local", with(func(f *ExecFacts) { f.Preference = PreferLocal }), Decision{Local, ReasonOptOut}},
+		{"FABRIC_SPAN=remote", with(func(f *ExecFacts) { f.Preference = PreferRemote }), Decision{Remote, ReasonOptIn}},
+		{"FABRIC_SPAN=remote on an idle origin", with(func(f *ExecFacts) { f.Preference = PreferRemote; f.HeavyLocal = 0 }), Decision{Remote, ReasonOptIn}},
+		{"an io hint declares nothing", with(func(f *ExecFacts) { f.Declared = false; f.Cost = execCost{hint: costHint{local: true}} }), Decision{Local, ReasonFreeCPU}},
+		{"an undeclared exec ignores the declared share", with(func(f *ExecFacts) { f.Declared = false }), Decision{Local, ReasonFreeCPU}},
+		{"a blocked fact", with(func(f *ExecFacts) { f.Blocked = ReasonAgent }), Decision{Local, ReasonAgent}},
+		{"an inherited descriptor", with(func(f *ExecFacts) { f.InheritsDescriptor = true }), Decision{Local, ReasonInherited}},
+		{"a pipeline", with(func(f *ExecFacts) { f.StdioPipe = true }), Decision{Local, ReasonPipeline}},
+		{"a terminal on stdin", with(func(f *ExecFacts) { f.StdinTTY = true }), Decision{Local, ReasonTTY}},
+		{"a path shorter than the stub's", with(func(f *ExecFacts) { f.PathLen = 5 }), Decision{Local, ReasonShortPath}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Place(c.facts); got != c.want {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
 	}
 }

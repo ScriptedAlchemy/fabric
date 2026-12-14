@@ -1246,7 +1246,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	// The worker's kernel (raw) resumes them with the connections its owner serves them on (keep).
 	if (savedMounts?.mounts.length && raw && !raw.keep)
 		throw new BootError("boot", `snapshot: it has host file systems (${savedMounts.mounts.map((m) => m.path).join(", ")}), which do not resume with vsock.raw`);
-	const mountsWhy = opts.restore && !raw && snapshotMountMismatch(savedMounts, mounts);
+	const mountsWhy = opts.restore && snapshotMountMismatch(savedMounts, raw ? undefined : mounts);
 	if (mountsWhy) throw new BootError("boot", `snapshot: ${mountsWhy}`);
 	// gl (and gpu): before the boot, as the device offers virgl when the driver probes; the renderer
 	// itself loads on the guest's first GL use unless gl.eager (gl.ts).

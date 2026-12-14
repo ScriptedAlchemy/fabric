@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { access, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { qemuArguments, runLinuxImage, serialGuest } from "@fabric/guest/linux-image";
+import { kvmUnavailable, qemuArguments, runLinuxImage, serialGuest } from "@fabric/guest/linux-image";
 import { runLinuxImage as webImage } from "@fabric/guest/web";
 
 test("native images reject unknown options before any host or image lookup", async () => {
@@ -11,6 +15,46 @@ test("native images reject unknown options before any host or image lookup", asy
   await assert.rejects(runLinuxImage({ kernel: "Image", memoryMiB: 0 }), /positive integers/);
   const signal = AbortSignal.abort(new Error("cancel staging"));
   await assert.rejects(runLinuxImage({ kernel: "missing", signal }), error => error === signal.reason);
+});
+
+test("images given as bytes are copied to disk beside the native cache and removed on failure, and a caller's file is used as it is", {
+  skip: process.platform === "linux" && !await kvmUnavailable() ? false : "needs KVM",
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-linux-image-"));
+  const memory = await mkdtemp("/dev/shm/fabric-linux-image-");
+  const previous = process.env.XDG_CACHE_HOME;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = previous;
+    await Promise.all([directory, memory].map(path => rm(path, { recursive: true, force: true })));
+  });
+  const kernel = join(directory, "Image"), missing = join(directory, "missing");
+  await writeFile(kernel, "caller's kernel");
+  const images = cache => join(cache, "unkernel-fabric", "images");
+
+  process.env.XDG_CACHE_HOME = join(directory, "cache");
+  await assert.rejects(runLinuxImage({ kernel, initrd: missing }), { code: "ENOENT" });
+  await assert.rejects(access(images(process.env.XDG_CACHE_HOME)), { code: "ENOENT" }, "a VM booted from its caller's files stages nothing");
+
+  await assert.rejects(runLinuxImage({ kernel: new TextEncoder().encode("kernel bytes"), initrd: missing }), { code: "ENOENT" });
+  assert.deepEqual(await readdir(images(process.env.XDG_CACHE_HOME)), [], "the copy made for a VM that never started is removed");
+
+  let requests = 0;
+  const server = createServer((_request, response) => { requests++; response.end("downloaded kernel"); });
+  server.listen(0, "127.0.0.1");
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  await once(server, "listening");
+  const download = new URL("http://127.0.0.1:" + server.address().port + "/Image");
+  await assert.rejects(runLinuxImage({ kernel: download, initrd: missing }), { code: "ENOENT" });
+  assert.equal(requests, 1);
+  assert.deepEqual(await readdir(images(process.env.XDG_CACHE_HOME)), []);
+
+  process.env.XDG_CACHE_HOME = memory;
+  await assert.rejects(runLinuxImage({ kernel: new TextEncoder().encode("kernel bytes") }),
+    { name: "DiskBackingError", message: /Kernel and root images are kept on disk, and .* is on tmpfs/ });
+  await assert.rejects(runLinuxImage({ kernel: download }), { name: "DiskBackingError" });
+  assert.equal(requests, 1);
+  assert.deepEqual(await readdir(images(memory)), [], "no image byte was written to memory");
 });
 
 test("KVM boots the matching CPU with a read-only raw disk and virtio console", () => {

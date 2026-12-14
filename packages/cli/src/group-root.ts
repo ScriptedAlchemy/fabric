@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, lstatSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { field } from "@fabric/contract/wire";
@@ -10,6 +9,7 @@ import { archiveUser, composeWorkspaceArchive, prepareContainerArchive } from "@
 import type { PreparedArchive } from "@fabric/guest/root-image";
 import { prepareImageArchive } from "./container-image.ts";
 import type { ContainerImage } from "./container-image.ts";
+import { stagingDirectory, stagingPath } from "./staging.ts";
 
 export type WorkspaceEntry =
   | { readonly kind: "file"; readonly mode: number; readonly sha256: string; readonly size: number }
@@ -285,11 +285,11 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
   const root = await lstat(input, { bigint: true });
   if (!root.isDirectory()) throw new Error(`Workspace ${JSON.stringify(source)} needs a directory.`);
   const directory = await realpath(input);
-  const temp = await realpath(tmpdir());
   const cacheDir = await prospectivePath(resolve(home, "group-archives"));
   const baseCache = await prospectivePath(resolve(home, "image-archives"));
-  if ([temp, cacheDir, baseCache].some(path => contains(directory, path))) {
-    throw new Error("The group workspace must not contain the temporary directory or archive caches used to prepare it.");
+  const staging = await prospectivePath(stagingPath(home, "groups"));
+  if ([staging, cacheDir, baseCache].some(path => contains(directory, path) || contains(path, directory))) {
+    throw new Error("The group workspace and the staging directory or archive caches used to prepare it must not contain each other.");
   }
   let prepared: PreparedArchive | undefined;
   try {
@@ -315,9 +315,9 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
         }
       }
       if (!prepared) {
-        const staging = await mkdtemp(join(temp, "fabric-group-workspace-"));
+        const scratch = await mkdtemp(join(await stagingDirectory(home, "groups"), "workspace-"));
         try {
-          const workspace = join(staging, "workspace.tar");
+          const workspace = join(scratch, "workspace.tar");
           const { digest, baseline, observed } = await snapshotWorkspace(directory, root, workspace, owner, signal);
           prepared = await prepareContainerArchive(identity(digest), image.platform, reference,
             archive => composeWorkspaceArchive(base.archive, workspace, archive, signal), { cacheDir, signal });
@@ -325,7 +325,7 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
             stamps: Array.from(observed, ([name, info]) => [name, stamp(info)]) });
           snapshot = { baseline, digest: incremental ? snapshotDigest(root, owner, baseline) : digest };
         } finally {
-          await rm(staging, { recursive: true, force: true });
+          await rm(scratch, { recursive: true, force: true });
         }
       }
       if (!snapshot || await realpath(input) !== directory) throw changed(source);

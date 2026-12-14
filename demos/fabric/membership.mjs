@@ -7,14 +7,14 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { parseReceiptJson } from "@fabric/contract";
-import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
-import { httpRequest, membershipReply } from "@fabric/contract/membership-tls";
+import { membershipWire } from "@fabric/contract/membership";
 import { browseProviders } from "@fabric/client/discovery-announcement";
 import { membershipClient } from "@fabric/client/discovery-enrollment";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mainModule as cli } from "../../packages/cli/src/build-dir.ts";
+import { localControl } from "../../packages/cli/src/enrollment.ts";
 
 const run = promisify(execFile);
 const root = await mkdtemp("/tmp/fabric-journey-");
@@ -58,8 +58,7 @@ async function stop(name) {
 }
 
 async function local(name) {
-  return membershipReply(await httpRequest({ socketPath: join(home(name), "control.sock"), path: "/" }),
-    membershipWire.local, membershipBodyLimit);
+  return localControl(home(name), "GET", "/", membershipWire.local);
 }
 
 function checkList(output, expected) {

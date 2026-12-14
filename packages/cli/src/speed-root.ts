@@ -12,12 +12,13 @@ import { parseJobId, parseSha256 } from "@fabric/contract";
 import type { GuestRoot, JobId, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { httpRequest, membershipReply } from "@fabric/contract/membership-tls";
+import { membershipReply } from "@fabric/contract/membership-tls";
 import { field } from "@fabric/contract/wire";
 import { detectRdma, startRootRdma } from "@fabric/guest/rdma";
 import { inspectRootArchive } from "@fabric/guest/root-image";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { nodeAssetBase, nativeImageDir } from "./build-dir.ts";
+import { requestControl } from "./control-socket.ts";
 import { discoverMembership } from "./enrollment.ts";
 
 const exec = promisify(execFile);
@@ -74,7 +75,7 @@ export async function discardSpeedRoot(digest: unknown, jobText: unknown, owner:
   const sha256 = parseSha256(digest), job = parseJobId(jobText);
   if (!sha256.ok || !job.ok) throw new Error("Invalid root cleanup identity");
   const member = membershipProviderId(owner);
-  const response = await httpRequest({ socketPath: join(fabricHome(), "control.sock"),
+  const response = await requestControl(fabricHome(), {
     path: `/roots/${sha256.value}/${job.value}/${member}`, method: "DELETE", signal });
   const document = await membershipReply(response, membershipWire.document, membershipBodyLimit);
   if (typeof field(document, "removed") !== "boolean") throw new Error("Missing root cleanup acknowledgement");

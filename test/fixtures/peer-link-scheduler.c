@@ -4,12 +4,29 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <search.h>
 #include <stdlib.h>
 #include <sys/uio.h>
 
 extern ssize_t __real_preadv2(int fd, const struct iovec *iov, int iovcnt, off_t offset, int flags);
 
 static int nowait_failure;
+static unsigned claim_comparisons;
+static int (*compare_claim)(const void *, const void *);
+
+extern void *__real_tfind(const void *, void *const *, int (*)(const void *, const void *));
+
+static int count_claim_comparison(const void *a, const void *b)
+{
+    claim_comparisons++;
+    return compare_claim(a, b);
+}
+
+void *__wrap_tfind(const void *key, void *const *root, int (*compare)(const void *, const void *))
+{
+    compare_claim = compare;
+    return __real_tfind(key, root, count_claim_comparison);
+}
 
 ssize_t __wrap_preadv2(int fd, const struct iovec *iov, int iovcnt, off_t offset, int flags)
 {
@@ -359,10 +376,67 @@ static void release_after_mount_slot_reuse(const char *path)
     free(e);
 }
 
+static void mapping_release(const char *path)
+{
+    enum { population = 4096 };
+    const uint64_t owner = peer_locks_new_owner(), other = peer_locks_new_owner();
+    for (uint32_t i = 1; i <= population; i++) {
+        assert(peer_locks_claim_mapping(owner, i, 1, i, 1) == peer_locks_granted);
+    }
+    assert(peer_locks_claim_mapping(owner, population + 1, 1, 1, 1) == peer_locks_granted);
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0);
+    const struct path_command command = { .operation = path_claim_mapping, .cache = 1 };
+    struct path_result result = { 0 };
+    char body[64];
+    assert(path_execute(&command, -1, fd, 1, other, true, false, NULL, 0, 0, body, &result) == EBADF);
+    assert(path_execute(&command, -1, fd, 1, other, false, false, NULL, 0, 0, body, &result) == EROFS);
+    close(fd);
+
+    claim_comparisons = 0;
+    peer_locks_release_handle(other, 1);
+    peer_locks_release_handle(owner, 1);
+    assert(claim_comparisons > 0 && claim_comparisons < 64);
+    assert(peer_locks_claim_mapping(other, 1, 1, 1, 1) == peer_locks_conflict);
+    peer_locks_release_handle(owner, population + 1);
+    assert(peer_locks_claim_mapping(other, 1, 1, 1, 1) == peer_locks_granted);
+    peer_locks_release_handle(other, 1);
+    for (uint32_t i = 2; i <= population; i++) peer_locks_release_handle(owner, i);
+}
+
+static void mapping_survives_idle_sweep(const char *path)
+{
+    struct engine *e = make_engine();
+    struct native_mount *mount = &e->mounts[0];
+    int root = open(".", O_RDONLY | O_DIRECTORY);
+    assert(root >= 0);
+    *mount = (struct native_mount){ .scope = 5, .root = root, .deadline = UINT64_MAX, .writable = true,
+        .lock_owner = peer_locks_new_owner() };
+    const uint32_t mapped = add_handle(e, path, mount->scope, true, false);
+    const uint32_t idle = add_handle(e, path, mount->scope, true, false);
+    struct handle *holder = link_handle(e, mount->scope, mapped);
+    struct stat identity;
+    assert(!fstat(holder->fd, &identity));
+    const uint64_t other = peer_locks_new_owner();
+    assert(peer_locks_claim_mapping(mount->lock_owner, mapped, identity.st_dev, identity.st_ino, 1) == peer_locks_granted);
+    const uint64_t sweep = idle_handle_deadline(link_handle(e, mount->scope, idle));
+    holder->holds_map_claim = true;
+    reap_handles(e, sweep);
+    assert(e->disk[0].work.handle == link_handle(e, mount->scope, idle));
+    assert(link_handle(e, mount->scope, mapped) == holder);
+    assert(peer_locks_claim_mapping(other, 1, identity.st_dev, identity.st_ino, 1) == peer_locks_conflict);
+
+    close_handle(e, holder);
+    assert(peer_locks_claim_mapping(other, 1, identity.st_dev, identity.st_ino, 1) == peer_locks_granted);
+    peer_locks_release_handle(other, 1);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 3);
     release_after_mount_slot_reuse(argv[1]);
+    mapping_release(argv[1]);
+    mapping_survives_idle_sweep(argv[1]);
     // The cached file was just written, so its pages are in the page cache and RWF_NOWAIT reads them.
     busy_workers(argv[1], argv[2]);
     full_bulk_lane(argv[1], argv[2]);

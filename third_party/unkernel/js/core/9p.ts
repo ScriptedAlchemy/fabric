@@ -30,8 +30,8 @@
 // - Names are UTF-8: a name that is not (in a walk, create, rename, ...)
 //   is answered EILSEQ, never decoded lossily, so two names cannot alias.
 // - Inode numbers (qid.path) are the backend's (dev, ino), else a hash of
-//   the path; the export root's is always the hash (inode()). qid.version is the backend's `version`, else from mtime and
-//   size; 0 makes the guest read the file uncached (computed files).
+//   the path; the export root's is always the hash (inode()). qid.version is the backend's `version`, else from mtime,
+//   ctime and size; 0 makes the guest read the file uncached (computed files).
 // - A fid holds the path it was walked to, and the backend resolves that
 //   path one name at a time. A name is only below the export while every
 //   directory on it stays a directory, so once the guest removes a fid's
@@ -87,6 +87,8 @@ const AT_REMOVEDIR = 0x200;
 const O_ACCMODE = 3, O_EXCL = 0o200, O_TRUNC = 0o1000, O_APPEND = 0o2000;
 const P9_LOCK_RDLCK = 0, P9_LOCK_WRLCK = 1, P9_LOCK_UNLCK = 2;
 const P9_LOCK_SUCCESS = 0, P9_LOCK_BLOCKED = 1;
+const P9_LOCK_FLAGS_BLOCK = 1, P9_LOCK_FLAGS_MAP_CLAIM = 0x100;
+const P9_LOCK_FLAGS_KNOWN = P9_LOCK_FLAGS_BLOCK | P9_LOCK_FLAGS_MAP_CLAIM;
 const P9_STATS_BASIC = 0x7ff;
 const V9FS_MAGIC = 0x01021997;
 
@@ -128,10 +130,15 @@ export interface P9FidSnapshot {
 /** @internal An export's session as a snapshot keeps it (P9Server.saveExport()). */
 export interface P9ExportSnapshot {
 	name: string;
+	mappingClaims?: 1;
 	/** The guest connection (vsock ports and credit counters). */
 	conn: VsockConnSnapshot;
 	msize: number;
 	fids: P9FidSnapshot[];
+}
+
+export function canRestoreExport(saved: P9ExportSnapshot, readOnly: boolean): boolean {
+	return readOnly === true || saved.mappingClaims === 1;
 }
 
 /** @internal */
@@ -348,7 +355,8 @@ function qidOf(path: string, a: FsAttr): Qid {
 	let version = a.version;
 	if (version === undefined) {
 		const t = Math.floor((a.mtimeMs ?? 0) * 1000) % 0x100000000;
-		version = ((t ^ Math.imul((a.size ?? 0) % 0x100000000, 0x9e3779b1)) >>> 0) || 1;
+		const c = Math.floor((a.ctimeMs ?? 0) * 1000) % 0x100000000;
+		version = ((t ^ Math.imul((a.size ?? 0) % 0x100000000, 0x9e3779b1) ^ Math.imul(c, 0x85ebca6b)) >>> 0) || 1;
 	}
 	return { type: qidType(a.type), version: version >>> 0, path: inode(path, a.ino, a.dev) };
 }
@@ -369,11 +377,19 @@ const MUTATING = new Set([Tlcreate, Tsymlink, Tmknod, Trename, Tsetattr, Txattrc
 
 // --- Server and connections -----------------------------------------------------
 
+const exportUsersKey = Symbol.for("unkernel.9p.exportUsers");
+type ExportUsers = { count: number; draining: Set<Promise<void>> };
+const host = globalThis as typeof globalThis & { [exportUsersKey]?: WeakMap<Fs, ExportUsers> };
+const exportUsers = host[exportUsersKey] ??= new WeakMap();
+
 class Export implements P9Export {
+	readonly mount = {};
 	readonly name: string;
 	readonly fs: Fs;
 	readonly readOnly: boolean;
 	readonly timeout: number;
+	readonly users: ExportUsers;
+	readonly draining = new Set<Promise<void>>();
 	readonly stats: MountStats = { requests: 0, errors: 0, bytesRead: 0, bytesWritten: 0 };
 	/** The connection that attached first; it stays bound after it ends, so the export is never attached again. */
 	conn: Connection | undefined;
@@ -388,6 +404,17 @@ class Export implements P9Export {
 		this.fs = fs;
 		this.readOnly = readOnly;
 		this.timeout = timeout;
+		let users = exportUsers.get(fs);
+		if (!users) exportUsers.set(fs, users = { count: 0, draining: new Set() });
+		users.count++;
+		this.users = users;
+	}
+
+	retireClaim(close: Promise<void>): void {
+		const done = close.catch(() => {});
+		this.draining.add(done);
+		this.users.draining.add(done);
+		void done.then(() => { this.draining.delete(done); this.users.draining.delete(done); });
 	}
 
 	/** Its connection attached (true) or ended (false). */
@@ -402,8 +429,8 @@ class Export implements P9Export {
 		if (this.removed) return;
 		this.removed = true;
 		this.onConnection = undefined;
-		this.server.forget(this);
 		if (this.connected) this.conn!.reset();
+		this.server.forget(this);
 	}
 }
 
@@ -412,7 +439,6 @@ class Server implements P9Server {
 	#listener: VsockListener;
 	#exports = new Map<string, Export>();
 	/** Exports per backend: its close() runs when the last one goes. */
-	#users = new Map<Fs, number>();
 	#conns = new Set<Connection>();
 	next = 1;
 	#closed = false;
@@ -430,27 +456,29 @@ class Server implements P9Server {
 		if (this.#closed) throw new FsError("ECONNABORTED", "the 9p server is closed");
 		const e = new Export(this, `fs${this.next++}`, fs, !!opts.readOnly, opts.timeout ?? DEFAULT_TIMEOUT);
 		this.#exports.set(e.name, e);
-		this.#users.set(fs, (this.#users.get(fs) ?? 0) + 1);
 		return e;
 	}
 
 	exportBusy(p: P9Export): string | undefined {
 		const e = p as Export;
 		if (e.removed || !e.connected || !e.conn) return "not attached";
+		if (e.draining.size) return "a shared writable mapping claim is closing";
 		return e.conn.busy();
 	}
 
 	saveExport(p: P9Export): P9ExportSnapshot {
 		const e = p as Export;
-		return { name: e.name, ...e.conn!.save() };
+		const busy = this.exportBusy(e);
+		if (busy) throw new Error(`9p: cannot save ${e.name}: ${busy}`);
+		return { name: e.name, mappingClaims: 1, ...e.conn!.save() };
 	}
 
 	async restoreExport(fs: Fs, opts: { readOnly?: boolean; timeout?: number }, saved: P9ExportSnapshot, conn: VsockConnection): Promise<P9Export> {
 		if (this.#closed) throw new FsError("ECONNABORTED", "the 9p server is closed");
+		if (!canRestoreExport(saved, !!opts.readOnly)) throw new FsError("EINVAL", "snapshot predates shared writable mapping claims");
 		if (this.#exports.has(saved.name)) throw new FsError("EEXIST", `export ${saved.name} exists`);
 		const e = new Export(this, saved.name, fs, !!opts.readOnly, opts.timeout ?? DEFAULT_TIMEOUT);
 		this.#exports.set(e.name, e);
-		this.#users.set(fs, (this.#users.get(fs) ?? 0) + 1);
 		const n = /^fs(\d+)$/.exec(saved.name);
 		if (n) this.next = Math.max(this.next, Number(n[1]) + 1);
 		const session = new Session(e, Math.max(4096, Math.min(saved.msize, MSIZE)));
@@ -469,13 +497,17 @@ class Server implements P9Server {
 	forget(e: Export): void {
 		if (this.#exports.get(e.name) !== e) return;
 		this.#exports.delete(e.name);
-		const n = (this.#users.get(e.fs) ?? 1) - 1;
-		if (n > 0) {
-			this.#users.set(e.fs, n);
-			return;
+		e.users.count--;
+		if (e.users.count || !e.fs.close) return;
+		void this.#closeBackend(e).catch((err) => this.log(`[9p] close: ${(err as Error)?.message ?? err}`));
+	}
+
+	async #closeBackend(e: Export): Promise<void> {
+		while (!e.users.count && e.users.draining.size) await Promise.all(e.users.draining);
+		if (!e.users.count && exportUsers.get(e.fs) === e.users) {
+			exportUsers.delete(e.fs);
+			await e.fs.close?.();
 		}
-		this.#users.delete(e.fs);
-		Promise.resolve().then(() => e.fs.close?.()).catch((err) => this.log(`[9p] close: ${(err as Error)?.message ?? err}`));
 	}
 
 	close(): void {
@@ -516,19 +548,23 @@ class Connection {
 	/** At the snapshot point: why it cannot be saved now, or undefined (nothing in flight either way). */
 	busy(): string | undefined {
 		if (this.#done || this.#gone) return "its connection ended";
-		if (this.#inFlight || this.#queue.length || this.#asm.buffered || this.#session?.busy) return "a request in flight";
+		if (this.#inFlight || this.#queue.length || this.#asm.buffered) return "a request in flight";
+		const held = this.#session?.busyReason();
+		if (held) return held;
 		const v = saveVsockConnection(this.#conn);
 		return typeof v === "string" ? `its connection: ${v}` : undefined;
 	}
 
 	/** At the snapshot point (busy() was undefined). */
-	save(): Omit<P9ExportSnapshot, "name"> {
+	save(): Omit<P9ExportSnapshot, "name" | "mappingClaims"> {
 		const conn = saveVsockConnection(this.#conn);
 		if (typeof conn === "string" || !this.#session) throw new Error(`9p: cannot save the connection (${conn})`);
 		return { conn, msize: this.#session.msize, fids: this.#session.save() };
 	}
 
 	reset(): void {
+		this.#gone = true;
+		this.#session?.destroy();
 		this.#conn.reset();
 	}
 
@@ -661,6 +697,7 @@ interface Fid {
 	orphan?: boolean;
 	/** Restored without its file (gone, another file now, or orphaned): its file operations answer ESTALE. */
 	stale?: boolean;
+	mapping?: { settled: Promise<void>; held: boolean };
 	/**
 	 * The guest removed or replaced this path or an ancestor since the fid was walked, so the name may now
 	 * lead out of the tree (a directory swapped for a symlink). Operations that resolve by path answer
@@ -763,6 +800,7 @@ class Session {
 	#fids = new Map<number, Fid>();
 	#msize: number;
 	#pending = new Map<number, Pending>();
+	#pendingClaims = 0;
 	#gate = new PathGate();
 	#destroyed = false;
 
@@ -776,9 +814,13 @@ class Session {
 		return this.#msize;
 	}
 
-	/** Requests running (a snapshot waits for none). */
-	get busy(): boolean {
-		return this.#pending.size > 0;
+	busyReason(): string | undefined {
+		if (this.#pending.size > 0) return "a request in flight";
+		if (this.#pendingClaims > 0) return "a shared writable mapping claim is pending";
+		for (const f of this.#fids.values()) {
+			if (f.mapping?.held) return `${f.path}: an open file holds the owner's claim for shared writable mappings`;
+		}
+		return undefined;
 	}
 
 	/** The fids, as a snapshot keeps them (at the snapshot point: nothing in flight). */
@@ -909,7 +951,7 @@ class Session {
 			p.resolve(null);
 		}
 		this.#pending.clear();
-		for (const f of this.#fids.values()) this.#closeFile(f);
+		for (const f of this.#fids.values()) this.#dropFile(f);
 		this.#fids.clear();
 	}
 
@@ -924,12 +966,23 @@ class Session {
 		p.resolve(null);
 	}
 
+	#dropFile(f: Fid): void {
+		void this.#closeFile(f).catch((e) => this.#failed("close", e));
+	}
 
-	#closeFile(f: Fid): void {
+	#closeFile(f: Fid): Promise<void> {
 		const file = f.file;
+		const mapping = f.mapping;
 		f.file = undefined;
 		f.open = undefined;
-		if (file?.close) void this.#ordered(f, () => file.close!()).catch((e) => this.#failed("close", e));
+		f.mapping = undefined;
+		if (!file?.close) return Promise.resolve();
+		const close = this.#ordered(f, async () => {
+			await mapping?.settled;
+			await file.close!();
+		});
+		if (mapping) this.exp.retireClaim(close);
+		return close;
 	}
 
 	#failed(what: string, e: unknown): number {
@@ -990,6 +1043,23 @@ class Session {
 		return p;
 	}
 
+	async #claimMapping(f: Fid, file: FsFile | undefined, cache: number, state: Pending): Promise<Writer> {
+		if (!f.open?.write) throw new FsError("EBADF");
+		if (!file?.claimMapping || !file.close) throw new FsError("EOPNOTSUPP");
+		const mapping = f.mapping ??= { settled: Promise.resolve(), held: false };
+		const preceding = mapping.settled;
+		this.#pendingClaims++;
+		const claimed = this.#ordered(f, async () => {
+			await preceding;
+			if (state.dead) throw new FsError("EINTR");
+			const { status } = await file.claimMapping!({ mount: this.exp.mount, cache });
+			if (status === 0) mapping.held = true;
+			return new Writer(HDR + 1).u8(status === 0 ? P9_LOCK_SUCCESS : P9_LOCK_BLOCKED);
+		});
+		mapping.settled = claimed.then(() => {}, () => {}).finally(() => { this.#pendingClaims--; });
+		return claimed;
+	}
+
 	#need<K extends keyof Fs>(k: K, code = "EROFS"): NonNullable<Fs[K]> {
 		const fn = this.#fs[k];
 		if (typeof fn !== "function") throw new FsError(code);
@@ -1003,7 +1073,7 @@ class Session {
 			await opened.close?.();
 			if (!state.dead) throw new FsError("EACCES", `${f.path}: not writable`);
 		} else {
-			if (f.file) this.#closeFile(f);
+			if (f.file) this.#dropFile(f);
 			f.file = opened;
 		}
 		return opened;
@@ -1139,7 +1209,7 @@ class Session {
 			if (qids.length === n && !state.dead) {
 				// A fid replaced here (newfid in use, or walked in place) closes its open file.
 				const old = this.#fids.get(newfid);
-				if (old) this.#closeFile(old);
+				if (old) this.#dropFile(old);
 				this.#fids.set(newfid, { path, type: ftype, chain: old?.chain ?? Promise.resolve(), ids });
 			}
 			const w = new Writer(HDR + 2 + 13 * qids.length).u16(qids.length);
@@ -1151,9 +1221,7 @@ class Session {
 			const n = r.u32();
 			const f = this.#fid(n);
 			this.#fids.delete(n);
-			const file = f.file;
-			f.file = undefined;
-			await this.#ordered(f, () => file?.close?.());
+			await this.#closeFile(f);
 			if (type === Tremove) {
 				// The fid is already dropped above (Tremove clunks it either way); refuse only the name resolution.
 				if (f.path === "/") throw new FsError("EBUSY");
@@ -1215,7 +1283,7 @@ class Session {
 			checkName(name);
 			const path = join(f.path, name);
 			let file: FsFile;
-			const how = { read: (flags & O_ACCMODE) !== 1, write: true, append: (flags & O_APPEND) !== 0 };
+			const how = { read: (flags & O_ACCMODE) !== 1, write: (flags & O_ACCMODE) !== 0, append: (flags & O_APPEND) !== 0 };
 			try {
 				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777, { append: how.append }), false);
 			} catch (e) {
@@ -1224,7 +1292,7 @@ class Session {
 				if (flags & O_EXCL || (e as { code?: unknown } | null)?.code !== "EEXIST") throw e;
 				const a = await fs.getattr(path);
 				if (a.type !== "file") throw new FsError(a.type === "dir" ? "EISDIR" : "EEXIST");
-				file = await this.#open(f, state, fs.open(path, { ...how, truncate: (flags & O_TRUNC) !== 0 }), true);
+				file = await this.#open(f, state, fs.open(path, { ...how, truncate: (flags & O_TRUNC) !== 0 }), how.write);
 			}
 			const a = (await file.getattr?.()) ?? (await fs.getattr(path));
 			if (!state.dead) {
@@ -1395,8 +1463,13 @@ class Session {
 			if (type === P9_LOCK_WRLCK && this.exp.readOnly) throw new FsError("EROFS");
 			const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();
 			const file = fileOf(f);
+			if (flags & ~P9_LOCK_FLAGS_KNOWN) throw new FsError("EINVAL");
+			if (flags & P9_LOCK_FLAGS_MAP_CLAIM) {
+				if (flags !== P9_LOCK_FLAGS_MAP_CLAIM || type !== P9_LOCK_WRLCK || start !== 0 || length !== 0 || procId === 0) throw new FsError("EINVAL");
+				return this.#claimMapping(f, file, procId, state);
+			}
 			if (!file?.lock) throw new FsError("EOPNOTSUPP");
-			const result = await this.#ordered(f, () => file.lock!({ type, block: (flags & 1) !== 0, start, length, procId, clientId: client }));
+			const result = await this.#ordered(f, () => file.lock!({ type, block: (flags & P9_LOCK_FLAGS_BLOCK) !== 0, start, length, procId, clientId: client }));
 			return new Writer(HDR + 1).u8(result.status === 0 ? P9_LOCK_SUCCESS : P9_LOCK_BLOCKED);
 		}
 		case Tgetlock: {

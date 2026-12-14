@@ -1,12 +1,13 @@
 import type { IncomingMessage } from "node:http";
 import { stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseExportName, parseExportSnapshot } from "@fabric/contract";
 import { membershipBodyLimit, membershipProviderId, membershipWire } from "@fabric/contract/membership";
-import { httpRequest, membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
+import { membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { ExportAudience } from "@fabric/provider/file-exports";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { requestControl } from "./control-socket.ts";
 import { shareUsage, UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -63,8 +64,8 @@ function describedExport(value: unknown) {
 
 async function control(home: string, method: string, path: string, body?: unknown) {
   try {
-    return await httpRequest({
-      socketPath: join(home, "control.sock"), method, path,
+    return await requestControl(home, {
+      method, path,
       ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     });
   } catch (error) {

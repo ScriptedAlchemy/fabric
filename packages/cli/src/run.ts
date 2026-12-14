@@ -9,6 +9,7 @@ import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
+import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { duration, reportDescriptor, UsageError } from "./usage.ts";
@@ -205,6 +206,9 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
       try {
         native = await localNative(request, io, localMounts, image);
       } catch (error) {
+        if ((error instanceof WorkDiskRefused || error instanceof WorkDiskUnsupported) && request.root === undefined && !image && !localMounts.length) {
+          throw new Error(`${error.message} Pass --preset portable to run in the Wasm guest instead.`, { cause: error });
+        }
         if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm") throw error;
         if (request.root !== undefined) throw new Error(`--root needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });
         if (image || localMounts.length) throw new Error(`${image ? "--image" : "A live local directory mount"} needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });

@@ -16,6 +16,7 @@ const maxStarting = 16
 // succeeds afterwards is killed as it is handed over, before any of its output is read.
 type starting struct {
 	spawn Spawn
+	n     int // the order the member received it in, among its spawns
 
 	mu      sync.Mutex
 	held    []Frame
@@ -105,6 +106,12 @@ func (m *member) enqueue(s Spawn) {
 		s = rootSpawn(s, m.ownEnv())
 	}
 	st := newStarting(s)
+	m.spawns++
+	st.n = m.spawns
+	if m.unstarted == nil {
+		m.unstarted = map[int]struct{}{}
+	}
+	m.unstarted[st.n] = struct{}{}
 	m.routes[s.ID] = st
 	m.startQueue = append(m.startQueue, st)
 	if m.starters < maxStarting {
@@ -162,6 +169,7 @@ func (m *member) startFailed(st *starting, err error) {
 	if m.routes[st.spawn.ID] == route(st) {
 		delete(m.routes, st.spawn.ID)
 	}
+	delete(m.unstarted, st.n)
 	m.mu.Unlock()
 	if err != nil {
 		m.toHub.push(exitError(st.spawn.ID, err))

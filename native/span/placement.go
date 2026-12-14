@@ -38,6 +38,9 @@ const (
 	ReasonBreakEven    Reason = "break-even"     // offloading has insufficient expected benefit
 	ReasonBusy         Reason = "busy"
 	ReasonOptIn        Reason = "opt-in"
+
+	ReasonDeclaredLocal  Reason = "declared-local"  // a declared heavy job, kept here because this side has the smaller share
+	ReasonDeclaredRemote Reason = "declared-remote" // a declared heavy job, sent to the other members because they have the smaller share
 )
 
 // Preference is the FABRIC_SPAN value in the environment the exec passes on.
@@ -57,11 +60,13 @@ type ExecFacts struct {
 	InheritsDescriptor   bool
 	StdioPipe            bool // fd 1 or 2 is a pipe or socket other than the root command's own
 	Preference           Preference
-	CPUs                 int // vCPUs the origin member offers
-	Local                int // processes this supervisor kept here by load that have not exited
-	Waiting              int // tracked local processes recently observed waiting without using CPU
-	Outstanding          int // redirected processes that have not exited
-	RemoteCapacity       int // vCPUs on other members, from the last capacity frame
+	CPUs                 int  // vCPUs the origin member offers
+	Declared             bool // the exec declares a heavy job: a cpu hint at or above the floor that it did not inherit
+	HeavyLocal           int  // declared jobs kept here that have not exited, not counting this exec's own process
+	HeavyRemote          int  // declared jobs on other members that have not exited
+	Running              int  // processes running on the origin: the last reading of the guest's runnable tasks plus the execs kept here since
+	RemoteRunning        int  // processes running on other members: the last capacity frame's count plus the execs sent that it cannot include
+	RemoteCapacity       int  // vCPUs on other members, from the last capacity frame
 	Cost                 execCost
 }
 
@@ -76,18 +81,26 @@ func Place(f ExecFacts) Decision {
 	if r := f.blocked(); r != "" {
 		return local(r)
 	}
-	running := f.Local - f.Waiting
+	if f.Declared && f.Preference == PreferAny && f.RemoteCapacity > 0 {
+		// A hint says how much CPU a job will use, not how many vCPUs. Span assumes a declared job may fill a member and
+		// balances declared jobs by their share per vCPU, whatever the load. HeavyLocal/CPUs <= HeavyRemote/RemoteCapacity
+		// favors the origin on a tie.
+		if f.HeavyLocal*f.RemoteCapacity <= f.HeavyRemote*f.CPUs {
+			return local(ReasonDeclaredLocal)
+		}
+		return Decision{Remote, ReasonDeclaredRemote}
+	}
 	switch {
-	case f.Preference != PreferRemote && running < f.CPUs:
+	case f.Preference != PreferRemote && f.Running < f.CPUs:
 		return local(ReasonFreeCPU)
 	case f.RemoteCapacity <= 0:
 		return local(ReasonNoRemoteSlot)
 	case f.Preference == PreferRemote:
 		return Decision{Remote, ReasonOptIn}
-	case f.Outstanding*f.CPUs >= running*f.RemoteCapacity:
-		// Outstanding/RemoteCapacity >= Local/CPUs. A burst larger than every vCPU splits in proportion to them.
+	case f.RemoteRunning*f.CPUs >= f.Running*f.RemoteCapacity:
+		// RemoteRunning/RemoteCapacity >= Running/CPUs. A burst larger than every vCPU splits in proportion to them.
 		return local(ReasonLessLoaded)
-	case !f.Cost.worthwhile(running, f.CPUs, f.Outstanding, f.RemoteCapacity):
+	case !f.Cost.worthwhile(f.Running, f.CPUs, f.RemoteRunning, f.RemoteCapacity):
 		return local(ReasonBreakEven)
 	}
 	return Decision{Remote, ReasonBusy}
@@ -115,7 +128,8 @@ func (f ExecFacts) blocked() Reason {
 // countsAsLoad names the decisions that keep an exec here by load. Its process counts in Local until it exits or
 // a later exec of it is redirected.
 func countsAsLoad(r Reason) bool {
-	return r == ReasonFreeCPU || r == ReasonLessLoaded || r == ReasonNoRemoteSlot || r == ReasonBreakEven
+	return r == ReasonFreeCPU || r == ReasonLessLoaded || r == ReasonNoRemoteSlot || r == ReasonBreakEven ||
+		r == ReasonDeclaredLocal
 }
 
 // preferenceFromEnv reads FABRIC_SPAN the way getenv does: the first entry wins.
