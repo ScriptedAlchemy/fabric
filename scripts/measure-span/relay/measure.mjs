@@ -41,21 +41,45 @@ export function verifyTopology(topology, hosts, report) {
   }
 }
 
-export function verifySample(result, { hashes, origin, peer, producers }) {
-  assert.equal(hashes.length, producers + 1, "Expected a digest for each producer and the origin");
+function verifyCommand(result, { origin, peer, producers }) {
   assert.equal(result.exitCode, 0, "Span command failed: " + (result.error ?? result.stderr));
   assert.equal(result.signal, null, "Span command terminated by signal");
   assert.deepEqual(result.truncated, { stdout: false, stderr: false });
   assert.equal(result.stderr, "", "Span command produced unexpected diagnostics");
-  const expected = hashes.map((hash, index) => (index + 1) + " " + hash).sort();
-  assert.deepEqual(result.stdout.trimEnd().split("\n").sort(), expected, "Span output digests differ");
   const roots = result.processes.filter(record => record.provider.name === origin && record.argv0 === "/bin/sh");
   assert.equal(roots.length, 1, "Expected one successful origin root");
   assert.deepEqual(roots[0].exit, { status: 0 }, "Origin root failed");
   const placed = result.processes.filter(record => record.provider.name === peer && record.argv0 === producer && record.exit.status === 0);
   assert.equal(placed.length, producers, "Missing successful placed producers");
   assert.equal(result.processes.length, producers + 1, "Unexpected placed processes");
+}
+
+export function verifySample(result, { hashes, origin, peer, producers }) {
+  verifyCommand(result, { origin, peer, producers });
+  assert.equal(hashes.length, producers + 1, "Expected a digest for each producer and the origin");
+  const expected = hashes.map((hash, index) => (index + 1) + " " + hash).sort();
+  assert.deepEqual(result.stdout.trimEnd().split("\n").sort(), expected, "Span output digests differ");
   return hashes;
+}
+
+export function verifyArchivePreparation(result, expectedSources) {
+  verifyCommand(result, { origin: "origin", peer: "peer", producers: 1 });
+  const lines = result.stdout.split("\n");
+  assert.equal(lines.pop(), "", "Expected a newline after the archive proof");
+  assert.equal(lines.length, 2, "Expected two archive shards");
+  const archive = lines.map((line, index) => {
+    const fields = line.match(/^([12]) ([a-f0-9]{64}) ([a-f0-9]{64}) ([1-9][0-9]*)$/);
+    assert.ok(fields, "Malformed archive proof for shard " + (index + 1));
+    const [, id, source, output, size] = fields;
+    assert.equal(Number(id), index + 1, "Unexpected archive shard ID");
+    const bytes = Number(size);
+    assert.ok(Number.isSafeInteger(bytes), "Archive byte count exceeds the safe integer range");
+    return { source, output, bytes };
+  });
+  assert.notEqual(archive[0].source, archive[1].source, "Archive shards must contain different source bytes");
+  assert.notEqual(archive[0].output, archive[1].output, "Archive shards must produce different gzip output");
+  assert.deepEqual(archive.map(shard => shard.source), expectedSources, "Guest archive source differs from staged input");
+  return archive;
 }
 
 const command = [
@@ -120,7 +144,6 @@ async function measure() {
   const image = "build/native-vm/arm64/";
   const hashes = Object.fromEntries(["Image", "initramfs.cpio.gz", "manifest.json"].map(file => [file, sha256(readFileSync(image + file))]));
   const { openSpan } = await import("../../../packages/cli/src/span-open.ts");
-  emit({ setup: { checkout, caller: hostname(), callerPid: process.pid, node: process.version, cpus, memoryMiB, cases, topology, hashes } });
   const plans = cases.map(item => {
     if (item === "archive") return { kind: "archive", producers: 1, bytes: 0, block: 0 };
     const [producers, size, chunk] = item.split(",").map(Number);
@@ -128,6 +151,9 @@ async function measure() {
     assert.ok([16, 64, 256, 1024].includes(chunk) && (size * 1024) % chunk === 0);
     return { kind: "stream", producers, bytes: size * MiB, block: chunk * 1024 };
   });
+  const usesArchives = plans.some(plan => plan.kind === "archive");
+  emit({ setup: { checkout, caller: hostname(), callerPid: process.pid, node: process.version, cpus, memoryMiB, cases,
+    topology, hashes, ...(usesArchives && { archiveInput: "/work/source-N.tar" }) } });
   const streamHashes = new Map(plans.filter(plan => plan.kind === "stream").map(plan =>
     [plan, expectedBytes(plan.producers, plan.bytes, "relay-check")]));
   let failures = 0;
@@ -156,21 +182,10 @@ async function measure() {
         assert.ok(boot.processes.some(p => p.provider.name === "peer" && p.argv0 === producer && p.exit.status === 0));
         emit({ opened: { active, openMs, members: span.members, bootIds, startup } });
         let archive;
-        if (plans.some(plan => plan.kind === "archive")) {
+        if (usesArchives) {
           const prepared = await span.run("/bin/sh", ["-ec", 'FABRIC_SPAN=remote /work/producer.sh prepare 1; /work/producer.sh prepare 2'],
             { env: { FABRIC_SPAN: "local" } });
-          assert.equal(prepared.exitCode, 0, prepared.error ?? prepared.stderr);
-          archive = prepared.stdout.trim().split("\n").map(line => {
-            const [source, output, size] = line.split(" ");
-            assert.match(source, /^[0-9a-f]{64}$/);
-            assert.match(output, /^[0-9a-f]{64}$/);
-            assert.ok(Number(size) > 0);
-            return { source, output, bytes: Number(size) };
-          });
-          assert.equal(archive.length, 2);
-          assert.notEqual(archive[0].source, archive[1].source, "Archive shards must contain different bytes");
-          assert.deepEqual(archive.map(shard => shard.source), topology.archiveSha256, "Guest archive source differs from staged input");
-          assert.ok(prepared.processes.some(p => p.provider.name === "peer" && p.argv0 === producer && p.exit.status === 0));
+          archive = verifyArchivePreparation(prepared, topology.archiveSha256);
         }
         for (const plan of plans) {
           const { kind, producers, bytes, block } = plan;

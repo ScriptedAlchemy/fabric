@@ -1,23 +1,30 @@
 #!/bin/sh
 set -eu -o pipefail
+work=${0%/*}
+
+archive_data() {
+  gzip -nc "$work/source-$1.tar"
+}
+
 case "$1" in
   boot) exec /bin/cat /proc/sys/kernel/random/boot_id ;;
   prepare)
-    archive=/dev/shm/issue59-source-$2.tar
-    cp "/work/source-$2.tar" "$archive"
-    source=$(sha256sum "$archive")
-    gzip -nc "$archive" > "$archive.gz"
-    output=$(sha256sum "$archive.gz")
-    gzip -dc "$archive.gz" | sha256sum | grep -q "^${source%% *} "
-    printf '%s %s %s\n' "${source%% *}" "${output%% *}" "$(wc -c < "$archive.gz")"
-    rm "$archive.gz"
+    source=$(sha256sum < "$work/source-$2.tar")
+    decoded=$(archive_data "$2" | gzip -dc | sha256sum)
+    if [ "$source" != "$decoded" ]; then
+      printf 'Decoded archive differs from source shard %s\n' "$2" >&2
+      exit 1
+    fi
+    output=$(archive_data "$2" | sha256sum)
+    bytes=$(archive_data "$2" | wc -c)
+    printf '%s %s %s %s\n' "$2" "${source%% *}" "${output%% *}" "$bytes"
     exit 0 ;;
 esac
 
 payload() {
   case "$1" in
     stream) printf 'relay-check:%s\n' "$3"; dd if=/dev/zero bs="$5" count="$(( $4 / $5 ))" status=none ;;
-    archive) gzip -nc "/dev/shm/issue59-source-$3.tar" ;;
+    archive) archive_data "$3" ;;
     *) exit 2 ;;
   esac
 }

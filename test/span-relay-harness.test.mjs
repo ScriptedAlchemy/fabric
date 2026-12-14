@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { verifyRecord } from "../scripts/measure-span/relay/summarize.mjs";
-import { verifySample, verifyTopology } from "../scripts/measure-span/relay/measure.mjs";
+import { verifyArchivePreparation, verifySample, verifyTopology } from "../scripts/measure-span/relay/measure.mjs";
+import { archiveInputBacking } from "../scripts/measure-span/relay/snapshot.mjs";
 
 const digest = "ab".repeat(32);
 const originDigest = "cd".repeat(32);
@@ -11,6 +17,95 @@ const root = { provider: { name: "origin" }, argv0: "/bin/sh", exit: { status: 0
 const producer = { provider: { name: "peer" }, argv0: "/work/producer.sh", exit: { status: 0 } };
 const result = { exitCode: 0, signal: null, stdout: `1 ${digest}\n2 ${digest}\n3 ${originDigest}\n`, stderr: "",
   truncated: { stdout: false, stderr: false }, processes: [root, producer, producer] };
+
+test("archive data and digest commands read distinct sources without a prepared copy", { skip: process.platform !== "linux" }, t => {
+  const directory = mkdtempSync(join(tmpdir(), "span-relay-"));
+  t.after(() => {
+    chmodSync(directory, 0o700);
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const script = join(directory, "producer.sh");
+  copyFileSync(new URL("../scripts/measure-span/relay/producer.sh", import.meta.url), script);
+  const run = (...args) => execFileSync("bash", [script, ...args]);
+  const sha256 = input => createHash("sha256").update(input).digest("hex");
+  const stream = Buffer.concat([Buffer.from("relay-check:1\n"), Buffer.alloc(1024)]);
+  assert.deepEqual(run("stream", "data", "1", "1024", "256"), stream);
+  assert.equal(run("stream", "digest", "1", "1024", "256").toString().split(" ")[0], sha256(stream));
+  const sources = [Buffer.from("packages\n".repeat(99)), Buffer.from("native\n".repeat(183))];
+  const names = ["producer.sh", "source-1.tar", "source-2.tar"];
+  for (const [index, source] of sources.entries()) writeFileSync(join(directory, names[index + 1]), source, { mode: 0o444 });
+  chmodSync(directory, 0o500);
+  const proofs = sources.map((source, index) => {
+    const id = String(index + 1);
+    const output = run("archive", "data", id);
+    assert.deepEqual(gunzipSync(output), source);
+    assert.equal(run("archive", "digest", id).toString().split(" ")[0], sha256(output));
+    const proof = run("prepare", id).toString();
+    assert.equal(proof, `${id} ${sha256(source)} ${sha256(output)} ${output.length}\n`);
+    assert.deepEqual(readFileSync(join(directory, names[index + 1])), source);
+    return proof;
+  });
+  assert.deepEqual(readdirSync(directory).sort(), names);
+  const receipt = { ...result, stdout: proofs.join(""), processes: [root, producer] };
+  const pinned = sources.map(sha256);
+  const [first, second] = verifyArchivePreparation(receipt, pinned);
+  assert.notEqual(first.output, second.output);
+
+  chmodSync(directory, 0o700);
+  rmSync(join(directory, names[1]));
+  for (const args of [["archive", "data", "1"], ["archive", "digest", "1"], ["prepare", "1"]]) {
+    const failed = spawnSync("bash", [script, ...args]);
+    assert.equal(failed.error, undefined);
+    assert.notEqual(failed.status, 0, args.join(" "));
+  }
+  writeFileSync(join(directory, names[1]), "changed source\n");
+  const changed = run("prepare", "1").toString();
+  assert.throws(() => verifyArchivePreparation({ ...receipt, stdout: changed + proofs[1] }, pinned), /differs from staged input/);
+});
+
+test("archive preparation refuses malformed sizes, duplicate IDs and a failed remote producer", () => {
+  const output1 = "12".repeat(32);
+  const output2 = "34".repeat(32);
+  const line = (bytes, id = 1) => `${id} ${digest} ${output1} ${bytes}\n`;
+  const second = `2 ${originDigest} ${output2} 123\n`;
+  const prepared = { ...result, stdout: line(42) + second, processes: [root, producer] };
+  const pinned = [digest, originDigest];
+  assert.equal(verifyArchivePreparation(prepared, pinned)[0].bytes, 42);
+  for (const malformed of ["0", "-1", "1e3", "2.5", "Infinity", "9007199254740992", "42 extra"]) {
+    assert.throws(() => verifyArchivePreparation({ ...prepared, stdout: line(malformed) + second }, pinned), /proof|byte count/);
+  }
+  assert.throws(() => verifyArchivePreparation({ ...prepared, stdout: line(42, 2) + second }, pinned), /shard ID/);
+  assert.throws(() => verifyArchivePreparation({ ...prepared, processes: [root, { ...producer, exit: { status: 17 } }] }, pinned),
+    /placed producers/);
+});
+
+test("archive preflight inspects the real export directory and both source paths", { skip: process.platform !== "linux" }, t => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "span-relay-backing-")));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const memory = join(directory, "memory");
+  symlinkSync("/dev/shm", memory);
+  assert.throws(() => archiveInputBacking(memory), /memory resolves to \/dev\/shm on tmpfs/);
+  for (const id of [1, 2]) writeFileSync(join(directory, `source-${id}.tar`), "source " + id);
+  let evidence;
+  try {
+    evidence = archiveInputBacking(directory);
+  } catch (error) {
+    if (!error.message.startsWith(directory + " resolves to ")) throw error;
+    t.skip("Disk-backed fixture requires a local block device");
+    return;
+  }
+  assert.equal(evidence.directory.path, directory);
+  assert.deepEqual(evidence.sources.map(source => [source.id, source.path, source.device]),
+    [1, 2].map(id => [id, join(directory, `source-${id}.tar`), evidence.directory.device]));
+  for (const id of [1, 2]) {
+    const path = join(directory, `source-${id}.tar`);
+    rmSync(path);
+    symlinkSync(memory, path);
+    assert.throws(() => archiveInputBacking(directory), new RegExp(`source-${id}\\.tar resolves to /dev/shm on tmpfs`));
+    rmSync(path);
+    writeFileSync(path, "source " + id);
+  }
+});
 
 test("a relay sample requires every expected digest and successful producer placement", () => {
   assert.deepEqual(verifySample(result, expected), expected.hashes);
