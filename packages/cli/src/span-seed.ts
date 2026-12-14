@@ -11,8 +11,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 const invalid = (detail: string) => new Error(`Invalid Span seed archive. ${detail}`);
 
 function seedPath(path: unknown) {
-  if (typeof path !== "string" || Buffer.byteLength(path) > 4096 || path.includes("\0") ||
-      process.platform === "win32" && /[\\:]/.test(path)) throw invalid("Invalid path.");
+  if (typeof path !== "string" || Buffer.byteLength(path) > 4096 || path.includes("\0")) throw invalid("Invalid path.");
   const parts = path.split("/");
   if (!roots.includes(parts[0]!) || parts.some(part => !part || part === "." || part === ".." || Buffer.byteLength(part) > 255)) {
     throw invalid(`Invalid path ${JSON.stringify(path)}.`);

@@ -150,19 +150,15 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     exported = { name: name.value, response };
     const stopSpan = new AbortController();
     const stopSeed = new AbortController();
-    let seed: Promise<void> | undefined;
     const span = memberSpan(fleet, binaries, providers, origin, request,
       { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend },
-      { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) }, signal => {
-        const seedSignal = AbortSignal.any([signal, stopSeed.signal]);
-        seed ??= publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
-          if (!seedSignal.aborted) {
-            const detail = error instanceof Error ? error.message : String(error);
-            stopSpan.abort(new Error(
-              `Could not initialize the span's shared directories. ${detail}`, { cause: error }));
-          }
-        });
-      });
+      { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) });
+    const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
+    const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
+      if (seedSignal.aborted) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      stopSpan.abort(new Error(`Could not initialize the span's shared directories. ${detail}`, { cause: error }));
+    });
     // Released once, when every member job has settled, whether the span closed, failed or was cancelled, and
     // whether or not anyone holds it.
     const released = span.ended().then(async () => {
@@ -202,7 +198,7 @@ async function removeScratch(dir: string): Promise<string | undefined> {
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend }: Omit<FleetSpanOptions, "home">,
-  io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">, startSeed: (signal: AbortSignal) => void): Span {
+  io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
@@ -215,10 +211,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
         command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
         mounts: memberMounts,
-        onStdin(writer) {
-          startSeed(member.signal);
-          member.onStdin(writer);
-        },
+        onStdin: member.onStdin,
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);
