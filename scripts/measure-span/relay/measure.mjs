@@ -4,11 +4,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { createInterface } from "node:readline";
-import { parseArgs } from "node:util";
+import { archiveMount, verifyArchiveInput, verifyArchiveMount, verifyLiveArchive } from "./archive.mjs";
+import { measurementPlan, MiB } from "./plan.mjs";
 import { bootId, hostSnapshot, sha256 } from "./snapshot.mjs";
 
 const producer = "/work/producer.sh";
-const MiB = 1024 * 1024;
 const emit = value => console.log(JSON.stringify(value));
 
 export function verifyTopology(topology, hosts, report) {
@@ -41,7 +41,7 @@ export function verifyTopology(topology, hosts, report) {
   }
 }
 
-function verifyCommand(result, { origin, peer, producers }) {
+function verifyCommand(result, { origin, peer, producers, members }) {
   assert.equal(result.exitCode, 0, "Span command failed: " + (result.error ?? result.stderr));
   assert.equal(result.signal, null, "Span command terminated by signal");
   assert.deepEqual(result.truncated, { stdout: false, stderr: false });
@@ -52,18 +52,24 @@ function verifyCommand(result, { origin, peer, producers }) {
   const placed = result.processes.filter(record => record.provider.name === peer && record.argv0 === producer && record.exit.status === 0);
   assert.equal(placed.length, producers, "Missing successful placed producers");
   assert.equal(result.processes.length, producers + 1, "Unexpected placed processes");
+  if (members) {
+    for (const process of result.processes) {
+      const provider = members.find(member => member.provider.name === process.provider.name)?.provider;
+      assert.ok(provider && process.provider.id === provider.id, "Process ran on a different provider than its Span member");
+    }
+  }
 }
 
-export function verifySample(result, { hashes, origin, peer, producers }) {
-  verifyCommand(result, { origin, peer, producers });
+export function verifySample(result, { hashes, origin, peer, producers, members }) {
+  verifyCommand(result, { origin, peer, producers, members });
   assert.equal(hashes.length, producers + 1, "Expected a digest for each producer and the origin");
   const expected = hashes.map((hash, index) => (index + 1) + " " + hash).sort();
   assert.deepEqual(result.stdout.trimEnd().split("\n").sort(), expected, "Span output digests differ");
   return hashes;
 }
 
-export function verifyArchivePreparation(result, expectedSources) {
-  verifyCommand(result, { origin: "origin", peer: "peer", producers: 1 });
+export function verifyArchivePreparation(result, expectedSources, members) {
+  verifyCommand(result, { origin: "origin", peer: "peer", producers: 1, members });
   const lines = result.stdout.split("\n");
   assert.equal(lines.pop(), "", "Expected a newline after the archive proof");
   assert.equal(lines.length, 2, "Expected two archive shards");
@@ -113,23 +119,16 @@ export function expectedBytes(producers, bytes, prefix) {
 }
 
 async function measure() {
-  const { values } = parseArgs({ options: {
-    topology: { type: "string" }, cases: { type: "string", multiple: true },
-    rounds: { type: "string", default: "5" }, cpus: { type: "string", default: "4" },
-    "memory-mib": { type: "string", default: "4096" },
-  } });
-  const { cases } = values;
-  assert.ok(values.topology && cases?.length, "Pass --topology FILE and --cases COUNT,MiB,KiB or archive");
-  assert.equal(new Set(cases).size, cases.length, "Duplicate measurement case");
-  const topology = JSON.parse(readFileSync(values.topology, "utf8"));
+  const { topology: path, cases, plans, cpus, memoryMiB, rounds, usesArchives } = measurementPlan(process.argv.slice(2));
+  const topology = JSON.parse(readFileSync(path, "utf8"));
   const { caller, origin, peer } = topology;
   assert.ok(caller.home && caller.interfaces.length && origin.interfaces.length && peer.interfaces.length);
-  const cpus = Number(values.cpus), memoryMiB = Number(values["memory-mib"]), rounds = Number(values.rounds);
-  assert.ok(Number.isInteger(cpus) && cpus > 0 && cpus <= 4);
-  assert.ok(Number.isInteger(memoryMiB) && memoryMiB > 0 && memoryMiB <= 4096);
-  assert.ok(Number.isInteger(rounds) && rounds > 0);
-  const signal = AbortSignal.timeout(40 * 60_000);
+  const publication = process.env.FABRIC_RELAY_ARCHIVE;
+  if (usesArchives) assert.ok(publication, "Archive measurement requires an origin publication from run.py");
   const snapshotsIn = createInterface({ input: process.stdin });
+  const stopped = new AbortController();
+  snapshotsIn.once("close", () => stopped.abort(new Error("The relay launcher closed its input")));
+  const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(40 * 60_000)]);
   const replies = snapshotsIn[Symbol.asyncIterator]();
   async function snapshot(phase, label) {
     const local = hostSnapshot(caller.interfaces);
@@ -140,24 +139,23 @@ async function measure() {
     verifyTopology(topology, hosts);
     return hosts;
   }
-  const checkout = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  const image = "build/native-vm/arm64/";
-  const hashes = Object.fromEntries(["Image", "initramfs.cpio.gz", "manifest.json"].map(file => [file, sha256(readFileSync(image + file))]));
-  const { openSpan } = await import("../../../packages/cli/src/span-open.ts");
-  const plans = cases.map(item => {
-    if (item === "archive") return { kind: "archive", producers: 1, bytes: 0, block: 0 };
-    const [producers, size, chunk] = item.split(",").map(Number);
-    assert.ok([1, 8, 32].includes(producers) && Number.isInteger(size) && size > 0 && size <= 512);
-    assert.ok([16, 64, 256, 1024].includes(chunk) && (size * 1024) % chunk === 0);
-    return { kind: "stream", producers, bytes: size * MiB, block: chunk * 1024 };
-  });
-  const usesArchives = plans.some(plan => plan.kind === "archive");
-  emit({ setup: { checkout, caller: hostname(), callerPid: process.pid, node: process.version, cpus, memoryMiB, cases,
-    topology, hashes, ...(usesArchives && { archiveInput: "/work/source-N.tar" }) } });
-  const streamHashes = new Map(plans.filter(plan => plan.kind === "stream").map(plan =>
-    [plan, expectedBytes(plan.producers, plan.bytes, "relay-check")]));
-  let failures = 0;
   try {
+    let archiveInput;
+    if (usesArchives) {
+      const { value } = await replies.next();
+      archiveInput = verifyArchiveInput(value && JSON.parse(value), topology, publication);
+    }
+    const originProvider = archiveInput?.exporter ?? "origin";
+    const mount = archiveInput ? archiveMount(archiveInput) : { export: "relay-input", at: "/work", mode: "ro" };
+    const checkout = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const image = "build/native-vm/arm64/";
+    const hashes = Object.fromEntries(["Image", "initramfs.cpio.gz", "manifest.json"].map(file => [file, sha256(readFileSync(image + file))]));
+    const { openSpan } = await import("../../../packages/cli/src/span-open.ts");
+    emit({ setup: { checkout, caller: hostname(), callerPid: process.pid, node: process.version, cpus, memoryMiB, cases,
+      topology, hashes, ...(archiveInput && { archiveInput }) } });
+    const streamHashes = new Map(plans.filter(plan => plan.kind === "stream").map(plan =>
+      [plan, expectedBytes(plan.producers, plan.bytes, "relay-check")]));
+    let failures = 0;
     for (let round = 0; round < rounds; round++) {
       const active = "compute-lan/" + round;
       const startup = await snapshot("admission", active);
@@ -167,12 +165,15 @@ async function measure() {
         assert.ok(host.availableKiB >= (20480 + memoryMiB) * 1024, "Guest would cross memory floor on " + host.host);
         assert.ok(host.diskAvailableGiB >= 60, "Host disk below diagnostic floor on " + host.host);
       }
+      if (archiveInput) await verifyLiveArchive(archiveInput, caller.home, signal);
+      signal.throwIfAborted();
       const diagnostics = [];
       const awaiting = performance.now();
-      const span = await openSpan({ home: caller.home, providers: ["origin", "peer"], origin: "origin", backend: "native-vm", cpus, memoryMiB,
-        deadlineMs: 120_000, signal, mounts: [{ export: "relay-input", at: "/work", mode: "ro" }],
+      const span = await openSpan({ home: caller.home, providers: [originProvider, "peer"], origin: originProvider, backend: "native-vm", cpus, memoryMiB,
+        deadlineMs: 120_000, signal, mounts: [mount],
         onDiagnostic(provider, text) { diagnostics.push({ provider: provider.name, text }); } });
       const openMs = performance.now() - awaiting;
+      let archivePreparation;
       try {
         const boot = await span.run("/bin/sh", ["-ec", 'cat ' + bootId + '; FABRIC_SPAN=remote /work/producer.sh boot'], { env: { FABRIC_SPAN: "local" } });
         const bootIds = boot.stdout.trim().split("\n");
@@ -182,10 +183,10 @@ async function measure() {
         assert.ok(boot.processes.some(p => p.provider.name === "peer" && p.argv0 === producer && p.exit.status === 0));
         emit({ opened: { active, openMs, members: span.members, bootIds, startup } });
         let archive;
-        if (usesArchives) {
-          const prepared = await span.run("/bin/sh", ["-ec", 'FABRIC_SPAN=remote /work/producer.sh prepare 1; /work/producer.sh prepare 2'],
+        if (archiveInput) {
+          archivePreparation = await span.run("/bin/sh", ["-ec", 'FABRIC_SPAN=remote /work/producer.sh prepare 1; /work/producer.sh prepare 2'],
             { env: { FABRIC_SPAN: "local" } });
-          archive = verifyArchivePreparation(prepared, topology.archiveSha256);
+          archive = verifyArchivePreparation(archivePreparation, topology.archiveSha256, span.members);
         }
         for (const plan of plans) {
           const { kind, producers, bytes, block } = plan;
@@ -211,7 +212,7 @@ async function measure() {
             const sample = { trial, round, mode, ...plan, payloadBytes, ms, cpuUs, callerThreadUs, eventLoop, before, after, result,
               ...(kind === "archive" && { archive }) };
             try {
-              verifySample(result, { hashes: sampleHashes, origin: "origin", peer: "peer", producers });
+              verifySample(result, { hashes: sampleHashes, origin: "origin", peer: "peer", producers, members: span.members });
               assert.ok(Number(after.caller.load.split(" ")[0]) <= 10, "Acer load exceeds 10 after " + trial + ": " + after.caller.load);
             } catch (error) {
               sample.failure = error.message;
@@ -222,10 +223,12 @@ async function measure() {
         }
       } finally {
         const report = await span.close();
-        emit({ closed: { active, report: { ...report, records: report.records.length }, diagnostics } });
+        emit({ closed: { active, report: { ...report, records: report.records.length }, diagnostics,
+          ...(archivePreparation && { archivePreparation }) } });
         assert.equal(report.error, undefined);
         assert.equal(report.cleanup, undefined);
         verifyTopology(topology, startup, report);
+        if (archiveInput) verifyArchiveMount(archiveInput, report);
         for (const member of report.members) {
           assert.equal(member.backend?.hypervisor, "kvm");
           assert.equal(member.backend.nativeLinuxImage, hashes["manifest.json"]);
@@ -236,6 +239,7 @@ async function measure() {
     assert.equal(failures, 0, "One or more samples failed verification");
   } finally {
     snapshotsIn.close();
+    process.stdin.pause();
   }
 }
 

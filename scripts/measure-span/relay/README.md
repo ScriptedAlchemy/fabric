@@ -4,7 +4,7 @@ Use three physical hosts. Run the caller and its enrolled provider on one host a
 
 Use isolated tags beginning with `b2c-`. Prepare all three checkouts with the lab's `host-checkout` helper. Build with `host-run`. Run all setup before taking the timing guards. In each shell, use the tag's checkout, set `FABRIC_HOME` to `$PWD/home`, and add the checkout's `node_modules/.bin` and the lab Node directory to `PATH`.
 
-Start the provider and export commands in the background through `hssh`. Record the PIDs for cleanup. On the caller host, start the seed and issue one invite per guest host. Transfer the invites into their respective tag directories with mode `0600`.
+Start the providers in the background through `hssh`. Record the PIDs for cleanup. On the caller host, start the seed and issue one invite per guest host. Transfer the invites into their respective tag directories with mode `0600`.
 
 ```sh
 fabric up --fabric-name "$FABRIC_RELAY_TAG" --name caller --listen "$FABRIC_RELAY_CALLER_LAN:0" --no-announce --memory-floor-mib 20480
@@ -31,14 +31,11 @@ For the archive case, stage both pinned shards beside the producer. Keep the dir
 git archive --format=tar 62d8fbe2 packages scripts > input/source-1.tar
 git archive --format=tar 62d8fbe2 native third_party/unkernel/src > input/source-2.tar
 sha256sum input/source-1.tar input/source-2.tar
-relay_input=$(realpath -e input) &&
-  node scripts/measure-span/relay/snapshot.mjs --archive-input "$relay_input" &&
-  fabric share "$relay_input" --as relay-input --mode ro --allow-all-members
 ```
 
-Save the JSON from the backing check. It gives the resolved host paths, mounts, filesystem types, and devices for the directory and the two source files. If you run only stream cases, omit the archives and publish the producer with `fabric share "$PWD/input" --as relay-input --mode ro --allow-all-members`.
+For a stream-only run, omit the archives. Publish the producer with `fabric share "$PWD/input" --as relay-input --mode ro --allow-all-members` and keep that command running until the wrapper exits.
 
-Check `fabric ls` on the caller host and `fabric route origin` on the peer. Make a topology JSON file with a `caller`, `origin` and `peer` object. Each has the helper's `ssh` host name, its `tag`, observed `host` name, `machineIdSha256`, `lan` address and `interfaces` array with the LAN interface first. Add `home` to the caller and `direct` addresses to the guest hosts using the route selected by the peer. For the archive case, set `archiveSha256` at the top level to the two hashes in archive order. Copy this file to `topology.json` in the caller checkout. The issue 59 record contains the lab endpoints and example topology.
+Check `fabric ls` on the caller host and `fabric route origin` on the peer. Make a topology JSON file with a `caller`, `origin` and `peer` object. Each has the helper's `ssh` host name, its `tag`, observed `host` name, `machineIdSha256`, `lan` address and `interfaces` array with the LAN interface first. Add `home` to the caller and `direct` addresses to the guest hosts using the route selected by the peer. For any run that includes `archive`, set `origin.relayInput` to `input` or its absolute path on the origin, and set `archiveSha256` to the two hashes in archive order. Copy this file to `topology.json` in the caller checkout. The issue 59 record contains the lab endpoints and example topology.
 
 From the controller, pass the same topology file to the wrapper. Start with a one-round diagnostic to verify the receipts and tune output size and write size before collecting five alternating pairs. The command below uses the historical equal-payload sizes. Use the sizes selected by the diagnostic for the reported run. The wrapper preflights all three hosts, takes the caller guard first, then lets the lab helper take both guest-host guards in its fixed order. The command requires pinned TLS job receipts over the caller's LAN and a RoCEv2 input mount between the guest hosts.
 
@@ -49,7 +46,9 @@ python3 scripts/measure-span/relay/run.py --helper-directory "$RUN/bin" \
   --cases 1,128,256 --cases 8,16,256 --cases 32,4,256 --cases archive
 ```
 
-In both archive arms, the peer streams gzip from `/work/source-1.tar` and the origin streams gzip from `/work/source-2.tar`. Preparation checks each source hash, decodes a gzip stream to check its contents, and records the gzip hash and compressed byte count. Each measured arm must return both numbered gzip hashes. The timed reads include peer-link I/O. Report this whole-command comparison separately from the historical archive runs with pre-staged input. The comparison includes input reads, compression, and hash placement, so it cannot isolate routing cost.
+Before taking either timing guard, the wrapper checks the real directory and both sources on the origin's local disk and verifies the source hashes. It publishes that directory read-only under a fresh name and holds the publication until Span closes. Every case in the run mounts that publication. Keep `setup.archiveInput` and the round's `closed` record with the samples to verify the backing, the mount, and the preparation receipt.
+
+In both archive arms, the peer streams gzip from `/work/source-1.tar` and the origin streams gzip from `/work/source-2.tar`. Preparation checks each source hash, decodes a gzip stream to check its contents, and records the gzip hash and compressed byte count. The setup and preparation reads warm the host page cache. Each measured arm must return both numbered gzip hashes. The timed reads include peer-link I/O. Report this whole-command comparison separately from the historical archive runs with pre-staged input. The comparison includes input reads, compression, and hash placement, so it cannot isolate routing cost.
 
 Run this command to check the stored summaries and counts against the raw samples. Append `--recompute` to print the calculated values without checking or changing the file.
 
