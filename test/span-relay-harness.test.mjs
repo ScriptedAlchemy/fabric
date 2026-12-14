@@ -175,6 +175,13 @@ test("the relay wrapper waits for its publication before dispatch and retains it
   for (const id of [1, 2]) writeFileSync(join(memory, `source-${id}.tar`), "");
   const helpers = join(directory, "helpers");
   mkdirSync(helpers);
+  const machineId = "0123456789abcdef0123456789abcdef\n";
+  writeFileSync(join(helpers, "machine-id.cjs"), `const fs = require("node:fs");
+const { readFileSync } = fs;
+fs.readFileSync = (path, ...args) => path === "/etc/machine-id"
+  ? Buffer.from(${JSON.stringify(machineId)}) : readFileSync(path, ...args);
+require("node:module").syncBuiltinESMExports();
+`);
   const stub = join(helpers, "stub");
   writeFileSync(stub, `#!/usr/bin/env python3
 import json, os, shlex, signal, sys
@@ -194,7 +201,9 @@ if command == 'hssh':
         args = parts[parts.index(script) + 1:]
         log('origin setup')
         if mode in ('stream', 'memory'):
-            os.execv(os.environ['NODE'], [os.environ['NODE'], os.path.join(os.environ['RELAY'], 'publish.mjs'), *args])
+            preload = os.path.join(os.path.dirname(sys.argv[0]), 'machine-id.cjs')
+            os.execv(os.environ['NODE'], [os.environ['NODE'], '--require', preload,
+                                         os.path.join(os.environ['RELAY'], 'publish.mjs'), *args])
         name = json.loads(sys.stdin.readline())['name']
         if mode == 'stale':
             name = 'relay-archive-' + '0' * 32
@@ -226,7 +235,7 @@ else:
   for (const helper of ["hssh", "host-run", "timed-pair"]) symlinkSync(stub, join(helpers, helper));
   const paths = Object.fromEntries(Object.entries(topology).map(([role, host]) =>
     [role, { ...host, ssh: role, tag: "b2c-test", interfaces: ["lo"] }]));
-  Object.assign(paths.origin, { host: hostname(), machineIdSha256: sha256(readFileSync("/etc/machine-id")), relayInput: memory });
+  Object.assign(paths.origin, { host: hostname(), machineIdSha256: sha256(machineId), relayInput: memory });
   paths.caller.home = directory;
   const topologyFile = join(directory, "topology.json");
   writeFileSync(topologyFile, JSON.stringify({ ...paths, archiveSha256: [digest, originDigest] }));
@@ -283,7 +292,7 @@ sys.exit(child.wait())
   }
 });
 
-test("separate-caller archive samples must match the live publication mounts and recorded preparation", () => {
+test("separate-caller samples must match their Span receipt and archive publication evidence", () => {
   const name = "relay-archive-" + "ab".repeat(16);
   const owner = "SHA256:" + digest;
   const provider = "SHA256:" + originDigest;
@@ -298,14 +307,8 @@ test("separate-caller archive samples must match the live publication mounts and
   const recorded = JSON.parse(readFileSync(historicalRecord));
   const workMount = recorded.distinctArchiveShards.receipts[0].report.members[0].mounts.find(mount => mount.at === "/work");
   assert.ok(workMount.coherent);
-  const memberReceipt = { members: report.members.map((member, index) => ({ ...member,
-    provider: { ...member.provider, id: index === 0 ? owner : provider }, mounts: [{ ...workMount, export: name }],
-    backend: { hypervisor: "kvm", nativeLinuxImage: digest }, onlineCpus: 4 })) };
+  const alternatePeer = "SHA256:" + "ef".repeat(32);
   const gzip = ["12".repeat(32), "34".repeat(32)];
-  const processes = [root, producer].map((process, index) => ({ ...process, provider: memberReceipt.members[index].provider }));
-  const archivePreparation = { ...result, processes, stdout: archiveSha256.map((source, index) =>
-    `${index + 1} ${source} ${gzip[index]} ${index + 42}\n`).join("") };
-  const archive = verifyArchivePreparation(archivePreparation, archiveSha256);
   const record = {
     runs: [], sessions: [], distinctArchiveShards: { runs: [], sessions: [] }, tuning: { runs: [] },
     separateCaller: {
@@ -316,8 +319,16 @@ test("separate-caller archive samples must match the live publication mounts and
   };
   for (let round = 0; round < 5; round++) {
     const active = "compute-lan/" + round;
+    const ids = [owner, round === 1 ? alternatePeer : provider];
+    const members = report.members.map((member, index) => ({ ...member,
+      provider: { ...member.provider, id: ids[index] }, mounts: [{ ...workMount, export: name }],
+      backend: { hypervisor: "kvm", nativeLinuxImage: digest }, onlineCpus: 4 }));
+    const processes = [root, producer].map((process, index) => ({ ...process, provider: { ...members[index].provider } }));
+    const archivePreparation = { ...result, processes: structuredClone(processes), stdout: archiveSha256.map((source, index) =>
+      `${index + 1} ${source} ${gzip[index]} ${index + 42}\n`).join("") };
+    const archive = verifyArchivePreparation(archivePreparation, archiveSha256);
     record.separateCaller.sessions.push({ active, startup: hosts, bootIds: [randomUUID(), randomUUID()] });
-    record.separateCaller.receipts.push({ active, report: memberReceipt, archivePreparation });
+    record.separateCaller.receipts.push({ active, report: { members }, archivePreparation });
     for (const mode of round % 2 ? ["digest", "relay"] : ["relay", "digest"]) {
       record.separateCaller.runs.push({ kind: "archive", mode, round, producers: 1, bytes: 0, block: 0, payloadBytes: 42, archive,
         ms: 1, cpuUs: { user: 1, system: 1 }, callerThreadUs: { user: 1, system: 1 }, before: hosts, after: hosts,
@@ -335,14 +346,63 @@ test("separate-caller archive samples must match the live publication mounts and
     [saved => { saved.receipts[0].report.members[1].mounts[0].export = "relay-input"; }, /different archive publication/],
     [saved => delete saved.receipts[0].report.members[1].mounts[0].coherent, /different archive publication/],
     [saved => delete saved.receipts[0].archivePreparation, /missing archive preparation/i],
-    [saved => { saved.receipts[0].archivePreparation.stdout = archivePreparation.stdout.replace(" 42\n", " 0\n"); }, /malformed archive proof/i],
-    [saved => { saved.receipts[0].archivePreparation.processes[1].provider = memberReceipt.members[0].provider; }, /placed producers/],
+    [saved => {
+      const proof = saved.receipts[0].archivePreparation;
+      proof.stdout = proof.stdout.replace(" 42\n", " 0\n");
+    }, /malformed archive proof/i],
+    [saved => {
+      const { report, archivePreparation } = saved.receipts[0];
+      archivePreparation.processes[1].provider = report.members[0].provider;
+    }, /placed producers/],
     [saved => { saved.runs[0].archive[1].output = digest; }, /differs from guest preparation/],
     [saved => { saved.runs[0].result.stdout = `1 ${gzip[0]}\n2 ${digest}\n`; }, /retained samples failed verification/i],
   ]) {
     const changed = structuredClone(record);
     mutate(changed.separateCaller);
     assert.throws(() => verifyRecord(changed), message);
+  }
+
+  const bytes = 1024 * 1024;
+  const streamOutput = [1, 2].map(id => {
+    const payload = Buffer.concat([Buffer.from(`relay-check:${id}\n`), Buffer.alloc(bytes)]);
+    return `${id} ${sha256(payload)}\n`;
+  }).join("");
+  for (const mixed of [false, true]) {
+    const series = structuredClone(record);
+    const saved = series.separateCaller;
+    const streams = saved.runs.map(({ archive, ...run }) => ({ ...run, kind: "stream", bytes, block: 256 * 1024,
+      payloadBytes: bytes + Buffer.byteLength("relay-check:1\n"), result: { ...structuredClone(run.result), stdout: streamOutput } }));
+    if (!mixed) {
+      delete saved.setup.archiveInput;
+      for (const receipt of saved.receipts) delete receipt.archivePreparation;
+    }
+    saved.runs = mixed ? [...saved.runs, ...streams] : streams;
+    Object.assign(series, summarizeRecord(series));
+    assert.equal(verifyRecord(series).checks.successfulRemoteProducers, mixed ? 20 : 10);
+
+    for (const [mutate, message] of [
+      [stream => { stream.result.processes[1].provider.id = "SHA256:" + "ff".repeat(32); }, /retained samples failed verification/i],
+      [stream => { stream.result.processes[0].provider.id = provider; }, /retained samples failed verification/i],
+      [stream => { delete stream.result.processes[1].provider.id; }, /retained samples failed verification/i],
+      [stream => { stream.result.processes[1].provider.id = alternatePeer; }, /retained samples failed verification/i],
+      [(stream, receipt) => {
+        delete stream.result.processes[1].provider.id;
+        delete receipt.report.members[1].provider.id;
+      }, /valid provider ID/],
+      [(stream, receipt) => {
+        stream.result.processes[1].provider.id = "invalid";
+        receipt.report.members[1].provider.id = "invalid";
+      }, /valid provider ID/],
+      [(stream, receipt) => {
+        stream.result.processes[1].provider.id = owner;
+        receipt.report.members[1].provider.id = owner;
+      }, /distinct provider IDs/],
+    ]) {
+      const changed = structuredClone(series);
+      const stream = changed.separateCaller.runs.find(run => run.kind === "stream" && run.round === 0);
+      mutate(stream, changed.separateCaller.receipts[0]);
+      assert.throws(() => verifyRecord(changed), message);
+    }
   }
 });
 

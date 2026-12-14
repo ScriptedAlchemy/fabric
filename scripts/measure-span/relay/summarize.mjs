@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseProviderId } from "@fabric/contract";
 import { verifyArchiveInput, verifyArchiveMount } from "./archive.mjs";
 import { expectedBytes, verifyArchivePreparation, verifySample, verifyTopology } from "./measure.mjs";
 import { MiB } from "./plan.mjs";
@@ -14,7 +15,7 @@ function range(values) {
     min: rounded(sorted[0]), max: rounded(sorted.at(-1)) };
 }
 
-function summarizeRuns(runs, topology, { split = false, threeHosts = false, archiveRounds } = {}) {
+function summarizeRuns(runs, topology, { split = false, threeHosts = false, separateRounds } = {}) {
   const groups = new Map();
   const streamHashes = new Map();
   let successfulRemoteProducers = 0;
@@ -25,18 +26,16 @@ function summarizeRuns(runs, topology, { split = false, threeHosts = false, arch
     assert.ok(run.mode === "relay" || run.mode === "digest");
     assert.ok(Number.isInteger(run.round) && run.round >= 0);
     assert.ok(Number.isFinite(run.ms) && run.ms > 0);
+    const trial = threeHosts ? separateRounds.get(link + "/" + run.round) : undefined;
+    if (threeHosts) assert.ok(trial, "Missing guest evidence for trial");
     let hashes;
-    let members;
     if (run.kind === "archive") {
       const shards = split ? run.archive : [run.archive, run.archive];
       assert.equal(shards.length, 2);
       if (split) assert.notEqual(shards[0].source, shards[1].source);
       if (threeHosts) {
-        const prepared = archiveRounds.get(run.round);
-        assert.ok(prepared, "Missing archive preparation for trial");
-        assert.deepEqual(shards, prepared.archive, "Archive sample differs from guest preparation");
+        assert.deepEqual(shards, trial.archive, "Archive sample differs from guest preparation");
         assert.deepEqual([run.producers, run.bytes, run.block], [1, 0, 0], "Invalid archive trial");
-        members = prepared.members;
       }
       hashes = shards.map(shard => shard.output);
       assert.equal(run.payloadBytes, shards[0].bytes);
@@ -52,7 +51,7 @@ function summarizeRuns(runs, topology, { split = false, threeHosts = false, arch
     }
     try {
       assert.equal(run.failure, undefined);
-      verifySample(run.result, { hashes, origin: "origin", peer: "peer", producers: run.producers, members });
+      verifySample(run.result, { hashes, origin: "origin", peer: "peer", producers: run.producers, members: trial?.receiptMembers });
       successfulRemoteProducers += run.producers;
     } catch {
       failedSamples++;
@@ -107,11 +106,11 @@ export function summarizeRecord(record) {
   const identical = summarizeRuns(record.runs.filter(run => run.kind === "archive"), record.topologies);
   const split = summarizeRuns(record.distinctArchiveShards.runs, record.topologies, { split: true });
   const separate = record.separateCaller;
-  const archiveRounds = new Map();
+  const separateRounds = new Map();
   if (separate?.runs.length) {
-    const archiveRuns = separate.runs.filter(run => run.kind === "archive");
+    const archiveRounds = new Set(separate.runs.filter(run => run.kind === "archive").map(run => "compute-lan/" + run.round));
     const archiveInput = separate.setup.archiveInput;
-    if (archiveRuns.length || archiveInput) verifyArchiveInput(archiveInput, separate.topology, archiveInput?.name);
+    if (archiveRounds.size || archiveInput) verifyArchiveInput(archiveInput, separate.topology, archiveInput?.name);
     assert.equal(separate.sessions.length, separate.receipts.length);
     const receipts = new Map(separate.receipts.map(receipt => [receipt.active, receipt]));
     assert.equal(receipts.size, separate.receipts.length, "Repeated Span receipt");
@@ -120,6 +119,9 @@ export function summarizeRecord(record) {
       assert.ok(receipt, "Missing Span receipt");
       const { report } = receipt;
       verifyTopology(separate.topology, startup, report);
+      const ids = report.members.map(member => member.provider.id);
+      assert.ok(ids.every(id => parseProviderId(id).ok), "Span members need valid provider IDs");
+      assert.equal(new Set(ids).size, ids.length, "Span members need distinct provider IDs");
       assert.equal(report.error, undefined);
       assert.equal(report.cleanup, undefined);
       if (archiveInput) verifyArchiveMount(archiveInput, report);
@@ -128,16 +130,14 @@ export function summarizeRecord(record) {
         assert.equal(member.backend.nativeLinuxImage, separate.setup.hashes["manifest.json"]);
         assert.equal(member.onlineCpus, separate.setup.cpus);
       }
-    }
-    for (const { round } of archiveRuns) {
-      if (archiveRounds.has(round)) continue;
-      const receipt = receipts.get("compute-lan/" + round);
-      assert.ok(receipt?.archivePreparation, "Missing archive preparation for trial");
-      const members = receipt.report.members;
-      archiveRounds.set(round, { members, archive: verifyArchivePreparation(receipt.archivePreparation, separate.topology.archiveSha256, members) });
+      let archive;
+      if (archiveRounds.has(active)) {
+        assert.ok(receipt.archivePreparation, "Missing archive preparation for trial");
+        archive = verifyArchivePreparation(receipt.archivePreparation, separate.topology.archiveSha256, report.members);
+      }
+      separateRounds.set(active, { receiptMembers: report.members, archive });
     }
     for (const run of separate.runs) {
-      assert.ok(separate.sessions.some(session => session.active === "compute-lan/" + run.round), "Missing guest evidence for trial");
       for (const hosts of [run.before, run.after]) {
         verifyTopology(separate.topology, hosts);
         assert.ok(Number(hosts.caller.load.split(" ")[0]) <= 10, "Acer was above the timing load limit");
@@ -145,7 +145,7 @@ export function summarizeRecord(record) {
     }
   }
   const third = separate?.runs.length ? summarizeRuns(separate.runs, separate.topology,
-    { split: true, threeHosts: true, archiveRounds }) : { summary: [], failedSamples: 0, successfulRemoteProducers: 0 };
+    { split: true, threeHosts: true, separateRounds }) : { summary: [], failedSamples: 0, successfulRemoteProducers: 0 };
   const results = [bulk, identical, split, third];
   const bootIds = [record.sessions, record.distinctArchiveShards.sessions, record.separateCaller?.sessions ?? []].flatMap(sessions =>
     sessions.flatMap(({ bootIds }) => {
