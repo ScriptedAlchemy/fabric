@@ -642,6 +642,128 @@ test("matched Span comparisons use complete verified cold, first and steady seri
   }
 });
 
+test("resume rejects and remeasures matched runs without required evidence", async t => {
+  const root = await mkdtemp(join(tmpdir(), "test-span-remeasure-"));
+  const out = await mkdtemp(join(tmpdir(), "test-span-remeasure-records-"));
+  t.after(() => Promise.all([root, out].map(directory => rm(directory, { recursive: true, force: true }))));
+  const providers = ["a", "b"].map(id => ({ id, name: id }));
+  const physicalHosts = ["A", "B"].map(hostIdentity);
+  const options = {
+    root, providers, physicalHosts, rounds: 1, cpus: 2, backend: "wasm", workload: "command",
+    execution: executionFor(providers), matchedControls: true,
+    work: { command: ["/bin/sh"], expected: new Map([["proof", digest("output")]]), output: "out" },
+    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+    sampleLoad: async () => [], signal: t.signal,
+  };
+  const calls = [];
+  let changeAttempt = attempt => attempt;
+  const adapter = {
+    async run({ providers: members, cpus, env, repeat }) {
+      calls.push({ providers: members, cpus, repeat: Boolean(repeat) });
+      await writeFile(join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "proof"), "output");
+      if (repeat) await writeFile(join(root, repeat.env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "proof"), "output");
+      const records = members.slice(1).map(provider => ({ provider, exit: { status: 0 } }));
+      return changeAttempt({ exit: { status: 0 }, records, work: { start: 0, end: 10 },
+        members: members.map(provider => ({ provider, onlineCpus: cpus })),
+        agentDiagnostics: members.map((provider, i) => ({ provider,
+          text: `fabric-span: boot-id=0000000${i + 1}-0000-0000-0000-000000000000` })),
+        lifecycle: { openMs: 3, firstMs: 10, closeMs: 2,
+          ...(repeat && { steadyMs: 4, steady: { exit: { status: 0 }, records } }) } });
+    },
+  };
+  const valid = await runSpanBenchmark({ ...options, ...adapter });
+  assert.equal(valid.complete, true);
+  await (await openSpanRecord(out, valid.plan)).write(valid);
+  const validOpened = await openSpanRecord(out, valid.plan);
+  assert.equal(validOpened.complete, true);
+  const withReuse = (run, update) => ({ ...run, reuse: { ...run.reuse, ...update } });
+  const withMember = (run, update) => {
+    const [origin, peer] = run.reservation.members;
+    return { ...run, reservation: { ...run.reservation, members: [origin, { ...peer, ...update }] } };
+  };
+  const evidenceCases = [
+    ["missing boot evidence", run => ({ ...run, reuse: { ...run.reuse, bootIds: [] } })],
+    ["changed boot evidence", run => ({ ...run, agentDiagnostics: [] })],
+    ["null diagnostic", run => ({ ...run, agentDiagnostics: [null, ...run.agentDiagnostics.slice(1)] })],
+    ["diagnostic without provider", run => ({ ...run,
+      agentDiagnostics: [{ text: run.agentDiagnostics[0].text }, ...run.agentDiagnostics.slice(1)] })],
+    ["wrong aggregate budget", run => ({ ...run, reservation: { ...run.reservation, cpus: 99 } })],
+    ["wrong memory budget", run => ({ ...run, reservation: { ...run.reservation,
+      memoryMiB: run.reservation.members.length * 99, members: run.reservation.members.map(member => ({ ...member, memoryMiB: 99 })) } })],
+    ["wrong peer CPU reservation", run => withMember(run, { cpus: 1 })],
+    ["wrong peer memory reservation", run => withMember(run, { memoryMiB: 99 })],
+    ["wrong online CPU count", run => ({ ...run, memberReceipts: [
+      run.memberReceipts[0], { ...run.memberReceipts[1], onlineCpus: 1 },
+    ] })],
+    ["missing member", run => ({ ...run, memberReceipts: run.memberReceipts.slice(1) })],
+    ["malformed member", run => ({ ...run, reservation: { ...run.reservation, members: [null, ...run.reservation.members.slice(1)] } })],
+    ["missing close", run => ({ ...run, reuse: { ...run.reuse, closeMs: undefined } })],
+    ["first time differs from work time", run => withReuse(run, { firstMs: run.workMs + 1 })],
+    ["duplicate boot mapping", run => {
+      const [first] = run.reuse.bootIds;
+      return { ...run, reuse: { ...run.reuse, bootIds: [{ ...first }, { ...first }] } };
+    }],
+    ["foreign member substitution", run => ({
+      ...run,
+      reservation: { ...run.reservation, members: run.reservation.members.map((member, index) => index === 1 ? { ...member, provider: { id: "foreign", name: "foreign" } } : member) },
+      memberReceipts: run.memberReceipts.map((member, index) => index === 1 ? { ...member, provider: { id: "foreign", name: "foreign" } } : member),
+      reuse: { ...run.reuse, bootIds: run.reuse.bootIds.map((item, index) => index === 1 ? { ...item, provider: { id: "foreign", name: "foreign" } } : item) },
+    })],
+    ["missing steady evidence", run => ({ ...run, reuse: { ...run.reuse, steady: undefined } })],
+    ["failed steady exit", run => withReuse(run, { steady: { ...run.reuse.steady, exit: { status: 1 } } })],
+    ["missing steady time", run => withReuse(run, { steadyMs: undefined })],
+    ["zero steady time", run => withReuse(run, { steadyMs: 0 })],
+    ["invalid steady time", run => withReuse(run, { steadyMs: "4" })],
+    ["empty steady evidence", run => withReuse(run, { steady: {} }), "warmup"],
+  ];
+  const isSpanPair = run => run.arm === "persistent-span";
+  for (const [name, mutate, phase = "runs"] of evidenceCases) await t.test(name, async () => {
+    calls.length = 0;
+    const badRecord = { ...valid, [phase]: valid[phase].map(run => isSpanPair(run) ? mutate(run) : run) };
+    const badOut = await mkdtemp(join(out, "bad-"));
+    await (await openSpanRecord(badOut, valid.plan)).write(badRecord);
+    const opened = await openSpanRecord(badOut, valid.plan);
+    assert.equal(opened.complete, false);
+    assert.equal(opened.previous[phase].some(isSpanPair), false);
+    const remeasured = await runSpanBenchmark({ ...options, ...adapter, previous: opened.previous });
+    assert.deepEqual(calls, [{ providers, cpus: 2, repeat: true }]);
+    assert.equal(remeasured.complete, true);
+    const replacement = remeasured[phase].filter(isSpanPair);
+    assert.equal(replacement.length, 1);
+    assert.deepEqual(replacement[0].errors, []);
+    assert.equal(replacement[0].workMs, 10);
+  });
+  calls.length = 0;
+  const reused = await runSpanBenchmark({ ...options, ...adapter, previous: validOpened.previous });
+  assert.equal(calls.length, 0, "valid evidence is not remeasured");
+  assert.equal(reused.complete, true);
+
+  await t.test("in-memory progress also remeasures a missing receipt", async () => {
+    const runs = valid.runs.map(run => isSpanPair(run) ? { ...run, memberReceipts: [] } : run);
+    const result = await runSpanBenchmark({ ...options, ...adapter, previous: { ...validOpened.previous, runs } });
+    assert.deepEqual(calls, [{ providers, cpus: 2, repeat: true }]);
+    assert.equal(result.runs.find(isSpanPair).memberReceipts.length, 2);
+  });
+
+  const bootError = "Matched Span arm did not prove a distinct boot for each member";
+  for (const [name, mutate, error] of [
+    ["two boot IDs from one provider", attempt => ({ ...attempt,
+      agentDiagnostics: attempt.agentDiagnostics.map(item => ({ ...item, provider: providers[0] })) }), bootError],
+    ["one boot ID shared by two providers", attempt => ({ ...attempt,
+      agentDiagnostics: attempt.agentDiagnostics.map(item => ({ ...item, text: attempt.agentDiagnostics[0].text })) }), bootError],
+    ["duplicate receipt", attempt => ({ ...attempt, members: [...attempt.members, attempt.members[1]] }),
+      "b did not report 2 online vCPUs"],
+    ["unexpected receipt", attempt => ({ ...attempt, members: [...attempt.members,
+      { provider: { id: "other", name: "other" }, onlineCpus: 2 }] }), "Unexpected matched Span member receipt"],
+    ["missing steady time", attempt => ({ ...attempt, lifecycle: { ...attempt.lifecycle, steadyMs: undefined } }),
+      "Invalid matched Span lifecycle timings"],
+  ]) await t.test(`live run reports ${name}`, async () => {
+    changeAttempt = mutate;
+    const measured = await runSpanBenchmark({ ...options, ...adapter, only: ["persistent-span"], maxRuns: 1 });
+    assert.deepEqual(measured.warmup[0].errors, [error]);
+  });
+});
+
 test("distributed Span phases count only successful exits on selected remote members", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-remote-evidence-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -761,7 +883,14 @@ test("Span preflights the reservations of only the selected missing steps", asyn
     sampleLoad: async () => [], signal: t.signal,
     async run({ providers, cpus, memoryMiB, repeat }) {
       calls.push([providers.map(({ id }) => id), cpus, memoryMiB, Boolean(repeat)]);
-      return { exit: { status: 0 }, records: [], members: [], agentDiagnostics: [] };
+      const records = providers.slice(1).map(provider => ({ provider, exit: { status: 0 } }));
+      return {
+        exit: { status: 0 }, records,
+        members: providers.map(provider => ({ provider, onlineCpus: cpus })),
+        agentDiagnostics: providers.map((provider, index) => ({ provider,
+          text: `fabric-span: boot-id=0000000${index + 1}-0000-0000-0000-000000000000` })),
+        ...(repeat && { lifecycle: { openMs: 1, firstMs: 2, closeMs: 1, steadyMs: 1, steady: { exit: { status: 0 }, records } } }),
+      };
     },
   };
   let previous;

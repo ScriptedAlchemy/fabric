@@ -260,7 +260,9 @@ export interface SpanPlan {
   tier?: string;
   backend: Backend;
   cpus: number;
+  memoryMiB: number;
   providers: string[];
+  providerIds: string[];
   rounds: number;
   /** The batch arm takes part in this many of the measured rounds, the first ones. */
   batchRounds?: number;
@@ -331,11 +333,84 @@ export function spanPlan({ workload, work, tier, backend, cpus, providers, round
     execution, providers, physicalHosts, exporter, clientHost,
   }));
   return { schema: 2, workload, ...(tier !== undefined && { tier }), backend, cpus, providers: providers.map(provider => provider.name),
-    rounds, ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup, ...(matchedControls && { matchedControls: true }),
+    providerIds: providers.map(provider => provider.id), memoryMiB: execution.memoryMiB, rounds,
+    ...(batchRounds !== undefined && batchRounds < rounds && { batchRounds }), warmup, ...(matchedControls && { matchedControls: true }),
     inputsSha256, resumable: execution.mounts.length === 0 };
 }
 
 const sameSpanPlan = (a: unknown, b: SpanPlan) => canonical(a) === canonical(b);
+
+const spanBootIdPattern = /^fabric-span: boot-id=([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
+
+function parseSpanBoots(targetIds: readonly string[], agentDiagnostics: SpanMeasurement["agentDiagnostics"]) {
+  if (!Array.isArray(agentDiagnostics)) return;
+  const targets = new Set(targetIds);
+  const byProvider = new Map<string, NonNullable<SpanMeasurement["reuse"]>["bootIds"][number]>();
+  const seenBoots = new Set<string>();
+  for (const diagnostic of agentDiagnostics) {
+    if (typeof diagnostic?.provider?.id !== "string" || typeof diagnostic.text !== "string") return;
+    const { provider, text } = diagnostic;
+    if (!targets.has(provider.id)) continue;
+    const bootId = spanBootIdPattern.exec(text)?.[1]?.toLowerCase();
+    if (!bootId) continue;
+    if (byProvider.has(provider.id) || seenBoots.has(bootId)) return;
+    byProvider.set(provider.id, { provider, bootId });
+    seenBoots.add(bootId);
+  }
+  if (byProvider.size === targetIds.length) return targetIds.map(id => byProvider.get(id)!);
+}
+
+function armAllocation(plan: SpanPlan, arm: Phase) {
+  const distributed = arm === "span" || arm === "persistent-span";
+  const wide = arm === "wide" || arm === "supervised-wide" || arm === "persistent-wide";
+  return {
+    targetIds: plan.providerIds.slice(0, distributed ? plan.providerIds.length : 1),
+    cpus: plan.cpus * (wide ? plan.providerIds.length : 1),
+    memoryMiB: plan.memoryMiB * (wide && plan.matchedControls ? plan.providerIds.length : 1),
+  };
+}
+
+const positiveTime = (ms: number | null | undefined): ms is number => ms != null && Number.isFinite(ms) && ms > 0;
+
+function validLifecycleTimes(timing: NonNullable<SpanBenchAttempt["lifecycle"]>, workMs: number | null, persistent: boolean) {
+  return Number.isFinite(timing.openMs) && timing.openMs >= 0 && Number.isFinite(timing.closeMs) && timing.closeMs >= 0 &&
+    positiveTime(timing.firstMs) && timing.firstMs === workMs && (!persistent || positiveTime(timing.steadyMs));
+}
+
+/** Failed attempts stay visible. A successful matched sample must carry its complete evidence shape. */
+function isResumableSpanRun(run: SpanMeasurement, plan: SpanPlan) {
+  if (run.exitCode !== 0 || run.errors.length > 0) return true;
+  if (!plan.matchedControls || ["alone", "batch", "one", "wide"].includes(run.arm)) return true;
+  const { targetIds, cpus, memoryMiB } = armAllocation(plan, run.arm);
+  const count = targetIds.length;
+  const { reuse, reservation } = run;
+  const persistent = run.arm.startsWith("persistent-");
+  if (!reuse || !reservation || !validLifecycleTimes(reuse, run.workMs, persistent) ||
+      reservation.cpus !== cpus * count || reservation.memoryMiB !== memoryMiB * count ||
+      !Array.isArray(reservation.members) || reservation.members.length !== count ||
+      !Array.isArray(run.memberReceipts) || run.memberReceipts.length !== count ||
+      !Array.isArray(reuse.bootIds) || reuse.bootIds.length !== count) return false;
+  const { steady } = reuse;
+  if (persistent || steady !== undefined) {
+    if (!steady?.exit || typeof steady.exit !== "object" || !("status" in steady.exit) || steady.exit.status !== 0 ||
+        !Array.isArray(steady.errors) || steady.errors.length || !Array.isArray(steady.hashes) ||
+        !steady.hashes.every(hash => typeof hash?.path === "string") || !Array.isArray(steady.records) ||
+        !steady.records.every(record => typeof record?.provider?.id === "string" && record.exit && typeof record.exit === "object")) return false;
+  }
+  const boots = parseSpanBoots(targetIds, run.agentDiagnostics);
+  return boots !== undefined && boots.every(({ provider: { id }, bootId }) =>
+    reuse.bootIds.some(item => item?.provider?.id === id && item.bootId === bootId) &&
+    reservation.members.some(item => item?.provider?.id === id && item.cpus === cpus && item.memoryMiB === memoryMiB) &&
+    run.memberReceipts.some(item => item?.provider?.id === id && item.onlineCpus === cpus));
+}
+
+function resumableProgress(progress: SpanProgress, plan: SpanPlan): SpanProgress {
+  return {
+    ...progress,
+    warmup: progress.warmup.filter(run => isResumableSpanRun(run, plan)),
+    runs: progress.runs.filter(run => isResumableSpanRun(run, plan)),
+  };
+}
 
 /** The record in DIRECTORY that has this plan, finished or not. */
 async function findSpanRecord(directory: string, plan: SpanPlan) {
@@ -353,7 +428,10 @@ async function findSpanRecord(directory: string, plan: SpanPlan) {
         (mix !== undefined && !Array.isArray(mix.alone))) {
       throw new Error(`${path} has this benchmark's plan but not its run lists`);
     }
-    return { path, complete, progress: { plan, startedAt, kernels, alone: mix?.alone ?? [], warmup, runs } satisfies SpanProgress };
+    const progress = { plan, startedAt, kernels, alone: mix?.alone ?? [], warmup, runs } satisfies SpanProgress;
+    const resumable = resumableProgress(progress, plan);
+    const evidenceComplete = resumable.warmup.length === progress.warmup.length && resumable.runs.length === progress.runs.length;
+    return { path, complete: complete && evidenceComplete, progress: resumable };
   }
   return undefined;
 }
@@ -403,21 +481,21 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     ...orders.flatMap((order, index) => order.map((arm): SpanStep => ({ phase: "runs", round: index + 1, arm }))),
   ];
   const kernels = new Set(previous?.kernels);
-  const done = { alone: [...previous?.alone ?? []], warmup: [...previous?.warmup ?? []], runs: [...previous?.runs ?? []] };
+  function allocation(arm: Phase) {
+    const { targetIds, cpus: count, memoryMiB } = armAllocation(plan, arm);
+    return { targets: providers.slice(0, targetIds.length), count, memoryMiB, targetIds };
+  }
+  const validResumeEvidence = (run: SpanMeasurement) => isResumableSpanRun(run, plan);
+  const done = {
+    alone: [...previous?.alone ?? []],
+    warmup: [...previous?.warmup ?? []].filter(validResumeEvidence),
+    runs: [...previous?.runs ?? []].filter(validResumeEvidence),
+  };
   const finished = (step: SpanStep) => done[step.phase].some(run => run.round === step.round && run.arm === step.arm && run.job === step.job);
   const batchSize = ({ cpus: jobCpus, memoryMiB }: SpanMix["jobs"][number]) => ({
     cpus: Math.min(cpus, jobCpus),
     ...(memoryMiB !== undefined && { memoryMiB }),
   });
-  function allocation(arm: Phase) {
-    const distributed = arm === "span" || arm === "persistent-span";
-    const wide = arm === "wide" || arm === "supervised-wide" || arm === "persistent-wide";
-    return {
-      targets: distributed ? [...providers] : [origin],
-      count: cpus * (wide ? providers.length : 1),
-      memoryMiB: options.execution.memoryMiB * (options.matchedControls && wide ? providers.length : 1),
-    };
-  }
   const limits = new Map(options.execution.providers.map(({ id, limits }) => [id, limits]));
   function shortages(provider: SpanProvider, count: number, memoryMiB: number) {
     const { cores, maxGuestMemoryMiB } = limits.get(provider.id)!;
@@ -445,7 +523,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     }
   }
   const verified = (run: SpanMeasurement) => run.exitCode === 0 && !run.errors.length &&
-    run.workMs !== null && Number.isFinite(run.workMs) && run.workMs >= 0;
+    run.workMs !== null && Number.isFinite(run.workMs) && run.workMs >= 0 && validResumeEvidence(run);
   const baseline = new Map<string, number>();
   const learn = (run: SpanMeasurement) => {
     if (!verified(run)) return;
@@ -461,7 +539,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const repeatDirectory = `${runDirectory}-steady`;
     const steady = join(root, repeatDirectory);
     const distributed = arm === "span" || arm === "persistent-span";
-    const persistent = arm === "persistent-one" || arm === "persistent-wide" || arm === "persistent-span";
+    const persistent = arm.startsWith("persistent-");
     const supervise = distributed || arm === "supervised" || arm === "supervised-wide" || persistent;
     const measured = mix && (solo ? mix.jobs.filter(job => job.id === solo) : mix.jobs);
     await mkdir(output, { recursive: true });
@@ -471,7 +549,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const environment = (path: string) => ({ FABRIC_SPAN_OUTPUT: `${path}/${work.output}`,
         ...(workload === "mix" && { FABRIC_SPAN_RUN: path, FABRIC_SPAN_PROBE_STOP: "" }) });
       const env = environment(guestDirectory);
-      const { targets, count, memoryMiB } = allocation(arm);
+      const { targets, count, memoryMiB, targetIds } = allocation(arm);
       const remoteTargets = targets.slice(1);
       const successfulRemote = ({ provider, exit }: SpanResult["records"][number]) =>
         "status" in exit && exit.status === 0 && remoteTargets.some(target => target.id === provider.id);
@@ -516,10 +594,12 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       const members = results.flatMap(result => result.members);
       if (reservation) {
         for (const expected of reservation.members) {
-          if (members.find(member => member.provider.id === expected.provider.id)?.onlineCpus !== expected.cpus) {
+          const matching = members.filter(member => member.provider.id === expected.provider.id);
+          if (matching.length !== 1 || matching[0]?.onlineCpus !== expected.cpus) {
             errors.push(`${expected.provider.name} did not report ${expected.cpus} online vCPUs`);
           }
         }
+        if (members.some(member => !targetIds.includes(member.provider.id))) errors.push("Unexpected matched Span member receipt");
       }
       const records = results.flatMap(result => result.records);
       const agentDiagnostics = results.flatMap(result => result.agentDiagnostics);
@@ -557,17 +637,13 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       if (options.matchedControls && supervise) {
         if (!lifecycle) errors.push("Missing matched Span lifecycle timings");
         else {
-          const bootIds = targets.flatMap(provider => {
-            const ids = agentDiagnostics.filter(item => item.provider.id === provider.id)
-              .map(item => /^fabric-span: boot-id=([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(item.text)?.[1]?.toLowerCase())
-              .filter(id => id !== undefined);
-            return ids.length === 1 ? [{ provider, bootId: ids[0]! }] : [];
-          });
-          if (bootIds.length !== targets.length || new Set(bootIds.map(item => item.bootId)).size !== targets.length) {
+          const bootIds = parseSpanBoots(targetIds, agentDiagnostics);
+          if (!bootIds) {
             errors.push("Matched Span arm did not prove a distinct boot for each member");
           }
           const { steady: repeated, ...timings } = lifecycle;
-          reuse = { ...timings, bootIds };
+          reuse = { ...timings, bootIds: bootIds ?? [] };
+          if (workMs !== null && !validLifecycleTimes(lifecycle, workMs, persistent)) errors.push("Invalid matched Span lifecycle timings");
           if (!repeated && persistent) errors.push("Persistent Span did not run the steady command");
           else if (repeated) {
             const verified = await verify(join(steady, work.output), { ...work, expected });
@@ -670,7 +746,6 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
       return reference && measured ? reference / measured : null;
     }
     const summary = counts.map(count => ({ ...count, speedupOverOne: comparison(count.arm) }));
-    const positiveTime = (ms: number | null | undefined): ms is number => ms != null && Number.isFinite(ms) && ms > 0;
     function provesOutput(hashes: SpanMeasurement["hashes"]) {
       if (hashes.length !== work.expected.size) return false;
       const byPath = new Map(hashes.map(proof => [proof.path, proof]));

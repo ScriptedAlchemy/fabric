@@ -174,6 +174,33 @@ verification. The six-vCPU guest matched the two guests’ combined CPU and RAM.
 Its second-command times overlapped the distributed times. Competing workloads
 changed during the series, so the small median difference is inconclusive.
 
+## Resuming a matched Span benchmark
+
+On December 14, 2026 UTC, two KVM guests each used 4 vCPUs and 2,048 MiB
+on separate GX10 hosts. The first and steady commands each verified 80
+outputs with the same combined SHA-256. Running the benchmark again with
+the same output directory kept the saved pair and started no new run.
+The origin recorded 160 local and two remote execs. The peer ran one
+shell per command. This checks placement and reuse but says little about
+how well the hosts shared the work.
+
+The [issue 74 record](results/span-issue-74-resume-evidence-2026-12-14.json)
+includes the boot IDs, reservations, CPU receipts and host load at
+`3819fb01`. A separate guest with 4 vCPUs and 4,096 MiB verified 4,242
+files across both commands of the seven-job base mix. In the distributed
+mix the peer missed the initial hello. That sample failed.
+
+The hardware run predates the stricter resume checks. Each selected provider
+must report a distinct boot ID. Its saved ID, reservation and online CPU
+count must agree with the diagnostics and plan. A persistent sample also
+needs complete lifecycle timings and a successful steady command.
+The benchmark remeasures an affected step, including a warm-up, when a saved
+success lacks that evidence. Failed attempts retain their diagnostics.
+
+Host contention and periods with only 9 to 16 GiB available on the peer
+prevented the comparison with 20 vCPUs per guest on two idle hosts.
+The five alternating rounds needed for a speedup claim remain unmeasured.
+
 ## Physical Span placement
 
 On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. In the two-host run, automatic placement put 40 workers on the GX10 and 40 on the GN100. A newer build added Mac Studio as a third member. There, automatic placement put 79 workers on the GX10, 1 on the GN100 and none on Mac Studio, and explicit placement put 27, 27 and 26 on the same three. Each configuration ran once. The runs establish placement and output correctness. They do not measure speedup or repeatability. [Physical Span placement record](results/span-physical-placement-2026-12-13.json)

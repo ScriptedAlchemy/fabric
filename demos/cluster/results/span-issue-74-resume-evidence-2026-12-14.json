@@ -1,0 +1,550 @@
+{
+  "schema": 1,
+  "recordType": "issue-74-resume-evidence-functional",
+  "issue": 74,
+  "status": "resume-evidence-contract-fixed-speedup-not-measured",
+  "scope": "Functional resume check on two physical GX10 hosts with one 4-vCPU, 2048 MiB KVM guest each. The persistent hash sample retained both boot IDs and both sets of reservations and receipts on reopen. One separate 4-vCPU, 4096 MiB guest completed the base mix. The distributed mix failed during startup. No speedup was measured.",
+  "method": [
+    "Built revision 3819fb01 on node-alpha and copied the matching ARM64 kernel image, initramfs, manifest and Span agent to node-beta.",
+    "Ran the bounded two-host hash resume sample at 4 vCPUs and 2048 MiB per member under a timed-pair window, then reran the same output directory to verify valid samples do not replay.",
+    "Ran one bounded base-mix persistent-one sample at 4 vCPUs and 4096 MiB. Its distributed attempt failed hello and was retained as an invalid sample, not a result.",
+    "The hardware run predates the stricter validation of saved samples. The Span benchmark tests exercise remeasurement with a controlled runner.",
+    "No 20-vCPU, two-idle-host, five-alternating-round speedup campaign was run."
+  ],
+  "commit": "3819fb0132f57ccd375eb1a458ce3d360bc7f410",
+  "baseCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21",
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "kernelImage": {
+    "ImageSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+    "initramfsSha256": "10e418703bcd0ee111921b95ab07cd7bfc99f589dd46311be231656c1e2fa682",
+    "manifestSha256": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+    "spanAgentSha256": "81634120ad6073083842c089713fda227730d137fb9c898309be470b2aa44adb",
+    "pageSize": 4096
+  },
+  "hosts": {
+    "node-alpha": {
+      "hostname": "node-alpha",
+      "machineIdSha256": "9cebe9226ac533a166406019dc40e7192c7675f261e8f0f78b1ecf5e4f984d17",
+      "cores": 20,
+      "architecture": "arm64",
+      "provider": "b1alpha",
+      "providerId": "SHA256:9631b197fd31d5cab4e57ba805665cfec6ddd1e0075fbabd143b8c9c46392e15",
+      "hostBootIdSha256": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6"
+    },
+    "node-beta": {
+      "hostname": "node-beta",
+      "machineIdSha256": "22fff1fabc70e36b43422eeb8b4b0473fa81a3940a62af6470aabd5b4971f98c",
+      "cores": 20,
+      "architecture": "arm64",
+      "provider": "b1beta",
+      "providerId": "SHA256:b29cceb95f4e7f8664c9b6a91af530ed877eed1d5226b7d57a1ff804800d7f05",
+      "hostBootIdSha256": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827"
+    }
+  },
+  "functionalResume": {
+    "generatedRecord": "b1-f0c9cd4a/b1-records-functional/span-2026-12-14T00-52-25.782Z-774cd6e2-90ea-4920-b818-24a130922f04.json on node-alpha",
+    "planInputsSha256": "f5d438498a473525f0ddca76524676692c92530031670bb7d70f47137bf313f9",
+    "arm": "persistent-span",
+    "round": 1,
+    "exitCode": 0,
+    "firstWorkMs": 318.464111328125,
+    "firstOpenMs": 529.71875,
+    "firstToCommandMs": 318.464111328125,
+    "steadyMs": 407.648193359375,
+    "closeMs": 90.22900390625,
+    "reservations": {
+      "cpus": 8,
+      "memoryMiB": 4096,
+      "members": [
+        {
+          "provider": {
+            "id": "SHA256:9631b197fd31d5cab4e57ba805665cfec6ddd1e0075fbabd143b8c9c46392e15",
+            "name": "b1alpha"
+          },
+          "cpus": 4,
+          "memoryMiB": 2048
+        },
+        {
+          "provider": {
+            "id": "SHA256:b29cceb95f4e7f8664c9b6a91af530ed877eed1d5226b7d57a1ff804800d7f05",
+            "name": "b1beta"
+          },
+          "cpus": 4,
+          "memoryMiB": 2048
+        }
+      ]
+    },
+    "memberReceipts": [
+      {
+        "provider": "b1alpha",
+        "onlineCpus": 4,
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d"
+        },
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "10.203.15.1",
+                "receiver": "10.203.15.1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "provider": "b1beta",
+        "onlineCpus": 4,
+        "backend": {
+          "kind": "native-vm",
+          "cost": "native",
+          "hypervisor": "kvm",
+          "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d"
+        },
+        "transfers": [
+          {
+            "kind": "job",
+            "protocol": "tls",
+            "links": [
+              {
+                "sender": "10.203.11.2",
+                "receiver": "10.203.11.1"
+              }
+            ]
+          },
+          {
+            "kind": "mount",
+            "at": "/span-bench",
+            "protocol": "rdma",
+            "links": [
+              {
+                "sender": "10.203.0.1",
+                "receiver": "10.203.0.2"
+              }
+            ]
+          },
+          {
+            "kind": "mount",
+            "at": "/run/fabric-span/shared",
+            "protocol": "rdma",
+            "links": [
+              {
+                "sender": "10.203.0.1",
+                "receiver": "10.203.0.2"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "bootIds": [
+      {
+        "provider": {
+          "id": "SHA256:9631b197fd31d5cab4e57ba805665cfec6ddd1e0075fbabd143b8c9c46392e15",
+          "name": "b1alpha"
+        },
+        "bootId": "36c6963d-7d23-417c-a28f-79065fdb0910"
+      },
+      {
+        "provider": {
+          "id": "SHA256:b29cceb95f4e7f8664c9b6a91af530ed877eed1d5226b7d57a1ff804800d7f05",
+          "name": "b1beta"
+        },
+        "bootId": "58aa761f-5fc7-41f2-845f-76c43ee7935c"
+      }
+    ],
+    "diagnostics": [
+      "fabric-span: boot-id=36c6963d-7d23-417c-a28f-79065fdb0910",
+      "fabric-span: member=b1alpha spawned=0 supervised=2 exec-local=160 exec-remote=2 reasons=agent:2,break-even:150,busy:2,free-cpu:8 outstanding=0",
+      "fabric-span: boot-id=58aa761f-5fc7-41f2-845f-76c43ee7935c",
+      "fabric-span: member=b1beta spawned=2 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0"
+    ],
+    "firstOutputs": 80,
+    "steadyOutputs": 80,
+    "firstCombinedDigest": "944a61e898980c8c122e2529944d9dca56fe901400ff2372ab616d79bc249f37",
+    "steadyCombinedDigest": "944a61e898980c8c122e2529944d9dca56fe901400ff2372ab616d79bc249f37",
+    "loadBefore": [
+      {
+        "hostId": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6",
+        "loadAverage": [
+          3.54,
+          3.02,
+          4.87
+        ]
+      },
+      {
+        "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+        "loadAverage": [
+          7.87,
+          9.55,
+          11.92
+        ]
+      }
+    ],
+    "loadAfter": [
+      {
+        "hostId": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6",
+        "loadAverage": [
+          3.54,
+          3.02,
+          4.87
+        ]
+      },
+      {
+        "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+        "loadAverage": [
+          7.87,
+          9.55,
+          11.92
+        ]
+      }
+    ],
+    "resumeObservation": "The identical second invocation rewrote the same generated record, retained one run and reported 7 remaining planned arms. It did not create a second persistent-span run.",
+    "remoteEntries": {
+      "first": [
+        {
+          "provider": "b1beta",
+          "role": "remote member",
+          "argv0": "/bin/sh",
+          "exit": {
+            "status": 0
+          },
+          "userMs": 8.695
+        },
+        {
+          "provider": "b1alpha",
+          "role": "origin root/member",
+          "argv0": "/bin/sh",
+          "exit": {
+            "status": 0
+          },
+          "userMs": 456.115
+        }
+      ],
+      "steady": [
+        {
+          "provider": "b1beta",
+          "role": "remote member",
+          "argv0": "/bin/sh",
+          "exit": {
+            "status": 0
+          },
+          "userMs": 6.227
+        },
+        {
+          "provider": "b1alpha",
+          "role": "origin root/member",
+          "argv0": "/bin/sh",
+          "exit": {
+            "status": 0
+          },
+          "userMs": 467.501
+        }
+      ]
+    },
+    "remoteDiagnostics": {
+      "origin": "b1alpha reported exec-local=160 exec-remote=2 across the sampled session.",
+      "remote": "b1beta reported spawned=2. The two spawns correspond to the two successful remote /bin/sh records in the first and steady commands.",
+      "note": "The raw records contain one successful /bin/sh entry per member per phase. The origin entry is not a remote placement."
+    }
+  },
+  "baseMixFunctional": {
+    "generatedRecord": "b1-f0c9cd4a/b1-records-mix/span-2026-12-14T00-57-26.039Z-3da1bec5-0025-4096-a2cf-3528d24ac31b.json on node-alpha",
+    "planInputsSha256": "16821b616aaf8114f84be1bef953caa5796686cec021ed0445fc2d6d6ef78f0b",
+    "persistentOne": {
+      "round": 1,
+      "exitCode": 0,
+      "workMs": 23397.45751953125,
+      "steadyMs": 29796.0185546875,
+      "bootIds": [
+        {
+          "provider": {
+            "id": "SHA256:9631b197fd31d5cab4e57ba805665cfec6ddd1e0075fbabd143b8c9c46392e15",
+            "name": "b1alpha"
+          },
+          "bootId": "a36dc688-e95c-472e-b88d-bb978bc24d66"
+        }
+      ],
+      "reservation": {
+        "cpus": 4,
+        "memoryMiB": 4096,
+        "members": [
+          {
+            "provider": {
+              "id": "SHA256:9631b197fd31d5cab4e57ba805665cfec6ddd1e0075fbabd143b8c9c46392e15",
+              "name": "b1alpha"
+            },
+            "cpus": 4,
+            "memoryMiB": 4096
+          }
+        ]
+      },
+      "outputFiles": 4242,
+      "jobs": [
+        {
+          "id": "threads",
+          "durationMs": 230,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        },
+        {
+          "id": "build",
+          "durationMs": 650,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        },
+        {
+          "id": "pipelines",
+          "durationMs": 460,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        },
+        {
+          "id": "processes",
+          "durationMs": 2400,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        },
+        {
+          "id": "package",
+          "durationMs": 23010,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        },
+        {
+          "id": "large",
+          "durationMs": 920,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        },
+        {
+          "id": "probe",
+          "durationMs": 23330,
+          "outputCorrect": true,
+          "providers": [
+            "b1alpha"
+          ],
+          "errors": []
+        }
+      ],
+      "loadBefore": [
+        {
+          "hostId": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6",
+          "loadAverage": [
+            11.72,
+            5.44,
+            5.11
+          ]
+        },
+        {
+          "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+          "loadAverage": [
+            28.71,
+            19.77,
+            15.34
+          ]
+        }
+      ],
+      "loadAfter": [
+        {
+          "hostId": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6",
+          "loadAverage": [
+            9.04,
+            5.78,
+            5.25
+          ]
+        },
+        {
+          "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+          "loadAverage": [
+            15.06,
+            17.44,
+            14.79
+          ]
+        }
+      ]
+    },
+    "persistentSpanInvalid": {
+      "round": 1,
+      "exitCode": 1,
+      "workMs": null,
+      "firstErrors": [
+        "Span timed out waiting for member b1beta on provider b1beta (SHA256:b29cceb95f4e7f8664c9b6a91af530ed877eed1d5226b7d57a1ff804800d7f05) to send hello",
+        "b1beta did not report 4 online vCPUs",
+        "Expected successful work on every remote physical host",
+        "Missing agent accounting from b1alpha",
+        "Missing agent accounting from b1beta",
+        "Missing matched Span lifecycle timings",
+        "threads: Missing or invalid job timing and exit status",
+        "build: Missing or invalid job timing and exit status",
+        "pipelines: Missing or invalid job timing and exit status",
+        "processes: Missing or invalid job timing and exit status",
+        "package: Missing or invalid job timing and exit status",
+        "large: Missing or invalid job timing and exit status"
+      ],
+      "errorCount": 2134,
+      "reservation": {
+        "cpus": 8,
+        "memoryMiB": 8192,
+        "members": [
+          {
+            "provider": {
+              "id": "SHA256:9631b197fd31d5cab4e57ba805665cfec6ddd1e0075fbabd143b8c9c46392e15",
+              "name": "b1alpha"
+            },
+            "cpus": 4,
+            "memoryMiB": 4096
+          },
+          {
+            "provider": {
+              "id": "SHA256:b29cceb95f4e7f8664c9b6a91af530ed877eed1d5226b7d57a1ff804800d7f05",
+              "name": "b1beta"
+            },
+            "cpus": 4,
+            "memoryMiB": 4096
+          }
+        ]
+      },
+      "loadBefore": [
+        {
+          "hostId": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6",
+          "loadAverage": [
+            8.31,
+            5.68,
+            5.22
+          ]
+        },
+        {
+          "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+          "loadAverage": [
+            15.06,
+            17.44,
+            14.79
+          ]
+        }
+      ],
+      "loadAfter": [
+        {
+          "hostId": "ba6f32b8e1244317a8bfdf9bd61baa2bf40fe8251ebb15070aeea6147cf4ecf6",
+          "loadAverage": [
+            3.72,
+            4.82,
+            4.95
+          ]
+        },
+        {
+          "hostId": "daedbfb3ad25a23e8191219e31947666a8e9a887a9f49d00c67b912559891827",
+          "loadAverage": [
+            9.1,
+            15.28,
+            14.21
+          ]
+        }
+      ],
+      "classification": "Invalid distributed sample. The peer did not send hello and the benchmark correctly rejected missing receipts, remote work, accounting and lifecycle evidence."
+    }
+  },
+  "preflightSamples": [
+    {
+      "at": "2026-12-14T00:41:42Z",
+      "host": "node-alpha",
+      "loadAverage": [
+        2.5,
+        9.41,
+        7.85
+      ],
+      "availableGiB": 86,
+      "diskFreeGiB": 374
+    },
+    {
+      "at": "2026-12-14T00:41:42Z",
+      "host": "node-beta",
+      "loadAverage": [
+        6.32,
+        15.01,
+        13.69
+      ],
+      "availableGiB": 30,
+      "diskFreeGiB": 109
+    },
+    {
+      "at": "2026-12-14T01:03:43Z",
+      "host": "node-beta",
+      "loadAverage": [
+        3.86,
+        8.84,
+        11.8
+      ],
+      "availableGiB": 9,
+      "diskFreeGiB": 96
+    },
+    {
+      "at": "2026-12-14T01:15:07Z",
+      "host": "node-beta",
+      "loadAverage": [
+        4.16,
+        7.52,
+        10.2
+      ],
+      "availableGiB": 45,
+      "diskFreeGiB": 96
+    },
+    {
+      "at": "2026-12-14T01:15:07Z",
+      "host": "node-alpha",
+      "loadAverage": [
+        15.31,
+        19.72,
+        13.02
+      ],
+      "availableGiB": 83,
+      "diskFreeGiB": 311
+    }
+  ],
+  "acceptanceEvidence": {
+    "workloadClasses": "Base mix persistent-one passed threads, build, pipelines, processes, package, large and probe with outputCorrect true. Hash campaign exercised CPU workers and verified 80 files per command.",
+    "ordinaryVsSupervised": "The code and tests cover ordinary one and supervised controls. This hardware session did not complete the paired ordinary and cold supervised arms, so no hardware cost ratio is claimed.",
+    "matchedColdFirstSteady": "The harness has separate cold, first and steady comparisons and unit coverage. Hardware produced a valid distributed first and steady persistent pair, but no complete cold reference series.",
+    "actualBootIds": "Distributed hash sample recorded alpha 36c6963d-7d23-417c-a28f-79065fdb0910 and beta 58aa761f-5fc7-41f2-845f-76c43ee7935c. Base mix one-member recorded a36dc688-e95c-472e-b88d-bb978bc24d66.",
+    "reservedResources": "Hash distributed sample reserved 4 vCPU and 2048 MiB per member, 8 vCPU and 4096 MiB aggregate. Mix one-member reserved 4 vCPU and 4096 MiB. The invalid mix span reserved 4 vCPU and 4096 MiB per member.",
+    "warmups": "The successful hardware commands used --no-warmup by design for the bounded resume proof. The matched-control warm-up path is covered by the Span test suite.",
+    "verifiedOutputs": "The hash pair verified 80 first-command and 80 steady-command outputs with identical combined SHA-256 944a61e898980c8c122e2529944d9dca56fe901400ff2372ab616d79bc249f37. The mix one-member record reports 4242 verified files across first and steady trees.",
+    "remoteWork": "Raw records contain one successful /bin/sh entry for b1beta and one for b1alpha in both first and steady commands. The b1beta entries are the remote member work; the b1alpha entries are origin-root work. The b1beta agent reports spawned=2, matching the two remote commands across the pair. RDMA mount receipts show 10.203.0.1 to 10.203.0.2.",
+    "rotationAndLoad": "The benchmark rotates arms in code and tests. This partial hardware invocation used --only selected arms and did not produce a rotated multi-round campaign. Load before and after is embedded in the generated records and summarized in preflightSamples.",
+    "fiveAlternatingRounds": "Not run. No speedup claim is made.",
+    "realWorkloadTier": "The real developer workload was not run in this session.",
+    "resume": "Reopening the valid hardware sample at 3819fb01 kept the pair. The regression tests separately check that each invalid saved success causes one replacement measurement and valid samples cause none."
+  },
+  "doesNotShow": [
+    "A speedup, median, range or ratio at 20 vCPUs per guest.",
+    "Five alternating rounds per arm or idle-host measurement under the required resource rule.",
+    "A successful distributed base-mix sample in this session. The only distributed base-mix attempt failed the peer hello check and is excluded.",
+    "A real-workload tier result.",
+    "A complete ordinary versus supervised hardware comparison or aggregate wide control.",
+    "A causal network conclusion. The successful hash sample is functional evidence only and ran on shared hardware.",
+    "Balanced work across the hosts. The origin reported 160 local and two remote execs. Peer shell user CPU was 8.695 and 6.227 ms, compared with 456.115 and 467.501 ms on the origin."
+  ]
+}
