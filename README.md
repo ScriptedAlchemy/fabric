@@ -208,7 +208,7 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 - Guests have no network. Install dependencies in the image, or on the host.
 - A span fails when it loses a machine.
 
-[Every Span limit](docs/span.md#what-span-does-not-do) · [What was removed and why](docs/reference.md#what-was-removed-and-why)
+[Every Span limit](docs/span.md#what-span-does-not-do) · [Why each guest runs on one machine](docs/reference.md#why-each-guest-runs-on-one-machine)
 
 ## Docs
 
