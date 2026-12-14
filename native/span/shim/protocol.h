@@ -22,6 +22,7 @@ struct shim_json { const char *s; size_t n, p; };
 
 _Noreturn void shim_invalid(void);
 void shim_json_expect(struct shim_json *j, char c);
+void shim_json_true(struct shim_json *j);
 bool shim_json_next(struct shim_json *j, char end, bool *first);
 bool shim_json_null(struct shim_json *j);
 void shim_json_skip(struct shim_json *j);

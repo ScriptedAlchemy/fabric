@@ -222,8 +222,8 @@ func TestMentionsDevShmLooksAtPathArgvAndEnvironment(t *testing.T) {
 		{"/dev/shm", "/bin/sh", []string{"sh", "-c", "echo marker > result"}, nil, true},
 		{"/work", "/bin/cat", []string{"cat", "/tmp/x"}, []string{"TMPDIR=/tmp"}, false},
 	} {
-		if got := mentionsDevShm(c.cwd, c.file, c.argv, c.env); got != c.mentioned {
-			t.Errorf("mentionsDevShm(%q, %q, %q, %q) = %v", c.cwd, c.file, c.argv, c.env, got)
+		if got := mentionsPath("/dev/shm", c.cwd, c.file, c.argv, c.env); got != c.mentioned {
+			t.Errorf("mentionsPath(/dev/shm, %q, %q, %q, %q) = %v", c.cwd, c.file, c.argv, c.env, got)
 		}
 	}
 }

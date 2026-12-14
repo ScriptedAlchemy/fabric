@@ -108,6 +108,13 @@ export function summarizeRecord(record) {
   const separate = record.separateCaller;
   const separateRounds = new Map();
   if (separate?.runs.length) {
+    assert.equal(separate.setup.streamPath, "provider-tls", "Expected the provider TLS stream path");
+    const payloads = new Map();
+    for (const run of separate.runs) {
+      if (run.mode !== "relay") continue;
+      const active = "compute-lan/" + run.round;
+      payloads.set(active, (payloads.get(active) ?? 0) + run.payloadBytes);
+    }
     const archiveRounds = new Set(separate.runs.filter(run => run.kind === "archive").map(run => "compute-lan/" + run.round));
     const archiveInput = separate.setup.archiveInput;
     if (archiveRounds.size || archiveInput) verifyArchiveInput(archiveInput, separate.topology, archiveInput?.name);
@@ -118,10 +125,12 @@ export function summarizeRecord(record) {
       const receipt = receipts.get(active);
       assert.ok(receipt, "Missing Span receipt");
       const { report } = receipt;
-      verifyTopology(separate.topology, startup, report);
       const ids = report.members.map(member => member.provider.id);
       assert.ok(ids.every(id => parseProviderId(id).ok), "Span members need valid provider IDs");
       assert.equal(new Set(ids).size, ids.length, "Span members need distinct provider IDs");
+      const minStdout = payloads.get(active);
+      assert.ok(Number.isSafeInteger(minStdout) && minStdout > 0, "Missing measured payload for Span session");
+      verifyTopology(separate.topology, startup, report, { minStdout });
       assert.equal(report.error, undefined);
       assert.equal(report.cleanup, undefined);
       if (archiveInput) verifyArchiveMount(archiveInput, report);

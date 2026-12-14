@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"syscall"
@@ -150,4 +154,69 @@ func TestStubAbandonsQueuedOutputOnTransportFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	stream.finish(false)
+}
+
+func TestGoStubTerminal(t *testing.T) {
+	if address := os.Getenv("FABRIC_TEST_STUB_SOCKET"); address != "" {
+		os.Exit(runStubAt(address))
+	}
+	problem := "unknown submission"
+	kill := int(syscall.SIGKILL)
+	for _, trial := range []struct {
+		name string
+		exit Exit
+		want int
+	}{
+		{"uncertain", Exit{Error: &problem}, 255},
+		{"refused", Exit{Error: &problem, NeverStarted: true}, 0},
+		{"lost", Exit{Signal: &kill, Lost: true}, -1},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			address := fmt.Sprintf("@fabric-span-test-%d-%s", os.Getpid(), trial.name)
+			listener, err := net.Listen("unix", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestGoStubTerminal$")
+			cmd.Env = append(os.Environ(), "FABRIC_TEST_STUB_SOCKET="+address)
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			cmd.Stdout = w
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer cmd.Process.Kill()
+			conn, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			const id = "00000000-0000-0000-0000-000000000001"
+			frames := newOutbox[Frame]()
+			frames.push(Spawn{ID: id, Root: "00000000-0000-0000-0000-000000000002", Path: "/bin/true", Argv: []string{"true"}, Env: []string{}, Cwd: "/", Stdin: StdinNull})
+			if trial.exit.Lost {
+				for range initialCredit / maxData {
+					frames.push(Out{ID: id, FD: 1, Data: make([]byte, maxData)})
+				}
+			}
+			trial.exit.ID = id
+			frames.push(trial.exit)
+			frames.close()
+			if err := frameWriter(frames, conn); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.(*net.UnixConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			err = cmd.Wait()
+			if cmd.ProcessState.ExitCode() != trial.want || trial.exit.Lost && cmd.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				t.Fatalf("stub exit %v, want %d: %v", cmd.ProcessState, trial.want, err)
+			}
+		})
+	}
 }

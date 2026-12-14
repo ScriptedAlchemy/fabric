@@ -213,10 +213,23 @@ def test_inherited_signal():
         assert child.wait() == -signal.SIGTERM
     with running_stub(preexec=dispositions, stderr=subprocess.PIPE, stdout=subprocess.PIPE) as (child, conn, _):
         command = "import signal; print(signal.getsignal(signal.SIGUSR1) == signal.SIG_IGN)"
-        conn.sendall(line(spawn(path=sys.executable, argv=[sys.executable, "-c", command])) + ended(error="retry"))
+        conn.sendall(line(spawn(path=sys.executable, argv=[sys.executable, "-c", command])) + ended(error="retry", neverStarted=True))
         conn.shutdown(socket.SHUT_WR)
         assert child.wait() == 0
         assert child.stdout.read() == b"True\n"
+
+
+def test_lost_process():
+    command = [sys.executable, "-c", "raise SystemExit(17)"]
+    with running_stub(stdout=subprocess.PIPE) as (child, conn, _):
+        conn.sendall(line(spawn(path=command[0], argv=command)) + output(1, b"x" * 65536)
+                     + ended(signal=signal.SIGKILL, lost=True))
+        conn.shutdown(socket.SHUT_WR)
+        assert child.wait() == -signal.SIGKILL
+    with running_stub() as (child, conn, _):
+        conn.sendall(line(spawn(path=command[0], argv=command)) + ended(error="execution status unavailable"))
+        conn.shutdown(socket.SHUT_WR)
+        assert child.wait() == 255
 
 
 def test_buffered_reader():

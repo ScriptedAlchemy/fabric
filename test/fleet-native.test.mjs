@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { kvmUnavailable } from "@fabric/guest/linux-image";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
@@ -145,14 +146,31 @@ test("an enrolled native provider runs several guests with independent deadlines
 }, async t => {
   const { pool, capabilities } = await fleet(t);
   const where = { kind: "provider", id: capabilities.id };
-  const jobs = [guest("native-vm", 256, where, 5), guest("native-vm", 256, where, 5),
-    { ...guest("native-vm", 256, where, 60), timeoutMs: 4_000 }];
-  const { events, outcomes } = await scheduleObserved(pool, jobs);
+  const waiting = { isolation: "guest", where, backend: "native-vm", cpus: 1, memoryMiB: 256, command: "cat", args: [] };
+  const jobs = [waiting, waiting, { ...waiting, timeoutMs: 20_000 }];
+  const events = jobs.map(() => ({}));
+  const inputs = [];
+  const first = Promise.withResolvers();
+  const batch = pool.schedule(jobs, {
+    signal: t.signal,
+    onStdin(index, writer) { inputs[index] = writer; },
+    onEvent(index, event) { events[index][event.type] = performance.now(); },
+    onSettled: first.resolve,
+  });
+  const expired = await Promise.race([first.promise, batch.then(runs => runs[0])]);
+  assert.equal(expired.index, 2, JSON.stringify(expired.outcome));
+  assert.ok(events.every(event => event.booted), JSON.stringify(events));
+  await Promise.all([0, 1].map(async index => {
+    await inputs[index].write(Buffer.from("still running"));
+    await inputs[index].end();
+  }));
+  const outcomes = await batch;
+  assert.deepEqual(outcomes.slice(0, 2).map(run => run.outcome.stdout), ["still running", "still running"]);
   assert.deepEqual(outcomes.slice(0, 2).map(run => [run.outcome.exitCode, run.outcome.receipt?.backend.kind]),
     [[0, "native-vm"], [0, "native-vm"]]);
   assertOverlap(events.slice(0, 2));
   assert.equal(outcomes[2].outcome.status, "lost");
-  assert.match(outcomes[2].outcome.reason, /Job exceeded 4 s/);
+  assert.match(outcomes[2].outcome.reason, /Job exceeded 20 s/);
   assert.ok(events[2].booted < Math.min(events[0].stopped, events[1].stopped), JSON.stringify(events));
   await pool.registry.refresh();
   const [{ offer }] = pool.registry.list();
@@ -160,12 +178,16 @@ test("an enrolled native provider runs several guests with independent deadlines
   assert.equal(offer.freeCores, availableParallelism());
 });
 
-test("a fleet job runs in Wasm and the receipt says why when the provider's native probe fails", { skip: built, timeout: 120_000 }, async t => {
+test("a fleet job runs in Wasm and the receipt names the provider's native probe failure", { skip: built, timeout: 120_000 }, async t => {
+  const kvm = process.platform === "linux" ? await kvmUnavailable() : undefined;
   const empty = await temporary(t, "fabric-no-native-image-");
   const { fabric, capabilities } = await fleet(t, { FABRIC_NATIVE_IMAGE_DIR: empty });
   assert.deepEqual(capabilities.backends.map(backend => backend.kind), ["wasm"]);
-  assert.equal(capabilities.unavailable[0]?.kind, "native-vm");
-  assert.match(capabilities.unavailable[0].why, /manifest\.json/);
+  const [unavailable] = capabilities.unavailable;
+  assert.equal(unavailable?.kind, "native-vm");
+  if (kvm) assert.equal(unavailable.why, kvm);
+  else assert.ok(unavailable.why.includes(join(empty, "manifest.json")), unavailable.why);
+  t.diagnostic(unavailable.why);
 
   const { stdout, stderr } = await fabric.run(["run", "--preset", "fleet", "--", "uname", "-s"]);
   assert.equal(stdout, "Linux\n");
@@ -173,7 +195,7 @@ test("a fleet job runs in Wasm and the receipt says why when the provider's nati
   assert.equal(backend.kind, "wasm");
   assert.equal(decided.backend, "provider-rule");
   assert.equal(fallback.from, "native-vm");
-  assert.match(fallback.why, /manifest\.json/);
+  assert.equal(fallback.why, unavailable.why);
 });
 
 for (const [failure, start, refusal] of [

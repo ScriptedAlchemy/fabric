@@ -23,6 +23,12 @@ import (
 // its own mount, stays a private tmpfs, because a shared mapping cannot reach another member's kernel.
 var sealedDirs = []string{"/", "/run", "/dev"}
 
+const localScratch = "/span-local"
+
+func overlapsLocalScratch(dir string) bool {
+	return dir == "/" || dir == localScratch || strings.HasPrefix(dir, localScratch+"/")
+}
+
 // sharedDirs are where programs write by convention: each is a directory of the span's shared storage, named by its
 // first element, bound over the path in its second. home is the root command user's home directory.
 func sharedDirs(home string) [][2]string {
@@ -33,13 +39,26 @@ func sharedDirs(home string) [][2]string {
 	return dirs
 }
 
-// sealRoot gives a member the file tree a span promises. The places programs write by convention become directories
-// of the span's shared storage, each starting with what the root holds there, and every other writable mount becomes
-// read-only, so a write the other members could not see fails with EROFS instead of diverging. The stub's mount point
-// and any missing shared directory are made first, while the root can still take them.
-func sealRoot(ctx context.Context, shared, home string) error {
+func sealRoot(ctx context.Context, shared, home string, diskScratch bool) error {
+	if diskScratch {
+		if err := os.Mkdir(localScratch, 0o700); errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("%s is reserved for native Span scratch and already exists in the root", localScratch)
+		} else if err != nil {
+			return err
+		}
+		if err := os.Chmod(localScratch, 0o777|os.ModeSticky); err != nil {
+			return err
+		}
+		// A bind keeps this directory writable when the enclosing overlay mount is sealed.
+		if err := syscall.Mount(localScratch, localScratch, "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind %s: %w", localScratch, err)
+		}
+	}
 	dirs := sharedDirs(home)
 	for i, dir := range dirs {
+		if diskScratch && overlapsLocalScratch(filepath.Clean(dir[1])) {
+			return fmt.Errorf("the span's shared %s overlaps reserved %s", dir[1], localScratch)
+		}
 		if under := exportUnder(dir[1]); under != "" {
 			return fmt.Errorf("the export mounted at %s would be hidden by the span's shared %s; mount it elsewhere", under, dir[1])
 		}
@@ -50,6 +69,9 @@ func sealRoot(ctx context.Context, shared, home string) error {
 		target, err := filepath.EvalSymlinks(dir[1])
 		if err != nil {
 			return err
+		}
+		if diskScratch && overlapsLocalScratch(target) {
+			return fmt.Errorf("the span's shared %s resolves to %s and overlaps reserved %s", dir[1], target, localScratch)
 		}
 		if under := exportUnder(target); target != dir[1] && under != "" {
 			return fmt.Errorf("the export mounted at %s would be hidden by the span's shared %s; mount it elsewhere", under, dir[1])

@@ -1,8 +1,8 @@
 # Fabric
 
-**Fabric runs your Linux builds and tests on every machine you own, from one terminal.** You type a command once. Fabric starts a Linux guest on each machine, runs your command in one of them and starts its processes in the others.
+**Fabric runs your Linux builds and tests on every machine you own, from one terminal.** You type a command once. Fabric starts a Linux guest on each machine and runs your command in one of them. When the command starts another program, Fabric can start that program in another guest.
 
-[A day with Fabric](docs/day-to-day.md) · [Try it](#try-it-on-one-machine) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
+[A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Try it](#try-it-on-one-machine) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
 
 ```mermaid
 flowchart LR
@@ -15,39 +15,73 @@ flowchart LR
   end
   a -- "starts a process" --> b
   b -- "output and exit status" --> a
-  src[("~/src on alpha<br/>mounted in both guests")]
+  src[("Source on alpha<br/>mounted in both guests")]
   src --- a
   src --- b
 ```
 
-## What it looks like
+## A shell on two machines
 
-Two 20-core machines, `alpha` and `beta`, are enrolled. Your checkouts are in `~/src` on alpha. This script builds [Rspack](https://github.com/web-infra-dev/rspack) and runs 1,576 [T3 Code](https://github.com/pingdotgg/t3code) tests at the same time:
+Enroll your two machines with [`fabric up` and `fabric join`](docs/operators/providers.md#enroll-a-second-machine). For this example each machine needs the native VM image, 20 free CPUs and 16 GiB of guest RAM above its memory floor. On smaller machines, lower `--cpus` and `--memory-mib` to fit both hosts. On alpha, in a terminal that exports alpha's `FABRIC_HOME`, open a span with 20 vCPUs in each guest and ask how many CPUs a program sees:
 
 ```sh
-mkdir -p ~/out/build ~/out/tests
-fabric share ~/src --as src --allow-all-members &
-fabric share ~/out/build --as build-out --allow-all-members &
-fabric share ~/out/tests --as test-tmp --allow-all-members &
-fabric span --image dev:tools --mount src:/work --mount build-out:/scratch/build --mount test-tmp:/scratch/tests \
-  --cwd /work --cpus 20 --memory-mib 28672 -- sh check.sh
+fabric span --provider alpha --provider beta --cpus 20 --memory-mib 16384 -- nproc 2>span.err
+sed -n 's/^fabric: receipt //p' span.err | node -e '
+const { members } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+for (const m of members) console.log(m.provider.name, "vCPUs", m.onlineCpus, "processes", m.processes);
+console.log("total vCPUs", members.reduce((n, m) => n + m.onlineCpus, 0));'
 ```
+
+On two GX10s on December 14, 2026, at `cd324051`, only alpha and beta were ready. Both shell examples ran without the two optional `--provider` flags. The first printed
 
 ```text
-build: exit 0 after 209 s
-tests: exit 0 after 237 s
+20
+alpha vCPUs 20 processes 1
+beta vCPUs 20 processes 0
+total vCPUs 40
 ```
 
-The tests ran in a guest on alpha, beside the checkout, and the Rust build in a guest on beta. Both guests read and wrote the same `~/src`. This output and the table below were measured at `62d8fbe2`. That script sent the Rust build to beta with `export FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory.
+`nproc` prints 20 because a program sees only its own guest. The span holds 40 vCPUs in two guests, and the helper totals the two counts in the receipt on stderr. A `make -j"$(nproc)"` or a test runner's default worker count sizes itself for one guest.
 
-Today each job in `check.sh` carries the hint `FABRIC_SPAN_COST=cpu:10m`, which declares it a heavy job. Span balances declared jobs across the guests, and neither line names a machine. The script keeps its files in the two shared directories on disk. One run of it on two machines at `69e09202` kept the tests on alpha, sent the build to beta and took 916 s, with every test passing. It has not been timed against one machine.
+For a shell, add `--stdin` and run `sh`. A shell needs less than a build, so this span asks for 4 vCPUs and 4,096 MiB in each guest and boots the stock guest, with no image or share:
 
-| The same script on | Took |
-| --- | ---: |
-| One machine | 286 s and 298 s |
-| Two machines | 243 s and 279 s |
+```sh
+fabric span --provider alpha --provider beta --cpus 4 --memory-mib 4096 --stdin -- sh
+```
 
-[A day with Fabric](docs/day-to-day.md) has the script, the image and every step, with the output from the run.
+The shell runs in the guest on alpha and prints no prompt. Type these lines, then press Ctrl-D to end the shell and the span:
+
+```sh
+nproc
+cat /proc/sys/kernel/random/boot_id
+FABRIC_SPAN=remote /bin/busybox cat /proc/sys/kernel/random/boot_id </dev/null
+```
+
+On the same machines and build, the shell printed:
+
+```text
+4
+4b85738d-a7a5-4df0-acd2-08d9e91e4d25
+a07515ab-ffc8-487c-8b74-f268e41eec35
+```
+
+`FABRIC_SPAN=remote` sends the last command to beta, so it prints a different boot ID. Without that setting, this command stays on alpha while it has a free vCPU. Span places a program only when it starts with `exec`, and the stock guest's shell can run `cat` without one, so the line names `/bin/busybox`. `</dev/null` lets Span move it, because a program that holds the shell's input stays beside the shell. [A shell in a span](docs/span.md#a-shell-in-a-span)
+
+## A working day on two machines
+
+A span places a program when it starts, and the program stays there with its threads and the workers it shares pipes with. Two heavy jobs can go to two machines. One multithreaded build cannot. [A day with Fabric](docs/day-to-day.md) runs a pre-push `check.sh` that builds [Rspack](https://github.com/web-infra-dev/rspack) and tests [T3 Code](https://github.com/pingdotgg/t3code) at the same time:
+
+```sh
+fabric span --provider alpha --provider beta --image dev:tools --mount src:/work --mount build-out:/scratch/build --mount test-tmp:/scratch/tests \
+  --cwd /work --cpus 20 --memory-mib 16384 --deadline 15m --record check.jsonl -- sh check.sh
+```
+
+- The script starts the build and the tests as two background jobs and marks each `FABRIC_SPAN_COST=cpu:10m`. Span sends a declared job to the guest with fewer declared jobs per vCPU, so while both jobs run, each has a guest of its own. Neither names a machine.
+- Cargo's `rustc` workers stay with the build, and the test runner's workers stay with the tests. The tests set `FABRIC_SPAN=local`, because SQLite in WAL mode needs every connection in one guest.
+- Each job writes to its own shared directory on disk.
+- In a run at `69e09202` with 16,384 MiB per guest, the tests ran on alpha, the build ran on beta and all 1,576 tests passed. Which job lands where can change from run to run.
+
+The guide has the image, the three shares, `check.sh` in full, the placement record and the limits found on these projects.
 
 ## Three ways to split work
 
@@ -55,24 +89,32 @@ Each mode splits your work at a different place. Pick the row that matches what 
 
 | Mode | You write | Fabric runs | Use it for |
 | --- | --- | --- | --- |
-| **Span**, `fabric span` | One command or script | One guest per machine. The command's processes start in any of them and share your files. | A script or build that starts many processes |
+| **Span**, `fabric span` | One command or script | One guest per machine. Each program the command starts runs in one of them, and all share your files. | A script that starts several heavy jobs |
 | **Batch**, `fabric batch` | A file with one command per line | One fresh guest per line, on a machine with room | Many small independent jobs |
 | **Groups**, `fabric groups` | A plan with one command per group | One guest per group, each with a private copy of your checkout | Builds that write the same paths |
 
 Span keeps one command and one set of files across machines. Batch and Groups give each job its own guest and never split a job.
 
+`fabric run` runs one command in one guest, and `--preset` picks where:
+
+- `local`, the default, boots a native VM on this machine, or the Wasm guest for a stock command when `fabric doctor` reports that `native-vm` is unavailable.
+- `fleet` uses an enrolled provider with room, which can be this machine.
+- `portable` always boots the Wasm guest on this machine.
+
+[All presets](docs/reference.md#four-presets)
+
 ## What you can do with it
 
-- **Build and test on two machines at once.** Run your pre-push script in a span and send the slow half to the second machine. [A day with Fabric](docs/day-to-day.md)
-- **Run one command in a clean Linux guest.** `fabric run --image my:deps --mount .:/work` boots a VM from your Docker image with your checkout mounted. [Images and roots](docs/operators/images-and-roots.md)
-- **Run a list of independent commands.** `fabric batch jobs.txt` puts each line in a fresh guest on a machine with room. [Fleet run and batch](docs/operators/fleet-jobs.md)
-- **Build the same checkout several ways without collisions.** `fabric groups plan.json` gives each build a private copy and publishes the outputs together. [Groups](docs/operators/groups.md)
-- **Drive worktrees on several machines from one shell.** `fabric shell` sends each line to the machine that owns the worktree. [Workspace shell](docs/operators/workspace-shell.md)
-- **Give guests a directory, or a fixed snapshot of one.** `fabric share ~/src --as src`. [Share, snapshot and revoke](docs/operators/share-and-snapshots.md)
+- **Build and test on two machines at once.** Run your pre-push script in a span. While its declared heavy jobs run at the same time, Span spreads them over the machines. [A day with Fabric](docs/day-to-day.md)
+- **Run one command in a clean Linux guest.** `fabric run --image IMAGE --mount .:/work --cwd /work -- COMMAND` boots a VM from your Docker image with your checkout live at `/work`. [Images and roots](docs/operators/images-and-roots.md)
+- **Run independent jobs where there is room.** `fabric run --preset fleet` and `fabric batch jobs.txt` put each job in a fresh guest on a machine with room. [Fleet jobs](docs/operators/fleet-jobs.md)
+- **Build or test one checkout several ways without collisions.** `fabric groups plan.json --image IMAGE --workspace DIR --out NEW_DIR` gives each group a private copy and publishes the outputs only when all succeed. [Groups](docs/operators/groups.md)
+- **Drive worktrees on several machines from one shell.** `fabric shell` runs each line as a host process on the machine that owns the worktree, with that machine's user and network. [Workspace shell](docs/operators/workspace-shell.md)
+- **Give guests a directory, or a fixed snapshot of one.** `fabric share ~/src --as src`, or add `--snapshot`. [Shares and snapshots](docs/operators/share-and-snapshots.md)
 - **Run Linux in a browser tab.** `fabric open`. [Browser guest](docs/operators/browser.md)
 - **Call Linux from Node or a Module Federation host.** [Node and Module Federation](docs/operators/node-and-federation.md)
 - **Keep service state across calls.** [Application services](docs/operators/application-services.md)
-- **Enroll machines and keep them running.** `fabric up`, `fabric join` and `fabric service`. [Providers](docs/operators/providers.md)
+- **Enroll two machines and check where a job runs.** `fabric up`, `fabric join` and `fabric ls`. [Providers](docs/operators/providers.md)
 
 ## How it works
 
@@ -81,30 +123,33 @@ Five words cover most of Fabric.
 | Word | Means |
 | --- | --- |
 | Provider | The Fabric process on one machine. `fabric up` starts the first one, and `fabric join` adds a machine. |
-| Guest | A Linux VM that a provider boots for a job. It uses KVM or Apple Virtualization, and falls back to a Wasm guest. A native guest boots in about half a second. |
+| Guest | A Linux VM that a provider boots for a job, with KVM or Apple Virtualization, or a Wasm guest where neither is available. It has no network, and a native guest writes to its own work disk. |
 | Span | One guest on each machine, joined for one command. A process picks its guest when it starts and stays there. |
 | Export | A directory one machine shares with `fabric share`. Every guest that mounts it sees the same files. `--ttl` gives each job 10 minutes by default to bind its mount after grant issuance. |
-| Receipt | The JSON line each command prints on stderr. It names the machines, the guests and what ran where. |
+| Receipt | A JSON line that names the machines, the guests and what ran where. `fabric run` and `fabric span` print it on stderr, and `fabric batch` prints one for each job with its results. |
 
 A span places a process when the process calls `exec`. It never moves a running process, and guests share files but no memory. [How Span places processes](docs/span.md)
 
 ## Numbers
 
-Each row compares the same work on one machine and on two. The machines are 20-core ARM64 hosts. Rows with one time give a median, and the Rspack row gives both of its runs.
+Each row compares the same work on one machine and on two. The machines are 20-core ARM64 hosts. Some rows gave each guest part of a machine, so read the notes under the table before you compare rows. The Rspack row shows both runs per setup, and the other rows show medians.
 
-| Work | Mode | One machine | Two machines |
-| --- | --- | ---: | ---: |
-| [One shell starts 80 workers that each hash 1 GiB](demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines) | Span | 92.43 s | 46.71 s |
-| [An Rspack build beside 1,576 T3 Code tests](docs/day-to-day.md#the-numbers-first) | Span | 286 s and 298 s | 243 s and 279 s |
-| [24 hash jobs from one batch file](docs/reference.md#one-machine-versus-two) | Batch | 15.81 s | 8.61 s |
-| [Eight CI jobs with the compression split in two](docs/reference.md#one-machine-versus-two) | Groups | 33.73 s | 22.80 s |
-| [Eight CI jobs with the compression in one job](demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts) | Groups | 27.16 s | 27.34 s |
+| Work | Mode | One machine | Two machines | Runs per setup |
+| --- | --- | ---: | ---: | ---: |
+| [One shell starts 80 workers that each hash 1 GiB](demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines) | Span | 92.43 s | 46.71 s | 6 |
+| [An Rspack build beside 1,576 T3 Code tests](docs/day-to-day.md#the-numbers-first) | Span | 286 s and 298 s | 243 s and 279 s | 2 |
+| [24 hash jobs from one batch file](docs/reference.md#one-machine-versus-two) | Batch | 15.81 s | 8.61 s | 2 |
+| [Eight CI tasks with gzip and pigz each split in two](docs/reference.md#one-machine-versus-two) | Groups | 33.73 s | 22.80 s | 5 |
+| [Eight CI jobs with separate, unsplit gzip and pigz](demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts) | Groups | 27.16 s | 27.34 s | 5 |
 
-The Rspack row was measured at `62d8fbe2`, when its script named the machine for the build and kept the build's output and the tests' temporary files in guest memory. The 80-worker row was measured at `eeec94b5`. Neither has been repeated since Span began to read each guest's load.
+- The 80-worker row put one guest with 5 vCPUs and 1 GiB on each compute host. One machine means 5 vCPUs on a GX10, and two machines means 10 vCPUs on a GX10 and a GN100. The same Mac Studio exported the workspace in both setups, and each worker carried `FABRIC_SPAN_COST=cpu:5s`. The time runs from guest readiness to the result. It was measured at `eeec94b5` under changing load.
+- The Rspack row uses the four runs on two GX10s, with 20 vCPUs in each guest. A fifth run used a loaded Acer GN100 as the second machine, took 344 s and is [listed on its own](docs/day-to-day.md#the-numbers-first). All five ran at `62d8fbe2`. That `check.sh` forced the build onto the second machine with `FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory. The time covers the CLI process. Other tenants ran on both GX10s.
+- The Batch row ran at `95ec4e6`, when each provider ran one guest at a time. It compares one guest slot on a GX10 with one slot on each of two GX10s. The time covers the `fabric batch` process. The GX10s had one-minute loads between 0.9 and 1.89 when these runs started.
+- Both Groups rows ran on a GX10 and an Acer GN100, both shared with other work, and time CLI launch through output verification. The split row cuts gzip and pigz into two jobs each, which makes ten jobs from eight tasks. The unsplit row keeps each compressor in one job. Its longest job stayed on one machine, and its five pairs showed no consistent gain. The unsplit record keeps CPU time per job. It reports host assignments and output hashes for the experiment as a whole.
 
-Two machines help when the work splits into parts that can run apart. The last row did not split. Its longest job stayed on one machine, so the second machine changed nothing. Other tenants ran on these hosts during every run.
+Neither Span row has been repeated since Span began to read each guest's load. The `check.sh` in [A day with Fabric](docs/day-to-day.md#build-one-project-and-test-the-other-at-once) now declares its jobs and keeps its files on disk, and has not been timed as a one-machine and two-machine pair. The operator guides are functional checks and give no one-machine versus two-machine times.
 
-Every number comes from a linked record. [All measurements](demos/cluster/BENCHMARKS.md) · [How to run a comparison](docs/reference.md#run-a-comparison)
+Run `node scripts/readme-benchmarks.mjs` from the repository root to print the table from the records. [All measurements](demos/cluster/BENCHMARKS.md) · [How to run a comparison](docs/reference.md#run-a-comparison)
 
 ## Try it on one machine
 
@@ -128,7 +173,7 @@ Span demo passed on native-vm guests.
 
 ## Install
 
-With the seven release tarballs in one directory, run these commands in your Node project:
+With the eight release tarballs in one directory, run these commands in your Node project:
 
 ```sh
 npm install /path/to/release/*.tgz
@@ -156,8 +201,10 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 ## Limits
 
 - A program in a span sees its own guest's CPUs. With two 20-vCPU guests, `nproc` prints 20.
-- A running process never moves. Threads stay in their process's guest.
-- Guests share files and pipes, not memory.
+- A running process never moves. Threads, and workers that share a pipe or descriptor with their parent, stay in their parent's guest.
+- Guests share files and pipes. Each guest has its own memory. `/dev/shm` is private to each guest, and only one guest at a time can map a shared file writable.
+- A span's `/tmp` and every other shared directory refuse sockets and FIFOs. For a native program that needs a socket, such as Chromium, give just that program a fresh `TMPDIR` under [`/span-local`](docs/span.md#files) on its guest’s work disk.
+- A span's `/tmp` is shared by every job. Give each heavy job its own shared directory on disk for `TMPDIR` and build output.
 - Guests have no network. Install dependencies in the image, or on the host.
 - A span fails when it loses a machine.
 

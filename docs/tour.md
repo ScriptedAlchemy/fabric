@@ -11,7 +11,7 @@ This tour runs two providers, alpha and beta, on one machine. Open every termina
 
 - Put the installed `fabric` bin on each terminal's `PATH`. For a built checkout, run `export PATH="/path/to/checkout/node_modules/.bin:$PATH"`.
 - Alpha and beta each use their own `FABRIC_HOME` and listen on loopback.
-- `test/readme.test.mjs` runs every command on this page.
+- `test/tour.test.mjs` runs every command on this page.
 - Each step has a longer version in the [operator walkthroughs](operators/README.md).
 
 In terminal 3, create the inputs for the tour:
@@ -113,7 +113,7 @@ The command starts in alpha's guest. The receipt on stderr lists both members, w
 
 - Native span members use ARM64 guests.
 - An image needs a POSIX shell, the bootstrap utilities and a writable `/tmp`. Remote placement needs the guest agent to run as root.
-- Span members mount exports uncached. A file one member finished writing reads in full on another member at its next open. A Wasm guest outside a span caches names, attributes and pages of a mount for up to a second.
+- On a live export, ordinary Span reads and writes go to the owner. Guests can cache mapped pages and read-only snapshots. A file one member finished writing reads in full on another member at its next open. A Wasm guest outside a span caches names, attributes and pages of a mount for up to a second.
 
 A Node program imports the span from the Fabric remote and keeps its guests booted between commands.
 Save this as `span.mjs` in a project where Fabric is installed:

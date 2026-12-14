@@ -1,113 +1,93 @@
-# Share a directory, publish a snapshot and revoke it
+# Share a live directory or a fixed snapshot
 
-The machine that owns a directory exports it with `fabric share`. A guest on any allowed provider mounts it with a grant that the exporting provider issues for that job only. Joining the fabric grants no files.
+The machine that owns a directory exports it with `fabric share`. A guest on an allowed provider mounts it with a grant the exporter issues for that job alone. Joining a fabric grants no files. Choose the kind of export by what the jobs must see:
 
-| Export kind | Command | Guests see | Use it for |
+| Export | Command | Guests see | Use it for |
 | --- | --- | --- | --- |
-| Live | `fabric share DIR --as NAME` | The directory as it changes, read-write unless `--mode ro` | Outputs, and inputs that change |
-| Snapshot | `fabric share DIR --as NAME --snapshot` | A private read-only copy, cached by each guest | Inputs that every job must see the same |
+| Live | `fabric share DIR --as NAME` | The directory as it changes, read-write unless `--mode ro` | Source you edit, and outputs |
+| Snapshot | `fabric share DIR --as NAME --snapshot` | A private read-only copy that each guest may cache | Inputs that every job must see the same, such as installed dependencies |
 
-## What you need
+The session below ran on December 14, 2026, at Fabric `19ec728b`. Alpha on `node-alpha` exported a checkout of [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7` with dependencies installed, and guests on beta, `node-beta`, mounted it. It is a functional check, so this page gives no times.
 
-The [two-provider lab](providers.md#start-a-two-provider-lab-on-one-machine), with its `fixtures` directory. Open a fourth host terminal in the lab directory for the share command, which runs in the foreground.
+You need two [enrolled providers](providers.md#enroll-a-second-machine) and three terminals on alpha. `fabric share` stays in the foreground until you stop it, so each export gets its own terminal. Submit jobs from terminal 1, and wait for each share to print `Mount grants are issued` before you use it.
 
-## Export a live directory
+## Export the checkout live
 
-In terminal 4, export `fixtures` read-only and allow beta:
-
-```sh
-BETA_ID=$(FABRIC_HOME=$PWD/.a fabric ls | awk '$1 == "beta" {print $3}')
-FABRIC_HOME=$PWD/.a fabric share ./fixtures --as fixtures --allow "$BETA_ID" --mode ro
-```
-
-The command prints the directory, the export name and its mode, then the providers that receive grants:
-
-```text
-Mount grants are issued to SHA256:0648007f…83b9, SHA256:6e0d7cbc…248b. Each job gets its own grant, valid for that job only.
-```
-
-The exporting provider always receives grants for its own export. Repeat `--allow ID` for each other provider, or pass `--allow-all-members` to include members that join later.
-
-## Mount it from a job
-
-In terminal 3:
+In terminal 2, export `~/src` to every member, with 10 seconds for each grant to bind:
 
 ```sh
-FABRIC_HOME=$PWD/.a fabric run --preset fleet --mount fixtures:/work:ro -- sha256sum /work/input.bin
+fabric share "$HOME/src" --as src --allow-all-members --ttl 10s
 ```
 
-It prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin`.
+It printed `Exporting /home/you/src as "src" from SHA256:d98a…6d54, read-write.` and then the `Mount grants are issued to every member` line. In terminal 1, work in a new private directory. Make a marker file with a name `mktemp` picks, so it replaces nothing in the checkout. Then write a batch job pinned to beta, so the mount crosses machines, that reads the marker twice, 11 seconds apart:
 
-- The receipt names the provider that ran the job, alpha or beta.
-- When that provider is not the exporter, `transfers` lists the mount and the link that carried it. A mount on the exporter's own provider adds no transfer.
-- The fleet places a mount job only on a provider that receives grants for every export it mounts.
+```sh
+work=$(mktemp -d "$HOME/fabric-share.XXXXXX") && cd "$work" &&
+mark=$(mktemp "$HOME/src/t3code/node_modules/fabric-check.XXXXXX") && chmod 644 "$mark" &&
+m=${mark##*/} &&
+printf 'installed at 1\n' > "$mark" && {
+	BETA_ID=$(fabric ls | awk '$1 == "beta" {print $3}')
+	job() { printf '{"command":"/bin/sh","args":["-ec","%s"],"backend":"native-vm","memoryMiB":256,"mounts":[%s],"where":{"kind":"provider","id":"%s"}}\n' "$1" "$2" "$BETA_ID"; }
+	live='{"export":"src","at":"/work","mode":"ro"}'
+	job "cat /work/t3code/node_modules/$m; ls /work/t3code/node_modules/.pnpm | wc -l; sleep 11; cat /work/t3code/node_modules/$m" "$live" >live.jsonl
+	fabric batch live.jsonl --deadline 60s || echo "batch exit $?"
+}
+```
 
-| To mount from | Write |
-| --- | --- |
-| `fabric run --preset fleet` | `--mount fixtures:/work:ro` |
-| A batch line | `"mounts":[{"export":"fixtures","at":"/work","mode":"ro"}]` |
-| A span | `--mount fixtures:/work:ro` |
-| A workspace command | Not possible. A workspace command cannot mount an export. |
-
-To let guests write, share with `--mode rw` and mount without `:ro`.
+The guest on beta printed `installed at 1`, `2047` and `installed at 1`, and the batch exited 0. The recorded session named its marker `install-check.txt`. The 10 seconds bound when the job could attach the mount, so the mounted job kept reading after them. Each new job gets a new grant. The receipt listed the mount over RoCEv2.
 
 ## Publish a snapshot
 
-Keep the source unchanged until the share prints a snapshot ID, because the copy is not atomic against writes. In terminal 4, press Ctrl-C to end the live export, then publish a snapshot:
+Keep the source unchanged until the snapshot ID appears, because the copy is not atomic against writes. In terminal 3:
 
 ```sh
-FABRIC_HOME=$PWD/.a fabric share ./fixtures --as inputs --snapshot --allow "$BETA_ID"
+fabric share "$HOME/src/t3code/node_modules" --as deps --snapshot --allow-all-members --ttl 24h
 ```
-
-It prints a line with the snapshot ID, a version 4 UUID. Your ID differs from this one:
 
 ```text
-Mount this snapshot with --mount inputs@1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b:/guest/path.
+Exporting /home/you/src/t3code/node_modules as "deps" from SHA256:d98a…6d54, read-only.
+Mount this snapshot with --mount deps@ad8cc810-cbb1-4462-8f60-f8db73e1e0e1:/guest/path.
 ```
 
-In terminal 3, set `SNAPSHOT` to your ID and mount it:
+In terminal 1, set `SNAP` to your ID. A write to the snapshot fails. Then change the source and read both exports:
 
 ```sh
-SNAPSHOT=1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b
-FABRIC_HOME=$PWD/.a fabric run --preset fleet --mount "inputs@$SNAPSHOT:/inputs" -- sha256sum /inputs/input.bin
+SNAP=ad8cc810-cbb1-4462-8f60-f8db73e1e0e1
+snap='{"export":"deps","at":"/deps","mode":"ro","snapshot":"'"$SNAP"'"}'
+job "cat /deps/$m; ls /deps/.pnpm | wc -l; echo x > /deps/x" "$snap" >snap.jsonl
+fabric batch snap.jsonl --deadline 60s || echo "batch exit $?"
+printf 'installed at 2\n' > "$mark"
+{ job "cat /work/t3code/node_modules/$m" "$live"; job "cat /deps/$m" "$snap"; } >both.jsonl
+fabric batch both.jsonl --deadline 60s || echo "batch exit $?"
 ```
-
-It prints the same digest with the path `/inputs/input.bin`. A mount that names another ID is refused.
-
-- Each guest mounts that version read-only and caches its names, attributes and pages.
-- Edits to `fixtures` after the ID appears do not reach the snapshot.
-- The job receipt includes the snapshot ID.
-- To publish new bytes, share the directory again under a new name and use the new ID.
-- Keep outputs on a separate writable export.
-
-## Revoke access
-
-| To stop | Do | Then |
-| --- | --- | --- |
-| One export | `FABRIC_HOME=$PWD/.a fabric unshare inputs`, or Ctrl-C in the share terminal | It prints `Stopped exporting "inputs".` and the share command exits |
-| Each job's grant sooner | `--ttl 2m` on `fabric share` | Each grant expires after that duration. The default is 10 minutes and the maximum is 24 hours |
-| A provider's membership | `fabric revoke ID` on the seed | Its grants stop working for new submissions |
-
-After `unshare`, a job that mounts the export is refused before it starts:
 
 ```text
-fabric: refused · mount-denied · unknown export inputs
+#1 beta stdout | installed at 1
+#1 beta stdout | 2047
+#1 beta stderr | /bin/sh: can't create /deps/x: Read-only file system
+batch exit 1
+#1 beta stdout | installed at 2
+#2 beta stdout | installed at 1
 ```
 
-## Stop and clean up
+The block shows the output lines and leaves out the status, receipt and summary lines. The live export showed the edit and the snapshot kept the original. The receipt of a snapshot job names its ID.
 
-Run `fabric unshare NAME` or press Ctrl-C in the share terminal.
+## Publish new bytes
 
-- The provider removes a snapshot's copy when its share ends. It reclaims copies left by a crash on its next start.
-- A snapshot never changes the source directory.
+A name serves one snapshot at a time. `fabric unshare deps` printed `Stopped exporting "deps".` and ended the share in terminal 3. The same share command run again there printed a new ID. `both.jsonl` still named the old one, so its second job was refused while the live job still read:
 
-## Share a directory without enrollment
+```text
+#2 refused · mount-denied · Snapshot ID does not match export deps
+```
 
-Fabric's filesystem provider exports one directory over HTTP or HTTPS with a token, for Node and browser guests you boot yourself. The token gives full write access to the tree, so use a dedicated directory. [Filesystem provider setup](../../demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests)
+After `SNAP` was set to the new ID, rerunning the `snap=` line and the line that writes `both.jsonl` gave two jobs that both printed `installed at 2`.
 
-`node scripts/filesystem-smoke.mjs` serves a temporary directory, mounts it in Node and Chromium guests and checks the writes from a host shell.
+## Withdraw and clean up
 
-## Go further
+Run `fabric unshare NAME` for each export you started, and only those. Each share command exits, and a later job that names the export is refused before it starts, `#1 refused · mount-denied · unknown export src`. The provider deletes a snapshot's copy when its share ends and reclaims copies a crash left on its next start. `fabric revoke ID` on the seed removes a whole provider. Remove the marker and the directory with the job files:
 
-- [What the share checks cover](../../demos/share/README.md), and `node demos/share/smoke.mjs` on loopback providers.
-- `fabric bench mount --rounds 3` times a 1 MiB write and read through a mount on loopback providers.
+```sh
+cd && rm -r "$mark" "$work"
+```
+
+`fabric run --preset fleet` and `fabric span` take the same exports as `--mount src:/work:ro` or `--mount deps@ID:/deps`. `--ttl` is 10 minutes by default and 24 hours at most. The [filesystem provider](../../demos/fabric/workspace-shell.md#share-files-with-browser-and-node-guests) serves a directory to Node and browser guests without enrollment.

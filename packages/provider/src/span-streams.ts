@@ -1,0 +1,703 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { JobId, JobTransfer, ProviderId } from "@fabric/contract";
+import { peerBulkBytes, peerOperation } from "@fabric/contract/peer";
+import type { PeerJobWriter } from "@fabric/contract/peer";
+import { encodeSpanPeerOpen, parseSpanPeerOpen, SpanFrameReader, spanControlBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
+import type { SpanAgentFrame, SpanFrame, SpanJob, SpanSpawn } from "@fabric/contract/span";
+import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
+import { peerKeepaliveMs, PeerReplyError } from "@fabric/peer/frames";
+
+const maxRoutes = 256;
+const maxQueued = (maxRoutes * 2 + 32) * spanWindowBytes;
+const maxPendingSpawns = 8 * spanControlBytes;
+const batchBytes = 256 * 1024;
+const batchFrames = 256;
+const unknownJob = 2;
+const invalidLink = 22;
+const routeRefused = "The Span provider has no free process stream windows";
+
+const describe = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
+const bytes = () => ({ stdout: 0, stderr: 0, credit: 0 });
+type ByteCounts = ReturnType<typeof bytes>;
+
+function count(totals: ByteCounts, frame: SpanFrame) {
+  if (frame.t === "out") totals[frame.fd === 1 ? "stdout" : "stderr"] += frame.data.length;
+  if (frame.t === "credit") totals.credit += frame.bytes;
+}
+
+interface Budget {
+  queued: number;
+  pending: number;
+  routes: number;
+}
+
+class FrameQueue {
+  #queue: { data: Uint8Array; done?: () => void }[] = [];
+  #running: Promise<void> | undefined;
+  #closed = false;
+  #size = 0;
+
+  readonly #budget: Budget;
+  readonly #write: (data: Uint8Array) => Promise<void>;
+  readonly #fail: (cause: unknown) => void;
+
+  constructor(budget: Budget, write: (data: Uint8Array) => Promise<void>, fail: (cause: unknown) => void) {
+    this.#budget = budget;
+    this.#write = write;
+    this.#fail = fail;
+  }
+
+  push(frame: SpanFrame, done?: () => void) {
+    this.enqueue(Buffer.concat(spanFrameParts(frame)), done);
+  }
+
+  enqueue(data: Uint8Array, done?: () => void) {
+    if (this.#closed) throw new Error("Span stream writer is closed");
+    if (this.#budget.queued + data.length > maxQueued || this.#queue.length >= 32_768) {
+      throw new Error("Span stream queue exceeded its reservation");
+    }
+    this.#budget.queued += data.length;
+    this.#size += data.length;
+    this.#queue.push({ data, ...(done && { done }) });
+    this.#start();
+  }
+
+  #start() {
+    this.#running ??= Promise.resolve().then(() => this.#flush()).catch(cause => {
+      this.close();
+      this.#fail(cause);
+    }).finally(() => {
+      this.#running = undefined;
+      if (this.#queue.length && !this.#closed) this.#start();
+    });
+  }
+
+  async #flush() {
+    while (!this.#closed && this.#queue.length) {
+      let size = 0, take = 0;
+      for (const item of this.#queue) {
+        if (take === batchFrames || size && size + item.data.length > batchBytes) break;
+        size += item.data.length;
+        take++;
+      }
+      const batch = this.#queue.splice(0, take);
+      const data = batch.length === 1 ? batch[0]!.data : Buffer.concat(batch.map(item => item.data), size);
+      await this.#writeFragments(data);
+      if (this.#closed) return;
+      this.#size -= size;
+      this.#budget.queued -= size;
+      for (const item of batch) item.done?.();
+    }
+  }
+
+  async #writeFragments(data: Uint8Array) {
+    for (let at = 0; at < data.length && !this.#closed; at += batchBytes) {
+      await this.#write(data.subarray(at, at + batchBytes));
+    }
+  }
+
+  async idle() { while (this.#running) await this.#running; }
+
+  close() {
+    this.#closed = true;
+    this.#budget.queued -= this.#size;
+    this.#size = 0;
+    this.#queue = [];
+  }
+}
+
+type Route = {
+  readonly pair: Pair;
+  refused?: true;
+  readonly window: [number, number, number];
+  readonly closed: [boolean, boolean, boolean];
+  stubDone?: true;
+  sealed?: true;
+  terminal?: true;
+  killed?: true;
+  wrote?: true;
+  stats?: Extract<SpanAgentFrame, { t: "stats" }>;
+};
+
+type PendingSpawn = { spawn: SpanSpawn; size: number; frames: SpanAgentFrame[]; gone?: true };
+
+function route(pair: Pair): Route {
+  return { pair, window: [0, spanWindowBytes, spanWindowBytes], closed: [false, false, false] };
+}
+
+function streamFrame(route: Route, frame: Extract<SpanAgentFrame, { t: "out" | "credit" | "closed" }>) {
+  const { fd } = frame;
+  if (fd === 0) throw new Error("A placed Span process has no streamed stdin");
+  if (frame.t === "closed") route.closed[fd] = true;
+  if (frame.t === "out") {
+    if (frame.data.length > route.window[fd]) throw new Error("Placed output exceeded its Span credit");
+    route.window[fd] -= frame.data.length;
+    route.wrote = true;
+  }
+  if (frame.t === "credit") {
+    if (route.closed[fd] || frame.bytes > spanWindowBytes - route.window[fd]) throw new Error("Invalid placed Span credit");
+    route.window[fd] += frame.bytes;
+  }
+}
+
+type Connect = (provider: ProviderId, signal: AbortSignal) => Promise<PeerSession>;
+
+class Pair {
+  readonly reader = new SpanFrameReader();
+  readonly sent = bytes();
+  readonly received = bytes();
+  readonly #writer: FrameQueue;
+  readonly roots = new Set<string>();
+  readonly killedRoots = new Set<string>();
+  readonly #lifetime = new AbortController();
+  readonly #release: () => void;
+  #sequence = 0n;
+  #next = 1n;
+  #closed = false;
+  #inputEnded = false;
+  get inputEnded() { return this.#inputEnded; }
+
+  readonly session: PeerSession;
+  readonly member: SpanStreams;
+  readonly #outgoing: number;
+
+  constructor(session: PeerSession, outgoing: number, member: SpanStreams, budget: Budget, release: () => void) {
+    this.session = session;
+    this.#outgoing = outgoing;
+    this.member = member;
+    const held = session.frames.retain();
+    this.#release = () => {
+      held();
+      release();
+      session.frames.signal.removeEventListener("abort", this.#lost);
+    };
+    session.frames.signal.addEventListener("abort", this.#lost, { once: true });
+    this.#writer = new FrameQueue(budget, body => this.#exchange(body), this.#lost);
+  }
+
+  async #exchange(body?: Uint8Array) {
+    const deadline = setTimeout(() => this.#lifetime.abort(new Error("Span provider link acknowledgement timed out")), 3 * peerKeepaliveMs);
+    try {
+      await this.session.frames.exchange({ operation: peerOperation.spanLink, stream: this.#outgoing,
+        ...(body ? { handle: spanPeerControl.frames, offset: ++this.#sequence, body } : { handle: spanPeerControl.end }) },
+        this.#lifetime.signal, { reserveControl: !!body });
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  readonly #lost = (cause: unknown) => {
+    if (!this.#closed) this.member.linkLost(this.session.peer, this.session.frames.signal.aborted ? this.session.frames.signal.reason : cause);
+  };
+
+  read(sequence: bigint, body: Buffer) {
+    if (this.#closed || this.#inputEnded || sequence !== this.#next++ || !body.length || body.length > peerBulkBytes) {
+      throw new Error("Invalid Span link sequence");
+    }
+    this.reader.push(body, frame => {
+      this.member.fromPeer(this, frame);
+      count(this.received, frame);
+    });
+  }
+
+  send(frame: SpanFrame, delivered?: () => void) {
+    if (frame.t === "out" || frame.t === "credit") {
+      const field = frame.t === "credit" ? "credit" : frame.fd === 1 ? "stdout" : "stderr";
+      const amount = frame.t === "credit" ? frame.bytes : frame.data.length;
+      this.#writer.push(frame, () => { this.sent[field] += amount; });
+    } else this.#writer.push(frame, delivered);
+  }
+
+  idle() { return this.#writer.idle(); }
+
+  finishInput() {
+    if (this.#inputEnded) throw new Error("Duplicate Span link end");
+    this.reader.finish();
+    this.#inputEnded = true;
+  }
+
+  async end() {
+    await this.idle();
+    this.member.signal.throwIfAborted();
+    await this.#exchange();
+    this.finishInput();
+  }
+
+  close(lost: boolean) {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#writer.close();
+    this.#lifetime.abort(new Error("Span link closed"));
+    this.#release();
+    if (lost && !this.session.frames.signal.aborted) {
+      void this.session.frames.exchange({ operation: peerOperation.spanLink, stream: this.#outgoing,
+        handle: spanPeerControl.end, requested: 1 }, AbortSignal.timeout(1000), { unref: true }).catch(() => {});
+    }
+  }
+
+  transfer(): JobTransfer {
+    const { peer, link } = this.session;
+    return { kind: "span-link", protocol: "tls", peer, links: [link], sent: { ...this.sent }, received: { ...this.received } };
+  }
+}
+
+class SpanStreams {
+  readonly origin: boolean;
+  readonly #stdout = new SpanFrameReader();
+  readonly #stdin = new SpanFrameReader();
+  readonly #input = Promise.withResolvers<PeerJobWriter>();
+  readonly #guest: FrameQueue;
+  readonly #caller: FrameQueue;
+  readonly #pairs = new Map<ProviderId, Pair>();
+  readonly #routes = new Map<string, Route>();
+  readonly #roots = new Set<string>();
+  readonly #pending = new Map<string, PendingSpawn>();
+  #pendingBytes = 0;
+  #agentBytes: number;
+  #ended = false;
+  #ending = false;
+  #ready = false;
+  #failure: Error | undefined;
+
+  readonly roster: SpanJob;
+  readonly owner: ProviderId;
+  readonly #controller: AbortController;
+  readonly #budget: Budget;
+  readonly #unregister: () => void;
+  readonly #admitted = Promise.withResolvers<void>();
+
+  constructor(roster: SpanJob, owner: ProviderId, self: ProviderId, controller: AbortController, budget: Budget,
+    unregister: () => void, send: (data: Uint8Array) => void | Promise<void>) {
+    this.roster = roster;
+    this.owner = owner;
+    this.#controller = controller;
+    this.#budget = budget;
+    this.#unregister = unregister;
+    this.origin = roster.jobs[0]!.provider === self;
+    this.#agentBytes = roster.agentBytes;
+    this.#guest = new FrameQueue(budget, async data => (await this.#input.promise).write(data), cause => this.fail(cause));
+    void this.#input.promise.catch(() => {});
+    this.#caller = new FrameQueue(budget, async data => {
+      await this.#admitted.promise;
+      if (!this.#ended && !this.signal.aborted) await send(data);
+    }, cause => this.fail(cause));
+  }
+
+  get signal() { return this.#controller.signal; }
+  get failure() { return this.#failure; }
+
+  admitted() {
+    this.#admitted.resolve();
+    if (this.roster.jobs.length === 1) this.#linksReady();
+  }
+
+  attach(writer: PeerJobWriter) { this.#input.resolve(writer); }
+
+  pair(peer: ProviderId) { return this.#pairs.get(peer); }
+
+  bind(pair: Pair) {
+    if (this.#ending || this.signal.aborted || this.#pairs.has(pair.session.peer)) throw new Error("Span peer is already bound or closing");
+    this.#pairs.set(pair.session.peer, pair);
+    if (this.#pairs.size === (this.origin ? this.roster.jobs.length - 1 : 1)) {
+      this.#linksReady();
+    }
+  }
+
+  #linksReady() {
+    this.#ready = true;
+    this.#caller.push({ t: "links-ready" });
+  }
+
+  linkLost(peer: ProviderId, cause: unknown) {
+    this.fail(new Error("Span provider link to " + peer + " failed: " + describe(cause), { cause }));
+  }
+
+  fail(cause: unknown) {
+    if (this.signal.aborted || this.#ended) return;
+    this.#failure = cause instanceof Error ? cause : new Error(describe(cause));
+    this.#controller.abort(this.#failure);
+  }
+
+  async write(data: Uint8Array) {
+    this.signal.throwIfAborted();
+    try {
+      const bootstrap = Math.min(this.#agentBytes, data.length);
+      if (bootstrap) {
+        this.#agentBytes -= bootstrap;
+        this.#guest.enqueue(data.subarray(0, bootstrap));
+      }
+      this.#stdin.push(data.subarray(bootstrap), frame => this.#fromCaller(frame));
+    } catch (cause) {
+      this.fail(cause);
+      throw cause;
+    }
+  }
+
+  async end() {
+    try {
+      if (this.#agentBytes) throw new Error("Span agent bootstrap ended early");
+      this.#stdin.finish();
+      this.#ending = true;
+      if (this.origin) await Promise.all([...this.#pairs.values()].map(pair => pair.end()));
+      for (const pair of this.#pairs.values()) {
+        if (!pair.inputEnded) throw new Error("Span link still open at guest shutdown");
+      }
+      await this.#guest.idle();
+      this.signal.throwIfAborted();
+      await (await this.#input.promise).end();
+    } catch (cause) {
+      this.fail(new Error("Span provider link shutdown failed: " + describe(cause), { cause }));
+      throw cause;
+    }
+  }
+
+  output(data: Uint8Array) {
+    if (this.signal.aborted) return;
+    try { this.#stdout.push(Buffer.from(data), frame => this.#fromAgent(frame)); }
+    catch (cause) { this.fail(cause); }
+  }
+
+  async finish() {
+    if (!this.signal.aborted) {
+      this.#stdout.finish();
+      if (!this.origin) await Promise.all([...this.#pairs.values()].map(pair => pair.idle()));
+      await this.#caller.idle();
+    }
+    if (this.#failure) throw this.#failure;
+    return [...this.#pairs.values()].map(pair => pair.transfer());
+  }
+
+  dispose() {
+    if (this.#ended) return;
+    this.#ended = true;
+    this.#unregister();
+    this.#admitted.resolve();
+    this.#input.reject(new Error("Span guest input closed"));
+    this.#guest.close();
+    this.#caller.close();
+    for (const pair of this.#pairs.values()) pair.close(this.signal.aborted || !this.#ending);
+    for (const id of this.#routes.keys()) this.#removeRoute(id);
+    this.#budget.routes -= this.#pending.size;
+    this.#budget.pending -= this.#pendingBytes;
+    this.#pending.clear();
+  }
+
+  #addRoute(id: string, pair: Pair) {
+    if (this.#routes.has(id)) throw new Error("Duplicate placed process");
+    if (this.#routes.size >= maxRoutes) throw new Error("Span peer exceeded the per-job route limit");
+    const placed = route(pair);
+    if (this.#budget.routes < maxRoutes) this.#budget.routes++;
+    else placed.refused = true;
+    this.#routes.set(id, placed);
+    return placed;
+  }
+
+  #removeRoute(id: string) {
+    const placed = this.#routes.get(id);
+    if (placed && !placed.refused) this.#budget.routes--;
+    this.#routes.delete(id);
+  }
+
+  #takeSpawn(id: string) {
+    const pending = this.#pending.get(id);
+    if (!pending) return;
+    this.#pending.delete(id);
+    this.#budget.routes--;
+    this.#pendingBytes -= pending.size;
+    this.#budget.pending -= pending.size;
+    return pending;
+  }
+
+  #fromCaller(frame: SpanFrame) {
+    if (!this.origin || !this.#ready || this.#ending) throw new Error("Unexpected Span caller input");
+    switch (frame.t) {
+      case "spawn":
+        if (!frame.supervise || this.#roots.has(frame.id)) throw new Error("Invalid Span root spawn");
+        this.#roots.add(frame.id);
+        this.#guest.push(frame);
+        return;
+      case "capacity": this.#guest.push(frame); return;
+      case "placed": {
+        const pending = this.#takeSpawn(frame.id);
+        const pair = this.#pairs.get(frame.provider);
+        if (!pending || !pair) throw new Error("Invalid Span placement");
+        const placed = this.#addRoute(frame.id, pair);
+        if (pending.gone) placed.stubDone = true;
+        const root = pending.spawn.root!;
+        pair.roots.add(root);
+        if (pending.gone || pending.frames.some(held => held.t === "signal" && held.signal === 9)) {
+          placed.killed = true;
+          pair.send({ t: "skip", id: frame.id, root });
+        } else {
+          pair.send(pending.spawn);
+          for (const held of pending.frames) this.#returnToTarget(placed, held);
+        }
+        return;
+      }
+      case "route-signal": {
+        const pair = this.#pairs.get(frame.provider);
+        const placed = this.#routes.get(frame.id);
+        if (!pair || (placed ? placed.pair !== pair : !pair.roots.has(frame.id))) return;
+        if (frame.signal === 9 && placed) placed.killed = true;
+        pair.send({ t: "signal", id: frame.id, signal: frame.signal });
+        return;
+      }
+      case "stats":
+      case "exit": {
+        const placed = this.#routes.get(frame.id);
+        if (frame.t === "exit" && "signal" in frame && frame.lost) {
+          const pending = this.#takeSpawn(frame.id);
+          if (!pending && !placed) throw new Error("Span loss names an unknown process");
+          if (placed) placed.killed = true;
+          this.#guest.push(frame);
+          if (placed?.sealed) this.#terminal(frame.id, placed);
+          return;
+        }
+        if (!placed?.sealed || placed.terminal) throw new Error("Span terminal arrived before its output seal");
+        if (!placed.stubDone) {
+          if (frame.t === "exit" && "error" in frame && placed.killed) {
+            this.#guest.push({ t: "exit", id: frame.id, signal: 9, lost: true });
+          } else this.#guest.push(frame);
+        }
+        if (frame.t === "exit") this.#terminal(frame.id, placed);
+        return;
+      }
+      case "in": case "in-end": case "credit": case "closed": case "signal":
+        if (!this.#roots.has(frame.id)) throw new Error("Span caller input names an unknown root");
+        this.#guest.push(frame);
+        return;
+      default: throw new Error("Unexpected Span caller frame " + frame.t);
+    }
+  }
+
+  #terminal(id: string, placed: Route) {
+    placed.terminal = true;
+    if (placed.stubDone) this.#retire(id, placed);
+  }
+
+  #retire(id: string, placed: Route) {
+    placed.pair.send({ t: "retire", id });
+    this.#removeRoute(id);
+  }
+
+  #returnToTarget(placed: Route, frame: SpanAgentFrame) {
+    if (frame.t === "credit" || frame.t === "closed") streamFrame(placed, frame);
+    else if (frame.t !== "signal") throw new Error("Invalid Span stub frame");
+    if (frame.t === "signal" && frame.signal === 9) placed.killed = true;
+    placed.pair.send(frame);
+  }
+
+  #fromAgent(frame: SpanFrame) {
+    if (frame.t === "hello" || !this.origin && frame.t === "load") {
+      this.#caller.push(frame);
+      return;
+    }
+    if (!this.#ready || !("id" in frame)) throw new Error("Unexpected Span agent frame " + frame.t);
+    if (this.origin) {
+      if (frame.t === "spawn" && !frame.supervise && frame.root && this.#roots.has(frame.root)) {
+        if (this.#ending) return;
+        const size = spanFrameParts(frame)[0]!.length;
+        if (this.#pending.has(frame.id) || this.#routes.has(frame.id) || this.#roots.has(frame.id)) throw new Error("Duplicate Span spawn");
+        if (this.#budget.pending + size > maxPendingSpawns || this.#budget.routes >= maxRoutes) {
+          this.#caller.push({ t: "skip", id: frame.id, root: frame.root });
+          this.#guest.push({ t: "exit", id: frame.id, error: routeRefused, neverStarted: true });
+          return;
+        }
+        this.#budget.routes++;
+        this.#pendingBytes += size;
+        this.#budget.pending += size;
+        this.#pending.set(frame.id, { spawn: frame, size, frames: [] });
+        this.#caller.push(frame);
+        return;
+      }
+      if (this.#roots.has(frame.id) && (frame.t === "out" || frame.t === "stats" || frame.t === "exit" || frame.t === "credit" && frame.fd === 0)) {
+        this.#caller.push(frame);
+        return;
+      }
+      if (this.#ending) return;
+      const placed = this.#routes.get(frame.id);
+      const pending = this.#pending.get(frame.id);
+      if (frame.t === "stub-done") {
+        if (pending) pending.gone = true;
+        if (placed) {
+          placed.stubDone = true;
+          if (placed.terminal) this.#retire(frame.id, placed);
+        }
+        return;
+      }
+      if (frame.t === "signal" || frame.t === "closed" || frame.t === "credit" && frame.fd !== 0) {
+        if (placed) this.#returnToTarget(placed, frame);
+        else if (pending) {
+          if (pending.frames.length >= 64 || frame.t === "credit") throw new Error("Invalid Span stub frames before placement");
+          pending.frames.push(frame);
+        }
+        return;
+      }
+      throw new Error("Invalid origin Span agent frame " + frame.t);
+    }
+    const placed = this.#routes.get(frame.id);
+    if (!placed || placed.terminal) throw new Error("Span agent output names an unknown process");
+    if (placed.refused) {
+      if (frame.t !== "exit" || !("signal" in frame) || frame.signal !== 9) throw new Error("Expected a skipped Span exec");
+      this.#exitAfterOutput(placed, placed.killed ? frame : { t: "exit", id: frame.id, error: routeRefused, neverStarted: true });
+      return;
+    }
+    if (frame.t === "out") {
+      streamFrame(placed, frame);
+      if (!placed.pair.inputEnded) placed.pair.send(frame);
+    } else if (frame.t === "stats") {
+      if (placed.stats) throw new Error("Duplicate placed process stats");
+      placed.stats = frame;
+    } else if (frame.t === "exit") {
+      if ("error" in frame && frame.neverStarted && (placed.stats || placed.wrote)) {
+        throw new Error("An executed process reported that it never started");
+      }
+      this.#exitAfterOutput(placed, frame);
+    } else throw new Error("Invalid target Span agent frame " + frame.t);
+  }
+
+  #exitAfterOutput(placed: Route, frame: Extract<SpanAgentFrame, { t: "exit" }>) {
+    placed.terminal = true;
+    if (placed.pair.inputEnded) {
+      this.#caller.push({ t: "exit", id: frame.id, signal: 9, lost: true });
+      return;
+    }
+    placed.pair.send({ t: "seal", id: frame.id }, () => {
+      if (this.signal.aborted || this.#ended) return;
+      if (placed.stats) this.#caller.push(placed.stats);
+      this.#caller.push(frame);
+    });
+  }
+
+  fromPeer(pair: Pair, frame: SpanFrame) {
+    this.signal.throwIfAborted();
+    if (!("id" in frame)) throw new Error("Unexpected Span link frame " + frame.t);
+    if (this.origin) {
+      const placed = this.#routes.get(frame.id);
+      if (!placed || placed.pair !== pair || placed.sealed) throw new Error("Span link output names an invalid route");
+      if (frame.t === "seal") { placed.sealed = true; return; }
+      if (frame.t !== "out") throw new Error("Invalid Span link output direction");
+      streamFrame(placed, frame);
+      if (!placed.stubDone && !placed.closed[frame.fd]) this.#guest.push(frame);
+      return;
+    }
+    if (frame.t === "skip" || frame.t === "spawn" && !frame.supervise && frame.root) {
+      const root = frame.root!;
+      pair.roots.add(root);
+      const placed = this.#addRoute(frame.id, pair);
+      if (frame.t === "skip" || pair.killedRoots.has(root)) placed.killed = true;
+      this.#guest.push(placed.refused || placed.killed ? { t: "skip", id: frame.id, root } : frame);
+      return;
+    }
+    const placed = this.#routes.get(frame.id);
+    if (frame.t === "signal" && frame.signal === 9 && pair.roots.has(frame.id)) {
+      pair.killedRoots.add(frame.id);
+      this.#guest.push(frame);
+      return;
+    }
+    if (!placed || placed.pair !== pair) {
+      if (frame.t === "signal" && frame.signal === 9) return;
+      throw new Error("Span link control names an invalid route");
+    }
+    if (frame.t === "retire" && placed.terminal) {
+      this.#removeRoute(frame.id);
+    } else if (frame.t === "credit" || frame.t === "closed" || frame.t === "signal") {
+      if (frame.t !== "signal") streamFrame(placed, frame);
+      else if (frame.signal === 9) placed.killed = true;
+      if (!placed.terminal) this.#guest.push(frame);
+    } else throw new Error("Invalid Span link control direction");
+  }
+}
+
+export function spanStreams(self: ProviderId, connect: Connect) {
+  const members = new Map<JobId, SpanStreams>();
+  const links = new WeakMap<PeerSession, Map<number, Pair>>();
+  const budget: Budget = { routes: 0, queued: 0, pending: 0 };
+
+  function bind(member: SpanStreams, session: PeerSession, incoming: number, outgoing: number) {
+    let streams = links.get(session);
+    if (!streams) links.set(session, streams = new Map());
+    if (streams.has(incoming) || member.pair(session.peer)) throw new Error("Duplicate Span link");
+    const boundStreams = streams;
+    const pair = new Pair(session, outgoing, member, budget, () => boundStreams.delete(incoming));
+    try { member.bind(pair); }
+    catch (cause) { pair.close(false); throw cause; }
+    streams.set(incoming, pair);
+  }
+
+  function add(roster: SpanJob, id: JobId, owner: ProviderId, controller: AbortController, send: (data: Uint8Array) => void | Promise<void>) {
+    if (members.has(id) || roster.jobs.find(member => member.job === id)?.provider !== self) throw new Error("Invalid Span member job");
+    const member = new SpanStreams(roster, owner, self, controller, budget, () => members.delete(id), send);
+    members.set(id, member);
+    const origin = roster.jobs[0]!;
+    if (!member.origin) void (async () => {
+      const signal = member.signal;
+      const session = await connect(origin.provider, signal);
+      const outgoing = session.frames.newStream();
+      const body = encodeSpanPeerOpen({ origin: origin.job, target: id, owner });
+      for (;;) {
+        let reply;
+        try {
+          reply = await session.frames.exchange({ operation: peerOperation.spanLink, stream: outgoing, handle: spanPeerControl.open, body }, signal);
+        } catch (cause) {
+          if (!(cause instanceof PeerReplyError) || cause.errno !== unknownJob) throw cause;
+          await delay(50, undefined, { signal });
+          continue;
+        }
+        if (reply.length !== 4 || !reply.readUInt32LE()) throw new Error("Invalid Span link binding reply");
+        bind(member, session, reply.readUInt32LE(), outgoing);
+        return;
+      }
+    })().catch(cause => member.linkLost(origin.provider, cause));
+    return member;
+  }
+
+  async function handle(session: PeerSession, frame: PeerCommandHeader, body: Buffer, signal: AbortSignal): Promise<PeerReply> {
+    if (signal.aborted) return { error: invalidLink };
+    if (frame.handle === spanPeerControl.open) {
+      try {
+        if (frame.offset || frame.requested) return { error: invalidLink };
+        const { origin, target, owner } = parseSpanPeerOpen(body);
+        const member = members.get(origin);
+        if (!member) return { error: unknownJob };
+        if (!member.origin || origin === target || member.owner !== owner ||
+            member.roster.jobs.find(entry => entry.job === target)?.provider !== session.peer) {
+          return { error: invalidLink };
+        }
+        const outgoing = session.frames.newStream();
+        bind(member, session, frame.stream, outgoing);
+        const reply = Buffer.alloc(4);
+        reply.writeUInt32LE(outgoing);
+        return { body: reply };
+      } catch { return { error: invalidLink }; }
+    }
+    const pair = links.get(session)?.get(frame.stream);
+    if (!pair) return { error: invalidLink };
+    if (frame.handle === spanPeerControl.end && !body.length && !frame.offset && frame.requested <= 1) {
+      if (frame.requested === 1) {
+        pair.member.linkLost(session.peer, new Error("Peer ended the Span link"));
+        pair.close(false);
+      } else if (pair.member.origin) return { error: invalidLink };
+      else {
+        try {
+          pair.finishInput();
+          await pair.idle();
+          pair.member.signal.throwIfAborted();
+        } catch (cause) {
+          pair.member.linkLost(session.peer, cause);
+          return { error: invalidLink };
+        }
+      }
+      return {};
+    }
+    if (frame.handle !== spanPeerControl.frames || frame.requested) return { error: invalidLink };
+    try { pair.read(frame.offset, body); }
+    catch (cause) {
+      pair.member.linkLost(session.peer, cause);
+      return { error: invalidLink };
+    }
+    return {};
+  }
+
+  return { add, handle };
+}

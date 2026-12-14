@@ -114,10 +114,21 @@ type Signal struct {
 
 // Exit carries exactly one of Status, Signal and Error.
 type Exit struct {
-	ID     string  `json:"id"`
-	Status *int    `json:"status,omitempty"`
-	Signal *int    `json:"signal,omitempty"`
-	Error  *string `json:"error,omitempty"`
+	ID           string  `json:"id"`
+	Status       *int    `json:"status,omitempty"`
+	Signal       *int    `json:"signal,omitempty"`
+	Error        *string `json:"error,omitempty"`
+	NeverStarted bool    `json:"neverStarted,omitempty"`
+	Lost         bool    `json:"lost,omitempty"`
+}
+
+type StubDone struct {
+	ID string `json:"id"`
+}
+
+type Skip struct {
+	ID   string `json:"id"`
+	Root string `json:"root"`
 }
 
 // Credit adds Bytes to the sender's allowance for one stream of a process.
@@ -150,6 +161,8 @@ func (InEnd) kind() string    { return "in-end" }
 func (Out) kind() string      { return "out" }
 func (Signal) kind() string   { return "signal" }
 func (Exit) kind() string     { return "exit" }
+func (StubDone) kind() string { return "stub-done" }
+func (Skip) kind() string     { return "skip" }
 func (Stats) kind() string    { return "stats" }
 func (Credit) kind() string   { return "credit" }
 func (Closed) kind() string   { return "closed" }
@@ -182,16 +195,18 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 }
 
 var shapes = map[string]shape{
-	"hello":    {[]string{"member", "cpus", "kernel", "arch"}, nil, []string{"cpus"}, decodeInto[Hello]},
-	"capacity": {[]string{"remote", "running", "routed"}, nil, []string{"remote", "running", "routed"}, decodeInto[Capacity]},
-	"load":     {[]string{"running", "started"}, nil, []string{"running", "started"}, decodeInto[Load]},
-	"spawn":    {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, []string{"uid", "gid", "umask"}, decodeInto[Spawn]},
-	"in-end":   {[]string{"id"}, nil, nil, decodeInto[InEnd]},
-	"signal":   {[]string{"id", "signal"}, nil, []string{"signal"}, decodeInto[Signal]},
-	"exit":     {[]string{"id"}, []string{"status", "signal", "error"}, []string{"status", "signal"}, decodeInto[Exit]},
-	"stats":    {[]string{"id", "userMs", "systemMs", "elapsedMs", "maxRssKiB"}, nil, nil, decodeInto[Stats]},
-	"credit":   {[]string{"id", "fd", "bytes"}, nil, []string{"fd", "bytes"}, decodeInto[Credit]},
-	"closed":   {[]string{"id", "fd"}, nil, []string{"fd"}, decodeInto[Closed]},
+	"hello":     {[]string{"member", "cpus", "kernel", "arch"}, nil, []string{"cpus"}, decodeInto[Hello]},
+	"capacity":  {[]string{"remote", "running", "routed"}, nil, []string{"remote", "running", "routed"}, decodeInto[Capacity]},
+	"load":      {[]string{"running", "started"}, nil, []string{"running", "started"}, decodeInto[Load]},
+	"spawn":     {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, []string{"uid", "gid", "umask"}, decodeInto[Spawn]},
+	"in-end":    {[]string{"id"}, nil, nil, decodeInto[InEnd]},
+	"signal":    {[]string{"id", "signal"}, nil, []string{"signal"}, decodeInto[Signal]},
+	"exit":      {[]string{"id"}, []string{"status", "signal", "error", "neverStarted", "lost"}, []string{"status", "signal"}, decodeInto[Exit]},
+	"stub-done": {[]string{"id"}, nil, nil, decodeInto[StubDone]},
+	"skip":      {[]string{"id", "root"}, nil, nil, decodeInto[Skip]},
+	"stats":     {[]string{"id", "userMs", "systemMs", "elapsedMs", "maxRssKiB"}, nil, nil, decodeInto[Stats]},
+	"credit":    {[]string{"id", "fd", "bytes"}, nil, []string{"fd", "bytes"}, decodeInto[Credit]},
+	"closed":    {[]string{"id", "fd"}, nil, []string{"fd"}, decodeInto[Closed]},
 }
 
 // wireInteger returns the canonical digits of a JSON number token whose exact value is an integer from 0 to 2^53-1, as
@@ -395,8 +410,10 @@ func Decode(line []byte) (Frame, error) {
 			return nil, fmt.Errorf("%s frame has unknown field %s", t, name)
 		}
 	}
-	if raw, present := fields["supervise"]; present && !bytes.Equal(raw, []byte("true")) {
-		return nil, fmt.Errorf("spawn supervise must be true when present")
+	for _, name := range []string{"supervise", "neverStarted", "lost"} {
+		if raw, present := fields[name]; present && !bytes.Equal(raw, []byte("true")) {
+			return nil, fmt.Errorf("%s frame %s must be true when present", t, name)
+		}
 	}
 	if err := duplicateKey(line); err != nil {
 		return nil, fmt.Errorf("%s frame: %w", t, err)
@@ -536,6 +553,16 @@ func validate(f Frame) error {
 		}
 		if set != 1 {
 			return fmt.Errorf("exit needs exactly one of status, signal and error")
+		}
+		if v.NeverStarted && v.Error == nil || v.Lost && (v.Signal == nil || *v.Signal != 9) {
+			return fmt.Errorf("invalid span exit flags")
+		}
+		return id(v.ID)
+	case StubDone:
+		return id(v.ID)
+	case Skip:
+		if err := id(v.Root); err != nil {
+			return err
 		}
 		return id(v.ID)
 	case Stats:

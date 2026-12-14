@@ -31,6 +31,7 @@ export interface WorkspaceServerOptions {
   files?: JobServerOptions["files"];
   roots?: JobServerOptions["roots"];
   workDisks?: JobServerOptions["workDisks"];
+  connectSpanPeer?: JobServerOptions["connectSpanPeer"];
 };
 
 const workspaceName = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -118,7 +119,7 @@ export async function runInWorkspace(job: ProcessJob, { cwd, signal, env, output
 
 export async function createWorkspaceServer({ membership, startGuest, providerId, name = hostname(), workspaces, cpus = availableParallelism(),
   maxJobCpus = cpus, concurrency = 1, maxSeconds = 3600, maxMemoryMiB = 2048, memoryBudgetMiB,
-  tls, guestBackends, files, roots: guestRoots, workDisks, memoryFloorMiB, readAvailableMemoryMiB }: WorkspaceServerOptions) {
+  tls, guestBackends, files, roots: guestRoots, workDisks, memoryFloorMiB, readAvailableMemoryMiB, connectSpanPeer }: WorkspaceServerOptions) {
   if (process.platform === "win32") throw new Error("Workspace members require POSIX process groups");
   if (![cpus, maxJobCpus, concurrency, maxSeconds].every(n => Number.isSafeInteger(n) && n > 0)) {
     throw new TypeError("cpus, maxJobCpus, concurrency and maxSeconds must be positive integers");
@@ -156,6 +157,7 @@ export async function createWorkspaceServer({ membership, startGuest, providerId
       ...(memoryBudgetMiB !== undefined && { memoryBudgetMiB }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }) },
     ...(startGuest && { startGuest }),
+    ...(connectSpanPeer && { connectSpanPeer }),
     workspaceStream: { async prepare(job, id, provider, transfer) {
       const cwd = await workspaceCwd(job.where.cwd);
       const backend = { kind: "process", cost: "host-user", user: userInfo().username } as const;

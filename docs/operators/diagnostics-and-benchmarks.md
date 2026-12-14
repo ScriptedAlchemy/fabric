@@ -1,102 +1,90 @@
 # Check health and measure
 
-Use the health checks to find out why a job did not run where you expected. Use `fabric bench` to record a measurement with its method, its hosts and what it does not show.
+`fabric doctor` says what this machine can run, a receipt says where one job ran, and `fabric bench` writes a record of a comparison. Use them before you pick [Span](../span.md) or a fleet job, to check that both machines are ready and that a number you quote came from two machines.
 
-## Check health
+The output below came from an Acer GN100, `node-gamma`, on December 14, 2026, with Fabric's product code at `ab02611f`. IDs and hashes are shortened.
 
-| Question | Command | Look for |
-| --- | --- | --- |
-| Can this machine run guests? | `fabric doctor` | `wasm (emulated) ready` and `native-vm (native) ready`, or the reason and the build command |
-| Which links can this machine use? | `fabric doctor` | TCP and RoCEv2 lines, or why RoCEv2 is unavailable |
-| Which providers are ready? | `fabric ls` | `ready` in `STATE`, and `native-vm` in `BACKENDS` |
-| Which route reaches a provider? | `fabric route NAME` | `selected` and the ordered `candidates`, each with its round trip |
-| Where did a job run, and on what? | Any `fabric run` | The receipt's `provider`, `backend`, `fallback`, `root` and `transfers` |
-| Is the provider service running? | `fabric service status` | The service manager's status, and any missing group such as `kvm` |
-| Why did the service stop? | `fabric service logs` | The last lines of its log |
+## Read doctor
 
-### Save the evidence of a run
+```sh
+fabric doctor
+```
 
-| To save | Run | You get |
-| --- | --- | --- |
-| A run's report lines | `fabric run --report-fd 3 ... 3>report.txt` | Text lines that start with `fabric: `. The receipt line is `fabric: receipt {…}`. |
-| The receipt JSON alone | `sed -n 's/^fabric: receipt //p' report.txt` | One JSON object |
-| A span's processes | `fabric span --record FILE ...` | JSON Lines with the root and each process that ran on another member |
-| A span's vCPUs and placement | `fabric span ... 2>span.err`, then the [receipt helper](../span.md#count-the-cores) | Each member's `onlineCpus` and `processes`, and the total vCPUs |
-| A batch's outcomes | `fabric batch FILE --json` | JSON Lines with one object per job and a summary |
+```text
+Node.js v24.23.0
+Fabric 0.0.0 from the checkout at /home/you/fabric
+wasm (emulated) ready. Kernel SHA-256 c80d14dd…2335
+native-vm (native) ready via kvm. Image SHA-256 2ffb988d…0d3d. Guest pages 4 KiB
+Transport 127.0.0.1 TCP
+Transport 10.203.12.2 TCP and RoCEv2 on rocep1s0f1 at 200000 Mb/s
+```
+
+- The `native-vm` line means this machine can boot a KVM guest from the image with that hash. Before the image was built, the same line read `native-vm (native) unavailable. ENOENT: no such file or directory, open '…/build/native-vm/arm64/manifest.json'. Run scripts/build-native-vm-image.sh arm64`.
+- Each `Transport` line is an address this machine offers. The block shows two of eleven.
+- `fabric ls` lists the ready providers and the link between them, and `fabric route NAME` prints the selected route as JSON. [Providers](providers.md)
+
+## Read a receipt
+
+Every job prints a receipt on stderr. `--report-fd` writes it to another descriptor instead:
+
+```sh
+fabric run --preset portable --report-fd 3 -- echo receipt-check 3>receipt.txt
+sed -n 's/^fabric: receipt //p' receipt.txt
+```
+
+```text
+{"job":"84fff0b0-…c759","provider":{"id":"SHA256:6e9cfe01…d787f","name":"node-gamma"},"timings":{"startupMs":1047.809829,"queuedMs":0,"bootMs":989.776796,"execMs":9.047618000000057,"stopMs":16.419037000000117},"decided":{"provider":"pinned","backend":"pinned"},"transfers":[],"kind":"guest","backend":{"kind":"wasm","cost":"emulated","wasmKernel":"c80d14dd…2335","jit":true},"placement":{"onlineCpus":20,"cpuList":"0-19","memoryMiB":1820}}
+```
+
+`provider.name` says which machine ran the job, here the hostname because this machine was not enrolled. `backend.kind` is `native-vm` or `wasm`. When `local` falls back to Wasm, it prints the reason separately on stderr. `placement` gives the guest's vCPUs and memory. `transfers` lists job submissions, root uploads, remote mounts and direct Span stream links. A fleet submission uses TLS even on the same host. A local run has no transfers. A span's receipt lists each member, and the [receipt helper](../span.md#count-the-cores) sums their vCPUs. `fabric span --record FILE` saves the root and each process placed on another member as JSON Lines, and `fabric batch FILE --json` writes one object per job and a summary.
 
 ## Measure a mode
 
-Every `fabric bench` mode takes `--rounds N`, `--out DIR` and `--json`.
+`fabric bench MODE --rounds N --out DIR` runs the same work in each arrangement and writes a record. It exits 0 when every arm passed, 1 when a run failed, 2 on a usage error and 3 when the record skipped an arm with its reason.
 
-| Exit status | Means |
+| Mode | Compares |
 | --- | --- |
-| 0 | Every arm passed |
-| 1 | A run failed |
-| 2 | A usage error |
-| 3 | An arm was skipped. The record gives the reason. |
+| `fleet` | One provider with every ready provider, on 24 digest-checked jobs. Wasm unless you pass `--backend native-vm` |
+| `span` | One guest, a wider guest, a span and independent fleet jobs |
+| `workspace` | One worktree owner with several |
+| `mount` | A guest beside an export with one on another provider |
+| `local`, `portable`, `browser` | The guests of this machine, and the browser guest in headless Chromium |
+| `speed` | Host ceilings, links, Fabric reads, root transfers and guest I/O |
 
-| Mode | Compares | Where it runs |
-| --- | --- | --- |
-| `fabric bench local` | Native VM with Wasm | This host |
-| `fabric bench portable` | Wasm only | This host |
-| `fabric bench browser` | The browser guest | Headless Chromium on this host |
-| `fabric bench mount` | A guest beside an export with one on another provider | Two loopback providers, or enrolled providers with `--across` |
-| `fabric bench fleet` | One provider with every ready provider, on 24 digest-checked jobs. Guests are Wasm unless you pass `--backend native-vm`. | Loopback with `--local-providers N`, or the enrolled fleet |
-| `fabric bench workspace` | One worktree owner with several | Loopback with `--local-providers N`, or named `--workspace` owners |
-| `fabric bench span` | One guest, a wider guest, a span and independent fleet jobs | Loopback with `--local-providers`, or `--provider` members |
-| `fabric bench speed` | Host ceilings, links, Fabric reads, root transfers and guest I/O | Loopback with `--local-providers 2`, or enrolled providers |
-
-## Check the method on loopback first
-
-These runs start their own providers on this machine. Use a fresh output directory for each.
+Try a mode first with two providers on this machine:
 
 ```sh
 fabric bench fleet --local-providers 2 --rounds 1 --out ./bench-fleet
-fabric bench mount --rounds 1 --out ./bench-mount
-fabric bench span --workload hash --local-providers 2 --rounds 1 --out ./bench-span
-fabric bench speed --local-providers 2 --size-mib 1 --out ./bench-speed
 ```
 
-> [!NOTE]
-> A loopback record is labelled `local-socket`. It checks that the method works and that outputs match. It is not a hardware result, and its times do not predict a run across machines.
+```text
+24 digest-checked jobs · arm order one, all
+Fleet comparison unavailable. The selected providers represent fewer than two distinct hosts.
+one
+  24 independent jobs: wall 1906.28 ms (1 run)
+all
+  24 independent jobs: wall 2900.42 ms (1 run)
+Selected providers
+  LOCAL-SOCKET MEASUREMENT — NOT A HARDWARE RESULT
+  fleet-1: linux/arm64, Acer Veriton GN100, 20 cores, ID 15dfc6cf…d4857; load 28.87, 38.19, 39.83
+  fleet-2: linux/arm64, Acer Veriton GN100, 20 cores, ID 15dfc6cf…d4857; load 28.87, 38.19, 39.83
+Record written to /home/you/fabric/bench-fleet/fleet-2026-12-14T08-18-54.015Z-6001…60f9.json
+```
+
+The block leaves out blank lines, the per-round lines and the `Does not show` list. Both providers ran on one machine, so the two arms compare nothing. In this run `all` was slower than `one`, and in another it was faster, 1,660.71 ms against 2,228.88 ms. The record sets `network` to `local-socket`. What the run does check is that all 24 jobs ran and each output matched its digest.
 
 ## Compare machines
 
-A comparison across machines needs providers on at least two different physical machines. Before you report a result, confirm these from the record:
-
-1. Each machine is a distinct physical host.
-2. Each machine did useful work. A controller or an exporter alone does not count.
-3. The combined output verified.
+A number you can quote needs providers on two physical machines. Before you report it, confirm from the record that each machine is a distinct host, that each did useful work, and that the combined output verified. A controller or an exporter alone does not count.
 
 ```sh
+ORIGIN=alpha PEER=beta
 fabric bench fleet --backend native-vm --rounds 3 --out ./fleet-native
 fabric bench span --workload hash --backend native-vm --job-mib 64 \
 	--provider "$ORIGIN" --provider "$PEER" --cpus 5 --memory-mib 1024 \
 	--matched-controls --rounds 3 --out ./span-native
 ```
 
-- For the fleet, the fleet must have exactly two ready providers on different machines. Read `fleetComparison` and `jobsByHost` in the record. [Fleet comparison](../../demos/fleet/README.md#compare-one-machine-with-two)
-- For Span, set `ORIGIN` and `PEER` to enrolled provider names on different machines. Read the `comparisons` rows. [Span comparison](../../demos/span/README.md#compare-one-machine-with-two)
-- Rerun the same command with the same `--out` to fill in missing runs. A complete record runs nothing.
+`ORIGIN` and `PEER` name two enrolled providers on different machines. The Span hash example checks placement with 5 vCPUs per guest, 5 on one host and 10 across two. The fleet arm `all` uses every ready provider. For a one-versus-two comparison, have exactly two ready providers on different machines. Read `fleetComparison` and `jobsByHost` in a fleet record, and the `comparisons` rows in a span record. Rerun the span command with the same `--out` to fill in its missing runs. A fleet rerun measures again and writes a new record. [One machine versus two](../reference.md#one-machine-versus-two) · [Run a comparison](../reference.md#run-a-comparison) · [Published measurements](../../demos/cluster/BENCHMARKS.md)
 
-[Published measurements and their limits](../../demos/cluster/BENCHMARKS.md)
-
-## Test the checkout
-
-```sh
-npm test
-npm run test:demos
-npm run gate
-```
-
-| Command | Runs |
-| --- | --- |
-| `npm test` | The Node, Federation and browser test projects |
-| `npm run test:demos` | The demo smokes on loopback providers |
-| `npm run gate` | A clean build, the tests and demos, the filesystem smoke and the native VM checks |
-
-Pass a file or a quoted glob to `npm test` to run only those tests, such as `npm test -- packages/application/test/contract.test.ts`.
-
-## Clean up
-
-Delete the `--out` directories you no longer need. Loopback benchmark runs stop the providers they started.
+Delete the `--out` directories you no longer need. Loopback runs stop the providers they started. `npm test` runs the Node, Federation and browser test projects, and `npm run gate` adds a clean build, the demos and the native VM checks. [Test the checkout](../reference.md#test)

@@ -79,14 +79,14 @@ stopped after one hour.
 fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
 Every member receives the same mounts. /tmp, /var/tmp and the command user's home directory are shared by every
-member, start with what the root holds there and are removed when the span ends; a --mount at or under one of them
-is refused. Owners there are the export's, as on any Fabric export. The rest of the root, /run and /dev are
-read-only, so a write there fails with "Read-only file system" instead of reaching one member only. Mount a
-read-write export where the command writes anything it keeps, such as a build's output. /dev/shm is private to
-each member: an exec whose path, arguments, environment or working directory name /dev/shm stays on its member.
-A FIFO or a Unix socket cannot be created on span storage, so a program that binds a socket under /tmp, /var/tmp or
-the home directory, such as Chromium, fails in a span. One member at a time can map a file on span storage shared
-and writable. While it does, the same mmap on another member fails with EAGAIN, which a SQLite database in WAL mode
+member, start with what the root holds there and are removed when the span ends. A --mount at or under one of them
+is refused. Owners there are the export's, as on any Fabric export. /dev/shm is private to each member.
+Native members also have /span-local for socket files and other IPC on their work disk. Span reserves that path.
+An exec whose path, arguments, environment or working directory names a member's private directory stays there.
+The rest of the root, /run and /dev are read-only. Mount a read-write export for any output you keep.
+A FIFO or a Unix socket cannot be created on span storage. Set TMPDIR to a directory in /span-local for a native
+program such as Chromium that needs a temporary Unix socket. One member at a time can map a file on span storage
+shared and writable. While it does, the same mmap on another member fails with EAGAIN, which a SQLite database in WAL mode
 reports as "disk I/O error" until the first member has closed the database.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.

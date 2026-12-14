@@ -4,6 +4,8 @@ import { parseJob, parseJobEvent, parseJobOutcome } from "./jobs.ts";
 import type { Job, JobId, JobOutcome, JobStatusEvent, MountGrant, ParseResult } from "./types.ts";
 import { arrayAt, decodeJsonText, fail, literalAt, ok, onlyFields, recordAt, stringAt } from "./validation.ts";
 import { isRecord } from "./wire.ts";
+import { parseSpanJob } from "./span.ts";
+import type { SpanJob } from "./span.ts";
 
 /** Peer frame header. All integers on the wire are unsigned and little-endian. */
 export const peerHeaderBytes = 88;
@@ -16,7 +18,7 @@ export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENO
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
   mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25,
-  filesystemPageRelease: 26 } as const;
+  filesystemPageRelease: 26, spanLink: 27 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6, lockFile: 7, getLock: 8, claimMapping: 9 } as const;
@@ -319,7 +321,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.filesystemPageRelease);
+    (value >= peerOperation.mount && value <= peerOperation.spanLink);
 }
 
 function validate(header: PeerHeader) {
@@ -552,6 +554,7 @@ export interface PeerJobStart {
   readonly job: Job;
   readonly mountGrants: readonly MountGrant[];
   readonly stdin?: true;
+  readonly span?: SpanJob;
 }
 
 export interface PeerJobRefusal {
@@ -583,7 +586,7 @@ export function encodePeerJobStart(start: PeerJobStart) {
 export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> {
   const record = jsonRecord(bytes, peerBulkBytes, "Peer job submission");
   if (!record.ok) return record;
-  const extra = onlyFields(record.value, ["kind", "id", "grant", "job", "mountGrants", "stdin"], "$");
+  const extra = onlyFields(record.value, ["kind", "id", "grant", "job", "mountGrants", "stdin", "span"], "$");
   if (extra) return extra;
   const kind = literalAt(record.value.kind, ["guest", "workspace"] as const, "$.kind");
   if (!kind.ok) return kind;
@@ -598,6 +601,11 @@ export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> 
   if (stdin !== undefined && (stdin !== true || kind.value !== "guest" || job.value.isolation !== "guest" || job.value.input !== undefined)) {
     return fail("$.stdin", "invalid-value", "Streaming stdin needs a guest job without one-shot input.");
   }
+  const span = record.value.span === undefined ? undefined : parseSpanJob(record.value.span);
+  if (span && !span.ok) return span;
+  if (span && (!stdin || !span.value.jobs.some(member => member.job === id.value))) {
+    return fail("$.span", "invalid-value", "A Span member needs streaming stdin and its own job in the roster.");
+  }
   const list = arrayAt(record.value.mountGrants, "$.mountGrants");
   if (!list.ok) return list;
   const mountGrants: MountGrant[] = [];
@@ -606,7 +614,8 @@ export function parsePeerJobStart(bytes: Uint8Array): ParseResult<PeerJobStart> 
     if (!grant.ok) return grant;
     mountGrants.push(grant.value);
   }
-  return ok({ kind: kind.value, id: id.value, grant: grant.value, job: job.value, mountGrants, ...(stdin && { stdin }) });
+  return ok({ kind: kind.value, id: id.value, grant: grant.value, job: job.value, mountGrants,
+    ...(stdin && { stdin }), ...(span && { span: span.value }) });
 }
 
 export function encodePeerJobReply(reply: PeerJobReply) {

@@ -1,88 +1,87 @@
-# Run jobs on the fleet
+# Run independent jobs on whichever machine has room
 
-The fleet places each job in one guest on a ready provider with room. That provider can be the one you submit from.
+The fleet puts each job in its own guest on a ready provider with room, which can be the machine you submit from. Use `fabric run --preset fleet` for one command and `fabric batch FILE` for a list. Pick it when jobs share no processes, such as one test package per job. The fleet never splits a job: a test runner and its workers stay in one guest. Pick [Span](../span.md) when one command's processes should spread, and [Groups](groups.md) when each job needs a private copy of the checkout.
 
-| Use | For |
-| --- | --- |
-| `fabric run --preset fleet` | One command |
-| `fabric batch FILE` | A list of independent commands |
-
-The fleet never splits one job across machines. For one command whose children spread out, use [Span](../span.md#open-a-span).
+The session below ran on December 14, 2026, at Fabric `19ec728b`, on two GX10s: alpha on `node-alpha` and beta on `node-beta`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7` with its dependencies installed. It is a functional check, so this page gives no times.
 
 ## What you need
 
-The [two-provider lab](providers.md#start-a-two-provider-lab-on-one-machine) running, or enrolled providers on several machines. Run every command below in the lab directory, in terminal 3.
-
-## Run one command on any provider
+- Two [enrolled providers](providers.md#enroll-a-second-machine). This session started each with `--no-announce --memory-floor-mib 20480 --memory-budget-mib 4096 --work-disk-mib 2048 --max-jobs 2`, so each ran at most two of these guests at once and the rest waited.
+- Docker on the machine where you submit `--image` jobs.
+- The checkout shared as an export. In a second terminal on alpha, run the share and leave it in the foreground. Submit nothing until it prints `Mount grants are issued to every member`:
 
 ```sh
-FABRIC_HOME=$PWD/.a fabric run --preset fleet -- uname -sm
+fabric share "$HOME/src" --as src --allow-all-members
 ```
 
-An ARM64 guest prints `Linux aarch64`. The receipt on stderr names the provider that ran the job and the backend. In the lab that provider is alpha or beta.
+## Test ten packages at once
 
-- The provider uses its native VM when its probe passes and the job asks for at least 128 MiB. Otherwise the job runs in Wasm, and the receipt carries `fallback` with the reason.
-- `--cpus`, `--memory-mib`, `--stdin`, `--timeout`, `--image` and `--root` work as they do [locally](local-guests.md#size-the-guest-pass-input-and-set-limits).
-- `--deadline` sets how long the job waits for a provider with room, 60 seconds by default.
+In your first terminal, in bash, start one fleet job per package. Each job writes its logs to a new private directory, and the loop checks every exit status:
+
+```bash
+work=$(mktemp -d "$HOME/fabric-fleet.XXXXXX") && cd "$work" && {
+	image='docker.io/library/node:24.23-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6'
+	pids=()
+	for pkg in contracts provider-acp provider-core provider-muse provider-pi source-control-github \
+			source-control-gitlab source-control-azure-devops provider-acp-registry provider-cursor; do
+		( fabric run --preset fleet --image "$image" --mount src:/work --cwd "/work/t3code/packages/$pkg" --cpus 4 --memory-mib 2048 \
+				--deadline 30m --timeout 15m --env NO_COLOR=1 -- ../../node_modules/.bin/vp test run --config ../../vite.config.ts --dir . --maxWorkers 2 \
+				>"$pkg.out" 2>"$pkg.err"
+			code=$?; echo "$pkg exit $code"; exit "$code" ) &
+		pids+=("$!")
+	done
+	failed=0
+	for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+	echo "failed=$failed"
+	grep -h 'Tests ' ./*.out
+	test "$failed" = 0
+}
+```
+
+Every job printed `exit 0`, in the order they finished. If any job fails, its line shows its exit status, the loop prints `failed=1` and the block's status is 1, whatever `grep` finds. The ten `Tests` lines added up to 1,257 passing tests, from 58 in `provider-muse` to 239 in `source-control-github`. The recorded run also printed each guest's boot ID and disks before its tests.
+
+- Alpha ran four jobs and beta ran six. A replay at `cd324051` on December 14 split them five and five. Each job's last `fabric: receipt` line in `PKG.err` names its provider. The split depends on which provider has room, so yours will differ.
+- Each job booted its own guest with its own boot ID. Its `/tmp` and home stayed on that guest's disk. Only `/work` is shared, so pick jobs that do not write the same files.
+- Beta's receipts list a `mount` transfer at `/work` over RoCEv2. Alpha's mounts stayed local.
+- One job on each provider reported `"cache":"miss"` and carried the image's root there. The other eight reported `"cache":"hit"`.
+- `--deadline` bounds the wait for a provider with room, 60 seconds by default. `--timeout` starts when the guest is admitted.
 
 ## Submit a batch
 
-Create a job file with one guest shell command per line:
+A batch file holds one command per line. A line that starts with `{` is a JSON job. Both lines below run in the stock guest, which has BusyBox and no Node:
 
 ```sh
-printf 'uname -sm\necho hello from the fleet\nprintf fabric | sha256sum\n' > jobs.txt
-FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
+cat >batch.txt <<'EOF'
+node --version
+{"command":"/bin/sh","args":["-ec","ls /work/t3code/packages/contracts/src/*.test.ts | wc -l"],"mounts":[{"export":"src","at":"/work","mode":"ro"}]}
+EOF
+fabric batch batch.txt --deadline 120s >batch.out 2>batch.err || echo "batch exit $?"
+cat batch.out batch.err
 ```
-
-When every job has finished, the batch prints each job's status line in input order, followed by its output. Each output line carries the job number, the provider and the stream. The summary comes last:
 
 ```text
-#1 exit 0 · alpha · native-vm · receipt {…}
-#1 alpha stdout | Linux aarch64
-#2 exit 0 · beta · native-vm · receipt {…}
-#2 beta stdout | hello from the fleet
-#3 exit 0 · alpha · native-vm · receipt {…}
-#3 alpha stdout | ad2a542c84c7060f1f2ec92f6f7d2d675cf1fc8b47e0c75071d86380efabbb53  -
-3 done, 0 failed, 0 queued · 0.65 s
+batch exit 1
+#1 exit 127 · beta · native-vm · receipt {…}
+#2 exit 0 · alpha · native-vm · receipt {…}
+#2 alpha stdout | 25
+1 done, 1 failed, 0 queued · …
+#1 beta stderr | /bin/sh: node: not found
 ```
 
-- Which provider takes each job varies, and so does the time.
-- On a provider without a native VM, the status line says `wasm`.
-- The command exits 0 only when every job succeeded.
-- `--json` writes one JSON object per job, with its stdout and stderr, and a summary as JSON Lines.
+The batch prints results in input order and exits 0 only when every job succeeds. The providers in your run may differ. `--json` writes one object per job and a summary. `fabric batch` has no `--image` option, so its jobs run in the stock guest. Use `fabric run --preset fleet --image` for your toolchain. In a JSON job, `"backend"` pins `wasm` or `native-vm`, and `"where":{"kind":"provider","id":"SHA256:…"}` pins a provider. [Job file format](../../demos/fleet/README.md#write-the-job-file)
 
-## Write JSON jobs
-
-A line that starts with `{` is a JSON job. It sets the command, its sizing and where it runs:
-
-```text
-{"command":"/bin/sh","args":["-c","printf '%s\\n' \"$LABEL\""],"env":{"LABEL":"second job"},"cwd":"/tmp","cpus":2,"memoryMiB":256}
-{"command":"/bin/sh","args":["-c","uname -m"],"backend":"wasm"}
-{"command":"/bin/sha256sum","args":["/work/input.bin"],"mounts":[{"export":"fixtures","at":"/work","mode":"ro"}]}
-```
-
-- `"backend":"wasm"` or `"backend":"native-vm"` pins the backend. A provider that cannot run it refuses the job before it starts.
-- `"where":{"kind":"provider","id":"SHA256:…"}` pins one provider.
-- `mounts` needs a [shared export](share-and-snapshots.md). Without it, the third line is refused with `mount-denied`.
-
-[The full job file format](../../demos/fleet/README.md#write-the-job-file)
-
-## Read a failed or waiting job
-
-| Status | Meaning | What to do |
+| Status | Means | Do |
 | --- | --- | --- |
-| `exit N` | The command ran and exited with status N | Read its output lines |
-| `killed SIGNAL` | The command ended on a signal | Check `timeoutMs` and `--timeout` |
-| `queued · …` | No provider had room before the deadline | The reason names the short resource. Raise `--deadline` or lower the job's size |
-| `refused · …` | No ready provider may run it, such as `mount-denied` | Grant the export, or pin a provider that offers the backend |
-| `lost · …` or `unknown · …` | The run or its submission was interrupted | Resubmit it yourself. Fabric never replays a job |
+| `exit N` | The command ran and exited with N | Read its output |
+| `queued · …` | No provider had room before the deadline. The reason names the short resource | Raise `--deadline` or shrink the job |
+| `refused · …` | No provider may run it, such as `mount-denied` | Grant the export or pin a provider |
+| `lost · …` | The provider admitted the job, then the connection ended. The job may have run | Check what the job writes before you resubmit it. Resubmit only a job that is safe to run twice. Fabric never replays a job |
+| `unknown · …` | The connection ended during submission. The job may have run | The same as `lost` |
 
 ## Stop and clean up
 
-Press Ctrl-C to cancel a run or a batch. Fabric cancels the jobs it started and places nothing further. Each guest stops when its job ends.
+Ctrl-C cancels a run or a batch, and Fabric places nothing further. When the jobs have ended, press Ctrl-C in the terminal where you started the share. Then remove the directory with the logs and the batch files:
 
-## Go further
-
-- `node demos/fleet/smoke.mjs` runs a batch on loopback providers and enrolls a third provider mid-batch. [Fleet demo](../../demos/fleet/README.md)
-- `EnrolledProviderPool` from `@fabric/client` schedules the same jobs from a program. [Client package notes](../../packages/client/README.md#run-jobs-on-enrolled-providers)
-- [Compare one machine with two](diagnostics-and-benchmarks.md#compare-machines) with `fabric bench fleet`.
+```sh
+cd && rm -r "$work"
+```

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -38,7 +39,24 @@ func forwardProofStdin(to *outbox[Frame], allow *allowance, rootID string) {
 }
 
 func init() {
-	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus, "spawn-loop": runSpawnLoop}
+	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus,
+		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix}
+}
+
+func runListenUnix(args []string) int {
+	if len(args) != 1 {
+		return 2
+	}
+	socket, err := net.Listen("unix", args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := socket.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
 }
 
 // hubMember is one member process started by hub-local and the frames queued for it.
@@ -122,7 +140,7 @@ func runHubLocal(args []string) int {
 					}
 					if len(members) < 2 || hm != members[0] {
 						msg := "no member to place it on"
-						hm.to.push(Exit{ID: v.ID, Error: &msg})
+						hm.to.push(Exit{ID: v.ID, Error: &msg, NeverStarted: true})
 						return
 					}
 					mu.Lock()

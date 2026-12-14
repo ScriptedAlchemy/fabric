@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -43,6 +43,7 @@ test("each container run removes only its own temporary files, including on fail
       import { writeFileSync } from "node:fs";
       import { resolve } from "node:path";
       const status = process.argv.at(-1);
+      if (process.env.FABRIC_TEST_OFFLINE !== "1") throw new Error("expected an offline test run");
       const scratch = resolve(process.env.TMPDIR);
       writeFileSync(resolve(scratch, status), status);
       console.log(scratch);
@@ -92,6 +93,23 @@ test("each container run removes only its own temporary files, including on fail
   } finally {
     for (const { child } of children) child.stdin.end();
     await Promise.allSettled(children.map(({ closed }) => closed));
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("the container runner refuses a group-writable checkout before creating scratch", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "fabric-container-shared-"));
+  try {
+    await chmod(fixture, 0o775);
+    const script = containerPlan([]).at(-1).replaceAll("/work/", "./");
+    const child = spawn("bash", ["-c", script], { cwd: fixture, stdio: ["ignore", "ignore", "pipe"] });
+    let error = "";
+    child.stderr.setEncoding("utf8").on("data", chunk => { error += chunk; });
+    assert.deepEqual(await once(child, "close"), [1, null]);
+    assert.match(error, /checkout others can write without the sticky bit/);
+    assert.equal((await stat(fixture)).mode & 0o7777, 0o775);
+    assert.deepEqual(await readdir(fixture), []);
+  } finally {
     await rm(fixture, { recursive: true, force: true });
   }
 });

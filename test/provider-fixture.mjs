@@ -25,7 +25,7 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  workspaces, roots, workDisks, directory: suppliedDirectory, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
+  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, directory: suppliedDirectory, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
   const key = await providerIdentity(join(directory, "identity"));
   const token = randomBytes(32).toString("base64url");
@@ -35,7 +35,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
   const membership = computeMembership({ id: key.id, address: () => address, authority: undefined,
     verify(credential) {
       if (credential !== token) throw new MembershipError(401, "A current member grant is required");
-      return key.id;
+      return owner ?? key.id;
     },
     capabilities: () => ({ schema: 1, id: key.id, name: host.name ?? "test", platform: process.platform, architecture: guestArchitecture(process.arch),
       workspaces: Object.keys(workspaces ?? {}),
@@ -51,13 +51,16 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
   const adapter = startGuest === null ? {} : { startGuest: async (job, context) => guestResult(job, await startGuest(job, context)) };
   const common = { membership, providerId: key.id, tls: { key: key.key, cert: key.cert,
     requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" }, ...adapter, guestBackends,
-    readAvailableMemoryMiB, roots, ...(workDisks && { workDisks }) };
+    readAvailableMemoryMiB, roots, ...(connectSpanPeer && { connectSpanPeer }), ...(workDisks && { workDisks }) };
   server = workspaces ? await createWorkspaceServer({ ...common, workspaces, name: host.name ?? "test",
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,
     maxMemoryMiB: config.maxMemoryMiB, memoryBudgetMiB: config.memoryBudgetMiB })
     : createJobServer({ ...common, host, limits: config });
   const peers = new PeerSessions({ key, localLinks: [], provider: key.id, admit: async () => true,
-    handle: (session, frame, body, signal) => server.handlePeer(session, frame, body, signal) });
+    handle: (session, frame, body, signal) => {
+      const handle = () => server.handlePeer(session, frame, body, signal);
+      return observePeer ? observePeer(session, frame, body, signal, handle) : handle();
+    } });
   server.on("upgrade", (request, socket, head) => { void peers.accept(request, socket, head); });
   const jobs = new PeerJobClient({ key });
   t.after(async () => {
@@ -112,7 +115,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
       status: "refused" in ended ? ended.refused.status : 0, id, stream, cancel, refusal: ended.refused, ended }))]);
   };
   const view = async () => (await request("/v1/membership/view")).json();
-  return { server, directory, key, token, address, url: address.url, fetch, request, submit, view,
+  return { server, directory, key, token, address, peers, url: address.url, fetch, request, submit, view,
     client: () => { const client = new PeerJobClient({ key }); t.after(() => client.close()); return client; } };
 }
 

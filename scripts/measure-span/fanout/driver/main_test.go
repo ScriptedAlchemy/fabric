@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -23,23 +25,28 @@ func fixtureMember(mode string) int {
 	if encoder.Encode(frame{T: "hello"}) != nil {
 		return 2
 	}
+	identity := regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 	input := bufio.NewScanner(os.Stdin)
-	bytes := make([]byte, 64<<10)
+	packet := make([]byte, 22+64<<10)
+	packet[1] = 1
+	binary.LittleEndian.PutUint32(packet[2:], 64<<10)
+	packet[21] = 1
+	packet[22] = '\n'
 	sent := 0
 	for input.Scan() {
 		var request frame
-		if json.Unmarshal(input.Bytes(), &request) != nil {
+		if json.Unmarshal(input.Bytes(), &request) != nil || !identity.MatchString(request.ID) {
 			return 2
 		}
 		switch {
-		case request.ID == "stream" && request.T != "signal":
+		case request.ID == "00000000-0000-0000-0000-000000000001" && request.T != "signal":
 			if sent <= 64<<20 {
-				if encoder.Encode(frame{T: "out", ID: "stream", FD: 1, Data: bytes}) != nil {
+				if _, err := os.Stdout.Write(packet); err != nil {
 					return 2
 				}
-				sent += len(bytes)
+				sent += 64 << 10
 			}
-		case request.ID == "p0":
+		case request.T == "spawn":
 			status, signal, startError := 0, 9, "start rejected"
 			reply := frame{T: "exit", ID: request.ID, Status: &status}
 			switch mode {

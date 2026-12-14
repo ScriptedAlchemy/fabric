@@ -134,7 +134,16 @@ const topology = {
 const observed = Object.fromEntries(Object.entries(topology).map(([role, host]) =>
   [role, { host: host.host, machineIdSha256: host.machineIdSha256, virtualization: "none" }]));
 const transfer = (kind, protocol, sender, receiver, at) => ({ kind, protocol, links: [{ sender, receiver }], ...(at && { at }) });
-const report = { members: [
+function addStreamLinks([origin, peer], stdout) {
+  const output = { stdout, stderr: 3, credit: 0 };
+  const credit = { stdout: 0, stderr: 0, credit: stdout + 3 };
+  origin.transfers.push({ ...transfer("span-link", "tls", topology.origin.direct, topology.peer.direct), peer: peer.provider.id,
+    sent: credit, received: output });
+  peer.transfers.push({ ...transfer("span-link", "tls", topology.peer.direct, topology.origin.direct), peer: origin.provider.id,
+    sent: { ...output }, received: { ...credit } });
+}
+
+const baseReport = { members: [
   { provider: { name: "origin" }, transfers: [
     transfer("job", "tls", topology.caller.lan, topology.origin.lan),
     transfer("mount", "tls", topology.origin.lan, topology.caller.lan, "/run/fabric-span/shared"),
@@ -147,6 +156,10 @@ const report = { members: [
 ] };
 
 test("a three-endpoint result requires separate physical hosts, both caller LAN legs and the provider direct mount", () => {
+  const report = structuredClone(baseReport);
+  report.members[0].provider.id = "SHA256:" + digest;
+  report.members[1].provider.id = "SHA256:" + originDigest;
+  addStreamLinks(report.members, 120);
   verifyTopology(topology, observed, report);
   assert.throws(() => verifyTopology(topology, { ...observed, peer: { ...observed.peer,
     machineIdSha256: observed.origin.machineIdSha256 } }, report), /physical hosts/);
@@ -161,6 +174,20 @@ test("a three-endpoint result requires separate physical hosts, both caller LAN 
     transfer("mount", "tls", topology.peer.lan, topology.origin.lan, "/work"))), /peer.*work/);
   assert.throws(() => verifyTopology(topology, observed, changePeer(2,
     transfer("mount", "rdma", topology.peer.direct, topology.origin.direct, "/run/fabric-span/shared"))), /peer.*shared/);
+});
+
+test("new Span stream samples verify provider endpoints and matching payload and credit bytes", () => {
+  const sample = structuredClone(baseReport);
+  const [origin, peer] = sample.members;
+  origin.provider.id = "SHA256:" + "a".repeat(64);
+  peer.provider.id = "SHA256:" + "b".repeat(64);
+  const options = { minStdout: 120 };
+  assert.throws(() => verifyTopology(topology, observed, sample, options), /Span stream link count/);
+  addStreamLinks(sample.members, 120);
+  verifyTopology(topology, observed, sample, options);
+  assert.throws(() => verifyTopology(topology, observed, sample, { ...options, minStdout: 121 }), /Missing placed stream/);
+  peer.transfers.at(-1).received.credit = 0;
+  assert.throws(() => verifyTopology(topology, observed, sample, options), /Placed credit byte counts/);
 });
 
 test("the relay wrapper waits for its publication before dispatch and retains it until measurement exits", {
@@ -313,16 +340,17 @@ test("separate-caller samples must match their Span receipt and archive publicat
     runs: [], sessions: [], distinctArchiveShards: { runs: [], sessions: [] }, tuning: { runs: [] },
     separateCaller: {
       topology: { ...selected, origin: { ...selected.origin, relayInput: "input" }, archiveSha256 },
-      setup: { archiveInput, cpus: 4, hashes: { "manifest.json": digest } },
+      setup: { streamPath: "provider-tls", archiveInput, cpus: 4, hashes: { "manifest.json": digest } },
       runs: [], sessions: [], receipts: [],
     },
   };
   for (let round = 0; round < 5; round++) {
     const active = "compute-lan/" + round;
     const ids = [owner, round === 1 ? alternatePeer : provider];
-    const members = report.members.map((member, index) => ({ ...member,
+    const members = structuredClone(baseReport.members).map((member, index) => ({ ...member,
       provider: { ...member.provider, id: ids[index] }, mounts: [{ ...workMount, export: name }],
       backend: { hypervisor: "kvm", nativeLinuxImage: digest }, onlineCpus: 4 }));
+    addStreamLinks(members, 42);
     const processes = [root, producer].map((process, index) => ({ ...process, provider: { ...members[index].provider } }));
     const archivePreparation = { ...result, processes: structuredClone(processes), stdout: archiveSha256.map((source, index) =>
       `${index + 1} ${source} ${gzip[index]} ${index + 42}\n`).join("") };
@@ -338,6 +366,9 @@ test("separate-caller samples must match their Span receipt and archive publicat
   Object.assign(record, summarizeRecord(record));
   assert.equal(verifyRecord(record).checks.successfulRemoteProducers, 10);
   for (const [mutate, message] of [
+    [saved => delete saved.setup.streamPath, /stream path/i],
+    [saved => { saved.setup.streamPath = "unknown"; }, /stream path/i],
+    [saved => saved.receipts[0].report.members[1].transfers.pop(), /Span stream link count/],
     [saved => delete saved.setup.archiveInput, /requires a live origin publication/],
     [saved => { saved.setup.archiveInput.exporter = provider; }, /owner differs/],
     [saved => { saved.setup.archiveInput.machineIdSha256 = digest; }, /input machine ID/],
@@ -377,10 +408,24 @@ test("separate-caller samples must match their Span receipt and archive publicat
       for (const receipt of saved.receipts) delete receipt.archivePreparation;
     }
     saved.runs = mixed ? [...saved.runs, ...streams] : streams;
+    const payload = streams[0].payloadBytes + (mixed ? 42 : 0);
+    for (const { report } of saved.receipts) {
+      const [origin, peer] = report.members.map(member => member.transfers.at(-1));
+      origin.received.stdout = peer.sent.stdout = payload;
+      origin.sent.credit = peer.received.credit = payload + 3;
+    }
     Object.assign(series, summarizeRecord(series));
     assert.equal(verifyRecord(series).checks.successfulRemoteProducers, mixed ? 20 : 10);
 
     for (const [mutate, message] of [
+      [(_, receipt) => {
+        const [origin, peer] = receipt.report.members.map(member => member.transfers.at(-1));
+        origin.received.stdout = peer.sent.stdout = payload - 1;
+      }, /Missing placed stream/],
+      [(_, receipt) => {
+        const [origin, peer] = receipt.report.members.map(member => member.transfers.at(-1));
+        origin.sent.credit = peer.received.credit = payload - 1;
+      }, /Missing placed stream/],
       [stream => { stream.result.processes[1].provider.id = "SHA256:" + "ff".repeat(32); }, /retained samples failed verification/i],
       [stream => { stream.result.processes[0].provider.id = provider; }, /retained samples failed verification/i],
       [stream => { delete stream.result.processes[1].provider.id; }, /retained samples failed verification/i],

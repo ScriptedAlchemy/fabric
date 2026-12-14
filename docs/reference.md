@@ -62,7 +62,7 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 
 ### Install Fabric
 
-With the seven release tarballs in one directory, run these commands in your Node project:
+With the eight release tarballs in one directory, run these commands in your Node project:
 
 ```sh
 npm install /path/to/release/*.tgz
@@ -372,7 +372,7 @@ Load the Node manifest and run `uname -sm`. It prints `Booted Linux aarch64 from
 node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 ```
 
-- For Chromium, follow [Boot a remote by hand](operators/browser.md#boot-a-remote-by-hand). A browser remote needs cross-origin isolation for shared Wasm memory, and the included server sets the headers.
+- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server and `fabric open` set the headers. [Run Linux in a browser tab](operators/browser.md)
 - `npm test` checks the Node and browser remotes.
 - More Node entry points are in the [Node and Module Federation walkthrough](operators/node-and-federation.md).
 
@@ -412,11 +412,10 @@ Use `fabric groups` when a build and its tests can run in separate checkouts.
 - Keep processes that need live shared state in one group. For a shell whose children share files across guests, use [Span](tour.md#one-command-across-guests).
 
 ```sh
-fabric groups groups.json --image debian:bookworm-slim --out results --deadline 12m --json
-cat results/first/proof results/second/proof
+fabric groups plan.json --image REF --workspace "$HOME/src/project" --out "$HOME/results" --deadline 30m --json
 ```
 
-The [Groups walkthrough](operators/groups.md#run-two-groups) has the `groups.json` plan for this command. Its two groups write the same temporary path on two providers, and the second command prints `0` and `1` on separate lines.
+The [Groups walkthrough](operators/groups.md#run-two-packages-on-two-machines) has a plan that tests two T3 Code packages in private copies on two machines and publishes both logs.
 
 <details>
 <summary>Plan fields, providers and output checks</summary>
@@ -446,7 +445,14 @@ stayed in one guest. This single check measures capacity only.
 
 ### Give each group a private checkout
 
-Use `--workspace DIR` for commands that expect to write beside their inputs. Every group starts in a private copy of the same directory.
+Use `--workspace DIR` for commands that expect to write beside their inputs. Every group starts in a private copy of the same directory. A group's `changes` field selects edits to publish. In this `edit.json`, one group appends to `message.txt` and the other reads it:
+
+```json
+{"groups": [
+  {"id": "edit", "cpus": 1, "memoryMiB": 512, "command": ["sh", "-ec", "echo edited >>message.txt"], "changes": ["message.txt"], "outputs": []},
+  {"id": "check", "cpus": 1, "memoryMiB": 512, "command": ["sh", "-ec", "cat message.txt >/out/original"], "outputs": [{"path": "original"}]}
+]}
+```
 
 ```sh
 fabric groups edit.json --workspace ./checkout --image debian:bookworm-slim --out ./results-edit --deadline 12m --json
@@ -456,8 +462,8 @@ cat results-edit/edit/.fabric-changes.bin
 ```
 
 - Keep the source unchanged during capture.
-- Fabric publishes each group's selected changes under its ID and never writes them back into the checkout.
-- The [Groups walkthrough](operators/groups.md#give-each-group-a-private-checkout) has the `edit.json` plan and the output to expect.
+- `check` reads the starting `message.txt`, not the other group's edit.
+- Fabric publishes each group's selected changes under its ID, as `.fabric-changes.json` with `before` and `after` entries and `.fabric-changes.bin` with the new contents. It never writes them back into the checkout.
 
 <details>
 <summary>Snapshot rules, incremental capture and the change files</summary>
@@ -551,7 +557,7 @@ A native guest uses its own BusyBox to format a sparse file as ext2 and unpack t
 
 #### Work disks
 
-A native VM's private work disk holds its root overlay's writable layer. That layer includes `/tmp`, `/var/tmp`, `/run`, and the home directory unless a mount covers them. File data uses disk capacity. The host and guest still use reclaimable RAM to cache those files. `/dev/shm` uses guest RAM for explicit shared-memory IPC. In a [Span](span.md), `/tmp`, `/var/tmp`, and home are shared paths served by the exporting provider. Each member has its own `/dev/shm`.
+A native VM's private work disk holds its root overlay's writable layer. That layer includes `/tmp`, `/var/tmp`, `/run`, and the home directory unless a mount covers them. File data uses disk capacity. The host and guest still use reclaimable RAM to cache those files. `/dev/shm` uses guest RAM for explicit shared-memory IPC. In a [Span](span.md), `/tmp`, `/var/tmp`, and home are shared paths served by the exporting provider. Each member has its own `/dev/shm`. A native member also binds `/span-local` to its work disk's writable overlay for local IPC.
 
 The default is a provisional 8192 MiB per disk. Set `--work-disk-mib` on `fabric up`, `fabric join`, or `fabric service install`. `workDiskMiB` sets the size for one `runNativeJob()` call. `FABRIC_WORK_DISK_MIB` sets the default for both. The size is independent of `--memory-mib`. Writes beyond the guest filesystem's capacity fail with `ENOSPC`.
 

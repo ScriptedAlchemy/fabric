@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { membershipWire } from "@fabric/contract/membership";
 import { PeerSessions } from "@fabric/peer";
+import { loadPeerEngine } from "@fabric/peer/native";
 import { PeerFrames } from "@fabric/peer/frames";
 import { LeaseAdmissions } from "@fabric/peer/lease";
 import { decodePeerFilesystemPage, encodePeerHeader, encodePeerPath, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
@@ -779,11 +780,20 @@ for (const table of ["TypeScript", "native"]) {
   });
 }
 
-test("an enrolled provider starts its TLS exports on the same lock table as native mounts", {
+test("an enrolled provider shares locks across TLS exports and uses the native table when available", {
   skip: unixSocketUnavailable || needsFederationBuild,
 }, async t => {
-  const { path: addon } = await resolveNative("fabric-peer-link", { base: nodeAssetBase, signal: t.signal });
-  if (!addon) return t.skip("needs the native peer engine");
+  const { path: addon, reason } = await resolveNative("fabric-peer-link", { base: nodeAssetBase, signal: t.signal });
+  let engine;
+  if (addon) {
+    try {
+      engine = loadPeerEngine(addon);
+    } catch (error) {
+      if (process.platform !== "linux" || error.code !== "ERR_DLOPEN_FAILED" ||
+          !/^(libibverbs|librdmacm)\.so\.1: cannot open shared object file: No such file or directory$/.test(error.message)) throw error;
+      t.diagnostic(error.message);
+    }
+  } else t.diagnostic(reason);
   const directory = await mkdtemp(join(tmpdir(), "fabric-startup-locks-"));
   const root = join(directory, "shared"), home = join(directory, "provider");
   const aliasRoot = join(directory, "alias");
@@ -794,8 +804,10 @@ test("an enrolled provider starts its TLS exports on the same lock table as nati
   await link(file, join(aliasRoot, "same-file"));
   const lock = { type: 1, block: false, start: 0, length: 0, procId: 1 };
   const requests = [encodePeerPath("claimMapping", ["1", { cache: 1 }]), encodePeerPath("lockFile", ["1", lock])];
-  const preload = join(directory, "native-contender.mjs");
-  await writeFile(preload, `import { createRequire } from "node:module";
+  const execArgv = [];
+  if (engine) {
+    const preload = join(directory, "native-contender.mjs");
+    await writeFile(preload, `import { createRequire } from "node:module";
 const engine = createRequire(import.meta.url)(${JSON.stringify(addon)});
 const requests = ${JSON.stringify(requests.map(bytes => [...bytes]))}.map(bytes => Buffer.from(bytes));
 process.on("message", ({ device, inode }) => {
@@ -804,8 +816,10 @@ process.on("message", ({ device, inode }) => {
     process.send(requests.map(request => engine.fileLock(owner, BigInt(device), BigInt(inode), true, request).status));
   } finally { engine.releaseFileLocks(owner, 1); }
 });`);
+    execArgv.push("--import", preload);
+  }
   const provider = fork(mainModule, ["up", "--listen", "127.0.0.1:0", "--no-announce", "--memory-floor-mib", "20480"], {
-    execArgv: ["--import", preload], env: { ...process.env, FABRIC_HOME: home }, stdio: ["ignore", "pipe", "pipe", "ipc"],
+    execArgv, env: { ...process.env, FABRIC_HOME: home }, stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const exited = once(provider, "exit");
   t.after(async () => {
@@ -859,12 +873,13 @@ process.on("message", ({ device, inode }) => {
     assert.deepEqual(await opened.lock(lock), { status: 0 });
     assert.deepEqual(await next.claimMapping({ mount: {}, cache: 1 }), { status: 1 });
     assert.deepEqual(await next.lock(lock), { status: 1 });
-    assert.deepEqual(await contend(), [1, 1]);
+    if (engine) assert.deepEqual(await contend(), [1, 1]);
     await opened.close();
-    assert.deepEqual(await contend(), [0, 0]);
+    if (engine) assert.deepEqual(await contend(), [0, 0]);
     assert.deepEqual(await next.claimMapping({ mount: {}, cache: 1 }), { status: 0 });
     assert.deepEqual(await next.lock(lock), { status: 0 });
     await next.close();
+    if (engine) t.diagnostic("TLS mounts and the native contender used the same lock table");
   } finally {
     await Promise.all([mount.close(), alias.close()]);
   }

@@ -91,14 +91,15 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
       { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) });
     try {
-      const ready = await span.ready();
-      if ("error" in ready) {
+      const members = await span.ready();
+      if ("error" in members) {
         await span.close().catch(() => {});
-        throw new Error(ready.error);
+        throw new Error(members.error);
       }
       let report: Promise<SpanReport> | undefined;
       const close = () => report ??= span.close().finally(() => lifetime);
-      opened.resolve({ run: (command, args, options) => runOnSpan(span, command, args, options), members: ready, close,
+      opened.resolve({ members, close,
+        run: (command, args, options) => runOnSpan(span, command, args, { ...options, cwd: options?.cwd || request.cwd || "" }),
         async [Symbol.asyncDispose]() { await close(); } });
     } catch (error) {
       // The caller hears at once, with no handle to close.

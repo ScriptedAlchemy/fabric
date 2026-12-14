@@ -28,6 +28,12 @@ const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 // Every member mounts the span's shared directory here, and the agent binds its tmp, var-tmp and home over /tmp,
 // /var/tmp and the user's home directory.
 const sharedDir = "/run/fabric-span/shared";
+const localScratch = "/span-local";
+
+function usesLocalScratch(path: string) {
+  return path === localScratch || path.startsWith(`${localScratch}/`);
+}
+
 // The agent is written while the root is still writable, at a path no user program is pointed at. It then makes the
 // root read-only before it starts anything.
 const bootstrap = `saved_path=$PATH
@@ -41,7 +47,7 @@ test "$(wc -c < "$agent")" -eq "$bytes"
 chmod 755 "$agent"
 export PATH="$saved_path"
 unset PWD OLDPWD SHLVL _
-exec "$agent" member --name "$2" --shared ${sharedDir} \${3:+--user "$3"}`;
+exec "$agent" member --name "$2" --shared ${sharedDir} \${4:+--work-disk} \${3:+--user "$3"}`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
   if (value === "wasm" || value === "native-vm" || value === undefined) return value;
@@ -98,7 +104,7 @@ export async function prepareSpanMembers(selected: readonly ReadyProviderView[],
   const wasmOnly = new Set<ProviderId>();
   for (const { capabilities: { id, name, backends, architecture } } of selected) {
     if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
-    if (backend !== "wasm" && backends.some(offer => offer.kind === "native-vm") && architecture !== "arm64") {
+    if (architecture !== "arm64" || !backends.some(offer => offer.kind === "native-vm")) {
       if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} runs ${guestPlatform(architecture)}.`);
       wasmOnly.add(id);
     }
@@ -122,8 +128,10 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Promise<Span & { close(): Promise<FleetSpanReport> }> {
-  // A mount there would be hidden by the span's own directory, and writes to it would vanish.
   for (const { export: name, at } of mounts) {
+    if (usesLocalScratch(at)) {
+      throw new UsageError(`${localScratch} is reserved for native Span scratch. Mount ${name} elsewhere.`);
+    }
     const shared = ["/tmp", "/var/tmp", "/run/fabric-span"].find(dir => at === dir || at.startsWith(`${dir}/`));
     if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
   }
@@ -200,14 +208,14 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
   return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
     async submit(provider, member) {
-      const memberBackend = wasmOnly.has(provider.id) ? "wasm" : backend;
+      const memberBackend = backend ?? (wasmOnly.has(provider.id) ? "wasm" : undefined);
       // The member seals its file tree as root and then runs the root command as the requested user.
-      const { user, ...asRoot } = request;
+      const { user, cwd, ...asRoot } = request;
       const job = await fleet.schedule({ ...asRoot,
-        command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(agent.byteLength), provider.name, user ?? ""] }, {
+        command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
         mounts: memberMounts,
-        onStdin: member.onStdin,
+        onStdin: member.onStdin, span: member.span,
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);
@@ -229,7 +237,7 @@ export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, provider
   const [ran, report] = await Promise.allSettled([span.run(rootCommand(request), io), span.close()]);
   if (ran.status === "rejected") throw ran.reason;
   if (report.status === "rejected") throw report.reason;
-  return { exit: ran.value.exit, ...report.value };
+  return { exit: report.value.error ? { error: report.value.error } : ran.value.exit, ...report.value };
 }
 
 export async function spanCommand(args: string[], help: () => void) {

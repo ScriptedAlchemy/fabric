@@ -22,10 +22,11 @@ type route interface{ deliver(Frame) }
 
 // member serves the wire protocol on stdin and stdout.
 type member struct {
-	name  string
-	cpus  int
-	user  account // the root command's user
-	toHub *outbox[Frame]
+	name        string
+	cpus        int
+	user        account // the root command's user
+	toHub       *outbox[Frame]
+	diskScratch bool
 
 	mu       sync.Mutex
 	routes   map[string]route
@@ -79,11 +80,12 @@ func runMember(args []string) int {
 	flags := flag.NewFlagSet("member", flag.ExitOnError)
 	name := flags.String("name", "", "member name")
 	cpus := flags.Int("cpus", runtime.NumCPU(), "vCPUs this member offers")
-	shared := flags.String("shared", "", "the span's shared directory: bind its tmp, var-tmp and home over /tmp, /var/tmp and the home directory, then make every other writable mount read-only")
+	shared := flags.String("shared", "", "the span's shared directory: bind its tmp, var-tmp and home over /tmp, /var/tmp and the home directory, then seal the root")
+	workDisk := flags.Bool("work-disk", false, "bind private IPC storage on the native work disk")
 	userSpec := flags.String("user", "", "run the root command as NAME, UID, NAME:GID or UID:GID from the root's /etc/passwd")
 	flags.Parse(args)
-	if *name == "" || *cpus < 1 {
-		fmt.Fprintln(os.Stderr, "usage: fabric-span member --name NAME [--cpus N] [--shared DIR] [--user USER]")
+	if *name == "" || *cpus < 1 || (*workDisk && *shared == "") {
+		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
 	user, err := lookupUser(*userSpec)
@@ -93,7 +95,7 @@ func runMember(args []string) int {
 	}
 	if *shared != "" {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
-		err := sealRoot(ctx, *shared, user.home)
+		err := sealRoot(ctx, *shared, user.home, *workDisk)
 		cancel()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)
@@ -108,7 +110,7 @@ func runMember(args []string) int {
 	// A member may itself start with these ignored, as a shell's background job does. Handling them here
 	// gives every process it starts the default action, as a new job has.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
-	m := &member{name: *name, cpus: *cpus, user: user, toHub: newOutbox[Frame](), routes: map[string]route{},
+	m := &member{name: *name, cpus: *cpus, user: user, toHub: newOutbox[Frame](), diskScratch: *workDisk, routes: map[string]route{},
 		procs: map[*proc]struct{}{}, cg: newCgroups(), tally: tally{decisions: map[Reason]int{}}}
 	written := make(chan error, 1)
 	go func() { written <- frameWriter(m.toHub, os.Stdout) }()
@@ -156,6 +158,14 @@ func (m *member) handle(f Frame) {
 			m.startReports()
 		}
 		m.mu.Unlock()
+	case Skip:
+		m.mu.Lock()
+		m.spawns++
+		m.tally.spawned++
+		m.startReports()
+		m.mu.Unlock()
+		sig := int(syscall.SIGKILL)
+		m.toHub.push(Exit{ID: v.ID, Signal: &sig})
 	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
 		r := m.routes[frameID(f)]

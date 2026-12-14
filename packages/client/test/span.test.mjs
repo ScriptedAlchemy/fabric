@@ -16,6 +16,9 @@ const processId = name => {
 const stats = { userMs: 4.25, systemMs: 2, elapsedMs: 10, maxRssKiB: 64 };
 
 function scripted(t, cpus, options) {
+  const pending = new Map();
+  const placed = new Map();
+  let origin;
   const members = new Map(Object.entries(cpus).map(([name, cpus]) => {
     const boot = Promise.withResolvers();
     const finished = Promise.withResolvers();
@@ -23,8 +26,18 @@ function scripted(t, cpus, options) {
     let waiter;
     let io;
     let endCount = 0;
-    const provider = { name, id: name.toUpperCase() };
-    const emit = frame => io.stdout(wire(frame));
+    const provider = { name, id: "SHA256:" + createHash("sha256").update(name).digest("hex") };
+    const emit = frame => {
+      if (frame.t === "spawn" && !frame.supervise) pending.set(frame.id, frame);
+      const target = placed.get(frame.id);
+      if (target && frame.t === "out") { origin.receive(frame); return Promise.resolve(); }
+      if (target && (frame.t === "credit" || frame.t === "closed" || frame.t === "signal")) {
+        target.receive(frame);
+        return Promise.resolve();
+      }
+      if (target && frame.t === "exit") placed.delete(frame.id);
+      return io.stdout(wire(frame));
+    };
     const receipt = { provider, placement: { onlineCpus: cpus },
       backend: { kind: "wasm", wasmKernel: "a".repeat(64), cost: "emulated", jit: true }, transfers: [] };
     return [name, {
@@ -37,6 +50,13 @@ function scripted(t, cpus, options) {
         return waiter.promise;
       },
       get pending() { return incoming.length; },
+      receive(frame) {
+        if (waiter) {
+          const ready = waiter;
+          waiter = undefined;
+          ready.resolve(frame);
+        } else incoming.push(frame);
+      },
       blockWrite: undefined,
       seeWrite: undefined,
       endWith: undefined,
@@ -47,6 +67,7 @@ function scripted(t, cpus, options) {
         const line = wire({ t: "hello", member: `${name}-linux`, cpus, kernel: "7.3.4", arch: "aarch64" });
         await io.stdout(line.subarray(0, 6));
         await io.stdout(line.subarray(6));
+        if (io.span) await emit({ t: "links-ready" });
       },
       emit,
       raw: bytes => io.stdout(bytes),
@@ -76,11 +97,18 @@ function scripted(t, cpus, options) {
             reader.finish();
             this.seeWrite?.(frames);
             for (const frame of frames) {
-              if (waiter) {
-                const ready = waiter;
-                waiter = undefined;
-                ready.resolve(frame);
-              } else incoming.push(frame);
+              if (frame.t === "placed") {
+                const target = [...members.values()].find(member => member.provider.id === frame.provider);
+                assert.ok(target);
+                assert.ok(pending.has(frame.id));
+                placed.set(frame.id, target);
+                target.receive(pending.get(frame.id));
+                pending.delete(frame.id);
+              } else if (frame.t === "route-signal") {
+                const target = [...members.values()].find(member => member.provider.id === frame.provider);
+                assert.ok(target);
+                target.receive({ t: "signal", id: frame.id, signal: frame.signal });
+              } else this.receive(frame);
               await this.blockWrite?.(frame);
             }
           },
@@ -90,6 +118,7 @@ function scripted(t, cpus, options) {
       },
     }];
   }));
+  origin = members.values().next().value;
   const providers = [...members.values()].map(member => member.provider);
   const { input, output, listenForSignals, session, ...rest } = options ?? {};
   const span = startSpan({
@@ -107,41 +136,7 @@ function spawn(id, root) {
   return { t: "spawn", id, root, path: "/bin/cat", argv: ["/bin/cat"], env: ["PATH=/bin"], cwd: "/", stdin: "eof-pipe" };
 }
 
-test("span pipelines relay frames, then batches queued output and exit in order", async t => {
-  const { members, span, result } = scripted(t, { alpha: 1, beta: 1 });
-  const [alpha, beta] = members.values();
-  await alpha.hello();
-  await beta.hello();
-  await alpha.next(); // capacity
-  const root = await alpha.next();
-  const worker = spawn(processId("worker"), root.id);
-  await alpha.emit(worker);
-  await beta.next();
-  const release = Promise.withResolvers();
-  const writes = [];
-  alpha.seeWrite = frames => writes.push(frames);
-  alpha.blockWrite = frame => frame.t === "out" ? release.promise : undefined;
-  const out = text => ({ t: "out", id: worker.id, fd: 1, data: Buffer.from(text) });
-  for (const text of "abcdefgh") {
-    await beta.emit(out(text));
-    assert.deepEqual(await alpha.next(), out(text));
-  }
-  await beta.emit(out("i"));
-  await beta.emit(out("j"));
-  await beta.exit(worker.id, { status: 0 });
-  assert.equal(writes.length, 8);
-  release.resolve();
-  assert.deepEqual(await alpha.next(), out("i"));
-  assert.deepEqual(await alpha.next(), out("j"));
-  assert.equal((await alpha.next()).t, "stats");
-  assert.deepEqual(await alpha.next(), { t: "exit", id: worker.id, status: 0 });
-  assert.deepEqual(writes.map(batch => batch.length), [1, 1, 1, 1, 1, 1, 1, 1, 4]);
-  await alpha.exit(root.id, { status: 0 });
-  assert.deepEqual((await result).exit, { status: 0 });
-  await span.ended();
-});
-
-test("span waits for hello, places by free vCPUs and relays binary streams and signals by process ID", async t => {
+test("span waits for hello, places by free vCPUs and records placed terminals and handles root I/O by process ID", async t => {
   const data = Buffer.of(97, 0, 98, 255);
   const inputPulled = Promise.withResolvers();
   const inputRelease = Promise.withResolvers();
@@ -417,7 +412,7 @@ test("aborting a command kills its root and every process placed while it ran, a
   const third = span.run(command);
   const current = await alpha.next();
   await alpha.emit(spawn(processId("late-from-killed-second"), next.id));
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("late-from-killed-second"), signal: 9 });
+  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("late-from-killed-second"), signal: 9, lost: true });
   assert.equal(beta.pending, 0);
   await alpha.exit(current.id, { status: 0 });
   await third;
@@ -529,39 +524,6 @@ test("a span that fails to start fails each command passed to it", async t => {
   assert.match((await span.close()).error, /no fit/);
 });
 
-test("a fast remote writer waits for the stub to return credit after delivery", async t => {
-  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
-  const [alpha, beta] = members.values();
-  await Promise.all([alpha.hello(), beta.hello()]);
-  await alpha.next();
-  const root = await alpha.next();
-  const task = { ...spawn(processId("fast"), root.id), uid: 0, gid: 42, groups: [42], umask: 0o027,
-    rlimits: [{ resource: 7, soft: 256, hard: null }] };
-  await alpha.emit(task);
-  assert.deepEqual(await beta.next(), task);
-  const output = { t: "out", id: task.id, fd: 1, data: Buffer.alloc(spanDataBytes, 73) };
-  let bytes = 0;
-  for (let window = 0; window < 3; window++) {
-    for (let sent = 0; sent < spanWindowBytes; sent += spanDataBytes) {
-      await beta.emit(output);
-      assert.deepEqual(await alpha.next(), output);
-      bytes += output.data.length;
-    }
-    assert.equal(beta.pending, 0, "accepting a frame at the hub grants no credit to the target");
-    const credit = { t: "credit", id: task.id, fd: 1, bytes: spanWindowBytes };
-    await alpha.emit(credit);
-    assert.deepEqual(await beta.next(), credit);
-  }
-  assert.equal(bytes, 3 * spanWindowBytes);
-  t.diagnostic(`stub delivered ${bytes} bytes through a ${spanWindowBytes}-byte window`);
-  const closed = { t: "closed", id: task.id, fd: 1 };
-  await alpha.emit(closed);
-  assert.deepEqual(await beta.next(), closed);
-  await beta.exit(task.id, { signal: 13 });
-  await alpha.exit(root.id, { status: 0 });
-  assert.deepEqual((await result).exit, { status: 0 });
-});
-
 test("root input sends several ordered frames before the first transport acknowledgement", async t => {
   const chunk = Buffer.alloc(spanDataBytes);
   const { members, result } = scripted(t, { alpha: 1 }, {
@@ -651,24 +613,21 @@ test("an unread stdin pipe accepts one window and resumes only when fd 0 gets cr
   t.diagnostic(`unread stdin stopped at ${spanWindowBytes} bytes until a 1024-byte grant`);
 });
 
-test("a member cannot send bytes outside its credit window", async t => {
-  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+test("the Span caller rejects placed output before it can reach a root callback", async t => {
+  const observed = [];
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 }, { output: (_, bytes) => observed.push(bytes) });
   const [alpha, beta] = members.values();
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next();
   const root = await alpha.next();
-  await alpha.emit(spawn(processId("excess"), root.id));
+  const id = processId("bypass");
+  await alpha.emit(spawn(id, root.id));
   await beta.next();
-  const out = { t: "out", id: processId("excess"), fd: 1, data: Buffer.alloc(spanDataBytes) };
-  for (let i = 0; i < spanWindowBytes / spanDataBytes; i++) {
-    await beta.emit(out);
-    await alpha.next();
-  }
-  await beta.emit({ ...out, data: Buffer.from("a") });
+  await beta.raw(wire({ t: "out", id, fd: 1, data: Buffer.from("placed bytes") }));
   const failed = await result;
-  assert.match(failed.exit.error, /provider beta.*Stream 1 exceeded its span credit/);
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("excess"), signal: 9 });
-  assert.equal(alpha.pending, 0);
+  assert.match(failed.exit.error, /provider beta.*placed output reached the Span caller/);
+  assert.deepEqual(await alpha.next(), { t: "exit", id, signal: 9, lost: true });
+  assert.deepEqual(observed, []);
 });
 
 test("a blocked root output grants no credit and does not stop signals from reaching the origin", async t => {
@@ -735,9 +694,9 @@ test("a lost span member fails every outstanding process on it and cancels the r
   }
   beta.finish({ error: "connection reset" });
   const failed = await result;
-  assert.match(failed.exit.error, /beta-linux.*provider beta \(BETA\).*connection reset/);
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("first"), signal: 9 });
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("second"), signal: 9 });
+  assert.match(failed.exit.error, /beta-linux.*provider beta \(SHA256:[0-9a-f]+\).*connection reset/);
+  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("first"), signal: 9, lost: true });
+  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("second"), signal: 9, lost: true });
   assert.deepEqual(failed.records.map(record => record.id), [processId("first"), processId("second"), root.id]);
   assert.ok(failed.records.every(record => record.exit.error === failed.exit.error));
   t.diagnostic("the origin gets a signal exit for each dispatched process; receipts retain connection reset");
@@ -753,7 +712,7 @@ test("a target's explicit could-not-start exit reaches the origin unchanged", as
   const root = await alpha.next();
   await alpha.emit(spawn(processId("missing"), root.id));
   await beta.next();
-  const refused = { t: "exit", id: processId("missing"), error: "exec: no such file or directory" };
+  const refused = { t: "exit", id: processId("missing"), error: "exec: no such file or directory", neverStarted: true };
   await beta.emit(refused);
   assert.deepEqual(await alpha.next(), refused);
   await alpha.exit(root.id, { status: 0 });
@@ -787,7 +746,7 @@ test("a member that ends nonzero during drain leaves the root status and records
   await alpha.exit(root.id, { status: 0 });
   const drained = await result;
   assert.deepEqual(drained.exit, { status: 0 });
-  const warning = "Span member beta-linux on provider beta (BETA): provider deadline";
+  const warning = "Span member beta-linux on provider beta (" + beta.provider.id + "): provider deadline";
   assert.equal(drained.members[1].warning, warning);
   assert.deepEqual(drained.records.find(record => record.id === processId("background")).exit, { error: warning });
   t.diagnostic(warning);
@@ -879,7 +838,7 @@ test("an aborted command settles only once the processes it placed have exited, 
   const frames = [];
   while (alpha.pending) frames.push(await alpha.next());
   assert.ok(!frames.some(frame => frame.t === "spawn"), "the next command waits too");
-  assert.deepEqual(frames.filter(frame => frame.id === processId("late")), [{ t: "exit", id: processId("late"), signal: 9 }]);
+  assert.deepEqual(frames.filter(frame => frame.id === processId("late")), [{ t: "exit", id: processId("late"), signal: 9, lost: true }]);
   assert.equal(beta.pending, 0, "the late exec was not placed");
   await beta.exit(processId("child"), { signal: 9 });
   await assert.rejects(first, /stop/);
@@ -1127,7 +1086,6 @@ test("a long persistent session keeps routing indexes bounded by live work and s
   const quiet = snapshots.at(-1);
   assert.equal(quiet.activeProcesses, 1, "the detached descendant is still live");
   assert.equal(quiet.rootOwners, commands, "every root remains available to late descendant placements");
-  assert.ok(quiet.tombstones >= commands * 2 - 1, "finished routes are compact tombstones, not full Process objects");
 
   // The surviving descendant's root can still authorize a late placement after its root command and all ordinary
   // remote children have settled.
@@ -1141,13 +1099,7 @@ test("a long persistent session keeps routing indexes bounded by live work and s
   await alpha.next();
   await alpha.next();
 
-  // A terminal credit arriving after retirement is ignored instead of rebuilding or throwing.
-  await alpha.emit({ t: "credit", id: processId(`worker-${commands - 1}`), fd: 1, bytes: 1 });
-  await settledTurn();
-  // So are a close and a signal. An aborted command's origin forwards a kill for a placed process that has just
-  // exited, and that late signal must not fail the span as an unknown process.
-  await alpha.emit({ t: "closed", id: processId(`worker-${commands - 1}`), fd: 2 });
-  await alpha.emit({ t: "signal", id: processId(`worker-${commands - 1}`), signal: 9 });
+  await alpha.emit({ t: "credit", id: liveRoot.id, fd: 0, bytes: 1 });
   await settledTurn();
 
   const report = await span.close();

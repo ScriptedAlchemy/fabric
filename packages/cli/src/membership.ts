@@ -113,7 +113,7 @@ async function storedEnrollment(path: string) {
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
-async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: GuestExecutionContext, maxSeconds: number,
+async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, span }: GuestExecutionContext, maxSeconds: number,
   openMount: OpenJobMount): Promise<GuestExecutionResult> {
   const mounts = [];
   const { workDisk } = job;
@@ -124,7 +124,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin }: G
       mounts.push({ fs, close, transfer, guest: mount.at, readOnly: mount.mode === "ro", immutable: mount.snapshot !== undefined });
     }
     const env = job.env;
-    const result = await nativeGuest([job.command, ...job.args], {
+    const result = await nativeGuest([job.command, ...job.args, ...(span ? ["--work-disk"] : [])], {
       cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000, workDisk,
       exportMounts: mounts.map(({ fs, guest, readOnly, immutable }) => ({ fs, guest, readOnly, immutable })),
       onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
@@ -318,7 +318,7 @@ async function launch({ command, args, home }: Launch) {
         if (frame.operation === peerOperation.application) {
           return application ? application(session, frame, body, signal) : { error: 1 };
         }
-        if (frame.operation === peerOperation.job) {
+        if (frame.operation === peerOperation.job || frame.operation === peerOperation.spanLink) {
           if (!server) throw new Error("The provider is not serving jobs yet");
           return server.handlePeer(session, frame, body, signal);
         }
@@ -420,6 +420,11 @@ async function launch({ command, args, home }: Launch) {
         return workDisks.disks.allocate(workDiskMiB, signal);
       } } }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
+      async connectSpanPeer(peer, signal) {
+        const target = (await providers(signal)).find(provider => provider.id === peer);
+        if (!target) throw new Error("The Span origin is missing from enrolled membership: " + peer);
+        return sessions.connect(target, signal);
+      },
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
     server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });

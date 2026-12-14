@@ -19,6 +19,10 @@ var forwarded = []os.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT, sys
 // runStub stands in for a process another member runs: it proxies output and signals,
 // and ends the way that process ended.
 func runStub() int {
+	return runStubAt(stubSocket)
+}
+
+func runStubAt(address string) int {
 	// A signal the process starts with ignored stays ignored, as it would for the real process.
 	signals := make(chan os.Signal, 16)
 	signal.Notify(signals, syscall.SIGPIPE)
@@ -27,7 +31,7 @@ func runStub() int {
 			signal.Notify(signals, sig)
 		}
 	}
-	c, err := net.Dial("unix", stubSocket)
+	c, err := net.Dial("unix", address)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fabric-span: stub:", err)
 		return 255
@@ -58,6 +62,12 @@ func runStub() int {
 		case Out:
 			return output[v.FD].push(v)
 		case Exit:
+			if self.ID == "" || v.ID != self.ID || v.Error != nil && !v.NeverStarted {
+				return errors.New("unconfirmed stub exit")
+			}
+			if v.Lost {
+				dieBySignal(int(syscall.SIGKILL))
+			}
 			ended = &v
 		}
 		return nil
@@ -190,7 +200,7 @@ func finish(self Spawn, e Exit) int {
 	case e.Signal != nil:
 		dieBySignal(*e.Signal)
 	}
-	if self.Path == "" {
+	if !e.NeverStarted || self.Path == "" {
 		fmt.Fprintln(os.Stderr, "fabric-span: stub:", *e.Error)
 		return 255
 	}

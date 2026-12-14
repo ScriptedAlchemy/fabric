@@ -93,7 +93,7 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
   const textBlocks = blocks(section, "text");
   const quoted = line => assert.ok(section.includes(line), `docs/tour.md quotes ${JSON.stringify(line)}`);
 
-  const dir = await mkdtemp(join(tmpdir(), "fabric-readme-"));
+  const dir = await mkdtemp(join(tmpdir(), "fabric-tour-"));
   const running = [];
   t.after(async () => {
     await Promise.all(running.map(started => started.stop()));

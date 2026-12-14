@@ -1,4 +1,6 @@
-import { decodeJsonText, recordAt } from "./validation.ts";
+import { jobIdAt, providerIdAt } from "./identifiers.ts";
+import type { JobId, ParseResult, ProviderId } from "./types.ts";
+import { decodeJsonText, fail, ok, onlyFields, recordAt } from "./validation.ts";
 
 export interface SpanHello {
   t: "hello";
@@ -42,6 +44,7 @@ export const spanFrameNodes = 10_000;
 export const spanDataBytes = 64 * 1024;
 // Binary frames start with NUL, then the descriptor, a little-endian payload length, and a 16-byte process ID.
 export const spanDataHeaderBytes = 22;
+export const spanPeerControl = { open: 0, frames: 1, end: 2 } as const;
 const dataPrefixBytes = 6;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -50,13 +53,75 @@ const processId = (value: unknown): value is string =>
 
 export type SpanStatus = { status: number } | { signal: number } | { error: string };
 
+export interface SpanJobMember {
+  readonly provider: ProviderId;
+  readonly job: JobId;
+}
+
+/** The first job is the origin. */
+export interface SpanJob {
+  readonly jobs: readonly SpanJobMember[];
+  readonly agentBytes: number;
+}
+
+export interface SpanPeerOpen {
+  readonly origin: JobId;
+  readonly target: JobId;
+  readonly owner: ProviderId;
+}
+
+export function parseSpanJob(value: unknown): ParseResult<SpanJob> {
+  const path = "$.span";
+  const record = recordAt(value, path);
+  if (!record.ok) return record;
+  const extra = onlyFields(record.value, ["agentBytes", "jobs"], path);
+  if (extra) return extra;
+  const { agentBytes, jobs } = record.value;
+  if (!integer(agentBytes, 1, 32 * spanWindowBytes)) return fail(path, "invalid-value", "Invalid Span agent size.");
+  if (!Array.isArray(jobs) || jobs.length < 1 || jobs.length > 64) {
+    return fail(path, "invalid-value", "Expected one to 64 Span members.");
+  }
+  const roster: SpanJobMember[] = [];
+  for (const [index, member] of jobs.entries()) {
+    const location = path + ".jobs." + index;
+    const entry = recordAt(member, location);
+    if (!entry.ok) return entry;
+    const extra = onlyFields(entry.value, ["provider", "job"], location);
+    if (extra) return extra;
+    const provider = providerIdAt(entry.value.provider, location + ".provider");
+    if (!provider.ok) return provider;
+    const job = jobIdAt(entry.value.job, location + ".job");
+    if (!job.ok) return job;
+    if (roster.some(member => member.provider === provider.value || member.job === job.value)) {
+      return fail(location, "invalid-value", "Span providers and jobs must be distinct.");
+    }
+    roster.push({ provider: provider.value, job: job.value });
+  }
+  return ok({ agentBytes, jobs: roster });
+}
+
+export const encodeSpanPeerOpen = (open: SpanPeerOpen) => textEncoder.encode(JSON.stringify(open));
+
+export function parseSpanPeerOpen(bytes: Uint8Array): SpanPeerOpen {
+  const json = decodeJsonText(textDecoder.decode(bytes), { maxBytes: 512, maxNodes: 4 });
+  const record = json.ok && recordAt(json.value, "$");
+  if (!record || !record.ok || onlyFields(record.value, ["origin", "target", "owner"], "$")) {
+    throw new TypeError("Invalid Span peer open");
+  }
+  const origin = jobIdAt(record.value.origin, "$.origin");
+  const target = jobIdAt(record.value.target, "$.target");
+  const owner = providerIdAt(record.value.owner, "$.owner");
+  if (!origin.ok || !target.ok || !owner.ok) throw new TypeError("Invalid Span peer jobs or owner");
+  return { origin: origin.value, target: target.value, owner: owner.value };
+}
+
 export interface SpanUsage {
   userMs: number;
   systemMs: number;
   maxRssKiB: number;
 }
 
-export type SpanFrame = SpanHello | SpanSpawn
+export type SpanAgentFrame = SpanHello | SpanSpawn
   /**
    * What the other members offer the origin: their vCPUs, and the processes they run, summed. A member counts its last
    * reading plus the processes the hub sent it that the reading cannot show. `routed` is how many of the origin's spawns
@@ -75,8 +140,17 @@ export type SpanFrame = SpanHello | SpanSpawn
   | { t: "credit"; id: string; fd: 0 | 1 | 2; bytes: number }
   | { t: "closed"; id: string; fd: 1 | 2 }
   | { t: "signal"; id: string; signal: number }
-  | ({ t: "exit"; id: string } & SpanStatus)
+  | { t: "stub-done"; id: string }
+  | { t: "skip"; id: string; root: string }
+  | ({ t: "exit"; id: string } & (
+    { status: number } | { signal: number; lost?: true } | { error: string; neverStarted?: true }))
   | ({ t: "stats"; id: string; elapsedMs: number } & SpanUsage);
+
+export type SpanFrame = SpanAgentFrame
+  | { t: "links-ready" }
+  | { t: "placed"; id: string; provider: ProviderId }
+  | { t: "route-signal"; id: string; provider: ProviderId; signal: number }
+  | { t: "seal" | "retire"; id: string };
 
 const text = (value: unknown): value is string => typeof value === "string" && !value.includes("\0");
 const nonempty = (value: unknown): value is string => text(value) && value.length > 0;
@@ -125,8 +199,21 @@ function control(value: unknown): SpanFrame | undefined {
     return;
   }
   const id = record.id;
+  if (t === "links-ready") return only() ? { t } : undefined;
   if (!processId(id)) return;
   switch (t) {
+    case "stub-done": case "seal": case "retire":
+      return only("id") ? { t, id } : undefined;
+    case "skip": return only("id", "root") && processId(record.root) ? { t, id, root: record.root } : undefined;
+    case "placed": case "route-signal": {
+      const provider = providerIdAt(record.provider, "$.provider");
+      if (!provider.ok) return;
+      if (t === "placed" && only("id", "provider")) return { t, id, provider: provider.value };
+      if (t === "route-signal" && only("id", "provider", "signal") && integer(record.signal, 1, 64)) {
+        return { t, id, provider: provider.value, signal: record.signal };
+      }
+      return;
+    }
     case "spawn": {
       const { root, path, argv, env, cwd, stdin, supervise, uid, gid, groups, umask, rlimits } = record;
       if (stdin !== "null-device" && stdin !== "stream" && stdin !== "eof-pipe") return;
@@ -160,10 +247,14 @@ function control(value: unknown): SpanFrame | undefined {
       return;
     }
     case "exit": {
-      const status = record.status, signal = record.signal, error = record.error;
+      const { status, signal, error, lost, neverStarted } = record;
       if (only("id", "status") && integer(status, 0, 255)) return { t, id, status };
-      if (only("id", "signal") && integer(signal, 1, 64)) return { t, id, signal };
-      if (only("id", "error") && nonempty(error)) return { t, id, error };
+      if (only("id", "signal", "lost") && integer(signal, 1, 64) && (lost === undefined || lost === true && signal === 9)) {
+        return { t, id, signal, ...(lost && { lost }) };
+      }
+      if (only("id", "error", "neverStarted") && nonempty(error) && (neverStarted === undefined || neverStarted === true)) {
+        return { t, id, error, ...(neverStarted && { neverStarted }) };
+      }
       return;
     }
     case "stats": {

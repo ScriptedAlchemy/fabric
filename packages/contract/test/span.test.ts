@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseSpanControl, SpanFrameReader, spanControlBytes, spanDataBytes, spanDataHeaderBytes, spanFrameParts } from "../src/span.ts";
+import { encodeSpanPeerOpen, parseSpanControl, parseSpanJob, parseSpanPeerOpen, SpanFrameReader, spanControlBytes,
+  spanDataBytes, spanDataHeaderBytes, spanFrameParts } from "../src/span.ts";
 
 const parse = (frame: object) => parseSpanControl(Buffer.from(JSON.stringify(frame)));
 const process = "00112233-4455-6677-8899-aabbccddeeff";
@@ -8,6 +9,26 @@ const root = "fedcba98-7654-3210-0123-456789abcdef";
 const spawn = { t: "spawn", id: process, root, path: "cat", argv: ["cat"], cwd: "/", env: [], stdin: "null-device" };
 const { root: _, ...rootSpawn } = spawn;
 const stats = { t: "stats", id: process, userMs: 4, systemMs: 2, elapsedMs: 8, maxRssKiB: 64 };
+
+test("Span link and terminal documents identify the roster and distinguish lost execution from pre-exec refusal", () => {
+  const owner = "SHA256:" + "a".repeat(64);
+  const peer = "SHA256:" + "b".repeat(64);
+  const jobs = [{ provider: owner, job: root }, { provider: peer, job: process }];
+  assert.deepEqual(parseSpanJob({ jobs, agentBytes: 16 }), { ok: true, value: { jobs, agentBytes: 16 } });
+  assert.equal(parseSpanJob({ jobs: [jobs[0], { provider: peer, job: root }], agentBytes: 16 }).ok, false);
+  assert.equal(parseSpanJob({ jobs, agentBytes: 16, address: "127.0.0.1" }).ok, false);
+  const open = { owner, origin: root, target: process };
+  const validated = parseSpanPeerOpen(Buffer.from(JSON.stringify(open)));
+  assert.deepEqual(parseSpanPeerOpen(encodeSpanPeerOpen(validated)), open);
+  assert.throws(() => parseSpanPeerOpen(Buffer.from(JSON.stringify({ ...open, owner: "invalid" }))), /jobs or owner/);
+  for (const terminal of [{ status: 0 }, { error: "exec refused", neverStarted: true }, { signal: 9, lost: true }]) {
+    const frame = { t: "exit", id: process, ...terminal };
+    assert.deepEqual(parse(frame), frame);
+  }
+  for (const terminal of [{ status: 0, neverStarted: true }, { error: "lost", lost: true }, { signal: 15, lost: true }]) {
+    assert.throws(() => parse({ t: "exit", id: process, ...terminal }), /Invalid span frame/);
+  }
+});
 
 test("span parses strict stream controls and preserves spawn credentials", () => {
   for (const frame of [

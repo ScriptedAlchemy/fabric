@@ -60,7 +60,10 @@ export async function startLoopbackFleet(signal: AbortSignal, providerArgs: stri
   return {
     directory,
     home: home(seed),
-    run(args: string[]) { return execute(process.execPath, [bin, ...args], { env: env(seed), signal, maxBuffer: 32 * 1024 * 1024 }); },
+    run(args: string[], caller = seed) {
+      if (!children.has(caller)) throw new Error("Unknown loopback caller " + caller);
+      return execute(process.execPath, [bin, ...args], { env: env(caller), signal, maxBuffer: 32 * 1024 * 1024 });
+    },
     async join(name: string) {
       if (!/^fleet-(?:[2-9]|[1-9]\d+)$/.test(name) || children.has(name)) throw new Error(`Invalid or duplicate loopback provider ${name}`);
       const path = join(directory, `${name}.invite`);

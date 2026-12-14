@@ -1,103 +1,89 @@
-# Use Fabric from Node and Module Federation
+# Run Linux from a Node program
 
-Fabric publishes its guest runtime as a Module Federation remote. A Node program loads the remote and boots guests on its own machine. A web or Node app with its own Module Federation runtime adds Fabric as one more remote.
+Fabric publishes its guest runtime as a Module Federation remote. A Node program loads the remote and boots a guest on its own machine. Use it when your own program, not a shell, decides what runs. Pick [Span](../span.md) when a command's processes should use a second machine.
 
-| Import | Gives you |
-| --- | --- |
-| `unkernel_remote/machine` | `run`, `boot`, `runNativeJob`, `probeNativeJob`, snapshots and CPU bring-up |
-| `unkernel_remote/span` | `openSpan` for a [span from a program](../../demos/span/README.md) |
-| `unkernel_remote/filesystem` | `openFilesystem` for a mounted directory |
-
-## What you need
-
-- Node.js 24.20 or newer.
-- A [built checkout](README.md#before-you-start), or a project with the Fabric release tarballs installed.
+The output below came from `node-alpha` on December 14, 2026, at Fabric `ab02611f`. That run kept T3 Code in its own work directory, shown here as `~/src/t3code`. You need Node.js 24.20 or newer and a [built checkout](../reference.md#build-from-source), or a project with the Fabric release tarballs installed. The remote's `machine` expose has `run`, `runNativeJob`, `boot` and snapshots, `span` has `openSpan` for a [span from a program](../../demos/span/README.md), and `filesystem` has `openFilesystem`.
 
 ## Run a command from Node
 
-From the checkout root, load the built manifest and boot one guest:
-
-```sh
-node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
-```
-
-It prints the local capabilities as JSON, then `Booted Linux aarch64 from …`, and stops the guest.
-
-In a project where you installed Fabric, save this as `run.mjs`:
+T3 Code is in `~/src/t3code`, and `pnpm-lock.yaml` is its lockfile. Save this as `lock.mjs` in the Fabric checkout root, where `@fabric/client` resolves. It hashes the lockfile in a Wasm guest and again in a native VM:
 
 ```js
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { loadNodeRemote } from "@fabric/client/node";
 import { manifestUrl } from "@fabric/cli";
 
-const { run } = await loadNodeRemote(manifestUrl(), "machine");
-const result = await run("uname", ["-sm"], { cpus: 1, memoryMiB: 256 });
-console.log(result.exitCode, result.stdout.trim());
+const dir = resolve(process.argv[2]);
+const { run, runNativeJob } = await loadNodeRemote(manifestUrl(), "machine");
+
+const wasm = await run("sha256sum", [], { input: await readFile(`${dir}/pnpm-lock.yaml`) });
+console.log("wasm  ", wasm.exitCode, wasm.stdout.trim());
+
+const native = await runNativeJob("sha256sum", ["/work/pnpm-lock.yaml"], {
+  mounts: [{ host: dir, guest: "/work", readOnly: true }],
+});
+console.log("native", native.exitCode, native.stdout.toString().trim());
 ```
 
 ```sh
-node run.mjs
+node lock.mjs ~/src/t3code
+sha256sum ~/src/t3code/pnpm-lock.yaml
 ```
 
-It prints `0 Linux aarch64`. `manifestUrl()` finds the remote in the installed package or the built checkout.
+```text
+wasm   0 0dd18d4fc63cf12998bb1e7a2a7001d451bb66880735ed64d281b151ff4c2b8d  -
+native 0 0dd18d4fc63cf12998bb1e7a2a7001d451bb66880735ed64d281b151ff4c2b8d  /work/pnpm-lock.yaml
+0dd18d4fc63cf12998bb1e7a2a7001d451bb66880735ed64d281b151ff4c2b8d  /home/you/src/t3code/pnpm-lock.yaml
+```
+
+Both guests and the host agree. `manifestUrl()` finds the remote in the installed package or the built checkout. `run()` stops its guest when the command ends.
 
 ## Run a native VM job
 
-`runNativeJob()` boots a fresh native VM for one command and returns its status, its stdout and stderr as bytes and a receipt. Save this as `native.mjs` in the checkout root:
+`runNativeJob()` boots a fresh native VM for one command and returns the exit status, stdout and stderr as bytes and a receipt. The program above passes a read-only host directory as `mounts` and the guest read it at `/work`. The same call takes `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `timeoutMs`, `disks`, `root` and `workDiskMiB`. The guest writes outside its mounts to a [work disk](../reference.md#work-disks) that the call allocates on the host and removes, so the host needs the disk and tools in [Before you start](README.md#before-you-start).
 
-```js
-import { loadNodeRemote } from "@fabric/client/node";
+`root` runs the job in your own filesystem, which `prepareRoot()` from `@fabric/guest/root-image` builds from a tar. [Native job options and root images](../reference.md#native-linux-images-and-jobs) has every option and a `prepareRoot()` example.
 
-const machine = await loadNodeRemote(new URL("./dist/node/mf-manifest.json", import.meta.url), "machine");
-const availability = await machine.probeNativeJob();
-if (!availability.available) throw new Error(availability.reason);
-
-const result = await machine.runNativeJob("sh", ["-c", "printf out; printf err >&2; exit 7"]);
-console.log(result.exitCode, result.stdout.toString(), result.stderr.toString());
-```
-
-`node native.mjs` prints `7 out err`. On a host without a native VM, it throws with the reason.
-
-- Options include `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `timeoutMs`, `mounts`, `disks`, `root` and `workDiskMiB`.
-- The guest writes to a [work disk](../reference.md#work-disks) that the call allocates on the host and removes.
-- `prepareRoot()` from `@fabric/guest/root-image` turns an uncompressed tar into the `root` value.
-- [Native job options and root images](../reference.md#native-linux-images-and-jobs) lists every option and its default.
+A host can run this job when `fabric doctor` prints a line such as `native-vm (native) ready via kvm. Image SHA-256 2ffb…0d3d.`
 
 ## Add Fabric to your own Module Federation host
 
-The consumer demo builds a Node app and a web page that both import `unkernel_remote/machine` over HTTP.
+A host that already uses `@module-federation/runtime` adds Fabric as one more remote and a plugin. Save this as `host.mjs`:
 
-1. In one host terminal, run `fabric open --no-browser` and note the origin of the printed URL, such as `http://127.0.0.1:41235`.
-2. In another terminal, in `demos/consumer`, build against that origin and run both targets:
+```js
+import { readFile } from "node:fs/promises";
+import { createInstance } from "@module-federation/runtime";
+import { nodeRemotes } from "@fabric/client/node-remotes";
 
-   ```sh
-   UNKERNEL_REMOTE_ORIGIN=http://127.0.0.1:41235 npm run build
-   npm start
-   npm run preview
-   ```
+const host = createInstance({ name: "my_host", plugins: [nodeRemotes()],
+  remotes: [{ name: "unkernel_remote", entry: process.argv[2], type: "script" }] });
+const { run } = await host.loadRemote("unkernel_remote/machine");
+const result = await run("sha256sum", [], { input: await readFile(process.argv[3]) });
+console.log(result.exitCode, result.stdout.trim());
+```
 
-3. Open the preview URL that Rsbuild prints.
+The entry is the manifest of any server that serves the build's `node/` directory. `fabric open --no-browser` is one, and it printed `http://127.0.0.1:33023/?guest#session=TUzc…U0bw`. It listens on a new port each time, so replace `33023` with the port yours printed:
 
-Both targets report `aarch64` and two online CPUs. The build downloads the remote's type declarations into `@mf-types/` and type-checks the browser entry. `npm run test:consumer` from the checkout root runs the same check in Node and Chromium. [Consumer demo](../../demos/consumer/README.md)
+```sh
+node host.mjs http://127.0.0.1:33023/node/mf-manifest.json ~/src/t3code/pnpm-lock.yaml
+```
 
-## Run code from another machine's release
+```text
+0 0dd18d4fc63cf12998bb1e7a2a7001d451bb66880735ed64d281b151ff4c2b8d  -
+```
 
-`fabricRemotes({ cache, pins })` runs a release only when the SHA-256 of its artifact manifest matches a pin you supply and every file matches that manifest. An enrolled provider publishes a sealed release with `fabric up --publish-release DIR` or `fabric join --publish-release DIR`.
+A browser or Rsbuild consumer builds against the `web/` manifest instead. [Consumer demo](../../demos/consumer/README.md)
 
-> [!WARNING]
-> A pinned release runs with the full authority of your Node process. Pinning decides which code runs. It does not limit what that code does. Pin only publishers whose code you would run as yourself. Browser builds do none of these checks.
+## Limits
 
-[What pinning checks](../../packages/client/README.md#verified-releases)
+- To run code from another machine's release, add the pinned-release gate `fabricRemotes()`. An enrolled provider publishes one with `--publish-release DIR`. [Verified releases](../../packages/client/README.md#verified-releases)
+- A pinned release runs with the full authority of your Node process. Pinning chooses which code runs and does not limit what it does. Pin only publishers whose code you would run as yourself. Browser builds do none of these checks.
 
-## Publish services and startup snapshots
-
-A publisher can add a startup module or a saved guest as separate exposes. A consumer then resumes a running service in its own guest. [Python and Node services](../../demos/services/README.md) · [Omarchy desktop guest](../../demos/omarchy/README.md)
-
-## Stop and clean up
-
-Call `vm.stop()` in a `finally` block for a guest you boot with `boot()`. `run()` and `runNativeJob()` stop their guest when the command ends. Stop `fabric open` with Ctrl-C.
+`run()` and `runNativeJob()` stop their guest when the command ends. Call `vm.stop()` in a `finally` block for a guest you start with `boot()`.
 
 ## Go further
 
 - [Keep state across calls with application services](application-services.md).
 - [Add CPUs and restore snapshots](cpu-and-snapshots.md).
-- [Client package notes](../../packages/client/README.md).
+- [Publish services and startup snapshots](../../demos/services/README.md).

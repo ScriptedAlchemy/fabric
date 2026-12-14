@@ -1,95 +1,88 @@
-# Run a command in a local guest
+# Run one command on this machine
 
-`fabric run` boots a fresh Linux guest on this machine, runs one command and stops the guest. The guest is a native VM when this machine can run one, and a Wasm guest otherwise.
+`fabric run` boots a fresh Linux guest on this machine, runs one command and stops the guest. Use it for a test, a build step or a quick check that needs one machine. Pick [Span](../span.md) when the command's processes should use a second machine.
 
-| Preset | Backend | Use it when |
-| --- | --- | --- |
-| `local`, the default | Native VM, or Wasm with the reason in the receipt | You want the fastest guest this machine offers |
-| `portable` | Wasm, always | You want the same guest on every host and in the browser |
-
-The `fleet` preset sends the job to an enrolled provider, which can be the one on this machine. See [Fleet run and batch](fleet-jobs.md).
+The output below came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
 
 ## What you need
 
-- A [built checkout or installed package](README.md#before-you-start).
-- For a native VM on a Mac, Apple Silicon. `npm run build` builds and signs the Virtualization.framework helper.
-- For a native VM on Linux, the QEMU system emulator for your architecture, util-linux `setpriv` and read and write access to `/dev/kvm`. Add your user to the `kvm` group rather than running Fabric as root.
-- For either native host, the guest image. Build it once with Docker:
+You need a [built checkout and the host tools](README.md#before-you-start). A native guest also needs its image, which `scripts/build-native-vm-image.sh arm64` builds once with Docker. On a Mac it needs Apple Silicon and the Apple Virtualization helper that `npm run build` signs. The `local` preset, the default, runs a native VM when this machine can and a Wasm guest otherwise. The `portable` preset always runs Wasm.
 
-```sh
-scripts/build-native-vm-image.sh arm64
-```
-
-## Check what this machine can run
-
-In a host terminal:
+## See what this machine can run
 
 ```sh
 fabric doctor
 ```
 
-`fabric doctor` reports each backend. On a Mac with the native VM image built, it prints:
-
 ```text
-Node.js v26.12.1
-Fabric 0.0.0 from the checkout at /path/to/checkout
-wasm (emulated) ready. Kernel SHA-256 62dcd1f5…561ea
-native-vm (native) ready via vz. Image SHA-256 ca3a57ae…251270. Guest pages 4 KiB
+Node.js v24.23.0
+Fabric 0.0.0 from the checkout at /home/you/fabric
+wasm (emulated) ready. Kernel SHA-256 c80d…2335
+native-vm (native) ready via kvm. Image SHA-256 2ffb…0d3d. Guest pages 4 KiB
 ```
 
-Your version, path and digests differ. Without the image, the `native-vm` line names what is missing and the command that builds it. Until then, `fabric run` falls back to Wasm.
+`wasm` ready means the portable guest can boot. `native-vm` ready means this machine can boot a KVM guest from the image with that hash. Without the image, the `native-vm` line names what is missing and the command that builds it. The block leaves out one `Transport` line for each network address.
 
 ## Run one command
 
 ```sh
-fabric run -- uname -a
-fabric run --preset portable -- uname -sm
+fabric run --cpus 1 --memory-mib 256 -- uname -a
 ```
-
-Each run prints the command's output on stdout and a receipt on stderr. The second command prints `Linux aarch64`. A receipt looks like this, shortened:
 
 ```text
-fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"my-mac"},…,"backend":{"kind":"native-vm","cost":"native","hypervisor":"vz",…},…}
+Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 ```
 
-| Check | Expect |
-| --- | --- |
-| `backend.kind` | `native-vm` or `wasm` |
-| `fallback` | Present on a Wasm receipt from the `local` preset. It says why the native VM was not used. |
-
-The [hello demo](../../demos/hello/README.md) explains each receipt field.
+Every run also prints a line on stderr that starts with `fabric: receipt` and holds JSON. This page leaves those lines out. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, a separate diagnostic on stderr says why. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
 
 ## Size the guest, pass input and set limits
 
 ```sh
 fabric run --cpus 2 --memory-mib 1024 -- nproc
-printf 'hello\n' | fabric run --stdin -- cat
-fabric run --timeout 30s -- sleep 5
-fabric run --report-fd 3 -- uname -m 3>report.txt
+printf 'echo hello\n' | fabric run --cpus 1 --memory-mib 256 --stdin -- sh
+fabric run --cpus 1 --memory-mib 256 --timeout 2s -- sleep 30
 ```
 
-| Flag | Does | In the example |
-| --- | --- | --- |
-| `--cpus N`, `--memory-mib N` | Size the guest. Without them a guest gets 2048 MiB. A Wasm guest takes at most 2048 MiB. | `nproc` prints `2`, the guest's vCPUs |
-| `--stdin` | Streams your input into the command. The guest sees EOF when the input ends. | `cat` prints `hello` |
-| `--timeout DURATION` | Stops the command after a duration in `ms`, `s`, `m` or `h`. A local native run stops after one hour without it. | `sleep 5` finishes inside its 30 seconds |
-| `--report-fd FD` | Writes the report lines to an open descriptor of 3 or higher and leaves stderr to the command | `report.txt` gets the receipt line |
-| `--cwd`, `--env KEY=VALUE`, `--user` | Set the working directory, the environment and the user. Repeat `--env` for several variables. | |
+```text
+2
+hello
+fabric: The command exceeded its 2s timeout. Pass --timeout to allow longer.
+```
 
-`report.txt` holds text lines, not bare JSON. Each line starts with `fabric: `, and a fallback notice can come before the receipt. To get the JSON alone:
+- `nproc` prints 2, the vCPU count of that guest.
+- `--stdin` streams your input, and the guest sees EOF when it ends. The guest shell prints no prompt.
+- The third command exits 1 after two seconds. A local native run without `--timeout` stops after one hour.
+- `--cwd`, `--env KEY=VALUE` and `--user` set the working directory, the environment and the user.
+- Without `--cpus` a local run requests all CPUs available to the process. Without `--memory-mib` it requests 2048 MiB. The Wasm kernel and guest memory can limit the CPU count. A Wasm guest takes at most 2048 MiB.
+
+## Use the portable guest
 
 ```sh
-sed -n 's/^fabric: receipt //p' report.txt
+fabric run --preset portable --cpus 1 --memory-mib 256 -- uname -sm
 ```
 
-To type commands into the guest, run `fabric run --stdin -- sh`. The guest shell has no prompt. Press Ctrl-D to end it.
+The guest printed `Linux aarch64`, and the receipt had `"backend":{"kind":"wasm",…}`. The Wasm guest needs no hypervisor and emulates the CPU, so it runs the same everywhere and runs slower than a native VM.
+
+## The stock guest has no tools and no network
+
+```sh
+fabric run --cpus 1 --memory-mib 256 -- node --version
+fabric run --cpus 1 --memory-mib 256 -- sh -c 'ping -c 1 -W 1 127.0.0.1; echo local:$?; ping -c 1 -W 1 1.1.1.1; echo net:$?'
+```
+
+```text
+fabric: node: command not found
+```
+
+```text
+64 bytes from 127.0.0.1: seq=0 ttl=64 time=0.023 ms
+ping: sendto: Network is unreachable
+local:0
+net:1
+```
+
+The first command exits 127, because the stock guest has BusyBox and nothing else. The second block shows four of the eleven lines `ping` printed. To run your own tools, [boot a guest from your image](images-and-roots.md).
 
 ## Stop and clean up
 
-Each run stops its guest when the command ends. Press Ctrl-C to cancel a run. A guest's writes outside a live mount disappear when it stops, so there is nothing to remove.
-
-## Go further
-
-- [Use a Docker image or a root tar](images-and-roots.md) for your own toolchain.
-- [Run the same command from Node](node-and-federation.md#run-a-command-from-node).
-- [Boot guests larger than 16 GiB](cpu-and-snapshots.md#boot-a-large-guest).
+Each run stops its guest when the command ends, and Ctrl-C cancels it. A native guest writes outside its mounts to a [work disk](../reference.md#work-disks) that Fabric removes when the guest stops. When this machine cannot make that disk, `fabric run` reports why and names `--preset portable`.

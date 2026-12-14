@@ -147,6 +147,7 @@ static void read_data(struct shim_reader *r, struct stream streams[3], const uns
 struct control {
     char *type, *id, *path, **argv, **env, *error;
     int status, signal;
+    bool never_started, lost;
 };
 
 static struct control parse_control(const char *line, size_t len) {
@@ -167,6 +168,13 @@ static struct control parse_control(const char *line, size_t len) {
             f.signal = (int)shim_json_uint(&j, 64);
             if (!f.signal) shim_invalid();
         } else if (!strcmp(key, "error") && !f.error) f.error = shim_json_string(&j);
+        else if (!strcmp(key, "neverStarted") && !f.never_started) {
+            shim_json_true(&j);
+            f.never_started = true;
+        } else if (!strcmp(key, "lost") && !f.lost) {
+            shim_json_true(&j);
+            f.lost = true;
+        }
         else if (!strcmp(key, "root") || !strcmp(key, "cwd") || !strcmp(key, "stdin") ||
                  !strcmp(key, "uid") || !strcmp(key, "gid") || !strcmp(key, "groups") ||
                  !strcmp(key, "umask") || !strcmp(key, "rlimits") || !strcmp(key, "userMs") ||
@@ -298,6 +306,11 @@ int main(void) {
                 shim_invalid();
             }
             if (strcmp(f.id, spawn.id)) shim_invalid();
+            if (f.lost) {
+                if (f.signal != SIGKILL) shim_invalid();
+                die_by_signal(SIGKILL);
+            }
+            if (f.error && !f.never_started) shim_invalid();
             ended = f;
             free(f.id);
             free(f.type);

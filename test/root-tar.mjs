@@ -70,7 +70,7 @@ exec /bin/busybox sh "$@"
  * A small root filesystem around a static BusyBox: three users, a home and a work directory owned by
  * one of them, a command on the usual PATH but not in /bin, and the empty /etc/hosts a container export has.
  */
-export function busyboxRoot(busybox, extra = []) {
+export function busyboxRoot(busybox, extra = [], home = { type: "dir", mode: 0o700 }) {
   const applets = ["cat", "cut", "env", "grep", "id", "ls", "nproc", "rm", "sleep", "stat", "touch"];
   return tar([
     { path: "bin", type: "dir" },
@@ -81,7 +81,7 @@ export function busyboxRoot(busybox, extra = []) {
     { path: "etc/passwd", data: "root:x:0:0:root:/root:/bin/sh\ndev:x:1000:1000:Dev:/home/dev:/bin/sh\nodd:x:1001:2002::/srv/odd:/bin/sh\n" },
     { path: "etc/os-release", data: "ID=fabric-test-root\n" },
     { path: "etc/hosts" },
-    { path: "root", type: "dir", mode: 0o700 },
+    { path: "root", ...home },
     { path: "home", type: "dir" },
     { path: "home/dev", type: "dir", uid: 1000, gid: 1000 },
     { path: "work", type: "dir", uid: 1000, gid: 1000 },

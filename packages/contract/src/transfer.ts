@@ -1,6 +1,6 @@
-import { absolutePathAt } from "./identifiers.ts";
+import { absolutePathAt, providerIdAt } from "./identifiers.ts";
 import { maxRootRdmaLinks } from "./root-rdma.ts";
-import type { ParseResult } from "./types.ts";
+import type { ParseResult, ProviderId } from "./types.ts";
 import { arrayAt, child, fail, literalAt, ok, onlyFields, recordAt } from "./validation.ts";
 
 export interface TransferLink {
@@ -17,7 +17,26 @@ export interface DataTransfer {
 export type JobTransfer = DataTransfer & (
   | { readonly kind: "job" | "root" }
   | { readonly kind: "mount"; readonly at: `/${string}` }
+  | { readonly kind: "span-link"; readonly protocol: "tls"; readonly peer: ProviderId;
+      readonly sent: SpanStreamBytes; readonly received: SpanStreamBytes }
 );
+
+export interface SpanStreamBytes {
+  readonly stdout: number;
+  readonly stderr: number;
+  readonly credit: number;
+}
+
+function streamBytesAt(value: unknown, path: string): ParseResult<SpanStreamBytes> {
+  const record = recordAt(value, path);
+  if (!record.ok) return record;
+  const extra = onlyFields(record.value, ["stdout", "stderr", "credit"], path);
+  if (extra) return extra;
+  const { stdout, stderr, credit } = record.value;
+  const count = (bytes: unknown): bytes is number => typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
+  return count(stdout) && count(stderr) && count(credit) ? ok({ stdout, stderr, credit }) :
+    fail(path, "invalid-value", "Expected nonnegative Span stream byte counts.");
+}
 
 function addressAt(value: unknown, path: string): ParseResult<string> {
   if (typeof value === "string" && /^[0-9a-f:.]+$/i.test(value)) {
@@ -37,13 +56,14 @@ export function jobTransfersAt(value: unknown, path: string, process: boolean): 
     const location = child(path, index);
     const record = recordAt(item, location);
     if (!record.ok) return record;
-    const kind = literalAt(record.value.kind, ["job", "root", "mount"], child(location, "kind"));
+    const kind = literalAt(record.value.kind, ["job", "root", "mount", "span-link"], child(location, "kind"));
     if (!kind.ok) return kind;
-    const extra = onlyFields(record.value, kind.value === "mount" ? ["kind", "protocol", "links", "at"] : ["kind", "protocol", "links"], location);
+    const extra = onlyFields(record.value, ["kind", "protocol", "links", ...(kind.value === "mount" ? ["at"] :
+      kind.value === "span-link" ? ["peer", "sent", "received"] : [])], location);
     if (extra) return extra;
     const protocol = literalAt(record.value.protocol, ["tls", "rdma"], child(location, "protocol"));
     if (!protocol.ok) return protocol;
-    if ((process && kind.value !== "job") || (kind.value === "job" && protocol.value !== "tls")) {
+    if ((process && kind.value !== "job") || ((kind.value === "job" || kind.value === "span-link") && protocol.value !== "tls")) {
       return fail(location, "invalid-value", "This job cannot have that transfer.");
     }
     const linkPath = child(location, "links");
@@ -70,6 +90,17 @@ export function jobTransfersAt(value: unknown, path: string, process: boolean): 
       const at = absolutePathAt(record.value.at, child(location, "at"));
       if (!at.ok) return at;
       transfers.push({ kind: kind.value, at: at.value, protocol: protocol.value, links });
+    } else if (kind.value === "span-link") {
+      const peer = providerIdAt(record.value.peer, child(location, "peer"));
+      if (!peer.ok) return peer;
+      if (transfers.some(transfer => transfer.kind === "span-link" && transfer.peer === peer.value)) {
+        return fail(location, "invalid-value", "A Span transfer peer must occur once.");
+      }
+      const sent = streamBytesAt(record.value.sent, child(location, "sent"));
+      if (!sent.ok) return sent;
+      const received = streamBytesAt(record.value.received, child(location, "received"));
+      if (!received.ok) return received;
+      transfers.push({ kind: kind.value, protocol: "tls", peer: peer.value, sent: sent.value, received: received.value, links });
     } else {
       if (transfers.some(transfer => transfer.kind === kind.value)) {
         return fail(location, "invalid-value", "The job or root transfer must occur once.");
