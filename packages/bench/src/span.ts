@@ -443,7 +443,7 @@ async function findSpanRecord(directory: string, plan: SpanPlan) {
     const path = join(directory, name);
     const bytes = await readFile(path);
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    const decoded = decodeJsonText(text, { maxNodes: bytes.length });
+    const decoded = decodeJsonText(text, { maxBytes: bytes.length, maxNodes: bytes.length });
     if (!decoded.ok) throw new Error(`Invalid Span benchmark record ${path}: ${decoded.error.message}`);
     const record = decoded.value;
     if (!record || typeof record !== "object" || !("plan" in record) || !sameSpanPlan(record.plan, plan)) continue;
