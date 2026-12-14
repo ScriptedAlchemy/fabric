@@ -59,7 +59,6 @@ static struct engine *make_engine(void)
     memset(e->key, 0x65, sizeof(e->key));
     pthread_mutex_init(&e->lock, NULL);
     pthread_cond_init(&e->disk_ready, NULL);
-    for (unsigned i = 0; i < max_handles; i++) e->handles[i].fd = -1;
     for (unsigned index = 0; index < lane_count; index++) {
         struct lane *lane = &e->lanes[index];
         lane->capacity = index == lane_bulk ? bulk_bytes : small_bytes;
@@ -84,6 +83,7 @@ static uint32_t add_handle(struct engine *e, const char *path, uint32_t scope, b
 {
     int fd = open(path, writable ? O_RDWR : O_RDONLY);
     assert(fd >= 0);
+    assert(link_reserve_file());
     uint32_t id = 1;
     assert(!link_register(e, scope, &id, fd, writable, false, now() + 60ull * 1000000000, gate));
     return id;

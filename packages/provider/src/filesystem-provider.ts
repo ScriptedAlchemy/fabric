@@ -14,6 +14,7 @@ import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWr
 import { isPeerWalkName, peerWalkNames } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import { fileAttributesVersion } from "@fabric/peer";
+import { fileDescriptors, fileDescriptorLimitMessage } from "@fabric/peer/native";
 import type { NativeFileLocks } from "@fabric/peer/native";
 import { createFileLocks } from "./file-locks.ts";
 
@@ -62,7 +63,6 @@ interface HandleQueue {
 const readOnlyOperations = new Set(["getattr", "walk", "readdir", "open", "readlink", "statfs", "read", "fileGetattr", "closeFile", "getLock"]);
 const maxBodyBytes = 192 * 1024;
 const handleTtlMs = 30 * 60 * 1000;
-const maxHandles = 1024;
 const maxConcurrentHandleReads = 8;
 const descriptorStat = (fd: number) => new Promise<BigIntStats>((resolve, reject) => {
   fstat(fd, { bigint: true }, (error, stat) => error ? reject(error) : resolve(stat));
@@ -215,11 +215,12 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
   // A mount numbers its own handles, so a handle number names a file only together with the mount that opened it.
   // Two mounts of one export both open handle 1. Keyed by the number alone, the second replaced the first.
   const handles = new Map<string, OpenHandle>();
+  const descriptors = nativeLocks?.fileDescriptors ?? fileDescriptors;
+  const descriptorLimit = () => new RequestError("EMFILE", fileDescriptorLimitMessage(descriptors.fileDescriptorLimit()), 503);
   const openLocks = createFileLocks(nativeLocks);
   const handleKey = (permission: FilesystemAccess | undefined, handle: string) =>
     permission === undefined ? handle : `${permission.scope}/${handle}`;
   let stopping = false;
-  let opening = 0;
   let namespaceTail: Promise<unknown> = Promise.resolve();
   const namespaceReaders = new Set<Promise<unknown>>();
 
@@ -264,8 +265,7 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
 
   /** An open answers the attributes of the descriptor it opened, after any truncation; a create answers none. */
   async function openHandle(open: () => FsFile | Promise<FsFile>, permission: FilesystemAccess | undefined, attributes = true) {
-    if (handles.size + opening >= maxHandles) throw new RequestError("EMFILE", "Too many open filesystem handles", 503);
-    opening++;
+    if (!descriptors.reserveFileDescriptor()) throw descriptorLimit();
     try {
       // Handles from nodeFs always implement metadata, sync and close.
       const id = permission?.nextHandle?.();
@@ -283,8 +283,10 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
         await Promise.resolve().then(() => file.close()).catch(() => {});
         throw error;
       }
-    } finally {
-      opening--;
+    } catch (error) {
+      descriptors.releaseFileDescriptor();
+      if (field(error, "code") === "EMFILE") throw descriptorLimit();
+      throw error;
     }
   }
 
@@ -294,7 +296,10 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
     return entry.closing ??= enqueueExclusive(entry.queue, async () => {
       try { entry.locks?.close(); }
       finally { await entry.file.close(); }
-    }).finally(() => handles.delete(key));
+    }).finally(() => {
+      handles.delete(key);
+      descriptors.releaseFileDescriptor();
+    });
   }
 
   function createHandleQueue(): HandleQueue {
@@ -461,11 +466,22 @@ export async function createFilesystemOperations(root: string, nativeLocks?: Nat
         if (permission?.native) {
           if (op !== "create") throw new RequestError("EINVAL", "Open requires the native path operation");
           const { O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_APPEND } = constants;
-          const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0), mode(args[1]));
+          if (!descriptors.reserveFileDescriptor()) throw descriptorLimit();
+          let registered = false;
           try {
-            checkAccess(permission, op);
-            return { handle: String(permission.native.register(descriptor.fd, true)), writable: true };
-          } finally { await descriptor.close(); }
+            const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0), mode(args[1]));
+            try {
+              checkAccess(permission, op);
+              const handle = permission.native.register(descriptor.fd, true);
+              registered = true;
+              return { handle: String(handle), writable: true };
+            } finally { await descriptor.close(); }
+          } catch (error) {
+            if (field(error, "code") === "EMFILE" || field(error, "errno") === 24) throw descriptorLimit();
+            throw error;
+          } finally {
+            if (!registered) descriptors.releaseFileDescriptor();
+          }
         }
         if (op === "create") return openHandle(() => fs.create(path, mode(args[1]), { append }), permission, false);
         const flags = openFlags(args[1]);

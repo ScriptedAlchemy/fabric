@@ -83,6 +83,16 @@ test("the native build publishes a verified peer engine", {
   });
 
   const { helper } = await detectRdma(pathToFileURL(join(federationDirectory, "node") + "/"));
+  await t.test("native and TypeScript opens share the process descriptor budget", {
+    skip: !helper && "needs RDMA",
+  }, async t => {
+    const [{ address }] = helper.interfaces;
+    const fixture = fileURLToPath(new URL("./fixtures/file-descriptor-budget.mjs", import.meta.url));
+    await writeFile(join(directory, "hello"), "hello");
+    const { stdout } = await run("sh", ["-ec", 'ulimit -n 80; exec "$@"', "descriptor-budget",
+      process.execPath, fixture, directory, artifact.path, address]);
+    t.diagnostic(stdout.trim());
+  });
   await t.test("the local RoCEv2 engine orders reads and writes and closes its scoped handles", {
     skip: !helper && "needs RDMA",
   }, async () => {
@@ -175,11 +185,11 @@ test("the native build publishes a verified peer engine", {
       }
       assert.equal(await closing, 0);
       assert.deepEqual(await readFile(outputPath), Buffer.concat([bulk.subarray(0, 4096), outputs[0]]));
-      const colliding = await open(fixture, "r");
+      const distant = await open(fixture, "r");
       let newHandle;
-      try { newHandle = server.register(1025, 11, colliding.fd, false, engine.now() + 60_000_000_000n, false); }
-      finally { await colliding.close(); }
-      assert.equal(newHandle, 1026);
+      try { newHandle = server.register(0x01000001, 11, distant.fd, false, engine.now() + 60_000_000_000n, false); }
+      finally { await distant.close(); }
+      assert.equal(newHandle, 0x01000001);
       assert.deepEqual(await ownedRead(newHandle, 11), contents);
       assert.deepEqual(await ownedRead(1, 11), contents);
       assert.equal(await client.invoke(peerOperation.close, 11, newHandle, 0n, 0, 0, Buffer.alloc(0), Buffer.alloc(peerTimingBytes)), 0);

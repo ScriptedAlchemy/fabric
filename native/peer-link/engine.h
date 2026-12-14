@@ -13,9 +13,13 @@ struct handle {
     int fd;
     uint32_t id, scope;
     uint64_t last_used;
+    uint64_t expires;
+    uint64_t reap_at;
+    size_t heap_slot;
+    struct native_mount *mount;
+    struct handle *previous, *next;
     unsigned active_reads;
-    bool writable, append, expired, gate_read, borrowed, notify_retirement;
-    atomic_uint_fast64_t expires;
+    bool writable, append, gate_read, borrowed, notify_retirement;
 };
 
 struct pending {
@@ -44,6 +48,8 @@ struct native_mount {
     uint64_t deadline;
     bool writable, retiring;
     uint64_t lock_owner;
+    struct handle *handles;
+    bool expired;
 };
 
 struct directory_page {
@@ -105,7 +111,10 @@ struct engine {
     struct rdma_event_channel *events;
     struct rdma_cm_id *listener;
     struct lane lanes[lane_count];
-    struct handle handles[max_handles];
+    struct handle_page *handles;
+    struct handle *standalone_handles;
+    struct handle **expiry;
+    size_t expiry_count, expiry_capacity;
     struct native_mount mounts[max_mounts];
     struct directory_page pages[max_directory_pages];
     uint32_t last_page;
@@ -145,9 +154,16 @@ void link_poll_locked(struct engine *e);
 void link_completion_ready(struct engine *e, unsigned index);
 int link_completion_fd(struct engine *e, unsigned index);
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
+struct handle *link_handle_by_id(struct engine *e, uint32_t id);
+uint64_t link_handle_deadline(const struct handle *handle);
+void link_handle_expire(struct engine *e, struct handle *handle, uint64_t deadline);
+uint64_t link_file_limit(void);
+bool link_reserve_file(void);
+void link_release_file(void);
 int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd);
 bool link_return(struct engine *e, uint32_t scope, uint32_t id);
 int link_command_reply(struct engine *e, unsigned slot, uint64_t id, const void *data, unsigned bytes, unsigned error);
 struct native_mount *link_mount(struct engine *e, uint32_t scope);
+/* link_register takes ownership of the descriptor and its budget reservation on success. */
 int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, bool append, uint64_t deadline, bool gate);
 void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -8,28 +9,48 @@ import { join } from "node:path";
 import { duplexPair } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { PeerSessions } from "@fabric/peer";
 import { PeerFrames } from "@fabric/peer/frames";
 import { LeaseAdmissions } from "@fabric/peer/lease";
 import { decodePeerFilesystemPage, encodePeerHeader, encodePeerPath, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { openPeerMount } from "@fabric/client/peer-mount";
+import { filesystemFromOperations } from "../packages/client/src/filesystem-client.ts";
 import { createFileExports, mountTeardownMs } from "@fabric/provider/file-exports";
 import { computeMembership } from "@fabric/provider/membership-service";
 import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { guestArchitecture } from "@fabric/contract";
+import { hostLinks, sharesIpv4Subnet } from "@fabric/contract/transports";
+import { detectRdma } from "@fabric/guest/rdma";
+import { hostMemorySampler } from "../packages/provider/src/host-memory.ts";
+import { nodeAssetBase } from "../packages/cli/src/build-dir.ts";
+import { prepareWasm } from "../packages/cli/src/local.ts";
+import { nativePeer } from "../packages/cli/src/peer.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
 import { checkDirectoryCancellation } from "./fixtures/peer-directory-cancellation.mjs";
 
 const job = "job-one";
+const run = promisify(execFile);
+
+test("the provider refuses opens at its process descriptor budget and reuses a released reservation", {
+  skip: process.platform !== "linux" && "needs Linux RLIMIT_NOFILE",
+}, async t => {
+  const fabric = await openFabric(t);
+  const fixture = fileURLToPath(new URL("./fixtures/file-descriptor-budget.mjs", import.meta.url));
+  const { stdout } = await run("sh", ["-ec", 'ulimit -n 80; exec "$@"', "descriptor-budget", process.execPath, fixture, fabric.root]);
+  t.diagnostic(stdout.trim());
+});
 
 async function document(response) {
   const text = new TextDecoder().decode(await readMembershipBody(response, 64 * 1024));
   return { status: response.statusCode, body: JSON.parse(text) };
 }
 
-async function openFabric(t, beforeMemberView = () => {}) {
+async function openFabric(t, beforeMemberView = () => {}, rdma) {
   const dir = await mkdtemp(join(tmpdir(), "fabric-files-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, "fixtures");
@@ -42,6 +63,7 @@ async function openFabric(t, beforeMemberView = () => {}) {
     exporter: seedKey.id,
     home: join(dir, "seed"),
     origin: () => address.url,
+    nativeLocks: rdma?.engine,
     liveMembers: async () => {
       await beforeMemberView();
       return new Set([seedKey.id, ...authority.providers().map(provider => provider.id)]);
@@ -66,7 +88,14 @@ async function openFabric(t, beforeMemberView = () => {}) {
   });
   // Each command the exporter answers, by operation: a remote member pays one round trip for each.
   const served = [];
-  const accepting = new PeerSessions({ key: seedKey, localLinks: [], admit: async () => true, handle: (session, frame, body, signal) => {
+  const listener = rdma?.address ?? "127.0.0.1";
+  const link = address => ({ address, prefix: 1, mbps: null, roce: rdma.device });
+  const native = rdma && { engine: {
+    laneBytes: rdma.engine.laneBytes,
+    // TLS uses two host addresses for pinned admission. Verbs uses the real device for both ends.
+    start: (_local, _remote, ...args) => rdma.engine.start(rdma.address, rdma.address, ...args),
+  }, memory: { floorMiB: 20_480, sample: hostMemorySampler() } };
+  const accepting = new PeerSessions({ key: seedKey, localLinks: rdma ? [link(listener)] : [], native, admit: async () => true, handle: (session, frame, body, signal) => {
     served.push(frame.operation === peerOperation.path && !frame.handle ? `path:${body[0]}` : `op:${frame.operation}`);
     return files.handlePeer(session, frame, body, signal);
   } });
@@ -78,9 +107,10 @@ async function openFabric(t, beforeMemberView = () => {}) {
     await files.close();
     if (server.listening) await server[Symbol.asyncDispose]();
   });
-  server.listen(0, "127.0.0.1");
+  server.listen(0, listener);
   await once(server, "listening");
-  address = { id: seedKey.id, url: `https://127.0.0.1:${server.address().port}` };
+  const url = `https://${listener}:${server.address().port}`;
+  address = { id: seedKey.id, url, ...(rdma && { links: [{ url, prefix: 1, mbps: null, roce: rdma.device }] }) };
 
   async function enroll(name) {
     const key = await providerIdentity(join(dir, name));
@@ -97,13 +127,69 @@ async function openFabric(t, beforeMemberView = () => {}) {
   async function mount(key, grant) {
     let sender = senders.get(key.id);
     if (!sender) {
-      sender = new PeerSessions({ key, localLinks: [], admit: async () => false, handle: async () => ({}) });
+      sender = new PeerSessions({ key, localLinks: rdma ? [link(rdma.requester)] : [], native, admit: async () => false, handle: async () => ({}) });
       senders.set(key.id, sender);
     }
     return openPeerMount(sender, address, grant, grant, t.signal);
   }
   return { root, files, seedKey, authority, enroll, post, mount, served };
 }
+
+test("a guest holds 4096 files on its provider's export and a peer export", {
+  skip: needsFederationBuild || (process.platform !== "linux" || process.arch !== "arm64") && "needs an ARM64 Linux C compiler",
+}, async t => {
+  const fabric = await openFabric(t);
+  const fixtures = join(fabric.root, "files");
+  await mkdir(fixtures);
+  await run("cc", ["-static", "-O2", "-Wall", "-Wextra", "-Werror", "-o", join(fabric.root, "hold-files"),
+    fileURLToPath(new URL("./fixtures/hold-export-files.c", import.meta.url))]);
+  for (let start = 0; start < 4096; start += 64) {
+    await Promise.all(Array.from({ length: 64 }, (_, offset) => {
+      const index = start + offset;
+      return writeFile(join(fixtures, String(index)), String(index) + "\n");
+    }));
+  }
+  const { machine, kernel } = await prepareWasm();
+
+  for (const [name, protocol] of [["own provider", null], ["pinned TLS peer", "tls"], ["native peer", "rdma"]]) {
+    await t.test(name, async t => {
+      let owner = fabric;
+      if (protocol === "rdma") {
+        const [{ helper }, engine] = await Promise.all([detectRdma(nodeAssetBase, t.signal), nativePeer(t.signal)]);
+        if (!helper || !engine) return t.skip("needs RDMA");
+        const [{ address, roce: device }] = helper.interfaces;
+        const requester = hostLinks().find(link => link.address !== address && !link.address.startsWith("127.") && sharesIpv4Subnet(link, address, 1));
+        if (!requester) return t.skip("needs RDMA with two unicast addresses for a local peer pair");
+        owner = await openFabric(t, undefined, { address, requester: requester.address, device, engine });
+      }
+      const key = protocol ? await owner.enroll("reader") : owner.seedKey;
+      if (!owner.files.list().length) {
+        await owner.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: "enrolled", ttlMs: 600_000 });
+      }
+      const grant = await owner.post(key, "/v1/files/grants", { export: "fixtures", audience: key.id, job, mode: "ro" });
+      assert.equal(grant.status, 200, JSON.stringify(grant.body));
+      const vm = await machine.boot(kernel, { cpus: 1, memoryMiB: 256, signal: t.signal });
+      try {
+        const fs = !protocol ? await (async () => {
+          const local = await owner.files.openLocal(grant.body, t.signal);
+          const fs = filesystemFromOperations((op, args) => local.execute({ op, args }), t.signal);
+          return { ...fs, close: local.close };
+        })() : await owner.mount(key, grant.body);
+        try {
+          await vm.mount("/work", fs, { readOnly: true });
+          const result = await vm.exec("/work/hold-files", [], { signal: t.signal, user: "root" });
+          assert.equal(result.exitCode, 0, result.stderr);
+          assert.equal(result.stdout, "Held and closed 4096 export files\n");
+          assert.equal("transfer" in fs ? fs.transfer("/work")?.protocol : null, protocol);
+        } finally {
+          await fs.close();
+        }
+      } finally {
+        await vm.stop();
+      }
+    });
+  }
+});
 
 test("a sharing provider issues a job grant and serves the file to that recipient", async t => {
   const fabric = await openFabric(t);

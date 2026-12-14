@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <node_api.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -676,13 +677,16 @@ static napi_value spin_batch(napi_env env, napi_callback_info info)
 
 static napi_value register_handle(napi_env env, napi_callback_info info)
 {
-    napi_value args[6];
-    struct session *s = session(env, info, 6, args);
-    if (!s) return NULL;
+    napi_value args[7], self;
+    size_t argc = 7;
+    struct session *s = NULL;
+    napi_get_cb_info(env, info, &argc, args, &self, NULL);
+    if (napi_unwrap(env, self, (void **)&s) != napi_ok || !s) return throw_error(env, EINVAL);
     uint32_t id, scope, fd;
     uint64_t expires;
-    bool writable, gate;
-    if (!integer(env, args[0], 1, UINT32_MAX, &id) ||
+    bool writable, gate, reserved = false;
+    if (argc < 6 || (argc == 7 && (napi_get_value_bool(env, args[6], &reserved) != napi_ok || !reserved)) ||
+        !integer(env, args[0], 1, UINT32_MAX, &id) ||
         !integer(env, args[1], 1, UINT32_MAX, &scope) ||
         !integer(env, args[2], 0, INT32_MAX, &fd) ||
         napi_get_value_bool(env, args[3], &writable) != napi_ok || !uint64(env, args[4], &expires) ||
@@ -692,13 +696,22 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
     struct stat stat;
     if (fstat(fd, &stat)) return throw_error(env, errno);
     if (!S_ISREG(stat.st_mode)) return throw_error(env, EINVAL);
+    if (!reserved && !link_reserve_file()) return throw_error(env, EMFILE);
     int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
-    if (copy < 0) return throw_error(env, errno);
+    if (copy < 0) {
+        int error = errno;
+        if (!reserved) link_release_file();
+        return throw_error(env, error);
+    }
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
     int error = link_register(e, scope, &id, copy, writable, (fcntl(copy, F_GETFL) & O_APPEND) != 0, expires, gate);
     pthread_mutex_unlock(&e->lock);
-    if (error) { close(copy); return throw_error(env, error); }
+    if (error) {
+        close(copy);
+        if (!reserved) link_release_file();
+        return throw_error(env, error);
+    }
     return number(env, id);
 }
 
@@ -774,15 +787,10 @@ static napi_value renew(napi_env env, napi_callback_info info)
         !uint64(env, args[1], &expires)) return throw_error(env, EINVAL);
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
-    struct handle *handle = &e->handles[(id - 1) % max_handles];
-    uint64_t previous = atomic_load(&handle->expires);
+    struct handle *handle = link_handle_by_id(e, id);
     const uint64_t time = now();
-    bool current = handle->id == id && handle->fd >= 0 && time < previous;
-    if (current) {
-        if (!expires) expires = time;
-        atomic_store(&handle->expires, expires);
-        if (e->ready && expires < previous) link_wake(e);
-    }
+    bool current = handle && time < link_handle_deadline(handle);
+    if (current) link_handle_expire(e, handle, expires ? expires : time);
     pthread_mutex_unlock(&e->lock);
     napi_value result;
     napi_get_boolean(env, current, &result);
@@ -847,7 +855,7 @@ static napi_value retire_scope(napi_env env, napi_callback_info info, bool whole
             if (time < mount->deadline) link_mount_deadline(e, mount, time);
         } else {
             handle->notify_retirement = true;
-            if (time < atomic_load(&handle->expires)) atomic_store(&handle->expires, time);
+            if (time < link_handle_deadline(handle)) link_handle_expire(e, handle, time);
         }
         link_wake(e);
     } else {
@@ -939,7 +947,6 @@ static napi_value start(napi_env env, napi_callback_info info)
     e->tail_ns = policy == poll_open_handles ? 0 : tail_us * 1000;
     e->notify = notify;
     memcpy(e->key, key, sizeof(e->key));
-    for (unsigned i = 0; i < max_handles; i++) e->handles[i].fd = -1;
     pthread_mutex_init(&e->lock, NULL);
     pthread_cond_init(&e->disk_ready, NULL);
     e->signal = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -1050,6 +1057,32 @@ static napi_value file_lock(napi_env env, napi_callback_info info)
     return result;
 }
 
+static napi_value file_descriptor_limit(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    uint64_t limit = link_file_limit();
+    napi_value value;
+    napi_create_double(env, limit == UINT64_MAX ? INFINITY : (double)limit, &value);
+    return value;
+}
+
+static napi_value reserve_file_descriptor(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    napi_value value;
+    napi_get_boolean(env, link_reserve_file(), &value);
+    return value;
+}
+
+static napi_value release_file_descriptor(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    link_release_file();
+    napi_value value;
+    napi_get_undefined(env, &value);
+    return value;
+}
+
 static napi_value release_file_locks(napi_env env, napi_callback_info info)
 {
     napi_value args[2], result;
@@ -1075,6 +1108,15 @@ NAPI_MODULE_INIT()
         { .utf8name = "releaseFileLocks", .method = release_file_locks },
     };
     napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
+    napi_value descriptors;
+    napi_create_object(env, &descriptors);
+    const napi_property_descriptor descriptor_methods[] = {
+        { .utf8name = "fileDescriptorLimit", .method = file_descriptor_limit },
+        { .utf8name = "reserveFileDescriptor", .method = reserve_file_descriptor },
+        { .utf8name = "releaseFileDescriptor", .method = release_file_descriptor },
+    };
+    napi_define_properties(env, descriptors, sizeof(descriptor_methods) / sizeof(descriptor_methods[0]), descriptor_methods);
+    napi_set_named_property(env, exports, "fileDescriptors", descriptors);
     field(env, exports, "laneBytes", link_lane_bytes());
     return exports;
 }

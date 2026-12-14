@@ -114,7 +114,7 @@ Every guest in a span sees the same files, except in `/dev/shm`:
 - Mount a shared directory for anything you keep, such as a build's output.
 - Keep toolchains out of the image's home directory. Span copies the home directory into shared storage when it opens. With a 1.9 GB Rust toolchain there, the copy had reached 576 MB after four minutes.
 - A file one guest finished writing reads in full in another guest at its next open.
-- A shared directory allows 1,024 open files at once across all guests. Put a compiler's intermediate files in `/dev/shm`.
+- Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
 - Shared files are uncached, so each read on another machine crosses the network. Run file-heavy work beside the files.
 
 ## A shell in a span

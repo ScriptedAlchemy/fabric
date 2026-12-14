@@ -1,5 +1,7 @@
 import { createRequire } from "node:module";
 import type { PeerOperation } from "@fabric/contract/peer";
+import type { FileDescriptorBudget } from "./file-descriptors.ts";
+export { fileDescriptors, fileDescriptorLimitMessage } from "./file-descriptors.ts";
 
 export const peerTimingBytes = 11 * 8;
 
@@ -42,7 +44,7 @@ export interface PeerEngine {
   command(operation: PeerCommandOperation, stream: number, ticket: number, body: Buffer, output: Buffer): Promise<number>;
   onCommand(handler: NativePeerCommand): void;
   replyCommand(id: bigint, slot: number, body: Buffer, error: number): void;
-  register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean): number;
+  register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean, reserved?: true): number;
   bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint): void;
   renewMount(stream: number, deadline: bigint): void;
   retireMount(stream: number): Promise<void>;
@@ -55,6 +57,7 @@ export interface PeerEngine {
 }
 
 export interface NativeFileLocks {
+  readonly fileDescriptors?: FileDescriptorBudget;
   newLockOwner(): bigint;
   fileLock(owner: bigint, device: bigint, inode: bigint, command: Uint8Array):
     { status: 0 | 1 } | { type: 0 | 1 | 2; start: number; length: number; procId: number; clientId: string };
@@ -62,6 +65,7 @@ export interface NativeFileLocks {
 }
 
 export interface NativePeer extends NativeFileLocks {
+  readonly fileDescriptors: FileDescriptorBudget;
   /** Bytes one engine registers for its lanes. */
   readonly laneBytes: number;
   /** `admittedBytes` is what lane admission reserved; the engine refuses to register more with ENOMEM. */

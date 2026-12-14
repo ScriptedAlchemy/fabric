@@ -320,7 +320,7 @@ export async function createFileExports(options: {
       ...(native && { native: {
         register(fd, writable) {
           check();
-          return native.register(1, stream, fd, writable, lease.deadline, false);
+          return native.register(1, stream, fd, writable, lease.deadline, false, true);
         },
         async use(handle, operation) {
           let descriptor: { fd: number; writable: boolean };

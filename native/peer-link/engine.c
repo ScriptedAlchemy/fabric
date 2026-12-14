@@ -9,10 +9,43 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include <stdlib.h>
+
+static pthread_once_t file_limit_once = PTHREAD_ONCE_INIT;
+static uint64_t file_limit = UINT64_MAX;
+static atomic_uint_fast64_t open_files;
+
+static void read_file_limit(void)
+{
+    struct rlimit limit;
+    if (!getrlimit(RLIMIT_NOFILE, &limit) && limit.rlim_cur != RLIM_INFINITY)
+        file_limit = limit.rlim_cur > reserved_descriptors ? limit.rlim_cur - reserved_descriptors : 0;
+}
+
+uint64_t link_file_limit(void)
+{
+    pthread_once(&file_limit_once, read_file_limit);
+    return file_limit;
+}
+
+bool link_reserve_file(void)
+{
+    const uint64_t limit = link_file_limit();
+    uint_fast64_t count = atomic_load_explicit(&open_files, memory_order_relaxed);
+    while (count < limit)
+        if (atomic_compare_exchange_weak_explicit(&open_files, &count, count + 1, memory_order_relaxed, memory_order_relaxed))
+            return true;
+    return false;
+}
+
+void link_release_file(void)
+{
+    atomic_fetch_sub_explicit(&open_files, 1, memory_order_relaxed);
+}
 
 static bool nonblocking(int fd)
 {
@@ -339,7 +372,7 @@ static void file_result(struct frame *result, ssize_t bytes)
 
 static bool valid_lease(const struct handle *handle)
 {
-    return handle && now() < atomic_load(&handle->expires);
+    return handle && now() < link_handle_deadline(handle);
 }
 
 static uint64_t idle_handle_deadline(const struct handle *handle)
@@ -360,11 +393,108 @@ static void record_admission(struct engine *e, struct lease_observation check, b
     }
 }
 
+/* Four bytes of handle ID index sparse pages. Workers keep stable pointers to the separately allocated handles. */
+struct handle_page {
+    void *slots[256];
+    unsigned used;
+};
+
+struct handle *link_handle_by_id(struct engine *e, uint32_t id)
+{
+    struct handle_page *page = e->handles;
+    for (unsigned shift = 24; page && shift; shift -= 8) page = page->slots[(id >> shift) & 255];
+    return page ? page->slots[id & 255] : NULL;
+}
+
+static bool insert_handle(struct handle_page **root, unsigned shift, struct handle *handle)
+{
+    if (!*root) *root = calloc(1, sizeof(**root));
+    struct handle_page *page = *root;
+    if (!page) return false;
+    unsigned slot = (handle->id >> shift) & 255;
+    if (shift) {
+        struct handle_page *child = page->slots[slot];
+        const bool existed = child != NULL;
+        if (!insert_handle(&child, shift - 8, handle)) {
+            if (!page->used) { free(page); *root = NULL; }
+            return false;
+        }
+        if (!existed) page->used++;
+        page->slots[slot] = child;
+    } else {
+        page->slots[slot] = handle;
+        page->used++;
+    }
+    return true;
+}
+
+static struct handle_page *delete_handle(struct handle_page *page, unsigned shift, uint32_t id)
+{
+    unsigned slot = (id >> shift) & 255;
+    page->slots[slot] = shift ? delete_handle(page->slots[slot], shift - 8, id) : NULL;
+    if (page->slots[slot] || --page->used) return page;
+    free(page);
+    return NULL;
+}
+
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id)
 {
-    if (!id || !scope) return NULL;
-    struct handle *handle = &e->handles[(id - 1) % max_handles];
-    return handle->id == id && handle->scope == scope ? handle : NULL;
+    struct handle *handle = link_handle_by_id(e, id);
+    return handle && handle->scope == scope ? handle : NULL;
+}
+
+uint64_t link_handle_deadline(const struct handle *handle)
+{
+    return handle->mount && handle->mount->deadline < handle->expires ? handle->mount->deadline : handle->expires;
+}
+
+static void place_expiry(struct engine *e, size_t slot, struct handle *handle)
+{
+    e->expiry[slot] = handle;
+    handle->heap_slot = slot;
+}
+
+static void order_expiry(struct engine *e, size_t slot, struct handle *handle)
+{
+    while (slot) {
+        size_t parent = (slot - 1) / 2;
+        if (e->expiry[parent]->reap_at <= handle->reap_at) break;
+        place_expiry(e, slot, e->expiry[parent]);
+        slot = parent;
+    }
+    for (size_t child = 2 * slot + 1; child < e->expiry_count; child = 2 * slot + 1) {
+        if (child + 1 < e->expiry_count && e->expiry[child + 1]->reap_at < e->expiry[child]->reap_at) child++;
+        if (e->expiry[child]->reap_at >= handle->reap_at) break;
+        place_expiry(e, slot, e->expiry[child]);
+        slot = child;
+    }
+    place_expiry(e, slot, handle);
+}
+
+static void unschedule_expiry(struct engine *e, struct handle *handle)
+{
+    size_t slot = handle->heap_slot;
+    if (slot == SIZE_MAX) return;
+    struct handle *last = e->expiry[--e->expiry_count];
+    if (slot < e->expiry_count) order_expiry(e, slot, last);
+    handle->heap_slot = SIZE_MAX;
+}
+
+static void schedule_expiry(struct engine *e, struct handle *handle)
+{
+    uint64_t idle = idle_handle_deadline(handle);
+    uint64_t expires = handle->mount && !handle->mount->expired ? handle->expires : link_handle_deadline(handle);
+    handle->reap_at = idle < expires ? idle : expires;
+    size_t slot = handle->heap_slot;
+    if (slot == SIZE_MAX) slot = e->expiry_count++;
+    order_expiry(e, slot, handle);
+}
+
+void link_handle_expire(struct engine *e, struct handle *handle, uint64_t deadline)
+{
+    handle->expires = deadline;
+    schedule_expiry(e, handle);
+    if (e->ready) link_wake(e);
 }
 
 struct native_mount *link_mount(struct engine *e, uint32_t scope)
@@ -377,36 +507,36 @@ struct native_mount *link_mount(struct engine *e, uint32_t scope)
 int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, bool append, uint64_t deadline, bool gate)
 {
     if (atomic_load(&e->stopping)) return ENOTCONN;
-    if (e->descriptors + e->opening >= max_handles) return EMFILE;
+    if (e->last_handle == UINT32_MAX) return EOVERFLOW;
     uint32_t next = *id > e->last_handle ? *id : e->last_handle + 1;
-    for (unsigned examined = 0; next && examined < max_handles; examined++, next++) {
-        struct handle *handle = &e->handles[(next - 1) % max_handles];
-        if (handle->fd >= 0) continue;
-        e->last_handle = next;
-        *id = next;
-        handle->id = next;
-        handle->fd = fd;
-        handle->scope = scope;
-        handle->last_used = now();
-        handle->writable = writable;
-        handle->append = append;
-        handle->gate_read = gate;
-        handle->expired = false;
-        atomic_store(&handle->expires, deadline);
-        e->descriptors++;
-        if (e->ready) link_wake(e);
-        return 0;
+    if (e->descriptors == e->expiry_capacity) {
+        if (e->expiry_capacity > SIZE_MAX / 2 / sizeof(*e->expiry)) return ENOMEM;
+        size_t capacity = e->expiry_capacity ? 2 * e->expiry_capacity : 16;
+        struct handle **expiry = realloc(e->expiry, capacity * sizeof(*expiry));
+        if (!expiry) return ENOMEM;
+        e->expiry = expiry;
+        e->expiry_capacity = capacity;
     }
-    return next ? EMFILE : EOVERFLOW;
+    struct native_mount *mount = link_mount(e, scope);
+    struct handle **first = mount ? &mount->handles : &e->standalone_handles;
+    struct handle *handle = malloc(sizeof(*handle));
+    if (!handle) return ENOMEM;
+    *handle = (struct handle){ .id = next, .scope = scope, .fd = fd, .last_used = now(), .mount = mount,
+        .writable = writable, .append = append, .gate_read = gate, .next = *first, .heap_slot = SIZE_MAX,
+        .expires = mount ? UINT64_MAX : deadline };
+    if (!insert_handle(&e->handles, 24, handle)) { free(handle); return ENOMEM; }
+    if (*first) (*first)->previous = handle;
+    *first = handle;
+    schedule_expiry(e, handle);
+    e->last_handle = *id = next;
+    e->descriptors++;
+    if (e->ready) link_wake(e);
+    return 0;
 }
 
 void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline)
 {
     mount->deadline = deadline;
-    for (unsigned i = 0; i < max_handles; i++) {
-        struct handle *handle = &e->handles[i];
-        if (handle->fd >= 0 && handle->scope == mount->scope) atomic_store(&handle->expires, deadline);
-    }
     if (e->ready) link_wake(e);
 }
 
@@ -457,7 +587,7 @@ int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd)
 {
     if (atomic_load(&e->stopping)) return ENOTCONN;
     struct handle *handle = link_handle(e, scope, id);
-    if (!handle || (handle->fd < 0 && !handle->expired)) return EBADF;
+    if (!handle) return EBADF;
     if (handle->borrowed || disk_owns(e, handle)) return EAGAIN;
     for (unsigned lane = 0; lane < lane_count; lane++) {
         for (unsigned slot = 0; slot < wire_slots; slot++) {
@@ -466,7 +596,7 @@ int link_borrow(struct engine *e, uint32_t scope, uint32_t id, int *fd)
             if (queued->scope == scope && request_handle(queued) == id) return EAGAIN;
         }
     }
-    const struct lease_observation check = { now(), atomic_load(&handle->expires) };
+    const struct lease_observation check = { now(), link_handle_deadline(handle) };
     if (check.time >= idle_handle_deadline(handle) && check.time < check.deadline) return EBADF;
     const bool admitted = check.time < check.deadline;
     record_admission(e, check, admitted);
@@ -484,6 +614,7 @@ bool link_return(struct engine *e, uint32_t scope, uint32_t id)
     if (!handle || !handle->borrowed) return false;
     handle->borrowed = false;
     e->borrowed--;
+    if (handle->heap_slot == SIZE_MAX) schedule_expiry(e, handle);
     pthread_cond_broadcast(&e->disk_ready);
     link_wake(e);
     return true;
@@ -491,14 +622,18 @@ bool link_return(struct engine *e, uint32_t scope, uint32_t id)
 
 static void remove_handle(struct engine *e, struct handle *handle)
 {
-    struct native_mount *mount = link_mount(e, handle->scope);
+    struct native_mount *mount = handle->mount;
     if (mount) peer_locks_release_handle(mount->lock_owner, handle->id);
-    handle->fd = -1;
+    if (handle->next) handle->next->previous = handle->previous;
+    if (handle->previous) handle->previous->next = handle->next;
+    else if (mount) mount->handles = handle->next;
+    else e->standalone_handles = handle->next;
+    e->handles = delete_handle(e->handles, 24, handle->id);
+    unschedule_expiry(e, handle);
     e->descriptors--;
-    if (handle->notify_retirement) {
-        handle->notify_retirement = false;
-        e->notify(e);
-    }
+    link_release_file();
+    if (handle->notify_retirement) e->notify(e);
+    free(handle);
 }
 
 static void close_handle(struct engine *e, struct handle *handle)
@@ -543,7 +678,12 @@ static void path_error(struct frame *result, int error)
 {
     uint32_t *ticket = (void *)(result + 1);
     *ticket = 0;
-    result->length = sizeof(*ticket) + path_failure((void *)(ticket + 1), error);
+    char *body = (void *)(ticket + 1);
+    uint64_t limit = error == EMFILE ? link_file_limit() : UINT64_MAX;
+    unsigned bytes = limit != UINT64_MAX ? (unsigned)snprintf(body, peer_path_page,
+        "{\"error\":{\"code\":\"EMFILE\",\"message\":\"Too many open filesystem handles (limit %llu from RLIMIT_NOFILE minus %u reserved descriptors)\"}}",
+        (unsigned long long)limit, (unsigned)reserved_descriptors) : path_failure(body, error);
+    result->length = sizeof(*ticket) + bytes;
 }
 
 static void complete_path(struct engine *e, const struct read_work *work, struct frame *frame,
@@ -551,14 +691,16 @@ static void complete_path(struct engine *e, const struct read_work *work, struct
 {
     uint32_t *ticket = (void *)(frame + 1);
     *ticket = 0;
-    if (work->path.operation == path_open) e->opening--;
-    if (result->opened >= 0) {
-        uint32_t id = 1;
-        error = link_register(e, work->mount->scope, &id, result->opened, result->writable, result->append, work->mount->deadline, false);
-        if (error) close(result->opened);
-        else result->length = path_opened((void *)(ticket + 1), id, result);
+    if (work->path.operation == path_open) {
+        e->opening--;
+        if (result->opened >= 0) {
+            uint32_t id = 1;
+            error = link_register(e, work->mount->scope, &id, result->opened, result->writable, result->append, work->mount->deadline, false);
+            if (error) close(result->opened);
+            else result->length = path_opened((void *)(ticket + 1), id, result);
+        }
+        if (error) link_release_file();
     }
-    if (work->path.operation == path_close && work->handle && !error) remove_handle(e, work->handle);
     if (result->directory) {
         struct directory_page transient = { .data = result->directory, .length = result->length };
         struct directory_page *page = &transient;
@@ -608,7 +750,7 @@ static void *disk_work(void *opaque)
             close(work.fd);
             pthread_mutex_lock(&e->lock);
             remove_handle(e, work.handle);
-            worker->work.waiting = false;
+            worker->work = (struct read_work){ 0 };
             link_wake(e);
             continue;
         }
@@ -619,8 +761,7 @@ static void *disk_work(void *opaque)
         struct lane *lane = &e->lanes[work.lane];
         struct frame *result = lane->send[work.send_slot].message;
         const struct frame *request = lane->receive[work.receive_slot].message;
-        uint64_t deadline = work.mount ? work.mount->deadline : atomic_load(&work.handle->expires);
-        if (work.handle && atomic_load(&work.handle->expires) < deadline) deadline = atomic_load(&work.handle->expires);
+        uint64_t deadline = work.handle ? link_handle_deadline(work.handle) : work.mount->deadline;
         const struct lease_observation check = { now(), deadline };
         const bool admitted = check.time < check.deadline;
         record_admission(e, check, admitted);
@@ -647,9 +788,10 @@ static void *disk_work(void *opaque)
         result->read_ns += now() - check.time;
         pthread_mutex_lock(&e->lock);
         if (work.mount) complete_path(e, &work, result, &path, error);
-        else if (admitted && result->op == op_close) remove_handle(e, work.handle);
-        if (work.read && work.handle && work.handle->active_reads)
-            work.handle->active_reads--;
+        if (work.handle && !error && admitted && (work.mount ? work.path.operation == path_close : result->op == op_close)) {
+            remove_handle(e, work.handle);
+            worker->work.handle = NULL;
+        } else if (work.read && work.handle && work.handle->active_reads) work.handle->active_reads--;
         worker->work.done = true;
         worker->work.waiting = false;
         link_wake(e);
@@ -708,18 +850,18 @@ static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned
         } else {
             struct path_command command = { 0 };
             error = path_command(request + 1, request->length, &command);
-            if (!error && command.operation == path_open && e->descriptors + e->opening >= max_handles) error = EMFILE;
             struct handle *handle = NULL;
             if (!error && command.handle) {
-                struct handle *candidate = &e->handles[(command.handle - 1) % max_handles];
-                if (candidate->fd >= 0 && candidate->id == command.handle) {
+                struct handle *candidate = link_handle_by_id(e, command.handle);
+                if (candidate) {
                     if (candidate->scope == request->scope) handle = candidate;
                     else error = EBADF;
                 } else if (command.operation != path_close) error = EBADF;
             }
             if (handle && check.time >= idle_handle_deadline(handle)) error = EBADF;
+            if (!error && !job) return request_deferred;
+            if (!error && command.operation == path_open && !link_reserve_file()) error = EMFILE;
             if (!error) {
-                if (!job) return request_deferred;
                 if (command.operation == path_open) e->opening++;
                 lane->send[tx].used = true;
                 *job = (struct read_work){ .path = command, .handle = handle, .mount = mount, .fd = handle ? handle->fd : -1,
@@ -785,9 +927,9 @@ static enum outcome service(struct engine *e, struct read_work *job, unsigned in
         result->length = request->requested;
     } else {
         struct handle *handle = link_handle(e, scope, handle_id);
-        const struct lease_observation check = { now(), handle ? atomic_load(&handle->expires) : 0 };
+        const struct lease_observation check = { now(), handle ? link_handle_deadline(handle) : 0 };
         bool worker = false;
-        if (!handle || (handle->fd < 0 && !handle->expired)) {
+        if (!handle) {
             result->error = EBADF;
         } else if (check.time >= check.deadline) {
             record_admission(e, check, false);
@@ -886,6 +1028,8 @@ static bool service_ready(struct engine *e)
         struct read_work *work = &e->disk[i].work;
         if (work->done) {
             work->done = false;
+            struct handle *handle = work->handle;
+            if (handle && handle->heap_slot == SIZE_MAX && !handle->borrowed && !disk_owns(e, handle)) schedule_expiry(e, handle);
             if (!finish_reply(e, work->lane, work->send_slot, work->receive_slot, work->received)) return false;
         }
     }
@@ -1073,28 +1217,6 @@ static bool arm(struct engine *e)
 static uint64_t reap_handles(struct engine *e, uint64_t time)
 {
     uint64_t next = UINT64_MAX;
-    for (unsigned i = 0; i < max_handles; i++) {
-        struct handle *handle = &e->handles[i];
-        if (handle->fd < 0 || handle->borrowed) continue;
-        uint64_t expires = atomic_load(&handle->expires);
-        uint64_t idle = idle_handle_deadline(handle);
-        if (idle < expires) expires = idle;
-        if (time >= expires) {
-            if (disk_owns(e, handle)) {
-                pthread_cond_broadcast(&e->disk_ready);
-                continue;
-            }
-            handle->expired = time >= atomic_load(&handle->expires);
-            struct read_work *worker = idle_worker(e);
-            if (worker) {
-                *worker = (struct read_work){ .handle = handle, .fd = handle->fd, .waiting = true,
-                    .cleanup = true, .exclusive = true };
-                pthread_cond_broadcast(&e->disk_ready);
-            }
-        } else if (expires < next) {
-            next = expires;
-        }
-    }
     for (unsigned i = 0; i < max_mounts; i++) {
         struct native_mount *mount = &e->mounts[i];
         if (!mount->scope || mount->root < 0) continue;
@@ -1102,14 +1224,15 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
             if (mount->deadline < next) next = mount->deadline;
             continue;
         }
+        if (!mount->expired) {
+            mount->expired = true;
+            for (struct handle *handle = mount->handles; handle; handle = handle->next) schedule_expiry(e, handle);
+        }
+        if (mount->handles) continue;
         bool live = false;
         for (unsigned j = 0; j < disk_workers; j++) {
             const struct read_work *work = &e->disk[j].work;
             if (work->mount == mount && (work->waiting || work->done)) { live = true; break; }
-        }
-        if (live) continue;
-        for (unsigned j = 0; j < max_handles; j++) {
-            if (e->handles[j].fd >= 0 && e->handles[j].scope == mount->scope) { live = true; break; }
         }
         if (live) continue;
         close(mount->root);
@@ -1122,6 +1245,25 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
         }
         if (mount->retiring) e->notify(e);
         if (mount->lock_owner) peer_locks_release_handle(mount->lock_owner, 0);
+    }
+    while (e->expiry_count) {
+        struct handle *handle = e->expiry[0];
+        if (handle->reap_at > time) {
+            if (handle->reap_at < next) next = handle->reap_at;
+            break;
+        }
+        if (time < idle_handle_deadline(handle) && time < link_handle_deadline(handle)) {
+            schedule_expiry(e, handle);
+        } else if (handle->borrowed || disk_owns(e, handle)) {
+            unschedule_expiry(e, handle);
+            pthread_cond_broadcast(&e->disk_ready);
+        } else {
+            struct read_work *worker = idle_worker(e);
+            if (!worker) break;
+            unschedule_expiry(e, handle);
+            *worker = (struct read_work){ .handle = handle, .fd = handle->fd, .waiting = true, .cleanup = true, .exclusive = true };
+            pthread_cond_broadcast(&e->disk_ready);
+        }
     }
     return next;
 }
@@ -1202,11 +1344,10 @@ void link_release(struct engine *e)
     drain_cm(e->events);
     if (e->listener) rdma_destroy_id(e->listener);
     if (e->events) rdma_destroy_event_channel(e->events);
-    for (unsigned i = 0; i < max_handles; i++) {
-        if (e->handles[i].fd >= 0) close_handle(e, &e->handles[i]);
-    }
+    while (e->standalone_handles) close_handle(e, e->standalone_handles);
     for (unsigned i = 0; i < max_mounts; i++) {
         struct native_mount *mount = &e->mounts[i];
+        while (mount->handles) close_handle(e, mount->handles);
         if (mount->scope && mount->root >= 0) {
             peer_locks_release_handle(mount->lock_owner, 0);
             close(mount->root);
@@ -1215,6 +1356,10 @@ void link_release(struct engine *e)
         free(mount->path);
         mount->path = NULL;
     }
+    while (e->opening) { e->opening--; link_release_file(); }
+    free(e->expiry);
+    e->expiry = NULL;
+    e->expiry_capacity = 0;
     for (unsigned i = 0; i < max_directory_pages; i++) free_directory_page(&e->pages[i]);
     e->registered = 0;
     OPENSSL_cleanse(e->key, sizeof(e->key));
