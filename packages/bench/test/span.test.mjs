@@ -1045,6 +1045,26 @@ test("Span preflights the reservations of only the selected missing steps", asyn
   assert.deepEqual(calls.pop(), [["a"], 10, undefined, false]);
 });
 
+test("a large Span record reopens with all proof files and rejects malformed JSON", async t => {
+  const out = await mkdtemp(join(tmpdir(), "test-span-proofs-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const providers = [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }];
+  const hashes = Array.from({ length: 2121 }, (_, i) => ({ path: "out/" + i, sha256: digest(String(i)) }));
+  const plan = spanPlan({ workload: "command", backend: "wasm", cpus: 1, providers, rounds: 2, warmup: false,
+    work: { command: ["/bin/build"], output: "out", expected: new Map(hashes.map(h => [h.path, h.sha256])) },
+    physicalHosts: providers.map(({ id }) => hostIdentity(id)), exporter: { providerId: "a", host: hostIdentity("a") },
+    clientHost: hostIdentity("a"), execution: executionFor(providers) });
+  const runs = [1, 2].map(round => ({ round, arm: "one", hashes, exitCode: 0, errors: [] }));
+  const writer = await openSpanRecord(out, plan);
+  const path = await writer.write({ mode: "span", startedAt: new Date().toISOString(), plan, complete: false,
+    kernels: [], warmup: [], runs });
+  const reopened = await openSpanRecord(out, plan);
+  assert.equal(reopened.path(), path);
+  assert.deepEqual(reopened.previous.runs, runs);
+  await writeFile(path, '{"plan":null,"plan":{}}');
+  await assert.rejects(openSpanRecord(out, plan), /Invalid Span benchmark record/);
+});
+
 test("completed span records preserve warm-up, solo and measured failures on every reopen", async t => {
   const out = await mkdtemp(join(tmpdir(), "test-span-exit-"));
   t.after(() => rm(out, { recursive: true, force: true }));

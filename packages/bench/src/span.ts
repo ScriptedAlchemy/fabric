@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import type { SpanMemberReceipt, SpanProvider, SpanResult } from "@fabric/client/span";
+import { decodeJsonText } from "@fabric/contract";
 import type { Mount, NativeVmBackend, ProviderCapabilities, WasmBackend } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
@@ -440,7 +441,11 @@ async function findSpanRecord(directory: string, plan: SpanPlan) {
   });
   for (const name of names.filter(name => /^span-.*\.json$/.test(name)).sort()) {
     const path = join(directory, name);
-    const record: unknown = membershipWire.document(await readFile(path));
+    const bytes = await readFile(path);
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    const decoded = decodeJsonText(text, { maxNodes: bytes.length });
+    if (!decoded.ok) throw new Error(`Invalid Span benchmark record ${path}: ${decoded.error.message}`);
+    const record = decoded.value;
     if (!record || typeof record !== "object" || !("plan" in record) || !sameSpanPlan(record.plan, plan)) continue;
     const { startedAt, complete, kernels, mix, warmup, runs } = record as Partial<SpanBenchmarkRecord>;
     if (typeof startedAt !== "string" || typeof complete !== "boolean" || !Array.isArray(kernels) || !Array.isArray(warmup) || !Array.isArray(runs) ||
