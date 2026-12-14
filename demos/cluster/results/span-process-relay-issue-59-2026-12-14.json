@@ -903,7 +903,88 @@
     {"trial":"lan/4/archive/1/0/0/digest","round":4,"label":"lan","mode":"digest","kind":"archive","producers":1,"bytes":0,"block":0,"payloadBytes":1227070,"ms":196.1312159999943,"cpuUs":{"user":1460,"system":1375},"callerThreadUs":{"user":1504,"system":1332},"eventLoop":{"idle":193.59794000000693,"active":2.5519959980156273,"utilization":0.013010435027831743},"before":{"local":{"at":"2026-12-14T00:55:47.892Z","host":"node-alpha","load":"2.14 2.36 4.22 1/1510 2786074","availableKiB":89178976,"diskAvailableGiB":342.64432525634766,"cpu":"cpu  8680496 115213 3313191 105784796 701589 0 59616 0 149192 0","cpuPressure":"some avg10=0.00 avg60=0.00 avg300=0.33 total=1305738230\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0","interfaces":{"enp1s0f1np1":{"rx_bytes":13513064908,"tx_bytes":24294876159,"rx_dropped":0,"tx_dropped":0},"enP7s7":{"rx_bytes":334121889619,"tx_bytes":2788737124,"rx_dropped":0,"tx_dropped":0}}},"peer":{"at":"2026-12-14T00:55:48.206987+00:00","host":"node-beta","availableKiB":46359328,"diskAvailableGiB":95.3405876159668,"load":"16.21 13.17 12.87 2/1512 546716","cpu":"cpu  13783024 99861 5949590 103273559 2074715 0 30871 0 1813921 0","cpuPressure":"some avg10=0.28 avg60=0.39 avg300=1.13 total=1766061492\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0","interfaces":{"enp1s0f1np1":{"rx_bytes":24297002724,"tx_bytes":14594558419,"rx_dropped":0,"tx_dropped":5},"enP7s7":{"rx_bytes":3395522305,"tx_bytes":18491183249,"rx_dropped":0,"tx_dropped":0}}}},"after":{"local":{"at":"2026-12-14T00:55:48.412Z","host":"node-alpha","load":"2.14 2.36 4.22 7/1513 2786255","availableKiB":89193700,"diskAvailableGiB":342.64428329467773,"cpu":"cpu  8680527 115213 3313219 105785752 701609 0 59616 0 149204 0","cpuPressure":"some avg10=0.00 avg60=0.00 avg300=0.33 total=1305739360\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0","interfaces":{"enp1s0f1np1":{"rx_bytes":13513064908,"tx_bytes":24294876159,"rx_dropped":0,"tx_dropped":0},"enP7s7":{"rx_bytes":334121902052,"tx_bytes":2788748247,"rx_dropped":0,"tx_dropped":0}}},"peer":{"at":"2026-12-14T00:55:48.751215+00:00","host":"node-beta","availableKiB":46321704,"diskAvailableGiB":95.34053802490234,"load":"16.21 13.17 12.87 3/1517 546919","cpu":"cpu  13783084 99862 5949651 103274505 2074727 0 30871 0 1813933 0","cpuPressure":"some avg10=0.23 avg60=0.38 avg300=1.12 total=1766062381\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0","interfaces":{"enp1s0f1np1":{"rx_bytes":24297002724,"tx_bytes":14594558419,"rx_dropped":0,"tx_dropped":5},"enP7s7":{"rx_bytes":3395547986,"tx_bytes":18491214169,"rx_dropped":0,"tx_dropped":0}}}},"result":{"exitCode":0,"signal":null,"stdout":"2 26bfabccfb791d3400210ee12b40a7795c4f8ff72898495e1eda760e335cc72d\n1 26bfabccfb791d3400210ee12b40a7795c4f8ff72898495e1eda760e335cc72d\n","stderr":"","truncated":{"stdout":false,"stderr":false},"processes":[{"id":"e4072fa3-eae8-4a10-8dc4-c7f00fc0c3c7","member":"peer","provider":{"id":"SHA256:2c56e3ef7030da7d399c79d290c9303edd81442e79b8c4b6da38055e4ceeacff","name":"peer"},"argv0":"/work/producer.sh","start":1797209748229.3027,"end":1797209748374.6887,"userMs":106.132,"systemMs":8.665,"maxRssKiB":103892,"exit":{"status":0}},{"id":"6444ef4b-2c02-451f-a3c0-f94568e757ba","member":"origin","provider":{"id":"SHA256:c729d0c1bfbbe4def8b944401d210cd09f6ec753f575dbd975373a1be556c699","name":"origin"},"argv0":"/bin/sh","start":1797209748216.53,"end":1797209748412.413,"userMs":109.194,"systemMs":4.304,"maxRssKiB":20444,"exit":{"status":0}}]},"archive":{"source":"bd27072230a16f869f75392c3c6b1cc720de7d8593de2c5b44853d7b4c04001a","output":"26bfabccfb791d3400210ee12b40a7795c4f8ff72898495e1eda760e335cc72d","bytes":1227070}}
   ],
   "separateCaller": {
-    "status": "preparing",
+    "status": "blocked",
+    "reason": "Acer exceeded the one-minute load limit of 10 at each guarded-run preflight and fell below 30 GiB available during the follow-up. The wrapper stopped before acquiring timing guards or starting guest jobs. No third-host tuning, timing, guest receipts or profile were collected.",
+    "preflight": [
+      {
+        "caller": {
+          "at": "2026-12-14T02:22:32.943Z",
+          "host": "node-gamma",
+          "load": "36.39 40.68 40.34 35/4440 1771684",
+          "availableKiB": 46211932,
+          "diskAvailableGiB": 870.5358772277832,
+          "hostBootId": "28e7df1f-bfb9-4888-9252-a35e8c8e165e"
+        },
+        "origin": {
+          "at": "2026-12-14T02:22:32.366Z",
+          "host": "node-alpha",
+          "load": "7.33 10.59 11.79 3/1830 3426137",
+          "availableKiB": 88649736,
+          "diskAvailableGiB": 281.05078125,
+          "hostBootId": "04b4aefb-4071-4bac-be0c-b27f55efb145"
+        },
+        "peer": {
+          "at": "2026-12-14T02:22:32.399Z",
+          "host": "node-beta",
+          "load": "15.98 12.73 9.70 5/2668 3920771",
+          "availableKiB": 42659456,
+          "diskAvailableGiB": 94.84434509277344,
+          "hostBootId": "54aa1393-0ed2-439d-a0b8-836baa3a8c77"
+        }
+      },
+      {
+        "caller": {
+          "at": "2026-12-14T02:28:19.472Z",
+          "host": "node-gamma",
+          "load": "51.74 46.73 42.97 34/40771 3449920",
+          "availableKiB": 29797672,
+          "diskAvailableGiB": 871.1869354248047,
+          "hostBootId": "28e7df1f-bfb9-4888-9252-a35e8c8e165e"
+        },
+        "origin": {
+          "at": "2026-12-14T02:28:18.998Z",
+          "host": "node-alpha",
+          "load": "1.96 4.68 8.73 1/1542 3665315",
+          "availableKiB": 89801360,
+          "diskAvailableGiB": 281.46450424194336,
+          "hostBootId": "04b4aefb-4071-4bac-be0c-b27f55efb145"
+        },
+        "peer": {
+          "at": "2026-12-14T02:28:19.002Z",
+          "host": "node-beta",
+          "load": "22.45 16.13 11.78 1/1525 369821",
+          "availableKiB": 47047672,
+          "diskAvailableGiB": 95.7896842956543,
+          "hostBootId": "54aa1393-0ed2-439d-a0b8-836baa3a8c77"
+        }
+      },
+      {
+        "caller": {
+          "at": "2026-12-14T03:23:57.840Z",
+          "host": "node-gamma",
+          "load": "86.40 77.64 96.98 32/4373 4072605",
+          "availableKiB": 38183544,
+          "diskAvailableGiB": 867.0030403137207,
+          "hostBootId": "28e7df1f-bfb9-4888-9252-a35e8c8e165e"
+        },
+        "origin": {
+          "at": "2026-12-14T03:23:56.961Z",
+          "host": "node-alpha",
+          "load": "4.50 5.38 6.87 6/1595 1035614",
+          "availableKiB": 85007400,
+          "diskAvailableGiB": 254.7027931213379,
+          "hostBootId": "04b4aefb-4071-4bac-be0c-b27f55efb145"
+        },
+        "peer": {
+          "at": "2026-12-14T03:23:57.335Z",
+          "host": "node-beta",
+          "load": "7.65 6.28 7.33 2/1490 3973707",
+          "availableKiB": 46793112,
+          "diskAvailableGiB": 95.3497543334961,
+          "hostBootId": "54aa1393-0ed2-439d-a0b8-836baa3a8c77"
+        }
+      }
+    ],
     "timedPairs": 0,
     "topology": {
       "caller": {
