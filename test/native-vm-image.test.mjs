@@ -92,7 +92,7 @@ test("the built arm64-64k image declares its architecture and guest page size", 
   assert.match(gunzipSync(kernel.subarray(start + 8, end)).toString(), /^CONFIG_NET_9P_FD=y$/m);
 });
 
-test("the initramfs supplies PID 1's console and fallback device before devtmpfs", async t => {
+test("the initramfs supplies boot devices and a sticky /tmp directory", async t => {
   const arch = process.arch === "x64" ? "x86_64" : process.arch;
   const directory = fileURLToPath(new URL(`../build/native-vm/${arch}/`, import.meta.url));
   if (!readCurrentNativeImage(directory)) return t.skip("native image has not been built");
@@ -100,6 +100,7 @@ test("the initramfs supplies PID 1's console and fallback device before devtmpfs
 
   const archive = gunzipSync(packed);
   const devices = new Map();
+  let tmpMode;
   for (let offset = 0; offset < archive.length;) {
     assert.equal(archive.toString("ascii", offset, offset + 6), "070701");
     const field = index => Number.parseInt(archive.toString("ascii", offset + 6 + index * 8, offset + 14 + index * 8), 16);
@@ -107,8 +108,10 @@ test("the initramfs supplies PID 1's console and fallback device before devtmpfs
     const name = archive.toString("utf8", offset + 110, nameEnd - 1);
     if (name === "TRAILER!!!") break;
     if (name === "dev/console" || name === "dev/null") devices.set(name, [field(1), field(9), field(10)]);
+    if (name === "tmp") tmpMode = field(1);
     offset = Math.ceil(nameEnd / 4) * 4 + Math.ceil(field(6) / 4) * 4;
   }
   assert.deepEqual(devices.get("dev/console"), [0o20600, 5, 1]);
   assert.deepEqual(devices.get("dev/null"), [0o20666, 1, 3]);
+  assert.equal(tmpMode, 0o41777, "the initramfs /tmp entry is a directory with mode 1777");
 });

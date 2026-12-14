@@ -28,6 +28,9 @@ func entry(out io.Writer, name string, info fs.FileInfo, data []byte) {
 	switch {
 	case info.Mode().IsDir():
 		mode |= 0040000
+		if info.Mode()&os.ModeSticky != 0 {
+			mode |= syscall.S_ISVTX
+		}
 	case info.Mode()&os.ModeSymlink != 0:
 		mode |= 0120000
 	case info.Mode()&os.ModeCharDevice != 0:
