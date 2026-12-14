@@ -112,10 +112,11 @@ Every guest in a span sees the same files, except in `/dev/shm`:
 | Everything else | The image | Read-only |
 
 - Mount a shared directory for anything you keep, such as a build's output.
-- Keep toolchains out of the image's home directory. Span copies the home directory into shared storage when it opens. With a 1.9 GB Rust toolchain there, the copy had reached 576 MB after four minutes.
+- Keep toolchains out of the image's home directory. Span packs the home directory into shared storage each time it opens. With a 1.9 GB Rust toolchain there, a span took 32 to 36 seconds to open. With an empty home directory it took under a second.
 - A file one guest finished writing reads in full in another guest at its next open.
 - Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
 - Shared files are uncached, so each read on another machine crosses the network. Run file-heavy work beside the files.
+- A job may use a shared directory for 10 minutes unless `fabric share` was started with `--ttl`. After that, every file operation in the job fails with "Permission denied".
 
 ## A shell in a span
 

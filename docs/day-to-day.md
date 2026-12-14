@@ -41,7 +41,7 @@ Both machines are ready, and Fabric selected the RoCE link between them. The lis
 Your checkouts live in `~/src` on alpha. Share that directory and leave the command running:
 
 ```sh
-fabric share ~/src --as src --allow-all-members
+fabric share ~/src --as src --allow-all-members --ttl 24h
 ```
 
 ```text
@@ -50,6 +50,8 @@ Mount grants are issued to every member, including members that join later. Each
 ```
 
 Every guest that mounts `src` reads and writes these files. An edit you save on alpha is in the guest at its next read.
+
+`--ttl 24h` sets how long one job may use the directory. The default is 10 minutes, and a job that runs longer loses its files.
 
 ## Put your tools in an image
 
@@ -61,7 +63,7 @@ docker build -t dev:tools --build-arg BASE=developer-mix:local scripts/developer
 
 [This Dockerfile](../scripts/developer-mix/span/Dockerfile) follows two rules that matter in a span:
 
-- Toolchains live in `/opt`, not in the home directory. A span copies the image's home directory into shared storage when it opens.
+- Toolchains live in `/opt`, not in the home directory. A span packs the image's home directory into shared storage each time it opens. With 1.9 GB of toolchains in the home directory, a span took 32 to 36 seconds to open. With an empty home directory it took under a second. [Both are recorded](../demos/cluster/results/span-limits-2026-12-13.json).
 - The mount point matches the path where you installed dependencies. Here that is `/work`.
 
 ## Build one project
@@ -78,7 +80,7 @@ packages/rspack-cli build: Done
 
 The build ran in the guest on alpha and took 4 minutes 33 seconds from command to exit. Fabric booted both guests from the 12 GB image in about half a second each, because the image was already on both machines. The first use of an image takes about two minutes to export and send.
 
-`CARGO_TARGET_DIR=/dev/shm/target` keeps cargo's output in the guest's own memory. The next section explains why.
+`CARGO_TARGET_DIR=/dev/shm/target` keeps cargo's output in the guest's own memory. Without it the build also passes, with cargo's output in `~/src/rspack/target` on alpha. That run took 16 minutes 40 seconds, and cargo's part took 13 minutes 36 seconds. [It is recorded](../demos/cluster/results/span-limits-2026-12-13.json).
 
 ## Build one project and test the other at once
 
@@ -113,7 +115,7 @@ Three lines in it are about Fabric:
 | Line | Does |
 | --- | --- |
 | `export FABRIC_SPAN=remote` | Starts the build in the other machine's guest. With one machine, the build stays local. |
-| `CARGO_TARGET_DIR=/dev/shm/target` | Keeps cargo's output in guest memory. Twenty `rustc` processes open more files than a shared directory allows. |
+| `CARGO_TARGET_DIR=/dev/shm/target` | Keeps cargo's output in guest memory. On the shared directory, cargo took 13 minutes 36 seconds in place of 1 minute 19 seconds. |
 | `TMPDIR=/dev/shm` | Keeps the tests' temporary files in guest memory. A span's `/tmp` is shared storage and refuses sockets. |
 
 Run it across both machines:
@@ -201,8 +203,7 @@ These limits appeared in this session. Each one has the workaround used above.
 
 | Limit | What you see | Workaround |
 | --- | --- | --- |
-| A shared directory allows 1,024 open files | `rustc` fails with "Too many open files" | Point `CARGO_TARGET_DIR` at `/dev/shm` |
 | A span's `/tmp` is shared storage | A SQLite test timed out, and a span refuses sockets there | Point `TMPDIR` at `/dev/shm` |
-| Shared files are uncached | The full T3 Code suite ran slowly on the second machine, and six tests hit 60-second timeouts | Run file-heavy jobs beside the checkout and send CPU-heavy jobs away |
-| A span copies the image's home directory at start | A span with a 1.9 GB home had copied 576 MB after four minutes | Keep toolchains in `/opt` |
+| Shared files are uncached | The full T3 Code suite ran slowly on the second machine, and six tests hit 60-second timeouts. Cargo took ten times as long with its output on the shared directory | Run file-heavy jobs beside the checkout and send CPU-heavy jobs away. Point `CARGO_TARGET_DIR` at `/dev/shm` |
+| A job's grant on a shared directory lasts 10 minutes by default | At 600 seconds a build's linker failed with "Permission denied" | Pass `--ttl 24h` to `fabric share` |
 | Span counts processes, not CPU use | Two heavy commands both stay in the first guest | Mark one with `FABRIC_SPAN=remote` |

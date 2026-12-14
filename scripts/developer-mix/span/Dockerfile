@@ -1,7 +1,7 @@
 # The developer image, arranged for a span. Build scripts/developer-mix/Dockerfile first and pass its tag as BASE.
 ARG BASE
 FROM ${BASE}
-# A span copies the image's home directory into shared storage when it opens, so the toolchains move out of /root.
+# A span packs the image's home directory into shared storage each time it opens, so the toolchains move out of /root.
 RUN mv /root/.cargo /opt/cargo && mv /root/.rustup /opt/rustup && mv /root/.cache/ms-playwright /opt/ms-playwright \
  && rm -rf /root/.cache /root/.npm \
  && mkdir /opt/pnpm && mv /opt/rs-pm /opt/pnpm/12.23.0 && mv /opt/t3-pm /opt/pnpm/12.26.0

@@ -1,0 +1,86 @@
+{
+  "scope": "Two Span limits before and after their fixes, on one physical ARM64 host with native KVM guests: how long a span takes to open from an image whose home directory holds 1.9 GB, and whether an Rspack development build passes with cargo's target directory on a shared export. Every run is one member with 20 vCPUs and 28,672 MiB on GX10 9cebe9226ac5, so nothing here crosses a machine or measures placement. Other tenants ran on the host. The open times are three runs after the fix against one run before it that did not finish, so they show that the span opens and roughly how long it takes, not a ratio. Each build result is one run. The build times show what a shared target directory costs on this host and say nothing about a second machine.",
+  "method": [
+    "Host: GX10 9cebe9226ac5, 20 cores, Linux 7.0.0-1027-nvidia. The host identity is the first 12 hex digits of the SHA-256 of /etc/machine-id. One temporary provider, alpha, started with --memory-floor-mib 20480. Each timed run held the host's timed lock, which excludes other guarded work on that host and does not exclude the owner's other jobs. load is /proc/loadavg before and after the run.",
+    "Images: developer-mix:local is scripts/developer-mix/Dockerfile at Rspack adef82d5ce8b676bf980cf019ca89b5c4a9ac973 and T3 Code 1aeee2d73bea54fbc15c2e31d7f5b6cb47174e5d, with 1.9 GB of Rust toolchain and caches in /root. fabric-day:tools is scripts/developer-mix/span/Dockerfile on top of it, which moves the toolchains to /opt and leaves /root empty. Each image's root was staged on the provider by an earlier span before its timed runs.",
+    "Open time: the wall time of fabric span --provider alpha --image IMAGE --cpus 20 --memory-mib 28672 --deadline DURATION -- nproc from process start to exit. A run passes when it exits 0 and prints 20. scratchMiB is du -sm of the span's scratch directory, sampled every 15 seconds.",
+    "open-base ran Fabric 62d8fbe2 with --deadline 6m. open-packed-1 to open-packed-3 ran the CLI and span agent of 19c2ea72 against a provider of 62d8fbe2. The change between them is in the CLI and the agent only. tools-open-1 to tools-open-3 and both builds ran Fabric 1a6aac79 for the CLI, the agent and the provider.",
+    "Build: both checkouts were copied out of the image to a directory on the host and shared with fabric share DIR --as src --allow-all-members. The timed command was fabric span --provider alpha --image fabric-day:tools --mount src:/work --cwd /work/rspack --cpus 20 --memory-mib 28672 --deadline 15m -- pnpm run build:cli:dev, from process start to exit. build-shared used the share's default grant lifetime of 10 minutes and cargo's default target directory, /work/rspack/target, which did not exist. build-shared-24h used a share restarted with --ttl 24h and --env CARGO_TARGET_DIR=/work/rspack/target-shared, a new directory on the same export. A build passes when the span exits 0 and cargo prints Finished.",
+    "For comparison, span-developer-day-2026-12-13.json records the same build at 62d8fbe2 with the target directory on the shared export, which failed after 3 minutes 18 seconds with Too many open files, and with CARGO_TARGET_DIR=/dev/shm/target, which passed in 4 minutes 33 seconds with cargo finishing in 1 minute 19 seconds. Those ran on the other GX10, 22fff1fabc70."
+  ],
+  "kernelSha256": "756c26eb8c9bb3844aa109ce4b9fd759691871bdc92b08cc4e00505394cb28d3",
+  "initramfsSha256": "10e418703bcd0ee111921b95ab07cd7bfc99f589dd46311be231656c1e2fa682",
+  "nativeLinuxImage": "2ffb988dd76cacdf33f51e4adafe10043ea0b41c6dd6051bbec079f1383c0d3d",
+  "host": "GX10 9cebe9226ac5, 20 cores, Linux 7.0.0-1027-nvidia",
+  "summary": {
+    "openSecondsWithHome": { "at62d8fbe2": "did not open in 360", "at19c2ea72": [35.59, 32.81, 32.4] },
+    "openSecondsEmptyHome": { "at1a6aac79": [0.92, 0.95, 0.93] },
+    "buildOnSharedTarget": {
+      "defaultGrant": "exit 1 at 600.4 s, linker refused with Permission denied",
+      "grant24h": "exit 0 after 999.8 s, cargo finished in 13m 36s"
+    }
+  },
+  "runs": [
+    {
+      "name": "open-base", "fabricCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
+      "started": "2026-12-14T01:19:19Z", "loadBefore": "15.81 18.11 13.96", "loadAfter": "9.64 15.08 14.24", "availableGiB": 82,
+      "exit": 1, "wallSeconds": 360.43,
+      "error": "Span timed out waiting for member alpha on provider alpha to send hello",
+      "guestBootedMs": 453,
+      "scratchMiB": { "at15s": 315, "at45s": 506, "at105s": 540, "at225s": 630, "at345s": 720 }
+    },
+    {
+      "name": "open-packed-1", "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff", "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
+      "started": "2026-12-14T01:46:31Z", "loadBefore": "4.95 13.43 15.13", "loadAfter": "3.98 12.26 14.68", "availableGiB": 85,
+      "exit": 0, "output": "20", "wallSeconds": 35.59, "agentDeliveryMs": 34847, "guestBootMs": 278,
+      "scratchMiB": { "at15s": 507, "at30s": 1849 }
+    },
+    {
+      "name": "open-packed-2", "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff", "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
+      "started": "2026-12-14T01:47:07Z", "loadBefore": "3.98 12.26 14.68", "loadAfter": "3.72 11.41 14.32", "availableGiB": 85,
+      "exit": 0, "output": "20", "wallSeconds": 32.81, "agentDeliveryMs": 32079, "guestBootMs": 293,
+      "scratchMiB": { "at15s": 573, "at30s": 2312 }
+    },
+    {
+      "name": "open-packed-3", "fabricCommit": "19c2ea72a0b05b65428c57f776a4ee5f5b8ff8ff", "providerCommit": "62d8fbe26dc8568ae66165b09a1c9628502f9c21", "image": "developer-mix:local",
+      "started": "2026-12-14T01:47:40Z", "loadBefore": "3.72 11.41 14.32", "loadAfter": "3.54 10.50 13.91", "availableGiB": 85,
+      "exit": 0, "output": "20", "wallSeconds": 32.4, "agentDeliveryMs": 31727, "guestBootMs": 290,
+      "scratchMiB": { "at15s": 589, "at30s": 2354 }
+    },
+    {
+      "name": "tools-open-1", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
+      "started": "2026-12-14T02:45:03Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "7.96 7.62 7.65", "availableGiB": 81,
+      "exit": 0, "output": "20", "wallSeconds": 0.92, "agentDeliveryMs": 649, "guestBootMs": 300
+    },
+    {
+      "name": "tools-open-2", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
+      "started": "2026-12-14T02:45:04Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "7.96 7.62 7.65", "availableGiB": 81,
+      "exit": 0, "output": "20", "wallSeconds": 0.95
+    },
+    {
+      "name": "tools-open-3", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
+      "started": "2026-12-14T02:45:05Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "7.96 7.62 7.65", "availableGiB": 82,
+      "exit": 0, "output": "20", "wallSeconds": 0.93
+    },
+    {
+      "name": "build-shared", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
+      "shareGrant": "10m, the default", "cargoTargetDir": "/work/rspack/target",
+      "started": "2026-12-14T02:45:06Z", "loadBefore": "7.96 7.62 7.65", "loadAfter": "8.30 9.51 8.55", "availableGiB": 82,
+      "exit": 1, "wallSeconds": 600.43,
+      "error": "/usr/bin/ld: cannot open output file /work/rspack/target/aarch64-unknown-linux-gnu/debug/build/rspack_node/36a25999bc36607c/out/librspack_node.so: Permission denied",
+      "cause": "The job's mount grant expired 600 seconds after it was issued. packages/provider/src/filesystem-provider.ts refuses an operation on an expired grant with EACCES. Every crate had compiled. Too many open files did not appear.",
+      "targetFiles": 6620, "targetSize": "2.2G",
+      "agent": "member=alpha spawned=0 supervised=1 exec-local=2837 exec-remote=0 reasons=agent:1,no-remote-slot:2836 outstanding=0"
+    },
+    {
+      "name": "build-shared-24h", "fabricCommit": "1a6aac79c6a3ecda99c88e6c4da19d9559d350a2", "image": "fabric-day:tools",
+      "shareGrant": "24h", "cargoTargetDir": "/work/rspack/target-shared",
+      "started": "2026-12-14T03:13:59Z", "loadBefore": "4.32 6.97 8.17", "loadAfter": "3.51 4.11 5.69", "availableGiB": 85,
+      "exit": 0, "wallSeconds": 999.85,
+      "cargoFinished": "Finished `dev` profile [unoptimized] target(s) in 13m 36s",
+      "output": "packages/rspack-cli build: Done",
+      "targetFiles": 6622, "targetSize": "2.5G",
+      "agent": "member=alpha spawned=0 supervised=1 exec-local=3010 exec-remote=0 reasons=agent:1,no-remote-slot:3009 outstanding=0"
+    }
+  ]
+}
