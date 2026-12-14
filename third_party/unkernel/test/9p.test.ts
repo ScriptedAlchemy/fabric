@@ -1067,7 +1067,7 @@ test("a backend's compound walk and open answer as getattr per name and getattr 
 	const plain = counted(host, false), compound = counted(host, true);
 	const p = (await mount(plain.fs)).c, c = (await mount(compound.fs)).c;
 	/** Run the same requests on both exports of one directory: the guest sees the same, and the backends' calls are counted. */
-	const both = async (run: (client: Client) => Promise<unknown>) => {
+	const both = async <Value>(run: (client: Client) => Promise<Value>) => {
 		const outcome = (client: Client) => run(client).then((value) => ({ value }), (e) => ({ errno: e instanceof P9ClientError ? e.errno : String(e) }));
 		plain.calls.length = compound.calls.length = 0;
 		const a = await outcome(p), b = await outcome(c);
@@ -1101,12 +1101,16 @@ test("a backend's compound walk and open answer as getattr per name and getattr 
 	// Partial walks: the qids up to the name that fails, an error only for the first.
 	const walk = (fid: number, names: Array<string | Uint8Array>) => (client: Client) => client.walk(fid, names).then(({ qids }) => qids);
 	const partial = await both(walk(0, ["d1", "d2", "missing", "x"]));
-	assert.equal((partial.reply as { value: unknown[] }).value.length, 2);
+	assert.ok("value" in partial.reply);
+	assert.equal(partial.reply.value.length, 2);
 	assert.deepEqual(partial.compound, ["walk"]);
 	assert.deepEqual((await both(walk(0, ["missing", "x"]))).reply, { errno: 2 });
-	assert.equal((await both(walk(0, ["d1", "d2", "mid", "x"]))).reply.value!.length, 3, "a file ends the walk");
+	const throughFile = await both(walk(0, ["d1", "d2", "mid", "x"]));
+	assert.ok("value" in throughFile.reply);
+	assert.equal(throughFile.reply.value.length, 3, "a file ends the walk");
 	const invalid = await both(walk(0, ["d1", Uint8Array.of(0xff), "d3"]));
-	assert.equal(invalid.reply.value!.length, 1, "a name that is not UTF-8 ends the walk");
+	assert.ok("value" in invalid.reply);
+	assert.equal(invalid.reply.value.length, 1, "a name that is not UTF-8 ends the walk");
 	assert.deepEqual(invalid.compound, ["walk"]);
 	assert.deepEqual((await both(walk(0, [Uint8Array.of(0xff)]))).reply, { errno: 84 });
 	await p.walk(0, ["top"], 51), await c.walk(0, ["top"], 51);
@@ -1119,13 +1123,15 @@ test("a backend's compound walk and open answer as getattr per name and getattr 
 	const long = Array.from({ length: 17 }, () => "e");
 	mkdirSync(joinPath(dir, ...long), { recursive: true });
 	const beyond = await both(walk(0, long));
-	assert.equal(beyond.reply.value!.length, 17);
+	assert.ok("value" in beyond.reply);
+	assert.equal(beyond.reply.value.length, 17);
 	assert.deepEqual(beyond.compound, long.map(() => "getattr"), "more names than a Twalk may carry ask per name");
 
 	// A symlink is walked to but not through, and lopen answers its qid without opening it.
 	const link = await both(walk(0, ["link", "d2"]));
-	assert.equal(link.reply.value!.length, 1);
-	assert.equal((link.reply.value as Array<{ type: number }>)[0]!.type, 0x02, "QTSYMLINK");
+	assert.ok("value" in link.reply);
+	assert.equal(link.reply.value.length, 1);
+	assert.equal(link.reply.value[0]?.type, 0x02, "QTSYMLINK");
 
 	// Names changed on the host between the walk and the open answer as they did.
 	const replaced = async (name: string, change: () => void) => {
@@ -1139,7 +1145,10 @@ test("a backend's compound walk and open answer as getattr per name and getattr 
 		writeFileSync(joinPath(dir, "r", "next"), "second file");
 		renameSync(joinPath(dir, "r", "next"), joinPath(dir, "r", "swapped"));
 	});
-	assert.equal((swapped.reply.value as { path: bigint }).path, (await p.walk(0, ["r", "swapped"])).qids[1]!.path, "the file now there");
+	assert.ok("value" in swapped.reply);
+	const { qids: [, replacement] } = await p.walk(0, ["r", "swapped"]);
+	assert.ok(replacement);
+	assert.equal(swapped.reply.value.path, replacement.path, "the file now there");
 	assert.deepEqual(swapped.compound, ["openAttr"]);
 	const nowDir = await replaced("dir", () => {
 		rmSync(joinPath(dir, "r", "dir"));
@@ -1151,7 +1160,8 @@ test("a backend's compound walk and open answer as getattr per name and getattr 
 		rmSync(joinPath(dir, "r", "symlink"));
 		symlinkSync("../top", joinPath(dir, "r", "symlink"));
 	});
-	assert.equal((nowLink.reply.value as { type: number }).type, 0x02, "lopen of a name that is a symlink now answers its qid");
+	assert.ok("value" in nowLink.reply);
+	assert.equal(nowLink.reply.value.type, 0x02, "lopen of a name that is a symlink now answers its qid");
 
 	// O_TRUNC: the qid is the truncated file's, as getattr on the fid then says.
 	for (const [client, calls, expected] of [[p, plain.calls, ["getattr", "open", "fileGetattr"]], [c, compound.calls, ["openAttr"]]] as const) {

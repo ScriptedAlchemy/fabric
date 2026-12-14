@@ -14,7 +14,7 @@
     "test": "node scripts/test.mjs",
     "test:container": "node scripts/test-container.mjs",
     "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && tsc --pretty false -p third_party/unkernel",
     "build:packages": "node scripts/build-packages.mjs",
     "build:cli": "rslib build --lib command && npm run link:cli",
     "link:cli": "npm rebuild --workspace @fabric/cli --ignore-scripts",

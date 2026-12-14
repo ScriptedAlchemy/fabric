@@ -55,7 +55,7 @@
 //   unlinked or replaced by the guest while open answers ESTALE.
 
 import type { MaybePromise } from "./block.ts";
-import { ERRNO, FS_DEFAULT_OWNER, FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsFileType, type FsSetAttr } from "./fs.ts";
+import { ERRNO, FS_DEFAULT_OWNER, FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsFileType, type FsGetLockResult, type FsSetAttr } from "./fs.ts";
 import type { MountStats } from "./mounts.ts";
 import { saveVsockConnection, type Vsock, type VsockConnection, type VsockConnSnapshot, type VsockListener } from "./vsock.ts";
 import { errorText } from "./output.ts";
@@ -1480,9 +1480,9 @@ class Session {
 			if (type !== P9_LOCK_RDLCK && type !== P9_LOCK_WRLCK) throw new FsError("EINVAL");
 			const start = r.u64(), length = r.u64(), procId = r.u32(), client = r.str();
 			const file = fileOf(f);
-			const result = file?.getLock
+			const result: FsGetLockResult = file?.getLock
 				? await this.#ordered(f, () => file.getLock!({ type, start, length, procId, clientId: client }))
-				: { type: P9_LOCK_UNLCK as const, start, length, procId, clientId: client };
+				: { type: P9_LOCK_UNLCK, start, length, procId, clientId: client };
 			return new Writer().u8(result.type).u64(result.start).u64(result.length).u32(result.procId).str(result.clientId);
 		}
 		case Txattrwalk:
