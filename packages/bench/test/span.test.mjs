@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { membershipWire } from "@fabric/contract/membership";
 import { fingerprintDirectory } from "../src/fingerprint.ts";
+import { realScripts } from "../src/span-mix-real.ts";
 import { mixCommand, mixJobCommand, mixProbeOverlap, readMixObservation } from "../src/span-mix.ts";
 import { formatSpanReport, openSpanRecord, hashJobs, mixJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanExitStatusFor, spanMount, spanPlan } from "@fabric/bench/span";
 
@@ -247,6 +248,14 @@ test("mixed Span timing requires a successful tagged workload and every member's
   const withoutLastTally = complete.slice(0, 2);
   const partial = { ...complete[2], text: complete[2].text.split(" reasons=")[0] };
   const cases = [
+    ["a child cannot stand in for a requested job", records("threads"), complete, "Expected remote mix job: threads", ["threads"]],
+    ["an alias cannot stand in for a requested job", [
+      ...records("threads"),
+      { ...records("threads")[0], argv0: mixJobCommand("threads")[0], provider: providers[2] },
+    ], complete, "Expected remote mix job: threads", ["threads"]],
+    ["a requested job runs remotely", [
+      { ...records("threads")[0], argv0: mixJobCommand("threads")[0] },
+    ], complete, undefined, ["threads"]],
     ["successful placement on an alias of the origin host", [{ ...records("threads")[0], provider: providers[2] }], complete, placement],
     ["probe placement", records("probe"), complete, placement],
     ["unselected job placement", records("build"), complete, placement],
@@ -262,11 +271,11 @@ test("mixed Span timing requires a successful tagged workload and every member's
     ], complete, undefined],
     ["successful child and complete accounting", records("threads"), [boot, ...complete], undefined],
   ];
-  for (const [name, processRecords, agentDiagnostics, error] of cases) await t.test(name, async () => {
+  for (const [name, processRecords, agentDiagnostics, error, remoteJobs] of cases) await t.test(name, async () => {
     const record = await runSpanBenchmark({
       root, providers, physicalHosts, rounds: 1, cpus: 1, backend: "wasm", workload: "mix", only: ["span"], warmup: false,
       execution: executionFor(providers),
-      work: { command: mixCommand(jobs), expected, output: "out", tier: "base", jobs,
+      work: { command: mixCommand(jobs), expected, output: "out", tier: "base", jobs, remoteJobs,
         inputHashes: { helper: digest("fixture"), scripts: digest("scripts"), tree: digest("inputs") } },
       method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
       sampleLoad: async () => [], signal: t.signal,
@@ -294,10 +303,123 @@ test("mixed Span timing requires a successful tagged workload and every member's
     if (!error) {
       const threads = record.runs[0].jobs.find(job => job.id === "threads");
       assert.deepEqual(threads.routed, processRecords.map(record => record.id));
-      assert.deepEqual(threads.providers, providers.slice(0, 2));
-      assert.deepEqual(summary.jobs.find(job => job.id === "threads").placements, { a: 1, b: 1 });
+      assert.deepEqual(threads.providers, remoteJobs ? [providers[1]] : providers.slice(0, 2));
+      assert.deepEqual(summary.jobs.find(job => job.id === "threads").placements, remoteJobs ? { b: 1 } : { a: 1, b: 1 });
     }
   });
+});
+
+test("real mix jobs keep browser sockets and Node caches private and remove them on shell exit", async t => {
+  const root = await mkdtemp(join(tmpdir(), "mix-private-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const member = join(root, "member");
+  const guest = join(root, "guest");
+  const shared = join(root, "shared");
+  await mkdir(guest);
+  await mkdir(shared);
+  await writeFile(join(root, "test-files.txt"), "test.js\n");
+  const seen = new Set();
+  for (const base of [guest, member]) {
+    if (base === member) await mkdir(member);
+    for (const job of ["browser", "project-test"]) {
+      const body = realScripts[job].body.replaceAll("/tmp", guest).replaceAll("/span-local", member)
+        .replaceAll("/opt/span/test-files.txt", join(root, "test-files.txt"));
+      for (const status of [0, 1]) {
+        const script = `set -e
+node() {
+  printf '%s\\n' "$TMPDIR" > "$out/used"
+  test -d "$TMPDIR" || exit 99
+  touch "$TMPDIR/cache"
+  return ${status}
+}
+${body}`;
+        const run = exec("/bin/sh", ["-c", script], {
+          env: { ...process.env, TMPDIR: shared, scratch: shared, out: shared },
+        });
+        if (status) await assert.rejects(run, e => e.code === 1);
+        else await run;
+        const used = (await readFile(join(shared, "used"), "utf8")).trim();
+        assert.equal(dirname(used), base);
+        assert.ok(!seen.has(used));
+        seen.add(used);
+        assert.deepEqual(await readdir(base), []);
+      }
+    }
+  }
+});
+
+test("both persistent commands must place the requested mix job, including after resume", async t => {
+  const root = await mkdtemp(join(tmpdir(), "mix-remote-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const providers = ["a", "b"].map(id => ({ id, name: id }));
+  const physicalHosts = providers.map(({ id }) => hostIdentity(id));
+  const jobs = mixJobs.filter(job => job.id === "threads");
+  const active = { provider: providers[1], label: "threads", argv0: mixJobCommand("threads")[0], exit: { status: 0 } };
+  const child = { ...active, argv0: "/bin/tool" };
+  const commands = [];
+  let steady = child;
+  const options = {
+    root, providers, physicalHosts, rounds: 1, cpus: 1, backend: "wasm", workload: "mix", matchedControls: true,
+    only: ["persistent-span"], warmup: false, execution: executionFor(providers),
+    work: { command: mixCommand(jobs), expected: new Map([["threads/proof", digest("done")]]), output: "out",
+      tier: "base", jobs, remoteJobs: ["threads"] },
+    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+    sampleLoad: async () => [], signal: t.signal,
+    async run({ command, env, repeat }) {
+      commands.push(command);
+      for (const run of [env, repeat.env]) {
+        const directory = join(root, run.FABRIC_SPAN_RUN.slice(spanMount.length + 1), "threads");
+        const output = join(root, run.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "threads");
+        await mkdir(directory);
+        await mkdir(output);
+        await writeFile(join(directory, "start"), "1.00 1.00\n");
+        await writeFile(join(directory, "result"), "2.00 0\n");
+        await writeFile(join(output, "proof"), "done");
+      }
+      return { exit: { status: 0 }, records: [active], work: { start: 0, end: 1 },
+        members: providers.map(provider => ({ provider, onlineCpus: 1 })),
+        agentDiagnostics: providers.flatMap((provider, i) => [memberAccounting(provider), { provider,
+          text: `fabric-span: boot-id=0000000${i + 1}-0000-0000-0000-000000000000` }]),
+        lifecycle: { openMs: 1, firstMs: 1, steadyMs: 1, closeMs: 1, steady: { exit: { status: 0 }, records: [steady] } } };
+    },
+  };
+  const failed = await runSpanBenchmark(options);
+  assert.deepEqual(failed.runs[0].errors, ["Steady: Expected remote mix job: threads"]);
+  steady = active;
+  const saved = await runSpanBenchmark(options);
+  assert.deepEqual(saved.runs[0].errors, []);
+  assert.deepEqual(saved.plan.remotePlacement, { jobs: ["threads"], providers: ["b"] });
+  assert.notDeepEqual(commands.at(-1), options.work.command);
+  const previous = { ...saved, alone: [] };
+  await runSpanBenchmark({ ...options, previous });
+  assert.equal(commands.length, 2);
+  for (const phase of ["first", "steady"]) {
+    const changed = structuredClone(previous);
+    const command = phase === "first" ? changed.runs[0] : changed.runs[0].reuse.steady;
+    command.records = [child];
+    const fresh = await runSpanBenchmark({ ...options, previous: changed });
+    assert.deepEqual(fresh.runs[0].reuse.steady.records, [active]);
+    assert.deepEqual(fresh.runs[0].records, [active]);
+  }
+  assert.equal(commands.length, 4);
+  await assert.rejects(runSpanBenchmark({ ...options, previous, work: { ...options.work, remoteJobs: [] } }), /Cannot resume/);
+});
+
+test("mix placement requests follow only the named job into its launcher", async t => {
+  const root = await mkdtemp(join(tmpdir(), "mix-placement-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const jobs = mixJobs.filter(job => ["build", "threads", "large"].includes(job.id));
+  for (const { id } of jobs) await writeFile(join(root, id), `#!/bin/sh
+printf '%s' "\${FABRIC_SPAN:-auto}" > "$FABRIC_SPAN_RUN/$FABRIC_SPAN_MIX_JOB.request"
+`, { mode: 0o755 });
+  for (const remote of [[], ["build", "threads"]]) {
+    const [shell, flag, script, ...args] = mixCommand(jobs, remote);
+    await exec(shell, [flag, script.replaceAll(`${spanMount}/mix-input/`, "$FABRIC_SPAN_RUN/"), ...args], {
+      env: { ...process.env, FABRIC_SPAN_RUN: root, FABRIC_SPAN: "remote" },
+    });
+    const requests = await Promise.all(jobs.map(({ id }) => readFile(join(root, id + ".request"), "utf8")));
+    assert.deepEqual(requests, remote.length ? ["remote", "remote", "auto"] : ["auto", "local", "auto"]);
+  }
 });
 
 test("mixed Span signals the concurrent probe only after the other jobs exit, also on failure", { timeout: 10_000 }, async t => {

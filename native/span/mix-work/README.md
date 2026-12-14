@@ -22,10 +22,26 @@ fabric bench span --workload mix --image fabric-span-mix:real \
   --provider ALPHA --provider BETA --deadline 8m --timeout 20m
 ```
 
+With 20 vCPUs per member the default policy can keep every job on the
+origin. To require specific jobs to start on another physical machine,
+add one `--remote-job` per job to the command above. For example, use
+`--remote-job browser --remote-job pigz --remote-job gzip --remote-job c-build`.
+Choose any workload job in the tier except the probe. Unnamed jobs keep
+their usual placement policy.
+
+This applies to the distributed arms only. A successful child of a job
+that started on the origin cannot satisfy the request. Both commands
+of a persistent run need their own placements. Changing the selection
+starts a separate series. A forced run measures that choice of jobs.
+Use a run without the flags to check automatic placement.
+
 The native guest runs with loopback only. Chromium reuses a browser to print the repository's 23 Markdown
 documents four times. PDF text extraction checks the source document marker
-in each print. The benchmark gives the browser a fresh temporary directory
-on the guest’s work disk. The shell removes it on success or error. A hard kill
+in each print. The browser and the Node test suite each get a fresh temporary
+directory on the guest’s work disk. Chromium needs local sockets. The Node
+tests need caches that belong to the guest user and refuse the ownership
+they see on a shared export. The shell removes the directory on success
+or error. A hard kill
 can leave that directory until the guest shuts down. A later command gets a fresh directory.
 Native Span members use `/span-local`. Ordinary fleet jobs use `/tmp`.
 The PDF files and proof go to the benchmark export.

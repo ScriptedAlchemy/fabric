@@ -49,6 +49,7 @@ export function mixProcessLabel(env: readonly string[]) {
 
 export interface SpanMix extends SpanWork {
   tier: MixTier;
+  remoteJobs?: readonly MixJob[];
   jobs: readonly MixJobDefinition[];
   inputHashes: { helper: string; scripts: string; tree: string; package?: string };
 }
@@ -66,6 +67,7 @@ probe=
 export FABRIC_SPAN_PROBE_STOP="$FABRIC_SPAN_RUN/probe-stop"
 for job do
   case "$job" in
+    remote:*) job=\${job#remote:}; export FABRIC_SPAN=remote ;;
     build|project-build|c-build) export FABRIC_SPAN=local ;;
     *) unset FABRIC_SPAN ;;
   esac
@@ -91,8 +93,9 @@ export function mixJobCommand(id: MixJob): SpanWork["command"] {
   return [`${input}/${id}`];
 }
 
-export function mixCommand(definitions: readonly MixJobDefinition[]): SpanWork["command"] {
-  return ["/bin/sh", "-c", launcher(), "fabric-mix", ...definitions.map(job => job.id)];
+export function mixCommand(definitions: readonly MixJobDefinition[], remoteJobs: readonly MixJob[] = []): SpanWork["command"] {
+  const args = definitions.map(({ id }) => remoteJobs.includes(id) ? "remote:" + id : id);
+  return ["/bin/sh", "-c", launcher(), "fabric-mix", ...args];
 }
 
 function jobScript(job: MixJob, body: string, setup = "") {

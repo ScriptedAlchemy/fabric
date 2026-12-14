@@ -17,7 +17,7 @@ import { stagingDirectory } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 export async function spanBenchCommand(args: string[], signal: AbortSignal) {
-  const { fingerprintSpanRuntime, formatSpanReport, openSpanRecord, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan, spanExitStatusFor } =
+  const { fingerprintSpanRuntime, formatSpanReport, openSpanRecord, mixJobs, realJobs, mixProcessLabel, parseSpanManifest, prepareSpanHashes, prepareSpanMix, runSpanBenchmark, spanMount, spanOutputPath, spanPlan, spanExitStatusFor } =
     await import(/* webpackIgnore: true */ "@fabric/bench/span");
   const delimiter = args.indexOf("--");
   const command = delimiter < 0 ? [] : args.slice(delimiter + 1);
@@ -28,7 +28,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" },
       "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" }, "batch-rounds": { type: "string" },
-      "matched-controls": { type: "boolean" },
+      "matched-controls": { type: "boolean" }, "remote-job": { type: "string", multiple: true },
       "local-providers": { type: "string" }, provider: { type: "string", multiple: true }, backend: { type: "string" },
     },
   });
@@ -37,6 +37,13 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const tier = values.tier ?? (mode === "mix" ? "real" : "base");
   if (tier !== "base" && tier !== "real") throw new UsageError("--tier must be base or real.");
   if (values.tier && mode !== "mix") throw new UsageError("--tier requires --workload mix.");
+  const requestedJobs = values["remote-job"] ?? [];
+  if (requestedJobs.length && mode !== "mix") throw new UsageError("--remote-job requires --workload mix.");
+  const jobs = tier === "real" ? realJobs : mixJobs;
+  const remoteJobs = jobs.map(job => job.id).filter(id => id !== "probe" && requestedJobs.includes(id));
+  if (remoteJobs.length !== requestedJobs.length) {
+    throw new UsageError(`--remote-job needs distinct workload jobs from the ${tier} tier. The probe cannot be selected.`);
+  }
   const backend = spanBackend(values.backend) ?? (mode === "command" || tier === "real" ? "native-vm" : "wasm");
   const rounds = Number(values.rounds);
   if (!/^\d+$/.test(values.rounds) || !Number.isSafeInteger(rounds) || rounds < 1) throw new UsageError("--rounds must be a positive integer");
@@ -86,6 +93,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   let opened: Awaited<ReturnType<typeof openSpanRecord>> | undefined;
   try {
     const mix = mode === "mix" ? await prepareSpanMix(localRoot, tier, await readFile(join(buildDir, "span/linux-arm64/mix-work"))) : undefined;
+    if (mix && remoteJobs.length) mix.remoteJobs = remoteJobs;
     const work = mix ?? (output && manifest ? { command: requested.request.command!, output, expected: manifest } : prepareSpanHashes(jobMiB));
     const run = async () => {
       await using fleet = await openFleet({ home, signal, roots: requested.image !== undefined || requested.request.root !== undefined });

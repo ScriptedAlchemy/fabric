@@ -214,6 +214,39 @@ The last row is two runs across GX10 `9cebe9226ac5` and GX10 `22fff1fabc70`. Eac
 
 The historical WAL result at `4288c231` used two machines before mapping claims. With a SQLite database in WAL mode, a writer on one GX10 and a connection on the other that held a read transaction, the writer committed 3,000 to 4,355 rows and one row was left when the reader closed, in 6 of 6 runs on a span's `/tmp` and on a mounted directory. No query failed and the integrity check passed. A polling reader, a reader on the writer's own member and a rollback journal lost nothing. [Issue 180](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/180) tracks it.
 
+## Direct Span output on two machines
+
+At `fe2c4f11` the caller shared the origin machine. One KVM guest on
+each GX10 had 20 vCPUs and 4,096 MiB. A command on the origin read
+128 MiB of output plus a line per producer from the other guest.
+The origin hashed each stream and a separate local input. The table
+shows the median and range of five runs. Caller CPU includes all threads
+of the submitting process. It excludes both provider processes.
+
+| Remote producers | Output, MiB/s | Caller CPU, ms |
+| ---: | ---: | ---: |
+| 1 | 87.1, 75.9 to 118.2 | 28.2, 20.3 to 32.8 |
+| 8 | 91.7, 89.4 to 101.1 | 33.7, 24.2 to 121.3 |
+| 32 | 94.3, 83.8 to 102.0 | 45.7, 32.7 to 54.4 |
+
+Each round also ran a control that hashed at the producer and sent
+only the digest. The order alternated. Both guests then compressed
+different source archives with gzip in each configuration. The peer's
+archive sent 701,040 bytes. Sending the archive took between 47 ms less
+and 71 ms more than sending its digest, so the effect was inconclusive.
+
+The [record](results/span-direct-two-host-2026-12-14.json) includes all
+40 measured commands and 420 successful remote producers. TLS carried
+stdout from `10.203.11.1` to `10.203.11.2` and credit back. The read-only
+input mount used RoCEv2. The one-minute load ranged from 3.61 to 4.73
+on the origin and 3.29 to 4.52 on the peer.
+
+A separate profile found the caller's main thread idle in 13,104 of
+14,079 samples, including setup. The run does not establish what limited
+throughput. Moving the hash changes the work on each guest. For the
+[three-machine experiment](../../scripts/measure-span/relay/README.md),
+the separate caller's load was 53.58, above the limit of 10.
+
 ## Matched Span commands on two GB10 hosts
 
 On December 13, 2026 UTC, the GX10 ran 79 of 80 hash workers on each first

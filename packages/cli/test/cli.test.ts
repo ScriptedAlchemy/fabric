@@ -130,6 +130,18 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   }
 });
 
+test("remote mix job names are validated before opening the fleet", () => {
+  const run = (...flags: string[]) => call("bench", "span", ...flags, "--mount", "fixtures:/span-bench");
+  assert.match(run("--remote-job", "build").stderr, /--remote-job requires --workload mix/);
+  for (const args of [["probe"], ["browser"], ["build", "build"], ["$(false)"]]) {
+    const result = run("--workload", "mix", "--tier", "base", ...args.flatMap(id => ["--remote-job", id]));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--remote-job needs distinct workload jobs/);
+  }
+  assert.match(run("--workload", "mix", "--tier", "real", "--image", "tools", "--remote-job", "browser",
+    "--remote-job", "project-test").stderr, /reserves the guest mount path/);
+});
+
 test("span benchmark accepts two or three named providers for hash and mix", () => {
   const names = ["alpha", "beta", "gamma", "delta"];
   const reservedMount = /The benchmark reserves the guest mount path \/span-bench/;
