@@ -49,7 +49,11 @@ cp /opt/span/kernel/*.wasm build/`;
 const archive = "/opt/span/linux-6.12.120.tar";
 
 export const realScripts: Record<typeof realJobs[number]["id"], { setup?: string; body: string }> = {
-  browser: { body: `node /opt/span/browser.mjs "$scratch" > "$out/proof"` },
+  browser: { body: `browser_tmp=/tmp
+if [ -d /span-local ]; then browser_tmp=/span-local; fi
+browser_tmp=$(mktemp -d "$browser_tmp/chromium.XXXXXXXX")
+trap 'rm -rf -- "$browser_tmp"' EXIT
+TMPDIR="$browser_tmp" node /opt/span/browser.mjs "$scratch" > "$out/proof"` },
   install: { setup: project, body: `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --offline --cache /opt/span/npm-cache --logs-max=0 --no-audit --no-fund
 node /opt/span/check.mjs install > "$out/proof"` },
   "project-build": { setup: `${dependencies}

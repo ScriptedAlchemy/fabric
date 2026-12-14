@@ -22,6 +22,7 @@ import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/g
 import type { WorkDisk } from "@fabric/guest/work-disk";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
+import { spanStreams } from "./span-streams.ts";
 
 /** A parsed guest job with admitted resources and verified mount grants, passed only to the local adapter. */
 export interface GuestExecutionJob {
@@ -66,6 +67,7 @@ export interface GuestExecutionEvent {
 }
 
 export interface GuestExecutionContext {
+  span?: true;
   id: JobId;
   signal: AbortSignal;
   onStdin?: (writer: PeerJobWriter) => void;
@@ -95,8 +97,10 @@ export interface ProviderLimits {
 
 type SendJobEvent = (event: ContractEvent) => void | Promise<void>;
 
+type SpanStreams = ReturnType<ReturnType<typeof spanStreams>["add"]>;
+
 type ExecuteJob = (cpus: number, context: Omit<GuestExecutionContext, "onEvent">, send: SendJobEvent,
-  root?: GuestRootImage, workDisk?: WorkDisk) => Promise<ContractOutcome>;
+  root?: GuestRootImage, workDisk?: WorkDisk, span?: SpanStreams) => Promise<ContractOutcome>;
 
 interface WorkspaceStream {
   prepare(job: ProcessJob, id: JobId, provider: ProviderId, transfer: JobTransfer): Promise<
@@ -125,6 +129,7 @@ export interface JobServerOptions {
   /** Allocates the disk of each guest job that runs in a native VM, before the job is admitted. */
   workDisks?: { allocate(signal: AbortSignal): Promise<WorkDisk> };
   files?: { route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> };
+  connectSpanPeer?(peer: ProviderId, signal: AbortSignal): Promise<PeerSession>;
 }
 
 class RequestError extends Error {
@@ -348,16 +353,18 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; 
 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
-  host = {}, workspaceStream, guestBackends, files, roots, workDisks, readAvailableMemoryMiB }: JobServerOptions) {
+  host = {}, workspaceStream, guestBackends, files, roots, workDisks, readAvailableMemoryMiB, connectSpanPeer }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
   const self = identity.value;
+  const spans = connectSpanPeer && spanStreams(self, connectSpanPeer);
   const architecture = guestArchitecture(process.arch);
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
   const active = new Map<string, { cpus: number; memoryMiB: number; bootedAt?: number;
     controller: AbortController; member: ProviderId; scope: JobScope }>();
-  const peerJobs = new WeakMap<PeerSession, Map<number, { controller: AbortController; input?: ReturnType<typeof jobStdin> }>>();
+  const peerJobs = new WeakMap<PeerSession, Map<number, { controller: AbortController; input?: ReturnType<typeof jobStdin>;
+    settled?: Promise<void> }>>();
   const config = { maxCpus: 4, maxMemoryMiB: 2048, concurrency: 1, maxSeconds: 3600, ...limits };
   config.memoryBudgetMiB ??= config.maxMemoryMiB * config.concurrency;
   if (!Number.isSafeInteger(config.memoryBudgetMiB) || config.memoryBudgetMiB < 64) {
@@ -555,13 +562,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
         env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
       const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
-      return async (cpus, context, send, root, workDisk) => {
+      return async (cpus, context, send, root, workDisk, span) => {
         send({ type: "accepted", job: id, provider: self });
+        span?.admitted();
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }), ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }), ...(workDisk && { workDisk }) },
-          { ...context, onEvent: event => {
+          { ...context, ...(span && { span: true as const }), onEvent: event => {
             if (event.type === "output" && (event.stream === "stdout" || event.stream === "stderr") && event.data instanceof Uint8Array) {
               const data = Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength);
+              if (span && event.stream === "stdout") return span.output(data);
               return send({ type: "output", stream: event.stream, data });
             }
             if (event.type !== "booted") return;
@@ -570,21 +579,23 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
             send({ type: "booted", backend: backends.find(backend => backend.kind === event.backend) ?? defaultBackend });
           } });
         const observed = result.placement?.guest;
+        if (span?.failure) throw span.failure;
+        const direct = await span?.finish();
         const receipt = parseReceipt({ kind: "guest", job: id, provider: { id: self, name: hostName },
           backend: result.backend ?? defaultBackend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
           ...(root && { root: root.receipt }),
           ...(mounts && { mounts: job.mounts }),
-          transfers: [transfer, ...(root?.transfer ? [root.transfer] : []), ...(result.transfers ?? [])],
+          transfers: [transfer, ...(root?.transfer ? [root.transfer] : []), ...(result.transfers ?? []), ...(direct ?? [])],
           decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: backend ? "pinned" : "provider-rule" } });
         if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
         const output = captureOutput();
-        output.append("stdout", result.stdout ?? "");
+        if (!span) output.append("stdout", result.stdout ?? "");
         output.append("stderr", result.stderr ?? "");
         const capped = output.finish();
         const captured = { ...capped, truncated: {
-          stdout: capped.truncated.stdout || result.truncated?.stdout === true,
+          stdout: !span && (capped.truncated.stdout || result.truncated?.stdout === true),
           stderr: capped.truncated.stderr || result.truncated?.stderr === true,
         } };
         send({ type: "stopped" });
@@ -609,13 +620,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
   async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId,
     run: Awaited<ReturnType<typeof prepareRun>>, admitted: ReturnType<typeof admit>,
-    input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined, workDisk: WorkDisk | undefined) {
+    input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined, workDisk: WorkDisk | undefined,
+    span: SpanStreams | undefined, sender: ReturnType<typeof jobRecordSender>) {
     await using pinnedRoot = root;
     await using _workDisk = workDisk && { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
     const { cpus, controller, release } = admitted;
     if (session.frames.signal.aborted) {
       // The submitter left before the job started.
       input?.close();
+      span?.dispose();
       release();
       return;
     }
@@ -624,17 +637,18 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const sessionSignal = session.frames.signal;
     sessionSignal.addEventListener("abort", disconnect, { once: true });
     const held = session.frames.retain();
-    const sender = jobRecordSender(session, submitterStream, signal, disconnect);
     const started = Date.now();
     let outcome: ContractOutcome;
     try {
       signal.throwIfAborted();
-      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: input.attach }) }, event => sender.send(event), pinnedRoot, workDisk);
+      outcome = await run.execute(cpus, { id, signal, ...(input && { onStdin: span ? writer => span.attach(writer) : input.attach }) },
+        event => sender.send(event), pinnedRoot, workDisk, span);
     } catch (error) {
-      outcome = { status: "lost", provider: self, reason: serialize(error).message || "The job failed" };
+      outcome = { status: "lost", provider: self, reason: span?.failure?.message ?? (serialize(error).message || "The job failed") };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
       input?.close();
+      span?.dispose();
       release();
     }
     try { await sender.finish(outcome); }
@@ -648,12 +662,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   async function handlePeer(session: PeerSession, frame: PeerCommandHeader, body: Buffer, signal: AbortSignal): Promise<PeerReply> {
     // The frame layer aborts a call's signal when the submitter resets its stream.
     if (frame.operation === peerOperation.reset) return {};
+    if (frame.operation === peerOperation.spanLink) return spans?.handle(session, frame, body, signal) ?? { error: 22 };
     if (frame.operation !== peerOperation.job) throw new Error("Not a peer job call");
     let jobs = peerJobs.get(session);
     if (!jobs) peerJobs.set(session, jobs = new Map());
     if (frame.handle === peerJobControl.cancel) {
       if (body.length) throw new Error("A peer job cancellation carries no body");
-      jobs.get(frame.stream)?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
+      const running = jobs.get(frame.stream);
+      running?.controller.abort(new DOMException("The client cancelled the job", "AbortError"));
+      await running?.settled;
       return {};
     }
     if (frame.handle === peerJobControl.input || frame.handle === peerJobControl.endInput) {
@@ -665,11 +682,16 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     if (frame.handle !== peerJobControl.start || jobs.has(frame.stream)) throw new Error("Invalid peer job call");
     // Claim the stream before any await, so a second start on it fails above.
     const claim = new AbortController();
+    const settlement = Promise.withResolvers<void>();
     jobs.set(frame.stream, { controller: claim });
     try {
       const start = parsePeerJobStart(body);
       if (!start.ok) throw bad(`${start.error.path}: ${start.error.message}`);
-      const { kind, id, grant, job, mountGrants, stdin } = start.value;
+      const { kind, id, grant, job, mountGrants, stdin, span: roster } = start.value;
+      if (roster) jobs.set(frame.stream, { controller: claim, settled: settlement.promise });
+      if (roster && (!spans || !roster.jobs.some(entry => entry.job === id && entry.provider === self))) {
+        throw bad("The Span member job does not match this provider");
+      }
       const scope: JobScope = kind === "workspace" ? "workspace-commands" : "guest-jobs";
       if (scope === "workspace-commands" ? !workspaceStream : !(startGuest && guestBackends && guestBackend)) {
         throw failure(404, "NotFound", `This provider does not run ${kind} jobs`);
@@ -690,12 +712,16 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
       let root: GuestRootImage | undefined;
       let workDisk: WorkDisk | undefined;
+      let sender: ReturnType<typeof jobRecordSender>;
+      let span: SpanStreams | undefined;
       try {
         root = digest ? roots?.acquire(digest, id, member) : undefined;
         if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
         if (run.native && workDisks) workDisk = await workDisks.allocate(preparing);
         preparing.throwIfAborted();
+        sender = jobRecordSender(session, frame.stream, admitted.controller.signal, cause => admitted.controller.abort(cause));
+        span = roster && spans?.add(roster, id, member, admitted.controller, data => sender.send({ type: "output", stream: "stdout", data }));
       } catch (error) {
         admitted.release();
         try { if (workDisk) await releaseWorkDisk(workDisk); }
@@ -708,14 +734,16 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         throw error;
       }
       const input = stdin ? jobStdin(AbortSignal.any([admitted.controller.signal, session.frames.signal])) : undefined;
-      jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }) });
+      if (span && input) input.attach(span);
+      jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }), ...(roster && { settled: settlement.promise }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
-      setImmediate(() => void streamPeerJob(session, frame.stream, id, run, admitted, input, root, workDisk)
-        .finally(() => jobs.delete(frame.stream)));
+      setImmediate(() => void streamPeerJob(session, frame.stream, id, run, admitted, input, root, workDisk, span, sender)
+        .finally(() => { jobs.delete(frame.stream); settlement.resolve(); }));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {
       jobs.delete(frame.stream);
+      settlement.resolve();
       const rejection = error instanceof RequestError || error instanceof MembershipError;
       if (!rejection) log(`peer job refused: ${field(error, "name")}: ${field(error, "message")}`);
       const { name, message } = error instanceof RequestError ? error.error : serialize(error);

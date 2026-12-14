@@ -1,82 +1,91 @@
-# Run in your own image or root filesystem
+# Run your own image against a live checkout
 
-`--image` starts a native VM from a Docker image. `--root` starts one from an uncompressed tar of a root filesystem. Use either one to bring your own toolchain while the guest reads and writes a live directory on the host.
+`fabric run --image` boots a native VM on this machine from a Docker image, and `--root` boots one from an uncompressed tar of a root filesystem. A path given to `--mount` is the live host directory, so the guest reads your edits and its writes reach your disk. Use it when one guest with your toolchain is enough. Pick [fleet jobs](fleet-jobs.md) to send the same image to another machine, and [Span](../span.md) when one command should use two.
+
+The session below ran on `node-alpha`, a GX10, on December 14, 2026, at Fabric `19ec728b`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7`, with dependencies installed, in `~/src/t3code`. It is a functional check, so this page gives no times.
 
 ## What you need
 
-- `fabric doctor` reports `native-vm` as ready. See [Local and portable guests](local-guests.md#what-you-need). The portable preset refuses `--image` and `--root`.
-- For `--image`, a local Docker daemon. Fabric uses local images, including ones you built, and pulls a missing reference.
-- For `--root`, no Docker. Any uncompressed tar works, such as one that `docker export` writes.
+- `fabric doctor` lists `native-vm` as ready. The portable preset refuses `--image` and `--root`. [Local guests](local-guests.md#what-you-need)
+- For `--image`, a local Docker daemon. Fabric uses a local image and pulls a missing reference. `--root` needs no Docker.
+- `FABRIC_HOME` on a local disk that can hold [work disks](../reference.md#work-disks): ext4 or XFS on Linux, APFS on a Mac. The guest's root overlay, `/tmp` and home live on its work disk and vanish when the guest stops.
 
-## Run a Docker image against your checkout
+## Test two packages from your image
 
-In a host terminal, from the directory you want the guest to see:
-
-```sh
-fabric run --image debian:bookworm-slim --mount .:/work:ro --cwd /work -- ls
-```
-
-The guest lists your directory. The first run builds a read-only disk image under `FABRIC_HOME/roots`. Run the command again and it reuses that image. The receipt shows both:
-
-| Run | Receipt has |
-| --- | --- |
-| First | `"root":{"sha256":…,"cache":"miss","buildMs":…}` |
-| Later | `"root":{"sha256":…,"cache":"hit"}` |
-| Both | `root.image.reference`, `root.image.identity` and `root.image.platform`, which name the image Fabric used |
-
-For your own project, build an image with its tools and dependencies, and install the dependencies outside `/work`. Then drop `:ro` so the tests can write:
+Work in a new private directory, so the logs overwrite nothing. Pin the image by digest. Run one package at a time, and stop at the first failure with its output on screen:
 
 ```sh
-fabric run --image my-project:deps --mount .:/work --cwd /work -- pnpm test
+work=$(mktemp -d "$HOME/fabric-image.XXXXXX") && cd "$work" && {
+	image='docker.io/library/node:24.23-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6'
+	status=0
+	for pkg in shared contracts; do
+		fabric run --image "$image" --mount "$HOME/src:/work" --cwd "/work/t3code/packages/$pkg" --cpus 4 --memory-mib 3072 \
+			--timeout 15m --env NO_COLOR=1 -- sh -ec 'df -T /tmp /work; exec ../../node_modules/.bin/vp test run --config ../../vite.config.ts --dir . --maxWorkers 2' \
+			>"$pkg.out" 2>"$pkg.err" || { status=$?; echo "$pkg exit $status"; tail -n 20 "$pkg.out" "$pkg.err"; break; }
+		grep 'Tests ' "$pkg.out" || { status=$?; break; }
+	done
+	(exit "$status")
+}
 ```
 
-These rules apply to a live mount:
+```text
+      Tests  1288 passed | 2 skipped (1290)
+      Tests  142 passed (142)
+```
 
-- A mount source is `.`, `./directory` or an absolute path. It is writable unless you append `:ro`.
-- The mount hides any image files at its destination.
-- Writes to the root overlay use the guest's private disk space and disappear when the VM stops. The guest still uses reclaimable RAM for cached files. [Work disks](../reference.md#work-disks)
-- On macOS, files owned by your user appear as owned by root in the guest. On Linux, the guest sees the host's numeric owners.
-- Fabric applies the image's environment, working directory and user. Override them with `--env`, `--cwd` and `--user`. A command after `--` replaces the image's entrypoint and command.
+Each `.out` file starts with the guest's view of its disks:
 
-## Run from a root tar
+```text
+Filesystem     Type    1K-blocks      Used Available Use% Mounted on
+overlay        overlay   1959784        52   1943348   1% /
+fabric0        9p      959784800 566664624 344291952  63% /work
+```
+
+The session set `FABRIC_WORK_DISK_MIB=2048`, so the overlay is about 2 GiB. Without it each guest gets the 8,192 MiB default.
+
+- `/tmp` is on the guest's own overlay, so its temporary files stay private. `/work` is the live `~/src` over 9P.
+- The first run printed `fabric: building a root image from docker.io/library/node:24.23-trixie@…` and its receipt had `"cache":"miss"`. The second reused the image, `"cache":"hit"`. Both receipts name the image reference, its identity and `linux/arm64`.
+- `vp` printed a note that suggests `vpr test`. The command calls the Vite+ built-in runner on purpose.
+- The image's Node 24.23 ran these packages, though T3 Code declares Node 26.14.0. This is not a compatibility claim.
+
+## Edit on the host, read in the guest
+
+`mktemp` makes a new directory beside the checkout, so the marker replaces no file of yours:
 
 ```sh
-docker create --name fabric-root debian:bookworm-slim
-docker export fabric-root -o root.tar
-docker rm fabric-root
-fabric run --root root.tar -- cat /etc/os-release
+mark=$(mktemp -d "$HOME/src/fabric-edit.XXXXXX") &&
+file=${mark#"$HOME/src/"}/check.txt &&
+echo 'saved at 1' > "$HOME/src/$file" &&
+fabric run --image "$image" --mount "$HOME/src:/work" --cwd /work --cpus 1 --memory-mib 512 -- cat "$file" &&
+echo 'saved at 2' > "$HOME/src/$file" &&
+fabric run --image "$image" --mount "$HOME/src:/work" --cwd /work --cpus 1 --memory-mib 512 -- cat "$file" &&
+fabric run --image "$image" --mount "$HOME/src:/work:ro" --cwd /work --cpus 1 --memory-mib 512 -- sh -c "echo x >$file"
 ```
 
-The guest prints Debian's `os-release`. The first run builds the image, and later runs of the same archive reuse it by path, size and modification time. Replacing the archive builds a new image and removes the old one. Live `--mount` paths work the same way as with `--image`.
+The guests printed `saved at 1` and then `saved at 2`. With `:ro` the write failed with `Read-only file system`, `fabric run` exited 2 and the host file still read `saved at 2`. The recorded session wrote its marker inside the checkout.
 
-## Send the image to another provider
+- A mount source is `.`, `./dir` or an absolute path, writable unless you add `:ro`. It hides any image files at its destination.
+- Fabric applies the image's environment, working directory and user. `--env`, `--cwd` and `--user` override them, and the command after `--` replaces the entrypoint.
+- On Linux the guest sees the host's numeric owners. On macOS your files appear owned by root.
 
-With [enrolled native providers](providers.md), add `--preset fleet`:
+## Boot from a root tar
+
+Export a disposable container to a tar, remove the container even when the export fails, then boot the tar:
 
 ```sh
-fabric run --preset fleet --image debian:bookworm-slim -- uname -m
-fabric run --preset fleet --root root.tar --deadline 5m -- uname -m
+id=$(docker create "$image" true) &&
+	{ docker export -o exported.tar "$id"; status=$?; docker rm "$id" >/dev/null; test "$status" = 0; } &&
+	fabric run --root exported.tar --cpus 1 --memory-mib 512 -- cat /etc/os-release
 ```
 
-- The job can land on any native provider of the image's platform, including the one on this machine.
-- The fleet preset refuses path mounts. Mount a [Fabric export](share-and-snapshots.md) by name, such as `--mount fixtures:/work:ro`.
-- Fabric exports the image once for the platform its native providers run, and keeps the archive in `FABRIC_HOME/image-archives`. With providers of several platforms, pass `--platform linux/arm64` or `--platform linux/amd64`.
-- The first use uploads the archive to the chosen provider. Later runs of the same content send no root bytes to that provider.
-- `--deadline` bounds the wait for a provider. Raise it for a large first upload. `--timeout` starts at guest admission.
+The guest printed `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"` and nine more lines. Later runs of the same tar reuse its image by path, size and modification time, and replacing the tar builds a new one. Live `--mount` paths work as with `--image`.
 
 ## Stop and clean up
 
-Each run stops its VM when the command ends. To drop cached images, wait until no run is using them, then remove the cache directories:
+Each run stops its VM when the command ends, and Ctrl-C cancels it.
 
 ```sh
-rm root.tar
-rm -rf "${FABRIC_HOME:-$HOME/.fabric}/roots" "${FABRIC_HOME:-$HOME/.fabric}/image-archives"
+cd && rm -r "$work" "$mark"
 ```
 
-Providers manage their own cache. Each counts stored images against a 64 GiB cap, keeps 10 GiB free on the cache filesystem and reclaims the least recently used idle images.
-
-## Go further
-
-- [How the root image is built and what it keeps](../reference.md#native-linux-images-and-jobs).
-- [Prepare a root from Node](node-and-federation.md#run-a-native-vm-job) with `prepareRoot()` and `runNativeJob()`.
-- [Why a group waits for its image](../../demos/fleet/README.md#when-a-job-waits-for-an-image).
+A local run keeps the images it builds under `FABRIC_HOME/roots` for the next run. Keep `FABRIC_HOME` itself. It also holds this machine's identity and enrollment. [Cached images](../reference.md#four-presets) · [Native Linux images](../reference.md#native-linux-images-and-jobs) · [Prepare a root from Node](node-and-federation.md#run-a-native-vm-job)

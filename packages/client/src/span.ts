@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes } from "@fabric/contract/span";
-import type { SpanFrame, SpanHello, SpanSpawn, SpanStatus, SpanUsage } from "@fabric/contract/span";
+import type { SpanFrame, SpanHello, SpanJob, SpanSpawn, SpanStatus } from "@fabric/contract/span";
+import { parseJobId } from "@fabric/contract";
 import type { GuestReceipt, ProviderId } from "@fabric/contract";
 import { jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
@@ -66,7 +67,6 @@ export interface SpanRun {
 
 export interface SpanRoutingSnapshot {
   activeProcesses: number;
-  tombstones: number;
   rootOwners: number;
 }
 
@@ -76,6 +76,7 @@ type WriteBatch = { chunks: Uint8Array[]; bytes: number; done: Promise<void> };
 interface Member {
   provider: SpanProvider;
   hello?: SpanHello;
+  linksReady?: true;
   outstanding: number;
   /** The processes this member reported running at its last load frame. Zero until it reports. */
   running: number;
@@ -100,7 +101,6 @@ interface Member {
 }
 
 interface Process {
-  origin: Member;
   target: Member;
   argv0: string;
   label?: string;
@@ -108,9 +108,8 @@ interface Process {
   /** The number the target counts this spawn by: the order it receives them in. */
   seq: number;
   state: "running" | "exited";
-  available: [number, number, number];
-  closed: [boolean, boolean, boolean];
-  usage?: SpanUsage;
+  streams?: { available: [number, number, number]; closed: [boolean, boolean, boolean] };
+  usage?: Extract<SpanFrame, { t: "stats" }>;
   /** Whether this is a command's root process, which runs in the origin. */
   supervised: boolean;
   /** The command root this process belongs to. */
@@ -148,6 +147,8 @@ interface Root {
 
 export type SpanSubmit = (provider: SpanProvider, io: {
   signal: AbortSignal;
+  span: SpanJob;
+  agent: Uint8Array;
   admitted(): void;
   booted(backend: GuestReceipt["backend"]): void;
   onStdin(writer: PeerJobWriter): void;
@@ -198,7 +199,7 @@ export interface SpanRunIo {
  * commands already passed to run() finish, then ends every member and reports.
  */
 export interface Span {
-  /** Settles when every member has sent hello, or when the span fails first. */
+  /** Settles when the guests and their provider links are ready, or when the span fails first. */
   ready(): Promise<SpanMember[] | { error: string }>;
   run(command: SpanCommand, io?: SpanRunIo): Promise<SpanRun>;
   close(): Promise<SpanReport>;
@@ -220,12 +221,14 @@ export function startSpan(options: SpanOptions): Span {
   const selectedOrigin = members.get(options.origin);
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
+  const roster = [origin, ...[...members.values()].filter(member => member !== origin)].map(({ provider }) => {
+    const id = parseJobId(randomUUID());
+    if (!id.ok) throw new Error(id.error.message);
+    return { provider: provider.id, job: id.value };
+  });
   const processes = new Map<string, Process>();
-  const tombstones = new Set<string>();
   const rootOwners = new Map<string, RootOwnership>();
   const records: SpanProcessRecord[] = [];
-  // Placements asked for while their command was being killed. The origin's stub may still send frames for them.
-  const refused = new Set<string>();
   // Commands passed to run() whose roots have not exited. The span drains when close() was called and this is empty.
   const pending = new Set<Root>();
   const ready = Promise.withResolvers<void>();
@@ -240,20 +243,19 @@ export function startSpan(options: SpanOptions): Span {
   let phase: Phase = "starting";
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const startupTimer = setTimeout(() => {
-    const waiting = [...members.values()].filter(member => !member.hello).map(label).join(", ");
-    fail(undefined, `Span timed out waiting for ${waiting} to send hello`);
+    const waiting = [...members.values()].filter(member => !member.hello || !member.linksReady).map(label).join(", ");
+    fail(undefined, `Span timed out waiting for ${waiting} to send hello and establish provider links`);
   }, options.startupMs);
   const stopTimers = () => { clearTimeout(startupTimer); clearTimeout(drainTimer); };
   signal.addEventListener("abort", stopTimers, { once: true });
 
   function observeRouting() {
-    options.routingObserver?.({ activeProcesses: processes.size, tombstones: tombstones.size, rootOwners: rootOwners.size });
+    options.routingObserver?.({ activeProcesses: processes.size, rootOwners: rootOwners.size });
   }
 
   function retireProcess(id: string, process: Process) {
     if (processes.get(id) !== process) return;
     processes.delete(id);
-    tombstones.add(id);
     if (process.killed) markRootKilled(process.rootId);
     // Root ownership is the compact key a detached descendant uses for a late exec. It survives the full route.
     observeRouting();
@@ -319,39 +321,43 @@ export function startSpan(options: SpanOptions): Span {
     });
   }
 
-  function start(frame: SpanSpawn, from: Member, target: Member, root: Root | undefined) {
+  function start(frame: SpanSpawn, target: Member, root: Root | undefined) {
     const label = options.processLabel?.(frame.env);
     const supervised = frame.supervise === true;
     const rootId = supervised ? frame.id : frame.root!;
     if (supervised) rootOwners.set(frame.id, {});
-    processes.set(frame.id, { ...(label !== undefined && { label }), origin: from, target, argv0: frame.argv[0]!, start: now(), seq: ++target.dispatched, state: "running", supervised,
-      rootId, available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ...(root && { root }) });
+    const process: Process = { ...(label !== undefined && { label }), target, argv0: frame.argv[0]!, start: now(),
+      seq: ++target.dispatched, state: "running", supervised, rootId, ...(root && { root }) };
+    if (supervised) process.streams = { available: [spanWindowBytes, spanWindowBytes, spanWindowBytes], closed: [false, false, false] };
+    processes.set(frame.id, process);
     target.outstanding++;
     target.unreported.add(target.dispatched);
     root?.running.add(frame.id);
     root?.usedMembers.add(target);
     observeRouting();
-    return send(target, frame);
+    return send(origin, supervised ? frame : { t: "placed", id: frame.id, provider: target.provider.id });
   }
 
   function consume(process: Process, fd: 0 | 1 | 2, bytes: number) {
-    if (bytes > process.available[fd]) throw new Error(`Stream ${fd} exceeded its span credit`);
-    process.available[fd] -= bytes;
+    const { available } = process.streams!;
+    if (bytes > available[fd]) throw new Error(`Stream ${fd} exceeded its span credit`);
+    available[fd] -= bytes;
   }
 
   function grant(process: Process, fd: 0 | 1 | 2, bytes: number) {
-    if (bytes > spanWindowBytes - process.available[fd]) throw new Error(`Stream ${fd} returned unused span credit`);
-    process.available[fd] += bytes;
+    const { available } = process.streams!;
+    if (bytes > spanWindowBytes - available[fd]) throw new Error(`Stream ${fd} returned unused span credit`);
+    available[fd] += bytes;
   }
 
   function writeRootOutput(root: Root, process: Process, fd: 1 | 2, data: Uint8Array, size: number) {
     root.output[fd] = root.output[fd].then(async () => {
-      if (signal.aborted || process.closed[fd] || root.killed) return;
+      if (signal.aborted || process.streams!.closed[fd] || root.killed) return;
       const open = await root.io.output?.(fd, Buffer.from(data.buffer, data.byteOffset, data.byteLength));
       // A killed command's credit went back when it was killed.
       if (root.killed || process.state === "exited" || phase !== "running") return;
       if (open === false) {
-        process.closed[fd] = true;
+        process.streams!.closed[fd] = true;
         relay(origin, { t: "closed", id: root.id, fd });
       } else returnCredit(root, process, fd, size);
     }).catch(error => kill(root, error));
@@ -385,17 +391,21 @@ export function startSpan(options: SpanOptions): Span {
     root.stopped.resolve();
     if (!root.running.size) root.quiet.resolve();
     if (phase !== "running") return;
-    for (const target of root.usedMembers) relay(target, { t: "signal", id: root.id, signal: 9 });
+    for (const target of root.usedMembers) signalProcess(target, root.id);
     // Keep the per-process fallback on peers without a usable root cgroup.
     for (const id of root.running) {
-      if (id !== root.id) relay(processes.get(id)!.target, { t: "signal", id, signal: 9 });
+      if (id !== root.id) signalProcess(processes.get(id)!.target, id);
     }
     // Output still to come is discarded. The guest's writer must not wait for credit a pending callback holds.
     if (process?.state !== "running") return;
     for (const fd of [1, 2] as const) {
-      const held = spanWindowBytes - process.available[fd];
-      if (held && !process.closed[fd]) returnCredit(root, process, fd, held);
+      const held = spanWindowBytes - process.streams!.available[fd];
+      if (held && !process.streams!.closed[fd]) returnCredit(root, process, fd, held);
     }
+  }
+
+  function signalProcess(target: Member, id: string) {
+    relay(origin, target === origin ? { t: "signal", id, signal: 9 } : { t: "route-signal", id, provider: target.provider.id, signal: 9 });
   }
 
   function returnCredit(root: Root, process: Process, fd: 1 | 2, bytes: number) {
@@ -407,8 +417,13 @@ export function startSpan(options: SpanOptions): Span {
     if (phase !== "running") return;
     phase = "draining";
     drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the span closed"), 60_000);
-    // A member can close stdin while stopping. Its job outcome reports why it stopped.
-    draining = Promise.allSettled([...members.values()].map(peer => write(peer, writer => writer.end()))).then(() => {});
+    const end = (peer: Member) => write(peer, writer => writer.end()).catch(error => {
+      fail(peer, "Span link shutdown failed: " + message(error));
+    });
+    draining = (async () => {
+      await end(origin);
+      if (!failure) await Promise.all([...members.values()].filter(peer => peer !== origin).map(end));
+    })();
   }
 
   function fail(member: Member | undefined, detail: string) {
@@ -422,9 +437,9 @@ export function startSpan(options: SpanOptions): Span {
       const exit = { error };
       end(id, process, exit);
       retireProcess(id, process);
-      if (process.origin !== member && !process.origin.ended) {
+      if (!process.supervised && !origin.ended) {
         // A dispatch without an exit may already have run. Only a member can confirm it could not start.
-        notices.push(send(process.origin, { t: "exit", id, signal: 9 }));
+        notices.push(send(origin, { t: "exit", id, signal: 9, lost: true }));
       }
     }
     // Give the origin a chance to unblock its stubs before cancelling their guest.
@@ -472,18 +487,24 @@ export function startSpan(options: SpanOptions): Span {
 
   function deliver(member: Member, frame: SpanFrame) {
     if (phase === "failed") return;
-    if (!member.hello) {
-      if (frame.t !== "hello") throw new Error("expected hello first");
+    if (frame.t === "links-ready") {
+      if (member.linksReady) throw new Error("duplicate provider link readiness");
+      member.linksReady = true;
+    } else if (frame.t === "hello") {
+      if (member.hello) throw new Error("duplicate hello");
       member.hello = frame;
       member.helloAt = now();
-      if ([...members.values()].some(peer => !peer.hello)) return;
+    } else if (phase === "starting") {
+      throw new Error(`unexpected ${frame.t} before readiness`);
+    }
+    if (frame.t === "hello" || frame.t === "links-ready") {
+      if ([...members.values()].some(peer => !peer.hello || !peer.linksReady)) return;
       clearTimeout(startupTimer);
       phase = "running";
       relay(origin, capacity());
       ready.resolve();
       return;
     }
-    if (frame.t === "hello" || frame.t === "capacity" || phase === "starting") throw new Error(`unexpected ${frame.t}`);
     if (frame.t === "load") {
       if (member === origin) throw new Error("unexpected load");
       if (frame.started > member.dispatched) throw new Error("load counts spawns the hub never sent");
@@ -494,8 +515,12 @@ export function startSpan(options: SpanOptions): Span {
       if (phase === "running") relay(origin, capacity());
       return;
     }
+    if (frame.t === "skip" && member === origin && rootOwners.has(frame.root)) {
+      routed++;
+      return;
+    }
     if (frame.t === "spawn") {
-      if (member !== origin || frame.supervise || processes.has(frame.id) || refused.has(frame.id)) throw new Error("unexpected spawn");
+      if (member !== origin || frame.supervise || processes.has(frame.id)) throw new Error("unexpected spawn");
       routed++;
       if (phase === "draining") return;
       const rootOwner = frame.root === undefined ? undefined : rootOwners.get(frame.root);
@@ -504,8 +529,7 @@ export function startSpan(options: SpanOptions): Span {
       // but never retain that command's callbacks or change its returned records after settlement.
       const owner = active?.id === frame.root ? active : undefined;
       if (rootOwner.killed) {
-        refused.add(frame.id);
-        relay(origin, { t: "exit", id: frame.id, signal: 9 });
+        relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
       }
       // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent it
@@ -516,68 +540,44 @@ export function startSpan(options: SpanOptions): Span {
         if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
       }
       if (!target) throw new Error("spawn without another member");
-      void start(frame, member, target, owner).catch(error => { if (phase !== "draining") fail(target, message(error)); });
+      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, message(error)); });
       return;
     }
 
-    if (phase === "draining" && member === origin &&
-        (frame.t === "signal" || frame.t === "credit" || frame.t === "closed")) return;
-    if (refused.has(frame.id) && member === origin) return;
-    // A credit, a close or a signal can arrive after the ordered exit settled and the route was retired. An origin
-    // forwards a kill for a placed process that has just exited when its command is aborted. A finished process
-    // ignored these while it kept its route, and its tombstone ignores them the same way.
-    if (tombstones.has(frame.id) && (frame.t === "credit" || frame.t === "closed" || frame.t === "signal")) return;
+    if (frame.t !== "credit" && frame.t !== "out" && frame.t !== "stats" && frame.t !== "exit") {
+      throw new Error(`unexpected ${frame.t} from a Span member`);
+    }
+    if (rootOwners.has(frame.id) && !processes.has(frame.id) && frame.t === "credit" && frame.fd === 0 && member === origin) return;
     const process = processes.get(frame.id);
     if (!process) throw new Error(`unknown process ${frame.id}`);
-    // A root's frames are its command's while the command waits for it.
     const root = process.supervised ? process.root : undefined;
-    if (frame.t === "closed" || frame.t === "credit") {
-      const { fd } = frame;
+    if (frame.t === "credit") {
+      if (member !== origin || !process.supervised || frame.fd !== 0) throw new Error("unexpected Span stdin credit");
       if (process.state === "exited" || phase === "draining") return;
-      if (fd === 0 ? member !== process.target || !process.supervised || !root?.io.input : member !== process.origin || process.supervised) {
-        throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
-      }
-      if (frame.t === "closed") {
-        if (process.closed[fd]) return;
-        process.closed[fd] = true;
-        relay(process.target, frame);
-      } else if (!process.closed[fd]) {
-        grant(process, fd, frame.bytes);
-        if (!process.supervised) relay(process.target, frame);
-        else if (root) {
-          root.inputCredit.resolve();
-          root.inputCredit = Promise.withResolvers<void>();
-        }
-      }
-      return;
-    }
-    if (frame.t === "in" || frame.t === "in-end") throw new Error(`unexpected ${frame.t} from a span member`);
-    if (frame.t === "signal") {
-      if (member !== process.origin || process.supervised) throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
-      if (process.state === "running" && phase === "running") {
-        relay(process.target, frame);
-      }
+      if (!root?.io.input) throw new Error("unexpected Span stdin credit");
+      grant(process, 0, frame.bytes);
+      root.inputCredit.resolve();
+      root.inputCredit = Promise.withResolvers<void>();
       return;
     }
     if (member !== process.target || process.state !== "running") throw new Error(`unexpected ${frame.t} for process ${frame.id}`);
     if (frame.t === "stats") {
       if (process.usage) throw new Error(`duplicate stats for process ${frame.id}`);
       process.usage = frame;
-      if (!process.supervised && phase === "running") relay(process.origin, frame);
       return;
     }
     if (frame.t === "out") {
+      if (!process.supervised) throw new Error("placed output reached the Span caller");
       const size = frame.data.length;
       if (phase === "draining") return;
       consume(process, frame.fd, size);
-      if (process.closed[frame.fd]) return;
-      if (!process.supervised) relay(process.origin, frame);
-      else if (root?.killed) returnCredit(root, process, frame.fd, size);
+      if (process.streams!.closed[frame.fd]) return;
+      if (root?.killed) returnCredit(root, process, frame.fd, size);
       else if (root) writeRootOutput(root, process, frame.fd, frame.data, size);
       return;
     }
     const exit = "status" in frame ? { status: frame.status } : "signal" in frame ? { signal: frame.signal } : { error: frame.error };
-    if (!("error" in exit) && !process.usage) throw new Error(`missing stats for process ${frame.id}`);
+    if (!("error" in exit || "signal" in exit && exit.signal === 9) && !process.usage) throw new Error(`missing stats for process ${frame.id}`);
     end(frame.id, process, exit);
     if (process.supervised) {
       const rootOwner = rootOwners.get(frame.id);
@@ -591,12 +591,12 @@ export function startSpan(options: SpanOptions): Span {
       // A close() waiting on this command drains at once, so an exec the root left behind is never dispatched.
       if (closing && !pending.size) drain();
       retireProcess(frame.id, process);
-    } else if (phase === "running") {
-      const delivered = relay(process.origin, frame);
-      // Keep routing state until the ordered terminal frame has reached the origin. A failed write also settles
-      // the route through span failure, and retiring here cannot leave a live process in the map.
-      void delivered.then(() => retireProcess(frame.id, process), () => retireProcess(frame.id, process));
     } else {
+      if (phase === "running") {
+        if (process.usage) relay(origin, process.usage);
+        const uncertainStart = "error" in frame && !frame.neverStarted;
+        relay(origin, uncertainStart ? { t: "exit", id: frame.id, signal: 9, lost: true } : frame);
+      }
       retireProcess(frame.id, process);
     }
   }
@@ -604,8 +604,9 @@ export function startSpan(options: SpanOptions): Span {
   const jobs = [...members.values()].map(async member => {
     try {
       const submittedAt = now();
+      const binary = agent(member.provider);
       const result = await submit(member.provider, {
-        signal,
+        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength },
         admitted() { member.admissionMs = now() - submittedAt; },
         booted(backend) { member.backend = backend; member.bootedMs = now() - submittedAt; },
         onStdin(writer) {
@@ -613,7 +614,7 @@ export function startSpan(options: SpanOptions): Span {
           member.writer = writer;
           void write(member, stream => {
             member.deliveryAt = now();
-            return stream.write(agent(member.provider));
+            return stream.write(binary);
           }).catch(error => fail(member, message(error)));
         },
         async stdout(bytes) {
@@ -625,8 +626,9 @@ export function startSpan(options: SpanOptions): Span {
           } catch (error) { fail(member, message(error)); }
         },
         async stderr(bytes) {
-          try { await diagnostic?.(member.provider, bytes); }
-          catch (error) { fail(member, message(error)); }
+          if (!diagnostic || signal.aborted) return;
+          try { await untilAbort(() => diagnostic(member.provider, bytes), signal); }
+          catch (error) { if (!signal.aborted) fail(member, message(error)); }
         },
       });
       member.ended = true;
@@ -684,7 +686,7 @@ export function startSpan(options: SpanOptions): Span {
       await untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
       active = root;
-      const started = start(spawn, origin, origin, root);
+      const started = start(spawn, origin, root);
       io.signal?.addEventListener("abort", abort, { once: true });
       if (io.signal?.aborted) abort();
       void (async () => {
@@ -714,12 +716,12 @@ export function startSpan(options: SpanOptions): Span {
             const bytes = step.value;
             let at = 0;
             while (at < bytes.byteLength && process.state === "running" && phase === "running") {
-              const take = Math.min(bytes.byteLength - at, spanDataBytes, process.available[0]);
+              const take = Math.min(bytes.byteLength - at, spanDataBytes, process.streams!.available[0]);
               consume(process, 0, take);
               queueInput(bytes.subarray(at, at + take));
               at += take;
               if (writes.size >= 32) await untilAbort(() => Promise.race(writes), input);
-              if (process.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
+              if (process.streams!.available[0] === 0) await untilAbort(() => root.inputCredit.promise, input);
             }
             if (process.state !== "running" || phase !== "running") return;
           }

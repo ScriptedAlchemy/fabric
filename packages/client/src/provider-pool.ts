@@ -53,6 +53,7 @@ interface ScheduleOptions {
   deadlineMs?: number;
   signal?: AbortSignal;
   providers?: ReadonlySet<ProviderId>;
+  span?: import("@fabric/contract/span").SpanJob;
   rootArchive?: (root: GuestRoot) => Readable;
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
@@ -266,7 +267,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     const localLinks = this.self && declaredLinks(this.self);
     const imageOnly = rootRdma && rootBuilder && localLinks ? (offer: RootRdmaOffer, id: ProviderId) => {
@@ -283,16 +284,20 @@ export class EnrolledProviderPool {
       }
       if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
       if (onStdin && value.input !== undefined) throw new TypeError(`Job ${index + 1} has one-shot and streaming stdin`);
+      const pinned = value.where.kind === "provider" ? value.where.id : undefined;
+      const spanJob = span?.jobs.find(member => member.provider === pinned)?.job;
+      if (span && (!spanJob || !onStdin)) throw new TypeError("A Span member needs pinned placement and streaming stdin");
       // A submission larger than one peer frame is refused by every provider, so it is refused here. Placement
       // sets cpus and memoryMiB and adds one grant per mount, so the check counts their largest size.
       const sized = { ...value, cpus: 9999, memoryMiB: 99_999_999 };
       let bytes;
-      try { bytes = encodePeerJobStart({ kind: "guest", id: placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [], ...(onStdin && { stdin: true }) }).byteLength; }
+      try { bytes = encodePeerJobStart({ kind: "guest", id: spanJob ?? placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [],
+        ...(onStdin && { stdin: true }), ...(span && { span }) }).byteLength; }
       catch (error) { throw new TypeError(`Job ${index + 1}: ${error instanceof Error ? error.message : String(error)}`); }
       if (bytes + (value.mounts?.length ?? 0) * mountGrantAllowance > peerBulkBytes) {
         throw new TypeError(`Job ${index + 1}: A peer job submission takes at most 1 MiB with its mount grants`);
       }
-      return [index, { index, job: value, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
+      return [index, { index, job: value, spanJob, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
         mountable: undefined as ReadonlySet<ProviderId> | undefined }];
     }));
     type Queued = NonNullable<ReturnType<typeof pending.get>>;
@@ -351,7 +356,7 @@ export class EnrolledProviderPool {
       if (Option.isNone(grant.success) || remaining() <= 0) return park();
       const token = grant.success.value;
       if (self.registry.target(provider.id)?.url !== target.url) return retry("pre-dispatch", "Provider address changed before dispatch");
-      const id = parseJobId(rootJobIds.get(work.index) ?? randomUUID());
+      const id = parseJobId(work.spanJob ?? rootJobIds.get(work.index) ?? randomUUID());
       if (!id.ok) return yield* Effect.die(new Error(id.error.message));
       // A confirmed guest refusal can be retried. Keep the build associated with this run.
       if (work.job.root) rootJobIds.set(work.index, id.value);
@@ -393,11 +398,14 @@ export class EnrolledProviderPool {
       }
       if (remaining() <= 0) return park();
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
-      const outcome = yield* Effect.promise(stop => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
+      const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
         if (stop.aborted) return;
         if (event.type === "accepted") reservation.accepted = true;
         return onEvent?.(work.index, event);
-      }, { id: id.value, grants, ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) }));
+      }, { id: id.value, grants, ...(span && { span }), ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) });
+      const outcome = yield* (span
+        ? Effect.uninterruptible(Effect.promise(() => runGuest(signal ?? new AbortController().signal)))
+        : Effect.promise(runGuest));
       if (outcome.status === "refused") {
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         return retry("refused", why);

@@ -87,6 +87,46 @@ cat "$HOME/written"`], { env: { FABRIC_SPAN: "local" } });
   assert.ok(large <= small + 4, `guest creates grew with the home: ${small} for 4 files, ${large} for 3000 files`);
 });
 
+test("a native span checks image aliases for private scratch before sharing the home or placing an exec", { skip: built || !native?.available && "needs KVM" }, async t => {
+  readCurrentNativeImage(native.imageDir);
+  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  const busybox = cpioFile(gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
+  const applets = ["head", "wc", "chmod", "mkdir"].map(name => ({ path: `bin/${name}`, type: "symlink", target: "busybox" }));
+  const conflicts = [
+    { path: "span-local", type: "dir" },
+    { path: "span-local", type: "symlink", target: "/tmp" },
+  ];
+  for (const conflict of conflicts) {
+    const archive = join(fleet.directory, `root-${conflict.type}.tar`);
+    await writeFile(archive, busyboxRoot(busybox, [...applets, conflict]));
+    const diagnostics = [];
+    await assert.rejects(openSpan({ home: fleet.home, root: archive, cpus: 1, memoryMiB: 256,
+      signal: t.signal, onDiagnostic: (_provider, message) => diagnostics.push(message) }));
+    assert.match(diagnostics.join(""), /\/span-local is reserved.*already exists in the root/);
+  }
+  const home = join(fleet.directory, "root-home.tar");
+  await writeFile(home, busyboxRoot(busybox, applets, { type: "symlink", target: "/span-local" }));
+  const diagnostics = [];
+  const options = { home: fleet.home, cpus: 1, memoryMiB: 256, signal: t.signal,
+    onDiagnostic: (_provider, message) => diagnostics.push(message) };
+  await assert.rejects(openSpan({ ...options, root: home }));
+  assert.match(diagnostics.join(""), /shared \/root resolves to \/span-local and overlaps reserved \/span-local/);
+
+  await fleet.join("fleet-2");
+  const root = join(fleet.directory, "root-tool.tar");
+  await writeFile(root, busyboxRoot(busybox, [...applets,
+    { path: "usr/local/bin/ipc-tool", type: "symlink", target: "/span-local/tool" }]));
+  await using span = await openSpan({ ...options, root, origin: "fleet-1" });
+  const result = await span.run("/bin/sh", ["-ec", `printf '#!/bin/sh\\necho kept-local\\n' > /span-local/tool
+chmod +x /span-local/tool
+FABRIC_SPAN=remote /usr/local/bin/ipc-tool`], { env: { FABRIC_SPAN: "local" } });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout, "kept-local\n");
+  assert.deepEqual(result.processes.map(p => p.provider.name), ["fleet-1"]);
+  assert.equal((await span.close()).error, undefined);
+  assert.match(diagnostics.join(""), /member=fleet-1 .*local-scratch:[1-9]/);
+});
+
 test("a failed or cut-short seed archive publishes no tree and leaves no scratch directory", { skip: built || !native?.available && "needs KVM" }, async t => {
   readCurrentNativeImage(native.imageDir);
   const temporary = await mkdtemp(join(tmpdir(), "fabric-span-seed-"));
@@ -174,9 +214,10 @@ test("a span that names no providers takes the ready ones in name order, whateve
 test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
   const offers = [{ kind: "native-vm" }, { kind: "wasm" }];
   const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers, architecture: "arm64" } },
-    { capabilities: { id: "X64", name: "x64", backends: offers, architecture: "amd64" } }];
+    { capabilities: { id: "X64", name: "x64", backends: offers, architecture: "amd64" } },
+    { capabilities: { id: "PORTABLE", name: "portable", backends: [{ kind: "wasm" }], architecture: "arm64" } }];
   const agent = new Uint8Array(1);
-  assert.deepEqual([...(await prepareSpanMembers(selected, undefined, agent)).wasmOnly], ["X64"]);
+  assert.deepEqual([...(await prepareSpanMembers(selected, undefined, agent)).wasmOnly], ["X64", "PORTABLE"]);
   await assert.rejects(prepareSpanMembers(selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 runs linux\/amd64/);
   // Every member boots the same root, so a root's platform must be every member's.
   assert.doesNotThrow(() => spanRootFits(selected, undefined));
@@ -190,9 +231,11 @@ test("a span's export and scratch directory go once its member jobs settle, with
   const open = async (closeEarly) => {
     const outer = new AbortController();
     const scheduled = [];
+    const backends = [];
     const settle = Promise.withResolvers();
     // Each member job sees its cancel but settles only when the test lets it, as a guest still detaching its mounts does.
-    const scripted = { schedule: async (request, { signal, mounts }) => {
+    const scripted = { schedule: async (request, { signal, mounts, backend }) => {
+      backends.push(backend);
       scheduled.push(mounts.at(-1).export);
       await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
       await settle.promise;
@@ -217,6 +260,7 @@ test("a span's export and scratch directory go once its member jobs settle, with
     if (closed) await assert.rejects(closed, /caller stopped/);
     await span.ended();
     assert.deepEqual(await readdir(staging), [], "the scratch directory is gone once the jobs settle");
+    assert.deepEqual(backends, [undefined, undefined], "unpinned members retain provider backend selection");
     assert.equal(await withdrawExport(fleet.home, scheduled[0]), false, "the provider no longer exports the span's directory");
     assert.deepEqual(await readdir(memory), [], "the span wrote nothing to the ambient TMPDIR");
   };

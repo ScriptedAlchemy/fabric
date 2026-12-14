@@ -11,7 +11,7 @@ import { bootId, hostSnapshot, sha256 } from "./snapshot.mjs";
 const producer = "/work/producer.sh";
 const emit = value => console.log(JSON.stringify(value));
 
-export function verifyTopology(topology, hosts, report) {
+export function verifyTopology(topology, hosts, report, { minStdout = 1 } = {}) {
   const roles = ["caller", "origin", "peer"];
   assert.equal(new Set(roles.map(role => hosts[role]?.machineIdSha256)).size, roles.length, "Expected three distinct physical hosts");
   for (const role of roles) {
@@ -38,6 +38,21 @@ export function verifyTopology(topology, hosts, report) {
     verifyTransfer("mount", "tls", topology[role].lan, caller.lan, shared);
     if (role === "peer") verifyTransfer("mount", "rdma", peer.direct, origin.direct, "/work");
     else assert.ok(!member.transfers.some(item => item.kind === "mount" && item.at === "/work"));
+  }
+  const [alpha, beta] = ["origin", "peer"].map(role => report.members.find(member => member.provider.name === role));
+  const [atOrigin, atPeer] = [[alpha, beta, origin, peer], [beta, alpha, peer, origin]].map(([member, other, here, there]) => {
+    const links = member.transfers.filter(transfer => transfer.kind === "span-link");
+    assert.equal(links.length, 1, member.provider.name + " Span stream link count");
+    const link = links[0];
+    assert.equal(link.peer, other.provider.id, "Span stream provider identity");
+    assert.equal(link.protocol, "tls", "Span stream protocol");
+    assert.deepEqual(link.links, [{ sender: here.direct, receiver: there.direct }], "Span stream endpoints");
+    return link;
+  });
+  assert.deepEqual(atOrigin.received, atPeer.sent, "Placed stream byte counts");
+  assert.deepEqual(atOrigin.sent, atPeer.received, "Placed credit byte counts");
+  for (const bytes of [atPeer.sent.stdout, atPeer.received.credit]) {
+    assert.ok(Number.isSafeInteger(bytes) && bytes >= minStdout, "Missing placed stream or credit bytes");
   }
 }
 
@@ -151,7 +166,8 @@ async function measure() {
     const image = "build/native-vm/arm64/";
     const hashes = Object.fromEntries(["Image", "initramfs.cpio.gz", "manifest.json"].map(file => [file, sha256(readFileSync(image + file))]));
     const { openSpan } = await import("../../../packages/cli/src/span-open.ts");
-    emit({ setup: { checkout, caller: hostname(), callerPid: process.pid, node: process.version, cpus, memoryMiB, cases,
+    const streamPath = "provider-tls";
+    emit({ setup: { checkout, streamPath, caller: hostname(), callerPid: process.pid, node: process.version, cpus, memoryMiB, cases,
       topology, hashes, ...(archiveInput && { archiveInput }) } });
     const streamHashes = new Map(plans.filter(plan => plan.kind === "stream").map(plan =>
       [plan, expectedBytes(plan.producers, plan.bytes, "relay-check")]));
@@ -174,6 +190,7 @@ async function measure() {
         onDiagnostic(provider, text) { diagnostics.push({ provider: provider.name, text }); } });
       const openMs = performance.now() - awaiting;
       let archivePreparation;
+      let minStdout = 0;
       try {
         const boot = await span.run("/bin/sh", ["-ec", 'cat ' + bootId + '; FABRIC_SPAN=remote /work/producer.sh boot'], { env: { FABRIC_SPAN: "local" } });
         const bootIds = boot.stdout.trim().split("\n");
@@ -213,6 +230,7 @@ async function measure() {
               ...(kind === "archive" && { archive }) };
             try {
               verifySample(result, { hashes: sampleHashes, origin: "origin", peer: "peer", producers, members: span.members });
+              if (mode === "relay") minStdout += payloadBytes;
               assert.ok(Number(after.caller.load.split(" ")[0]) <= 10, "Acer load exceeds 10 after " + trial + ": " + after.caller.load);
             } catch (error) {
               sample.failure = error.message;
@@ -227,7 +245,7 @@ async function measure() {
           ...(archivePreparation && { archivePreparation }) } });
         assert.equal(report.error, undefined);
         assert.equal(report.cleanup, undefined);
-        verifyTopology(topology, startup, report);
+        verifyTopology(topology, startup, report, { minStdout: Math.max(1, minStdout) });
         if (archiveInput) verifyArchiveMount(archiveInput, report);
         for (const member of report.members) {
           assert.equal(member.backend?.hypervisor, "kvm");

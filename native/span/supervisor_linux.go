@@ -616,7 +616,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	if d.Where == Local {
 		return nil, d, tgid
 	}
-	program, ok := s.program(tid, file)
+	program, resolved, ok := s.program(tid, file)
 	if !ok {
 		return local(ReasonNotRunnable)
 	}
@@ -638,9 +638,14 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
 		return local(ReasonNotText)
 	}
-	// /dev/shm is private to each member, so a process told to use something there must run where it was made.
-	if mentionsDevShm(cwd, file, argv, env) {
+	if strings.HasPrefix(resolved, "/dev/shm/") || mentionsPath("/dev/shm", cwd, program, argv, env) {
 		return local(ReasonDevShm)
+	}
+	if m.diskScratch && (strings.HasPrefix(resolved, localScratch+"/") || mentionsPath(localScratch, cwd, program, argv, env)) {
+		return local(ReasonLocalScratch)
+	}
+	if m.diskScratch && hasScratchArgument(tid, argv[1:]) {
+		return local(ReasonLocalScratch)
 	}
 	creds, err := callerCredentials(tid)
 	if err != nil {
@@ -786,10 +791,29 @@ func (s *supervisor) stdioPipe(tid int, root string) bool {
 	return false
 }
 
-func mentionsDevShm(cwd, file string, argv, env []string) bool {
-	return slices.ContainsFunc(append(append([]string{cwd, file}, argv...), env...), func(v string) bool {
-		return strings.Contains(v, "/dev/shm")
-	})
+func hasScratchArgument(tid int, args []string) bool {
+	const pathOnly = 0x200000 // Linux O_PATH resolves the name without opening a device or blocking on a FIFO.
+	root := "/proc/" + strconv.Itoa(tid) + "/root"
+	for _, arg := range args {
+		if !path.IsAbs(arg) {
+			continue
+		}
+		fd, err := syscall.Open(root+arg, pathOnly|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			continue
+		}
+		target, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
+		syscall.Close(fd)
+		if err == nil && (target == localScratch || strings.HasPrefix(target, localScratch+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsPath(dir, cwd, file string, argv, env []string) bool {
+	namesDir := func(value string) bool { return strings.Contains(value, dir) }
+	return namesDir(cwd) || namesDir(file) || slices.ContainsFunc(argv, namesDir) || slices.ContainsFunc(env, namesDir)
 }
 
 func allText(values ...string) bool {
@@ -801,42 +825,40 @@ func allText(values ...string) bool {
 	return true
 }
 
-// program returns the path another member should exec for file, or false when the caller would not
-// exec a program another member can start: a regular executable file that begins with an ELF header or #!,
-// under a root where the stub path is the stub. BusyBox runs its applets through /proc/self/exe, which
-// names the caller's own executable.
-func (s *supervisor) program(tid int, file string) (string, bool) {
+func (s *supervisor) program(tid int, file string) (string, string, bool) {
 	task := "/proc/" + strconv.Itoa(tid)
 	var st syscall.Stat_t
 	if syscall.Stat(task+"/root"+stubPath, &st) != nil || st.Dev != s.stubID[0] || st.Ino != s.stubID[1] {
-		return "", false
+		return "", "", false
 	}
+	// BusyBox invokes applets through /proc/self/exe, which refers to the caller.
 	if file == "/proc/self/exe" {
 		exe, err := os.Readlink(task + "/exe")
 		if err != nil {
-			return "", false
+			return "", "", false
 		}
 		file = exe
 	} else if strings.HasPrefix(path.Clean(file), "/proc/") {
-		return "", false
+		return "", "", false
 	}
 	full := task + "/root" + file
 	if !path.IsAbs(file) {
 		full = task + "/cwd/" + file
 	}
 	if syscall.Stat(full, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0o111 == 0 {
-		return "", false
+		return "", "", false
 	}
 	f, err := os.Open(full)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	defer f.Close()
 	head := make([]byte, 4)
-	if n, _ := f.Read(head); n < 2 {
-		return "", false
+	if n, _ := f.Read(head); n < 2 || (!bytes.Equal(head, []byte("\x7fELF")) && !bytes.HasPrefix(head, []byte("#!"))) {
+		return "", "", false
 	}
-	return file, bytes.Equal(head, []byte("\x7fELF")) || bytes.HasPrefix(head, []byte("#!"))
+	resolved, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
+	return file, resolved, err == nil
 }
 
 // opened runs when an exec opens the stub file, after the kernel has copied the path.
@@ -992,4 +1014,5 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 		m.toHub.push(Closed{ID: link.id, FD: 1})
 		m.toHub.push(Closed{ID: link.id, FD: 2})
 	}
+	m.toHub.push(StubDone{ID: link.id})
 }

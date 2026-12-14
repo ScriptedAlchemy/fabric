@@ -39,11 +39,17 @@ export function containerPlan(argv = [], { image = containerImage, uid = process
   }
   const script = [
     "set -e",
+    `mode=$(node -p 'require("node:fs").statSync(".").mode')`,
+    'if (( (mode & 0022) && !(mode & 01000) )); then',
+    '  echo "The container cannot stage a release cache below a checkout others can write without the sticky bit. Use a private checkout." >&2',
+    "  exit 1",
+    "fi",
     // Fail on the missing tool rather than on whatever test needs it first.
     `for tool in ${containerTools.join(" ")}; do command -v "$tool" >/dev/null || { echo "the container image has no $tool" >&2; exit 1; }; done`,
     'TMPDIR="$(mktemp -d /work/.tc.XXXXXX)"',
     `trap 'rm -rf -- "$TMPDIR"' EXIT`,
     "export TMPDIR",
+    "export FABRIC_TEST_OFFLINE=1",
     `node scripts/test.mjs --project node ${selectors.map(quote).join(" ")}`,
   ].join("\n");
   return [
@@ -64,6 +70,7 @@ if (import.meta.main) {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log("Usage: npm run test:container -- [--kvm] [test paths or quoted globs]");
+    console.log("Use a built checkout that other users cannot write, or one protected by the sticky bit.");
   } else if (spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8" }).status !== 0) {
     console.error("needs Docker to run the tests in a container");
     process.exitCode = 1;

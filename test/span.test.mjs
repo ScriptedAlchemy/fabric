@@ -13,12 +13,13 @@ import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { publishExport } from "../packages/cli/src/share.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
-import { buildMapwrite, spanBuildUnavailable } from "../scripts/build-span.mjs";
+import { buildMapwrite, buildSpanProof, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 const apple = process.platform === "darwin" && process.arch === "arm64";
+const providerFloor = process.env.FABRIC_HOST_MEMORY_FLOOR_MIB;
 const native = kvm || apple ? await checkNative() : undefined;
 const runNative = kvm || native?.available;
 
@@ -34,6 +35,7 @@ IFS= read -r old < /work/grown
 IFS= read -r fresh < /work/fresh
 IFS= read -r grown < /work/grown
 printf 'read-back %s|%s|%s\\n' "$old" "$fresh" "$grown" >&2
+FABRIC_SPAN=remote /bin/cat /work/input </dev/null | FABRIC_SPAN=local /bin/sha256sum
 i=1
 while [ "$i" -le 40 ]; do
   /bin/sha256sum /work/input > "/work/$OUT/$i"
@@ -46,7 +48,7 @@ for (const backend of ["wasm", "native-vm"]) {
   const skip = built || backend === "native-vm" && !runNative && (apple ? "needs Apple Virtualization" : "needs KVM");
   test(`fabric span uses real ${backend} guests, a shared export and a streamed root command`, { skip }, async t => {
     if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === (kvm ? "kvm" : "vz"), native?.reason);
-    await using fleet = await startLoopbackFleet(t.signal);
+    await using fleet = await startLoopbackFleet(t.signal, providerFloor ? ["--memory-floor-mib", providerFloor] : []);
     await fleet.join("fleet-2");
     const root = join(fleet.directory, "shared");
     const input = Buffer.alloc(256 * 1024, 108);
@@ -66,7 +68,7 @@ for (const backend of ["wasm", "native-vm"]) {
       child.stdin.end("stdin reached the origin\n");
       const [stdout, stderr, [code]] = await Promise.all([buffer(child.stdout), buffer(child.stderr), closed]);
       assert.equal(code, 19, stderr.toString());
-      assert.equal(stdout.toString(), "stdin reached the origin\n");
+      assert.equal(stdout.toString(), "stdin reached the origin\n" + digest + "  -\n");
       assert.match(stderr.toString(), /^records-verified$/m);
       assert.match(stderr.toString(), /^read-back old\|written on fleet-2\|written on fleet-2$/m);
       const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr.toString())?.[1] ?? assert.fail(stderr.toString()));
@@ -80,12 +82,18 @@ for (const backend of ["wasm", "native-vm"]) {
       // The exporter's own member reaches the export in process, so only the other member records a mount transfer.
       assert.equal(receipt.members.filter(member =>
         member.transfers.some(transfer => transfer.kind === "mount" && transfer.at === "/work")).length, 1);
+      const origin = receipt.members.find(member => member.provider.name === "fleet-1");
+      const target = receipt.members.find(member => member.provider.name === "fleet-2");
+      assert.ok(origin.transfers.some(transfer => transfer.kind === "span-link" &&
+        transfer.peer === target.provider.id && transfer.received.stdout >= input.length), stderr.toString());
+      assert.ok(target.transfers.some(transfer => transfer.kind === "span-link" &&
+        transfer.peer === origin.provider.id && transfer.sent.stdout >= input.length && transfer.received.credit > 0), stderr.toString());
       const records = (await readFile(record, "utf8")).trimEnd().split("\n").map(line => JSON.parse(line));
       assert.equal(records.length, receipt.members.reduce((total, member) => total + member.processes, 0));
       const workers = records.filter(entry => entry.provider.name === "fleet-2" && entry.argv0 === "/bin/sha256sum");
       assert.equal(workers.length, 40);
       assert.equal(records.filter(entry => entry.provider.name === "fleet-2" && entry.argv0 === "/bin/cp").length, 2);
-      assert.equal(records.length, 43);
+      assert.equal(records.length, 44);
       assert.ok(records.every(entry => typeof entry.userMs === "number" && entry.maxRssKiB >= 0 && entry.end >= entry.start));
       const outputs = await readdir(join(root, "span"));
       assert.equal(outputs.length, 40);
@@ -121,6 +129,9 @@ for (const backend of ["wasm", "native-vm"]) {
           for (const path of ["/", "/tmp", "/var/tmp", "/run", "/root"]) assert.ok(!lines.includes(`memory ${path}`), mounts.stdout);
           assert.equal(await remoteShells(), 1);
           await rm(join(root, "mounts.sh"));
+        } else {
+          const disk = await span(["fleet-1"], "test ! -e /span-local && ! mkdir /span-local 2>/dev/null && echo absent");
+          assert.equal(disk.stdout, "absent\n", disk.stderr);
         }
         // /dev/shm is private to each member.
         await writeFile(join(root, "marker.sh"), 'echo "$1" > /dev/shm/marker-$1; echo $(ls /dev/shm | grep marker)\n');
@@ -148,11 +159,63 @@ for (const backend of ["wasm", "native-vm"]) {
         // A mount the span's own directories would hide is refused: /tmp before any guest starts, the home in the member.
         const hidden = await span(["fleet-1"], "true", ["--mount", "span-proof:/tmp/project"]);
         assert.match(hidden.stderr, /cannot also mount span-proof at \/tmp\/project/, hidden.stderr);
+        for (const at of ["/span-local", "/span-local/project"]) {
+          const reserved = await span(["fleet-1"], "echo ran", ["--mount", `span-proof:${at}`]);
+          assert.match(reserved.stderr, /\/span-local is reserved/, reserved.stderr);
+          assert.equal(reserved.stdout, "");
+        }
         const home = await span(["fleet-1"], "true", ["--mount", "span-proof:/root/project"]);
         assert.notEqual(home.code ?? 0, 0, home.stderr);
         assert.match(home.stderr, /the export mounted at \/root\/project would be hidden by the span's shared \/root/, home.stderr);
         // /tmp lives in its own export for the run, so the user's export holds only what the commands and this test wrote there.
         assert.deepEqual((await readdir(root)).sort(), ["fresh", "grown", "input", "marker.sh", "note", "probe.sh", "span"]);
+      });
+
+      if (backend === "native-vm") await t.test("Unix sockets live on the native member's private work disk",
+        { skip: spanBuildUnavailable() ?? false }, async () => {
+        const proof = "/work/span-proof";
+        await copyFile(buildSpanProof(join(fleet.directory, "proof-tools")), join(root, "span-proof"));
+        await chmod(join(root, "span-proof"), 0o755);
+        await writeFile(join(root, "local-disk.sh"), `set -e
+test "$(stat -c %a /span-local)" = 1777
+awk '$2 == "/span-local" && $3 == "overlay" && index($4, "upperdir=/run/fabric/work/upper") { found = 1 }
+  END { exit !found }' /proc/mounts
+echo "$1" > /span-local/"$1"
+test ! -e /span-local/"$2"
+${proof} listen-unix /span-local/"$1.sock"
+test ! -e /span-local/"$1.sock"
+if error=$(${proof} listen-unix /tmp/"$1.sock" 2>&1); then exit 1; fi
+case "$error" in *"operation not supported") ;; *) echo "$error" >&2; exit 1 ;; esac
+echo "$1"
+`);
+        const records = join(fleet.directory, "local-disk.jsonl");
+        const command = `test "$(pwd)" = /span-local
+cd /
+unset OLDPWD
+/bin/sh /work/local-disk.sh origin peer
+FABRIC_SPAN=remote /bin/sh /work/local-disk.sh peer origin
+FABRIC_SPAN=remote /bin/cat /span-local/origin
+TMPDIR=/span-local FABRIC_SPAN=remote /bin/sh -ec 'test -f "$TMPDIR/origin"; echo env-local'
+FABRIC_SPAN=remote /bin/sh -ec 'test -f /span-local/origin; echo body-local'
+printf '#!/bin/sh\necho exec-local\n' > /span-local/tool
+chmod +x /span-local/tool
+FABRIC_SPAN=remote /span-local/tool
+cd /span-local
+FABRIC_SPAN=remote /bin/sh -ec 'test -f origin; echo cwd-local'
+/bin/busybox su -s /bin/sh nobody -c '
+  test "$(id -u)" = 65534 &&
+  ! rm /span-local/origin 2>/dev/null &&
+  ${proof} listen-unix /span-local/unprivileged &&
+  echo non-root'`;
+        const { stdout, stderr } = await fleet.run(["span", "--provider", "fleet-1", "--provider", "fleet-2",
+          "--origin", "fleet-1", "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work",
+          "--record", records, "--cwd", "//span-local", "--env", "FABRIC_SPAN=local", "--", "/bin/sh", "-ec", command]);
+        assert.equal(stdout, "origin\npeer\norigin\nenv-local\nbody-local\nexec-local\ncwd-local\nnon-root\n", stderr);
+        const placed = (await readFile(records, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+        assert.deepEqual(placed.filter(entry => entry.provider.name === "fleet-2").map(entry => entry.argv0), ["/bin/sh"]);
+        assert.match(stderr, /reasons=.*local-scratch:5/);
+        await rm(join(root, "local-disk.sh"));
+        await rm(join(root, "span-proof"));
       });
 
       await t.test("one span member at a time maps a shared file writable", { skip: spanBuildUnavailable() ?? false }, async () => {
@@ -258,6 +321,34 @@ wait`], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
           }
         });
       }
+      await t.test("a separate enrolled caller receives only the root's two digests", async () => {
+        await fleet.join("fleet-3");
+        const streams = [Buffer.alloc(2 * 1024 * 1024, 0), Buffer.alloc(2 * 1024 * 1024, 255)];
+        await Promise.all(streams.map((bytes, i) => writeFile(join(root, "binary-" + i), bytes)));
+        const hashes = streams.map(bytes => createHash("sha256").update(bytes).digest("hex"));
+        const { stdout, stderr } = await fleet.run(["span", "--provider", "fleet-1", "--provider", "fleet-2",
+          "--origin", "fleet-1", "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work",
+          "--env", "FABRIC_SPAN=local", "--", "/bin/sh", "-ec", [
+            'FABRIC_SPAN=remote /bin/cat /work/binary-0 </dev/null | /bin/sha256sum',
+            'FABRIC_SPAN=remote /bin/sh -c "cat /work/binary-1 >&2" </dev/null 2>&1 >/dev/null | /bin/sha256sum >&2',
+          ].join("\n")], "fleet-3");
+        assert.equal(stdout, hashes[0] + "  -\n");
+        assert.ok(stderr.includes(hashes[1] + "  -\n"), stderr);
+        const report = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr)?.[1] ?? assert.fail(stderr));
+        const [origin, target] = report.members;
+        assert.equal(origin.provider.name, "fleet-1");
+        assert.equal(target.provider.name, "fleet-2");
+        assert.equal(target.processes, 2);
+        const fromOrigin = origin.transfers.find(transfer => transfer.kind === "span-link");
+        const fromTarget = target.transfers.find(transfer => transfer.kind === "span-link");
+        assert.equal(fromOrigin.peer, target.provider.id);
+        assert.equal(fromTarget.peer, origin.provider.id);
+        assert.deepEqual(fromOrigin.received, { stdout: streams[0].length, stderr: streams[1].length, credit: 0 });
+        assert.deepEqual(fromTarget.sent, fromOrigin.received);
+        assert.equal(fromOrigin.sent.credit, streams[0].length + streams[1].length);
+        assert.deepEqual(fromOrigin.sent, fromTarget.received);
+      });
+
     } finally {
       response.destroy();
     }

@@ -24,7 +24,11 @@ fabric bench span --workload mix --image fabric-span-mix:real \
 
 The native guest runs with loopback only. Chromium reuses a browser to print the repository's 23 Markdown
 documents four times. PDF text extraction checks the source document marker
-in each print. Its profile stays in its default guest temporary directory.
+in each print. The benchmark gives the browser a fresh temporary directory
+on the guest’s work disk. The shell removes it on success or error. A hard kill
+can leave that directory until the guest shuts down. A later command gets a fresh directory.
+Native Span members use `/span-local`. Ordinary fleet jobs use `/tmp`.
+The PDF files and proof go to the benchmark export.
 
 The package installation uses `npm ci --offline` and checks the installed versions
 and workspace links against the lockfile. Build and test jobs prepare separate

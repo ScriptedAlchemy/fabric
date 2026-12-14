@@ -172,7 +172,9 @@ func (m *member) startFailed(st *starting, err error) {
 	delete(m.unstarted, st.n)
 	m.mu.Unlock()
 	if err != nil {
-		m.toHub.push(exitError(st.spawn.ID, err))
+		exit := exitError(st.spawn.ID, err)
+		exit.NeverStarted = true
+		m.toHub.push(exit)
 		return
 	}
 	sig := int(syscall.SIGKILL)

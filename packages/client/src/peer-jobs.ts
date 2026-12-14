@@ -10,6 +10,7 @@ import { encodePeerJobInput, encodePeerJobStart, jobInputError, jobInputWriter, 
   peerJobControl, peerJobRecordReader, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobRefusal, PeerJobStart, PeerJobWriter } from "@fabric/contract/peer";
 import type { LinkInterface } from "@fabric/contract/transports";
+import type { SpanJob } from "@fabric/contract/span";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerSession } from "@fabric/peer";
 import { untilAbort } from "./abort.ts";
@@ -152,7 +153,7 @@ export class PeerJobClient {
     session.frames.signal.addEventListener("abort", closed, { once: true });
     const stopJob = () => {
       if (session.frames.signal.aborted) return;
-      void session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.cancel }, session.frames.signal, { unref: true })
+      return session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.cancel }, session.frames.signal, { unref: !start.span })
         .catch(() => {});
     };
     const cancel = () => {
@@ -168,13 +169,15 @@ export class PeerJobClient {
         admission.signal.throwIfAborted();
       } catch (error) {
         // A job admitted after this call was abandoned still belongs to this stream until cancelled.
-        stopJob();
+        const stopped = stopJob();
+        if (start.span) await stopped;
         if (signal.aborted) throw signal.reason;
         return { lost: `The submission got no answer: ${message(error)}`, admitted: false };
       }
       const parsed = parsePeerJobReply(reply);
       if (!parsed.ok) {
-        stopJob();
+        const stopped = stopJob();
+        if (start.span) await stopped;
         return { lost: `Invalid provider job reply: ${parsed.error.message}`, admitted: false };
       }
       if ("refused" in parsed.value) return { refused: parsed.value.refused };
@@ -209,12 +212,13 @@ export class PeerJobClient {
 
   /** Run a guest job. A refusal comes back as a refused outcome; a lost submission is never retried. */
   async runGuest(target: ProviderAddress, grant: string, job: GuestJob, signal: AbortSignal, onEvent: ObserveJob,
-    { id, grants, onStdin }: { readonly id: JobId; readonly grants: readonly MountGrant[]; onStdin?: (writer: PeerJobWriter) => void }): Promise<JobOutcome> {
+    { id, grants, onStdin, span }: { readonly id: JobId; readonly grants: readonly MountGrant[]; span?: SpanJob;
+      onStdin?: (writer: PeerJobWriter) => void }): Promise<JobOutcome> {
     const provider = target.id;
     const mounts = (job.mounts ?? []).map(parseMount);
     let result: PeerJobResult;
-    try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants, ...(onStdin && { stdin: true }) },
-      { signal, onEvent, ...(onStdin && { onStdin }) }); }
+    try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants,
+      ...(onStdin && { stdin: true }), ...(span && { span }) }, { signal, onEvent, ...(onStdin && { onStdin }), settle: !!span }); }
     catch (error) {
       return { status: "unknown", provider, reason: message(error) };
     }

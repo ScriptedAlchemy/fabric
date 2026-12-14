@@ -1,4 +1,6 @@
-# Measure the Span process relay for issue 59
+# Measure Span process streams for issue 59
+
+New samples record `setup.streamPath` as `provider-tls`. The `relay` arm sends full output over the provider link. The `digest` arm sends the compact digest from the placed process. The [historical relay record](../../../demos/cluster/results/span-process-relay-issue-59-2026-12-14.json) predates direct streams and keeps its original samples.
 
 Use three physical hosts. Run the caller and its enrolled provider on one host and one guest provider on each of the other two. Keep the caller on its wired LAN and let the guest providers advertise their direct links. Use the same ARM64 KVM image on both guest hosts and in the caller checkout for digest verification.
 
@@ -37,7 +39,7 @@ For a stream-only run, omit the archives. Publish the producer with `fabric shar
 
 Check `fabric ls` on the caller host and `fabric route origin` on the peer. Make a topology JSON file with a `caller`, `origin` and `peer` object. Each has the helper's `ssh` host name, its `tag`, observed `host` name, `machineIdSha256`, `lan` address and `interfaces` array with the LAN interface first. Add `home` to the caller and `direct` addresses to the guest hosts using the route selected by the peer. For any run that includes `archive`, set `origin.relayInput` to `input` or its absolute path on the origin, and set `archiveSha256` to the two hashes in archive order. Copy this file to `topology.json` in the caller checkout. The issue 59 record contains the lab endpoints and example topology.
 
-From the controller, pass the same topology file to the wrapper. Start with a one-round diagnostic to verify the receipts and tune output size and write size before collecting five alternating pairs. The command below uses the historical equal-payload sizes. Use the sizes selected by the diagnostic for the reported run. The wrapper preflights all three hosts, takes the caller guard first, then lets the lab helper take both guest-host guards in its fixed order. The command requires pinned TLS job receipts over the caller's LAN and a RoCEv2 input mount between the guest hosts.
+From the controller, pass the same topology file to the wrapper. Start with a one-round diagnostic to verify the receipts and tune output size and write size before collecting five alternating pairs. The command below uses the historical equal-payload sizes. Use the sizes selected by the diagnostic for the reported run. The wrapper preflights all three hosts, takes the caller guard first, then lets the lab helper take both guest-host guards in its fixed order. The command requires pinned TLS job receipts over the caller's LAN, a RoCEv2 input mount, and matching TLS stream receipts on the direct provider endpoints.
 
 ```sh
 python3 scripts/measure-span/relay/run.py --helper-directory "$RUN/bin" \

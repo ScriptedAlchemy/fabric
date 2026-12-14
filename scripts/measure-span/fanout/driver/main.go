@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -24,10 +25,51 @@ type frame struct {
 	T      string `json:"t"`
 	ID     string `json:"id"`
 	FD     int    `json:"fd"`
-	Data   []byte `json:"data"`
+	Bytes  int    `json:"-"`
 	Status *int   `json:"status"`
 	Signal *int   `json:"signal,omitempty"`
 	Error  *string
+}
+
+const rootID = "00000000-0000-0000-0000-000000000000"
+const streamID = "00000000-0000-0000-0000-000000000001"
+
+func childID(i int) string {
+	return fmt.Sprintf("00000000-0000-0000-0000-%012x", i+2)
+}
+
+func readFrame(r *bufio.Reader) (frame, error) {
+	prefix, err := r.Peek(1)
+	if err != nil {
+		return frame{}, err
+	}
+	if prefix[0] != 0 {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return frame{}, io.ErrUnexpectedEOF
+		}
+		var f frame
+		if err := json.Unmarshal(line, &f); err != nil {
+			return frame{}, err
+		}
+		if f.T == "out" {
+			return frame{}, fmt.Errorf("expected binary Span output")
+		}
+		return f, nil
+	}
+	var header [22]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return frame{}, err
+	}
+	size := binary.LittleEndian.Uint32(header[2:])
+	if size == 0 || size > 64<<10 || header[1] < 1 || header[1] > 2 {
+		return frame{}, fmt.Errorf("invalid Span output header")
+	}
+	if _, err := r.Discard(int(size)); err != nil {
+		return frame{}, io.ErrUnexpectedEOF
+	}
+	id := fmt.Sprintf("%x-%x-%x-%x-%x", header[6:10], header[10:12], header[12:14], header[14:16], header[16:22])
+	return frame{T: "out", ID: id, FD: int(header[1]), Bytes: int(size)}, nil
 }
 
 type latency struct {
@@ -146,6 +188,10 @@ func main() {
 	var fanoutStart, fanoutEnd, lastOut time.Time
 	var maxGap time.Duration
 	var streamBytes, windowBytes int
+	children := make(map[string]string, n)
+	for i := range n {
+		children[childID(i)] = "p" + strconv.Itoa(i)
+	}
 	sent := map[string]time.Time{}
 	done := map[string]time.Time{}
 	statuses := map[string]frame{}
@@ -158,7 +204,7 @@ func main() {
 		defer close(readerDone)
 		reader := bufio.NewReaderSize(stdout, 1<<20)
 		for {
-			line, err := reader.ReadBytes('\n')
+			f, err := readFrame(reader)
 			if err != nil {
 				mu.Lock()
 				if !stopping || err != io.EOF {
@@ -167,19 +213,15 @@ func main() {
 				mu.Unlock()
 				return
 			}
-			var f frame
-			if json.Unmarshal(line, &f) != nil {
-				continue
-			}
 			now := time.Now()
 			mu.Lock()
 			switch {
 			case f.T == "hello":
 				helloOnce.Do(func() { close(hello) })
-			case f.ID == "stream" && f.T == "out":
-				streamBytes += len(f.Data)
+			case f.ID == streamID && f.T == "out" && f.FD == 1:
+				streamBytes += f.Bytes
 				if !fanoutStart.IsZero() && fanoutEnd.IsZero() {
-					windowBytes += len(f.Data)
+					windowBytes += f.Bytes
 					from := lastOut
 					if from.Before(fanoutStart) {
 						from = fanoutStart
@@ -192,16 +234,24 @@ func main() {
 				}
 				lastOut = now
 				if !stopping {
-					_ = send(map[string]any{"t": "credit", "id": "stream", "fd": 1, "bytes": len(f.Data)})
+					_ = send(map[string]any{"t": "credit", "id": streamID, "fd": 1, "bytes": f.Bytes})
 				}
 				if streamBytes > 64<<20 {
 					warmOnce.Do(func() { close(warm) })
 				}
-			case f.T == "exit" && f.ID == "stream":
+			case f.T == "exit" && f.ID == streamID:
 				if !stopping {
 					failures = append(failures, "stream exited before shutdown")
 				}
+			case f.T == "out":
+				_ = send(map[string]any{"t": "credit", "id": f.ID, "fd": f.FD, "bytes": f.Bytes})
 			case f.T == "exit":
+				label, ok := children[f.ID]
+				if !ok {
+					failures = append(failures, f.ID+": unknown process")
+					break
+				}
+				f.ID = label
 				if sent[f.ID].IsZero() || !done[f.ID].IsZero() {
 					failures = append(failures, f.ID+": unexpected or duplicate exit")
 					break
@@ -242,6 +292,9 @@ func main() {
 		case <-event:
 			return nil
 		case <-readerDone:
+			if event == readerDone {
+				return nil
+			}
 			return fmt.Errorf("member output stopped before %s", stage)
 		case <-timer.C:
 			return fmt.Errorf("timed out waiting for %s", stage)
@@ -252,7 +305,7 @@ func main() {
 		if err := await(hello, 30*time.Second, "member hello"); err != nil {
 			return err
 		}
-		if err := send(map[string]any{"t": "spawn", "id": "stream", "root": "r", "path": "/bin/cat",
+		if err := send(map[string]any{"t": "spawn", "id": streamID, "root": rootID, "path": "/bin/cat",
 			"argv": []string{"cat", "/dev/zero"}, "env": []string{"FABRIC_SPAN=local"}, "cwd": "/", "stdin": "null-device"}); err != nil {
 			return err
 		}
@@ -273,7 +326,7 @@ func main() {
 			sent[id] = time.Now()
 			mu.Unlock()
 			if err := send(map[string]any{
-				"t": "spawn", "id": id, "root": "r", "path": executable, "argv": []string{executable},
+				"t": "spawn", "id": childID(i), "root": rootID, "path": executable, "argv": []string{executable},
 				"env": []string{"FABRIC_SPAN=local", "PATH=/usr/bin:/bin"}, "cwd": "/", "stdin": "null-device",
 				"uid": os.Getuid(), "gid": os.Getgid(), "groups": groupIDs, "umask": 0o022,
 			}); err != nil {
@@ -292,7 +345,7 @@ func main() {
 	mu.Lock()
 	stopping = true
 	mu.Unlock()
-	if err := send(map[string]any{"t": "signal", "id": "stream", "signal": 9}); err != nil {
+	if err := send(map[string]any{"t": "signal", "id": streamID, "signal": 9}); err != nil {
 		mu.Lock()
 		failures = append(failures, "stop stream: "+err.Error())
 		mu.Unlock()

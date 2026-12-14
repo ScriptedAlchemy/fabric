@@ -1,118 +1,84 @@
-# Run separate builds and publish verified results
+# Test packages in private copies and publish the results together
 
-`fabric groups` runs each command of a plan in its own native guest from one image. Each guest has a private writable root, its own `/tmp` and its own local sockets. Fabric publishes the declared outputs together, and only after every group succeeds and every output passes its check.
+`fabric groups` gives each command of a plan its own native guest and its own writable copy of one checkout. Fabric publishes the declared outputs only after every group succeeds. Use it when commands would collide on shared paths, such as two builds that write `dist/`, or when you want all results or none. Pick [fleet jobs](fleet-jobs.md) when commands can share one live directory, and [Span](../span.md) when one command's processes should share files as they run.
 
-Use groups when commands can run apart but would collide on shared paths, such as two builds that both write `dist/`. Keep processes that share live state in one group. For one command whose children share files across guests, use [Span](../span.md#open-a-span).
+The session below ran on December 14, 2026, at Fabric `19ec728b`, on two GX10s: alpha on `node-alpha` and beta on `node-beta`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7` with its dependencies already installed. It is a functional check, so this page gives no times.
 
 ## What you need
 
-- The [two-provider lab](providers.md#start-a-two-provider-lab-on-one-machine), with `native-vm` listed for both providers in `fabric ls`. Groups run only in native guests of one architecture.
-- A Docker image with a shell and `cat`. This page uses `debian:bookworm-slim`.
+- Two [enrolled providers](providers.md#enroll-a-second-machine) of one architecture, both listing `native-vm` in `fabric ls`. This session started each with `--no-announce --memory-floor-mib 20480 --memory-budget-mib 4096 --work-disk-mib 2048 --max-jobs 2`.
+- Docker on the machine where you type `fabric groups`. Fabric exports the image there once and sends it to each provider.
+- The checkout on a local disk. Every selected provider receives all of it, hidden files included. This one held 265,527 files in 5.4 GiB.
 - On a Linux client, GNU `mv` with `--no-copy`.
 
-## Run two groups
+## Run two packages on two machines
 
-In terminal 3, save this plan as `groups.json`. Both groups write the same temporary path, and neither sees the other's file.
+Make a new private directory outside the checkout and work there:
+
+```sh
+work=$(mktemp -d "$HOME/fabric-groups.XXXXXX") && cd "$work"
+```
+
+Save this plan there as `plan.json`. Each group runs one package's tests with the Vite+ runner and the checkout's root config. Each writes its log to its own `/tmp`, prints the last lines on failure and exits 1, and copies the log to `/out` only on success.
 
 ```json
 {
 	"groups": [
 		{
-			"id": "first", "provider": "alpha", "cpus": 1, "memoryMiB": 512,
-			"command": ["/bin/sh", "-ec", "echo 0 >/tmp/same; cat /tmp/same >/out/proof"],
-			"outputs": [{"path": "proof", "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"}]
+			"id": "contracts", "provider": "alpha", "cpus": 4, "memoryMiB": 3072,
+			"command": ["sh", "-ec", "cd packages/contracts; cat /proc/sys/kernel/random/boot_id; df -T /tmp /workspace; NO_COLOR=1 ../../node_modules/.bin/vp test run --config ../../vite.config.ts --dir . --maxWorkers 2 > /tmp/tests.log 2>&1 || { tail -50 /tmp/tests.log; exit 1; }; cp /tmp/tests.log /out/tests.log; tail -10 /tmp/tests.log"],
+			"outputs": [{"path": "tests.log"}]
 		},
 		{
-			"id": "second", "provider": "beta", "cpus": 1, "memoryMiB": 512,
-			"command": ["/bin/sh", "-ec", "echo 1 >/tmp/same; cat /tmp/same >/out/proof"],
-			"outputs": [{"path": "proof", "sha256": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"}]
+			"id": "shared", "provider": "beta", "cpus": 4, "memoryMiB": 3072,
+			"command": ["sh", "-ec", "cd packages/shared; cat /proc/sys/kernel/random/boot_id; df -T /tmp /workspace; NO_COLOR=1 ../../node_modules/.bin/vp test run --config ../../vite.config.ts --dir . --maxWorkers 2 > /tmp/tests.log 2>&1 || { tail -50 /tmp/tests.log; exit 1; }; cp /tmp/tests.log /out/tests.log; tail -10 /tmp/tests.log"],
+			"outputs": [{"path": "tests.log"}]
 		}
 	]
 }
 ```
 
-Run it and read the published files:
+Pin the image by digest, run the plan and read the published logs only when it succeeds:
 
 ```sh
-FABRIC_HOME=$PWD/.a fabric groups groups.json --image debian:bookworm-slim --out results --deadline 12m --json
-cat results/first/proof results/second/proof
+image='docker.io/library/node:24.23-trixie@sha256:7d914ef53d195fe50cf52f47cf5c3db456b81979a83ebee005f89c88ec2a63e6'
+status=0
+fabric groups plan.json --image "$image" --workspace "$HOME/src/t3code" --out results --deadline 30m --json >groups.json || status=$?
+echo "groups exit $status"
+test "$status" = 0 && grep -h 'Tests ' results/*/tests.log
 ```
 
-The second command prints `0` and `1` on separate lines. Each group wrote its own `/tmp/same`.
-
-- The `--json` report lists each guest's provider, outcome and timings in plan order.
-- `results` must not exist yet. Fabric refuses an existing output path.
-
-A plan follows these rules:
-
-- Each group needs a unique `id` ignoring case, a `command` argv, `cpus`, `memoryMiB` and `outputs`.
-- Declare every file the command writes under `/out`. Fabric computes each file's SHA-256 and checks any `sha256` you supply.
-- Omit `provider` to let the fleet choose. A top-level `"providers": ["alpha", "beta"]` limits scheduling to those providers.
-- `--deadline` bounds the wait for admission.
-
-## Give each group a private checkout
-
-`--workspace DIR` copies a directory into every guest at `/workspace` and starts each command there. Each guest writes to its own copy.
-
-```sh
-mkdir checkout
-echo original > checkout/message.txt
+```text
+groups exit 0
+      Tests  142 passed (142)
+      Tests  1288 passed | 2 skipped (1290)
 ```
 
-Save this plan as `edit.json`:
+- `groups.json` lists each group's provider, exit code, stdout and receipt in plan order, then `"published":true` and the absolute `--out` path. The session wrote its results to `$HOME/t3-results`.
+- Alpha ran `contracts` and beta ran `shared`. Both guests booted the same root image, and their boot IDs differed. `df` showed `/` and `/tmp` as an overlay on each guest's own disk.
+- Each log was published under its group's ID, and the checkout gained no `tests.log`.
+- Both groups built the root image on first use, so the receipts say `"cache":"miss"`. Beta's root and its `/out` mount crossed the RoCEv2 link.
+- The image's Node 24.23 ran these packages. T3 Code declares Node 26.14.0, so this shows these two packages passing, not general compatibility.
+- `vp` printed a note that suggests `vpr test`. The plan calls the Vite+ built-in runner on purpose.
 
-```json
-{
-	"groups": [
-		{
-			"id": "edit", "cpus": 1, "memoryMiB": 512,
-			"command": ["sh", "-ec", "echo edited >>message.txt"],
-			"changes": ["message.txt"], "outputs": []
-		},
-		{
-			"id": "check", "cpus": 1, "memoryMiB": 512,
-			"command": ["sh", "-ec", "cat message.txt >/out/original"],
-			"outputs": [{"path": "original"}]
-		}
-	]
-}
-```
+If either group fails, `fabric groups` exits 1 and publishes nothing. The failing group's `outcome.stdout` in `groups.json` ends with the last 50 lines of its log. The session did not exercise a failure.
 
-```sh
-FABRIC_HOME=$PWD/.a fabric groups edit.json --workspace ./checkout --image debian:bookworm-slim --out ./results-edit --deadline 12m --json
-cat results-edit/check/original
-cat results-edit/edit/.fabric-changes.json
-cat checkout/message.txt
-```
+## Plan rules
 
-| File | Holds | Shows |
-| --- | --- | --- |
-| `results-edit/check/original` | `original` | The `check` group read the starting version, not the other group's edit |
-| `results-edit/edit/.fabric-changes.json` | `message.txt` with its `before` and `after` entries | The change the `edit` group selected. `.fabric-changes.bin` beside it holds the new file contents. |
-| `checkout/message.txt` | `original` | Fabric never writes edits back into the source directory |
+- Each group needs an `id` that is unique ignoring case, a `command` argv, `cpus`, `memoryMiB` and `outputs`.
+- Declare every file the command leaves under `/out`. Fabric records each file's SHA-256 and checks any `sha256` you give.
+- Omit `provider` to let the fleet choose. A top-level `"providers": ["alpha", "beta"]` limits the choice.
+- `--out` must not exist yet. `--deadline` bounds the wait for admission.
+- With `--workspace`, keep the checkout unchanged while Fabric copies it, keep `--out` and `FABRIC_HOME` outside it, and use an image that leaves `/workspace` unused.
 
-Follow these rules for the source directory:
-
-- Keep it unchanged while Fabric captures it.
-- Keep `--out` and `FABRIC_HOME` outside it.
-- Use an image that leaves `/workspace` unused.
-- Choose a directory you are willing to share. Every selected provider receives all of it, including hidden files.
-
-## Repeat builds with small edits
-
-Add `--incremental` to `--workspace DIR` on a local filesystem with stable inode numbers and fine-grained change times. Later runs reuse the cached copy and send up to 128 changed regular files with each job. Larger changes, new or removed paths and permission changes trigger a full capture.
+A group can also publish selected edits to the checkout, and `--incremental` reuses an earlier copy. [Changes and incremental copies](../reference.md#give-each-group-a-private-checkout)
 
 ## Stop and clean up
 
-Press Ctrl-C to cancel a run. A cancelled or failed run publishes nothing. Remove the outputs and inputs when you are done:
+Ctrl-C cancels a run, and a cancelled or failed run publishes nothing. Fabric never writes into the checkout. Copy out any results you want to keep, then remove the directory:
 
 ```sh
-rm -rf results results-edit checkout groups.json edit.json
+cd && rm -r "$work"
 ```
 
-## Go further
-
-- [Change manifest format, snapshot rules and incremental limits](../reference.md#give-each-group-a-private-checkout).
-- [Plan fields, providers and output checks](../reference.md#run-independent-commands-across-hosts).
-- [Why a group waits for its image](../../demos/fleet/README.md#when-a-job-waits-for-an-image).
-- [A build, browser, install and test example](../../native/span/mix-work/README.md#compare-independent-fleet-guests).
+Each provider keeps the root image in its cache for the next run. [Why a group waits for its image](../../demos/fleet/README.md#when-a-job-waits-for-an-image)

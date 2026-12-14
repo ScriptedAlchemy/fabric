@@ -1,54 +1,87 @@
-# Keep service state with application services
+# Keep service state across calls
 
-`@fabric/application` opens long-lived JavaScript services from verified Module Federation releases and keeps their state between calls. A service runs in a host you register: the local process, a worker thread, an HTTP server or an enrolled provider. You choose the host for each service.
+`@fabric/application` opens long-lived JavaScript services from verified Module Federation releases and keeps their state in the host process between calls. Use a service when a later call needs what an earlier call left in memory. Pick a [provider job](fleet-jobs.md) or [Span](../span.md) when the work is a Linux command, because each job boots a fresh guest and keeps nothing. The output below came from `node-alpha` on December 14, 2026, at Fabric `ab02611f`.
 
-## Application service or provider?
+## A job keeps nothing
 
-Both are long-running, and they do different jobs.
-
-| | Application service | Provider |
-| --- | --- | --- |
-| Started by | Your program, through `createApplicationFabric` | `fabric up`, `fabric join` or `fabric service install` |
-| Runs | A capability from a pinned release, as JavaScript in a host process | Guest jobs, workspace commands and mounts for one machine |
-| State | Kept in the host process across calls | None between jobs. Each job boots a fresh guest |
-| Placement | The host you name, beside a resource or with another service | The fleet picks a provider with room |
-| Admission | No CPU or RAM admission | CPU, declared RAM, live headroom and `--max-jobs` |
-| Survives | Until its owner closes it or the host process exits. No restart recovery | Restarts with its saved membership. `fabric service` restarts it after a failure |
-| Lost calls | Never replayed | Lost jobs are never replayed |
-| Authorization | Host authorization, separate from enrollment | Invite, approval and share grants |
-
-A provider can also host application services. See [Host services on a provider](#host-services-on-a-provider).
-
-## Run the counter demo
-
-You need Node.js 24.20 or newer and a checkout. The demo needs no kernel, Docker, hypervisor or provider. From the checkout root:
+Write a file in one guest, then read it from the next:
 
 ```sh
-npm ci --ignore-scripts
-npm run demo:application
+fabric run --preset local -- sh -c "echo 4 > /tmp/count"
+fabric run --preset local -- cat /tmp/count
 ```
 
-The demo builds and seals two releases. It opens a counter, adds 4 and then 3, and checks that a second service reads 7. It repeats the checks through a worker thread and an authenticated HTTP server on loopback, reattaches an HTTP observer, adopts the second release and tears the services down in dependency order. It prints:
+```text
+cat: can't open '/tmp/count': No such file or directory
+```
+
+The block leaves out each command's receipt on stderr.
+
+## Call a service twice
+
+The counter demo in `demos/application` has a `Counter` contract with `add` and `read`, and a `Summary` contract that reads a counter. This program builds the demo's release, opens a counter on a local host and calls it. Save it as `counter.mjs` in the checkout root:
+
+```js
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApplicationFabric } from "@fabric/application";
+import { Counter, Summary } from "./demos/application/src/api.js";
+import { createDemoHost } from "./demos/application/host.mjs";
+import { buildApplicationRelease, publisher } from "./demos/application/release.mjs";
+
+const dir = await mkdtemp(join(tmpdir(), "counter-"));
+const release = await buildApplicationRelease(join(dir, "release"), "first");
+const pins = [{ publisher, artifactManifest: release.digest }];
+const { host } = await createDemoHost({ id: "main", directory: join(dir, "release"), cache: join(dir, "cache"), pins });
+const app = createApplicationFabric({ hosts: [host] });
+try {
+  const counter = await app.create({ name: "counter", contract: Counter, placement: { host: "main" }, resources: { state: "state" } });
+  console.log("add 4  ->", await counter.add(4));
+  console.log("add 3  ->", await counter.add(3));
+  console.log("read    ->", await counter.read(null));
+  const summary = await app.create({ name: "summary", contract: Summary, placement: { with: "counter" }, dependencies: { counter: "counter" } });
+  console.log("summary ->", { ...await summary.read(null) });
+} finally {
+  await app.dispose();
+  await host.dispose();
+}
+```
+
+```sh
+node counter.mjs
+```
+
+```text
+add 4  -> 4
+add 3  -> 7
+read    -> 7
+summary -> { count: 7, release: 'first' }
+```
+
+The second call started from 4, and a second service read the same count. The state lives in the host's `state` resource.
+
+## Check the other hosts
+
+The demo repeats these checks through a worker thread and an authenticated HTTP server on loopback, reattaches an HTTP observer, adopts a second release and tears the services down in dependency order. It needs no kernel, Docker, hypervisor or provider.
+
+```sh
+npm run demo:application
+```
 
 ```text
 Application fabric passed: local objects, worker calls, HTTP loopback reattachment, pinned releases, and dependency teardown.
 ```
 
-All three hosts run on this machine. The demo checks composition and lifetime. It is not a multi-machine result. [What each check proves](../../demos/application/README.md)
+All three hosts ran on one machine, so this checks composition and lifetime. It is not a multi-machine result. [What each check proves](../../demos/application/README.md)
 
-## Host services on a provider
+## Limits
 
-Pass `--application-host MODULE` to `fabric up` or `fabric join`. The module exports `startPeerApplication`, which returns a host and the set of provider IDs approved to use it. Each approved member can use every operation on that host. The provider owns the host and disposes it when the provider stops.
+- A service lives as long as its host process, and nothing restores it after a crash. Fabric never replays a lost call. This session did not exercise either case. [Ownership and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)
+- A provider can host services for its approved peers with `--application-host MODULE`. This session did not run it. [Enrolled peers](../../packages/application/README.md#enrolled-peers)
+- A service runs a pinned release's code with the full authority of its host process.
 
-```sh
-fabric up --fabric-name lab --name alpha --application-host ./app-host.mjs
-```
-
-Here `./app-host.mjs` is your module. Approve only the provider IDs that need the services. Requests and replies each fit in a 64 KiB frame. After a provider restart, create a new connection and attach again. [Enrolled peers](../../packages/application/README.md#enrolled-peers)
-
-## Stop and clean up
-
-The demo removes its temporary releases, caches, worker and listener. In your own program, `handle.close()` ends a service you created, `handle.detach()` ends only an observer and `app.dispose()` closes the services that coordinator created, dependents first. [Ownership, cancellation and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)
+`app.dispose()` closes the services that coordinator created, dependents first, and `handle.detach()` ends only an observer. [Ownership, cancellation and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)
 
 ## Go further
 

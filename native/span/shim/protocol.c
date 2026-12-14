@@ -89,6 +89,11 @@ static void literal(struct shim_json *j, const char *s, size_t len) {
     j->p += len;
 }
 
+void shim_json_true(struct shim_json *j) {
+    skip_space(j);
+    literal(j, "true", 4);
+}
+
 bool shim_json_null(struct shim_json *j) {
     skip_space(j);
     if (peek(j) != 'n') return false;

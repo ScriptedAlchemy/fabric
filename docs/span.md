@@ -1,6 +1,6 @@
 # Span
 
-A span runs one command across guests on several machines. Fabric boots one guest on each machine you select. Your command starts in the first guest, the origin. Each process the command starts runs in the origin or in another guest, and the origin relays its output, signals and exit status.
+A span runs one command across guests on several machines. Fabric boots one guest on each machine you select. Your command starts in the first guest, the origin. The caller chooses where placed processes start and records their exits. The providers send placed stdout, stderr and stream credits over their enrolled TLS sessions. The caller receives the root command's output and supplies its input.
 
 ```mermaid
 flowchart LR
@@ -12,7 +12,8 @@ flowchart LR
     member["Member guest<br/>children placed here"]
   end
   origin -- "child placed at exec" --> member
-  member -- "output, signals, exit status" --> origin
+  member -- "placed stdout and stderr over provider TLS" --> origin
+  origin -- "credits and closes over provider TLS" --> member
   files[("Shared files<br/>your mounts, /tmp, /var/tmp, home")]
   files --- origin
   files --- member
@@ -22,7 +23,7 @@ For real projects in a span, read [a day with Fabric](day-to-day.md). This page 
 
 ## Open a span
 
-Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider, and the first by name is the origin.
+Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider, and the first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
 
 ```sh
 fabric span --cpus 20 --memory-mib 16384 -- nproc
@@ -42,7 +43,7 @@ On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span 
 | `--mount NAME:/path` | Mounts a `fabric share` export in every guest |
 | `--cwd PATH`, `--env KEY=VALUE` | Sets the command's directory and environment |
 | `--stdin` | Forwards your terminal's input to the command |
-| `--record FILE` | Writes one JSON line for each process that ran in another guest |
+| `--record FILE` | Writes one JSON line for the root and one for each process placed on another member |
 
 ## Count the cores
 
@@ -75,6 +76,7 @@ Span applies the first row that matches:
 | --- | --- |
 | Inherits a descriptor above 2 or a live stdin | In the guest of its parent |
 | Names `/dev/shm` in its path, arguments, environment or working directory | In the guest of its parent |
+| Runs a native member’s `/span-local` executable, even through a symlink, or names that directory in its path, arguments, environment or working directory | In the guest of its parent |
 | Has `FABRIC_SPAN=local` in its environment | In the guest of its parent |
 | Has `FABRIC_SPAN=remote` in its environment | In another guest |
 | Writes to a pipe its parent made | In the guest of its parent |
@@ -103,20 +105,22 @@ The receipt's `processes` count per member gives the same totals. For a direct c
 
 ## Files
 
-Every guest in a span sees the same files, except in `/dev/shm`:
+Span shares the mounted exports and supplies each member with private directories for IPC.
 
 | Path | Holds | Lives |
 | --- | --- | --- |
 | Your `--mount` paths | A directory you shared with `fabric share` | On the machine that shared it. Writes land there at once. |
 | `/tmp`, `/var/tmp` and the home directory | What the image holds there, copied in when the span opens | Until the span ends |
 | `/dev/shm` | A memory disk private to each guest | Until the span ends |
+| `/span-local` | A private directory on each native member's work disk | Until the span ends |
 | Everything else | The image | Read-only |
 
 - Mount a shared directory for anything you keep, such as a build's output.
+- Span reserves `/span-local` for native members. Leave the path out of the image and place exports elsewhere. The directory starts empty with mode `1777`. Create a separate directory under it for each program invocation and remove it when the program exits.
 - Keep toolchains out of the image's home directory. Span packs the home directory into shared storage each time it opens. With a 1.9 GB Rust toolchain there, a span took 32 to 36 seconds to open. With an empty home directory it took under a second.
 - A file one guest finished writing reads in full in another guest at its next open.
 - Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
-- Shared files are uncached, so each read on another machine crosses the network. Run file-heavy work beside the files.
+- Ordinary reads and writes on a live export reach its owner. Keep file-heavy work near the files. Guests can cache mapped pages and read-only snapshots.
 - `--ttl` on `fabric share` sets how long a guest has to bind its mount after the grant is issued. The default is 10 minutes. Once mounted, the directory stays available until the member job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 
 ## A shell in a span
@@ -155,10 +159,10 @@ The two IDs differ because the third line ran in the other guest.
 - It does not move a running process. Threads stay in their process's guest.
 - It does not share memory between guests. `/dev/shm` is private to each guest.
 - It does not let two guests map one file shared and writable at once. While one guest holds such a mapping, `mmap` in another fails with `EAGAIN`. A bound job retains the claim after its grant expires, until the file closes or the binding ends. Coordinate ordinary writes with mapped writes in the application. Native SQLite in WAL mode maps its index this way. A connection from another guest reports `disk I/O error` until the holder closes it. Keep connections together with `FABRIC_SPAN=local` or use `journal_mode=DELETE`.
-- It cannot create a FIFO or a Unix socket in `/tmp`, `/var/tmp` or home. A program that binds one there, such as Chromium, fails in a span.
+- Shared mounts, including `/tmp`, `/var/tmp` and home, refuse FIFOs and Unix sockets. For a native program such as Chromium, set `TMPDIR` just for that program to a directory you create in `/span-local`.
 - It does not connect guest networks. Each guest has only loopback, so a server and its client must share a guest. Start both under `FABRIC_SPAN=local`.
 - It does not make short tasks faster. Starting a process in another guest can take longer than running it on the origin.
-- It does not survive a lost machine. The command fails and Span stops the other guests.
+- Losing a machine fails the command and stops the other guests.
 
 ## Popcorn Linux and Span
 
