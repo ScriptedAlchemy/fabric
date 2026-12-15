@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
+import { MAX_JSON_BYTES } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { fingerprintDirectory } from "../src/fingerprint.ts";
 import { realScripts } from "../src/span-mix-real.ts";
@@ -1043,6 +1044,34 @@ test("Span preflights the reservations of only the selected missing steps", asyn
   await assert.rejects(runSpanBenchmark({ ...options, only: ["wide"] }), /512 MiB of guest RAM, 256 MiB available/);
   await runSpanBenchmark({ ...options, matchedControls: false, only: ["wide"] });
   assert.deepEqual(calls.pop(), [["a"], 10, undefined, false]);
+});
+
+test("a large Span record reopens with all proof files and rejects malformed JSON", async t => {
+  const out = await mkdtemp(join(tmpdir(), "test-span-proofs-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const providers = [{ id: "a", name: "alpha" }, { id: "b", name: "beta" }];
+  const hashes = Array.from({ length: 2121 }, (_, i) => ({ path: "package/pkg-" + i + ".txt", sha256: digest(String(i)) }));
+  const plan = spanPlan({ workload: "command", backend: "wasm", cpus: 1, providers, rounds: 20, warmup: false,
+    work: { command: ["/bin/build"], output: "out", expected: new Map(hashes.map(h => [h.path, h.sha256])) },
+    physicalHosts: providers.map(({ id }) => hostIdentity(id)), exporter: { providerId: "a", host: hostIdentity("a") },
+    clientHost: hostIdentity("a"), execution: executionFor(providers) });
+  const runs = Array.from({ length: plan.rounds }, (_, round) =>
+    ["one", "wide", "span"].map(arm => ({ round: round + 1, arm, hashes, exitCode: 0, errors: [] }))).flat();
+  const writer = await openSpanRecord(out, plan);
+  const record = { mode: "span", startedAt: new Date().toISOString(), plan, kernels: [], warmup: [], runs, complete: true };
+  const path = await writer.write({ ...record, runs: runs.slice(0, 2), complete: false });
+  assert.deepEqual((await openSpanRecord(out, plan)).previous.runs, runs.slice(0, 2));
+  assert.equal(await writer.write(record), path);
+  const replay = await readFile(path);
+  assert.ok(replay.length > MAX_JSON_BYTES);
+  assert.throws(() => membershipWire.document(replay), /Invalid membership field JSON/);
+  const reopened = await openSpanRecord(out, plan);
+  assert.equal(reopened.path(), path);
+  assert.equal(reopened.complete, true);
+  assert.equal((await openSpanRecord(out, { ...plan, rounds: 1 })).previous, undefined);
+  assert.deepEqual(reopened.previous.runs, runs);
+  await writeFile(path, '{"plan":null,"plan":{}}');
+  await assert.rejects(openSpanRecord(out, plan), /Invalid Span benchmark record/);
 });
 
 test("completed span records preserve warm-up, solo and measured failures on every reopen", async t => {
