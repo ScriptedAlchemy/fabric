@@ -259,6 +259,46 @@ of 11,268 samples. The profile includes setup and both commands.
 It leaves the throughput limit unresolved. The LAN counters include
 other traffic. The provider receipts identify the stream endpoints.
 
+## Matched commands on two 20-core GX10s
+
+The [hash runs](results/span-matched-hash-2026-12-14.json) at `65fbc75e`
+used 80 workers, each hashing 1 GiB with a five-second CPU cost hint.
+The [developer runs](results/span-matched-real-2026-12-15.json) at
+`7156b71d` installed dependencies, built and tested the project, printed
+and checked 92 PDFs, built zstd and compressed Linux source. The hash series
+completed five rotated rounds and the developer series completed three.
+Warm-ups and solo job timings are
+excluded from the medians. The developer run stopped when the origin
+fell below 60 GiB free. The record retains both samples from the incomplete
+fourth round and a separate warm-up after re-enrollment. We excluded
+all three from the comparison. These observations do not establish
+a general speedup.
+
+| Command time in seconds | Hash first | Hash second | Developer first | Developer second |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary guest | 37.61 | n/a | 390.78 | n/a |
+| Supervised guest | 37.09 | n/a | 377.28 | n/a |
+| Distributed Span | 20.74 | n/a | 255.76 | n/a |
+| Persistent supervised guest | 38.09 | 42.37 | 418.37 | 347.61 |
+| Persistent distributed Span | 19.59 | 17.82 | 405.72 | 350.19 |
+| Batch | n/a | n/a | 365.69 | n/a |
+
+Only the persistent arms ran a second command on the same guest boots.
+The records give the opening and closing times and whole-run durations
+separately. Each Span member had 20 vCPUs and either 4 GiB for hashing
+or 14 GiB for the developer mix. Batch used separate guests per job.
+Neither machine could supply a 40-vCPU guest, so the three wide controls
+remain unmeasured. The two-member Span reserved twice the resources of
+the one-member Span.
+
+The peer ran 30 to 43 hash workers on each measured distributed command.
+For the developer mix we required the peer to run Chromium, the C build,
+gzip and pigz. The origin handled the project build, tests and install.
+Those placements describe the requested split. Host load also varied.
+Before and after each launch the one-minute load on the origin and peer
+ranged from 2.48 to 41.04 and 1.03 to 29.15 for hashing, respectively,
+and 0.84 to 11.35 and 0.10 to 7.42 for the developer mix.
+
 ## Matched Span commands on two GB10 hosts
 
 On December 13, 2026 UTC, the GX10 ran 79 of 80 hash workers on each first
