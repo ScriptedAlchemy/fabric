@@ -230,9 +230,34 @@ on the origin and 3.29 to 4.52 on the peer.
 
 A separate profile found the caller's main thread idle in 13,104 of
 14,079 samples, including setup. The run does not establish what limited
-throughput. Moving the hash changes the work on each guest. For the
-[three-machine experiment](../../scripts/measure-span/relay/README.md),
-the separate caller's load was 53.58, above the limit of 10.
+throughput. Moving the hash changes the work on each guest.
+
+## Span output with a separate caller
+
+On December 15 UTC, the GN100 submitted jobs over the LAN. Two GX10s
+ran the guests. Each round sent 403,357,853 bytes of stdout over TLS
+from the peer at `10.203.0.1` to the origin at `10.203.0.2`. The return
+credit matched exactly. The input mount used RoCEv2.
+One-minute load ranged from 7.91 to 8.48 on the caller, 3.43 to 4.35
+on the origin and 1.23 to 1.96 on the peer.
+
+The [three-host record](results/span-direct-three-host-2026-12-15.json)
+has five alternating pairs per case, 40 commands and 420 successful
+remote producers. The table gives the median and range for 128 MiB
+of output per command, plus the producer labels.
+
+| Remote producers | Output, MiB/s | Caller CPU, ms |
+| ---: | ---: | ---: |
+| 1 | 140.2, 132.5 to 154.6 | 12.2, 9.4 to 13.0 |
+| 8 | 169.3, 157.9 to 193.7 | 14.1, 9.9 to 19.4 |
+| 32 | 182.7, 169.6 to 202.2 | 32.8, 29.8 to 65.3 |
+
+Each guest had four vCPUs here and 20 in the two-host run above.
+The difference in throughput cannot be attributed to caller placement.
+In a separate profile the caller's main thread was idle for 10,396
+of 11,268 samples. The profile includes setup and both commands.
+It leaves the throughput limit unresolved. The LAN counters include
+other traffic. The provider receipts identify the stream endpoints.
 
 ## Matched Span commands on two GB10 hosts
 

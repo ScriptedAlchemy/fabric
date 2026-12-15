@@ -1,3 +1,4 @@
+import { verifyRecord } from "../scripts/measure-span/relay/summarize.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -94,4 +95,19 @@ test("the two-host stream comparison accounts for the output, return credits and
       pairedDifferenceMs: collect((full, digest) => full.ms - digest.ms),
       ...(kind === "stream" && { outputMiBPerSecond: collect(full => full.payloadBytes * 1000 / MiB / full.ms) }) };
   }));
+});
+
+test("five three-host rounds deliver the peer output and return credit on the direct link", () => {
+  const record = read("span-direct-three-host-2026-12-15.json");
+  const { setup, runs, sessions, receipts } = record.separateCaller;
+  assert.equal(setup.hashes.Image, record.kernelSha256);
+  assert.equal(setup.checkout, record.revision);
+  assert.deepEqual([sessions.length, receipts.length, runs.length], [5, 5, 40]);
+  const { checks, summary } = verifyRecord({
+    runs: [], sessions: [], distinctArchiveShards: { runs: [], sessions: [] }, tuning: { runs: [] }, ...record,
+  });
+  assert.deepEqual([checks.verifiedBootIds, checks.successfulRemoteProducers], [10, 420]);
+  assert.deepEqual(summary.map(row => [row.kind, row.producers, row.pairs]), [
+    ["stream", 1, 5], ["stream", 8, 5], ["stream", 32, 5], ["archive", 1, 5],
+  ]);
 });
