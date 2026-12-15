@@ -11,13 +11,13 @@ import type { ApplicationHostRequest } from "@fabric/contract/application";
 import type { ApplicationHost } from "./types.ts";
 import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 import {
-  DEFAULT_MAX_PENDING, DEFAULT_MESSAGE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS,
-  dispatchApplicationRequest, errorResponse, messageText, parsed, positiveLimit,
-  remoteApplicationHost, responseValue,
+  DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, managedCreate, messageLimits, messageText,
+  parsed, positiveLimit, remoteApplicationHost, responseValue,
 } from "./transport.ts";
 
 export const APPLICATION_HOST_PATH = "/application/v1";
 const SESSION_HEADER = "x-fabric-application-session";
+const JSON_TYPE = /^application\/json(?:\s*;|$)/i;
 
 function tokenBytes(token: string): Buffer {
   if (typeof token !== "string" || !/^[A-Za-z0-9._~-]{32,512}$/.test(token)) {
@@ -57,14 +57,13 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
   const url = endpoint(options.url);
   const authorization = tokenBytes(options.token).toString();
   const timeoutMs = positiveLimit(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, "timeoutMs");
-  const maxBytes = positiveLimit(options.maxMessageBytes, DEFAULT_MESSAGE_BYTES, "maxMessageBytes");
-  const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
+  const { maxBytes, maxPending } = messageLimits(options);
   const connection = new AbortController();
   let pending = 0;
   let session: string | undefined;
 
   async function exchange(message: ApplicationHostRequest, outer?: AbortSignal) {
-    const managed = message.operation === "create" && message.request.creation !== undefined;
+    const managed = managedCreate(message);
     const body = createBeforeDispatch(managed, () => {
       connection.signal.throwIfAborted();
       outer?.throwIfAborted();
@@ -84,31 +83,20 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
             ...(session === undefined ? {} : { [SESSION_HEADER]: session }) },
           ...(options.ca === undefined ? {} : { ca: options.ca }),
         }, response => {
+          const refuse = (error: Error) => { response.destroy(); reject(error); };
           const responseSession = response.headers[SESSION_HEADER];
           if (typeof responseSession !== "string" || !/^[0-9a-f-]{36}$/.test(responseSession) ||
               (session !== undefined && responseSession !== session)) {
-            response.destroy();
-            reject(new Error("Application host session changed or is missing; stale observers cannot reconnect to a replacement host"));
-            return;
+            return refuse(new Error("Application host session changed or is missing; stale observers cannot reconnect to a replacement host"));
           }
-          if (response.statusCode !== 200) {
-            response.destroy();
-            reject(new Error(`Application host returned HTTP ${response.statusCode ?? "unknown"}`));
-            return;
-          }
-          if (!/^application\/json(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) {
-            response.destroy();
-            reject(new TypeError("Application host returned a non-JSON response"));
-            return;
-          }
+          if (response.statusCode !== 200) return refuse(new Error(`Application host returned HTTP ${response.statusCode ?? "unknown"}`));
+          if (!JSON_TYPE.test(response.headers["content-type"] ?? "")) return refuse(new TypeError("Application host returned a non-JSON response"));
           const chunks: Buffer[] = [];
           let bytes = 0;
           response.on("data", (chunk: Buffer) => {
             bytes += chunk.length;
-            if (bytes > maxBytes) {
-              response.destroy();
-              reject(new RangeError(`Application response exceeds ${maxBytes} bytes`));
-            } else chunks.push(chunk);
+            if (bytes > maxBytes) refuse(new RangeError(`Application response exceeds ${maxBytes} bytes`));
+            else chunks.push(chunk);
           });
           response.on("aborted", () => reject(new Error("Application response was interrupted; the operation was not retried")));
           response.on("error", reject);
@@ -173,8 +161,7 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
   const port = options.port ?? 0;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new TypeError("port must be between 0 and 65535");
   const timeoutMs = positiveLimit(options.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, "requestTimeoutMs");
-  const maxBytes = positiveLimit(options.maxMessageBytes, DEFAULT_MESSAGE_BYTES, "maxMessageBytes");
-  const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
+  const { maxBytes, maxPending } = messageLimits(options);
   const active = new Set<AbortController>();
   const session = randomUUID();
   let stopped = false;
@@ -197,7 +184,7 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
     }
     if (request.headers.origin !== undefined) { send(response, 403, { error: "Browser origins are not accepted" }); return; }
     if (request.method !== "POST" || request.url !== APPLICATION_HOST_PATH) { send(response, 404, { error: "Unknown application endpoint" }); return; }
-    if (!/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"] ?? "")) { send(response, 415, { error: "Expected application/json" }); return; }
+    if (!JSON_TYPE.test(request.headers["content-type"] ?? "")) { send(response, 415, { error: "Expected application/json" }); return; }
     if (Number(request.headers["content-length"] ?? 0) > maxBytes) {
       response.setHeader("connection", "close");
       send(response, 413, { error: `Application request exceeds ${maxBytes} bytes` });

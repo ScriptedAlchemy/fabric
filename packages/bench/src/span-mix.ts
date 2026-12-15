@@ -125,6 +125,12 @@ function probeBody(samples: number) {
   return `"${input}/mix-work" probe ${samples} "$scratch/samples" "\${FABRIC_SPAN_PROBE_STOP:-}" > "$out/deadlines.txt"`;
 }
 
+/** Writes each job's script into DIRECTORY and returns the hash of the scripts in order. */
+async function writeJobScripts(directory: string, scripts: readonly (readonly [MixJob, string])[]) {
+  for (const [id, script] of scripts) await writeFile(join(directory, id), script, { mode: 0o755 });
+  return hash(JSON.stringify(scripts));
+}
+
 function probeHash(samples: number) {
   return hash(Array.from({ length: samples }, (_, i) => `${(i + 1) * 50}\n`).join(""));
 }
@@ -135,15 +141,12 @@ export async function prepareSpanMix(root: string, tier: MixTier, helper: Buffer
   await writeFile(join(directory, "mix-work"), helper, { mode: 0o755 });
   const inputHashes = { helper: hash(helper) };
   if (tier === "real") {
-    const scripts: [string, string][] = [];
-    for (const job of realJobs) {
-      const { body, setup } = realScripts[job.id];
-      const script = jobScript(job.id, job.id === "probe" ? probeBody(realProbeSamples) : body, setup);
-      scripts.push([job.id, script]);
-      await writeFile(join(directory, job.id), script, { mode: 0o755 });
-    }
+    const scripts = await writeJobScripts(directory, realJobs.map(({ id }) => {
+      const { body, setup } = realScripts[id];
+      return [id, jobScript(id, id === "probe" ? probeBody(realProbeSamples) : body, setup)] as const;
+    }));
     const expected = new Map(realExpected).set("probe/deadlines.txt", probeHash(realProbeSamples));
-    return { tier, jobs: realJobs, inputHashes: { ...inputHashes, scripts: hash(JSON.stringify(scripts)), tree: await fingerprintDirectory(directory) },
+    return { tier, jobs: realJobs, inputHashes: { ...inputHashes, scripts, tree: await fingerprintDirectory(directory) },
       command: mixCommand(realJobs), expected, decode: realDecoders, output: "out" };
   }
   const staging = join(directory, "package-tree");
@@ -222,15 +225,10 @@ sha256sum -c "${input}/checksums" >/dev/null`,
 sha256sum < "$out/artifact" > "$out/read.sha256"`,
     probe: probeBody(probeSamples),
   };
-  const scripts: [string, string][] = [];
-  for (const { id } of mixJobs) {
-    const script = jobScript(id, bodies[id]);
-    scripts.push([id, script]);
-    await writeFile(join(directory, id), script, { mode: 0o755 });
-  }
+  const scripts = await writeJobScripts(directory, mixJobs.map(({ id }) => [id, jobScript(id, bodies[id])] as const));
 
   return { command: mixCommand(mixJobs), expected, output: "out", tier, jobs: mixJobs,
-    inputHashes: { ...inputHashes, scripts: hash(JSON.stringify(scripts)), tree: await fingerprintDirectory(directory),
+    inputHashes: { ...inputHashes, scripts, tree: await fingerprintDirectory(directory),
       package: hash(await readFile(join(directory, "package.tar"))) } };
 }
 
@@ -240,17 +238,15 @@ function percentile(samples: readonly number[], p: number) {
 
 export async function readMixObservation(run: string, id: MixJob, tier: MixTier, followWorkload: boolean) {
   const directory = join(run, id);
-  const read = (file: string) => readFile(join(directory, file), "utf8").catch(error => {
-    if (error.code === "ENOENT") return "";
+  const absent = <T>(fallback: T) => (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return fallback;
     throw error;
-  });
+  };
+  const read = (file: string) => readFile(join(directory, file), "utf8").catch(absent(""));
   const [start, result, stderr, stdout, raw] = await Promise.all([
     read("start"), read("result"), read("stderr"), read("stdout"), id === "probe" ? read("samples") : "",
   ]);
-  const timestamp = (file: string) => stat(join(directory, file)).then(info => info.mtimeMs, error => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  const timestamp = (file: string) => stat(join(directory, file)).then(info => info.mtimeMs, absent(null));
   const [setupAt, workAt, endAt] = await Promise.all(["setup", "start", "result"].map(timestamp));
   const began = /^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?)\n$/.exec(start);
   const ended = /^(\d+(?:\.\d+)?) (\d+)\n$/.exec(result);

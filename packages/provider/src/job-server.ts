@@ -152,6 +152,12 @@ function serialize(error: unknown): SerializedError {
     ...(capability !== undefined && { capability, reason: field(error, "reason") }) };
 }
 
+/** How a failed request answers: an expected refusal keeps its status, anything else is a 500. */
+function refusal(error: unknown) {
+  const expected = error instanceof RequestError || error instanceof MembershipError;
+  return { expected, status: expected ? error.status : 500, error: error instanceof RequestError ? error.error : serialize(error) };
+}
+
 const bad = (message: string) => new RequestError(400, { name: "BadRequest", message });
 
 function requestHeader(value: string | string[] | undefined) {
@@ -314,13 +320,11 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
       if (queued <= queuedRecordBytes) return undefined;
       // A stopped job does not wait for its submitter.
       return new Promise<void>(resolve => {
-        const done = () => {
-          job.removeEventListener("abort", done);
+        const stopped = addAbortListener(job, () => resolve());
+        void sending.then(() => {
+          stopped[Symbol.dispose]();
           resolve();
-        };
-        job.addEventListener("abort", done, { once: true });
-        if (job.aborted) done();
-        void sending.then(done);
+        });
       });
     },
     async finish(outcome: ContractOutcome) {
@@ -625,18 +629,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     await using pinnedRoot = root;
     await using _workDisk = workDisk && { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
     const { cpus, controller, release } = admitted;
-    if (session.frames.signal.aborted) {
-      // The submitter left before the job started.
+    const stop = () => {
       input?.close();
       span?.dispose();
       release();
-      return;
-    }
+    };
+    // The submitter left before the job started.
+    if (session.frames.signal.aborted) return stop();
     const { signal } = controller;
-    const disconnect = () => controller.abort(new DOMException("The client disconnected", "AbortError"));
-    const sessionSignal = session.frames.signal;
-    sessionSignal.addEventListener("abort", disconnect, { once: true });
-    const held = session.frames.retain();
+    using _disconnect = addAbortListener(session.frames.signal,
+      () => controller.abort(new DOMException("The client disconnected", "AbortError")));
+    using _held = { [Symbol.dispose]: session.frames.retain() };
     const started = Date.now();
     let outcome: ContractOutcome;
     try {
@@ -647,15 +650,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       outcome = { status: "lost", provider: self, reason: span?.failure?.message ?? (serialize(error).message || "The job failed") };
       log(`job ${id} failed after ${Date.now() - started} ms: ${field(error, "name")}: ${field(error, "message")}`);
     } finally {
-      input?.close();
-      span?.dispose();
-      release();
+      stop();
     }
-    try { await sender.finish(outcome); }
-    finally {
-      sessionSignal.removeEventListener("abort", disconnect);
-      held();
-    }
+    await sender.finish(outcome);
   }
 
   /** Serves job calls on a peer session. The session's TLS identity must hold the submitted grant. */
@@ -744,22 +741,21 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     } catch (error) {
       jobs.delete(frame.stream);
       settlement.resolve();
-      const rejection = error instanceof RequestError || error instanceof MembershipError;
-      if (!rejection) log(`peer job refused: ${field(error, "name")}: ${field(error, "message")}`);
-      const { name, message } = error instanceof RequestError ? error.error : serialize(error);
-      return { body: encodePeerJobReply({ refused: { status: rejection ? error.status : 500, name, message, host: hostName } }) };
+      const { expected, status, error: { name, message } } = refusal(error);
+      if (!expected) log(`peer job refused: ${field(error, "name")}: ${field(error, "message")}`);
+      return { body: encodePeerJobReply({ refused: { status, name, message, host: hostName } }) };
     }
   }
 
   const listener = (request: IncomingMessage, response: ServerResponse) => handle(request, response).catch(error => {
     if (response.destroyed) return;
     if (response.headersSent) { response.end(); return; }
-    const rejection = error instanceof RequestError || error instanceof MembershipError;
-    if (rejection && request.url?.startsWith("/v1/guest-roots/")) {
-      reply(response, error.status, { status: "refused", reason: { kind: "no-fit", providers: [
-        { name: hostName, state: "ready", why: error.message },
+    const refused = refusal(error);
+    if (refused.expected && request.url?.startsWith("/v1/guest-roots/")) {
+      reply(response, refused.status, { status: "refused", reason: { kind: "no-fit", providers: [
+        { name: hostName, state: "ready", why: refused.error.message },
       ] } });
-    } else reply(response, rejection ? error.status : 500, { error: error instanceof RequestError ? error.error : serialize(error) });
+    } else reply(response, refused.status, { error: refused.error });
   });
   const server = createHttpsServer(tls, listener);
   server.on("checkContinue", (request, response) => {

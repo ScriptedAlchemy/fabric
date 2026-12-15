@@ -1,0 +1,217 @@
+import { fork } from "node:child_process";
+import { createHash } from "node:crypto";
+import { addAbortListener } from "node:events";
+import { constants, writeSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { parseArgs } from "node:util";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { mainModule } from "./build-dir.ts";
+import { active, EnvironmentOutcomeUnknown, guestSession, interruptedSession, requestEnvironment, serveEnvironment, stopSession } from "./environment-session.ts";
+import { catalogLock, createEntry, entries, entryPath, operationLock, parseConfig, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
+import type { EnvironmentRecord } from "./environment-store.ts";
+import { shellTerminal } from "./environment-terminal.ts";
+import { writeOutput } from "./output.ts";
+import { projectDirectory } from "./project.ts";
+import { history } from "./jobs.ts";
+import { environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
+
+function count(args: string[], n: number) {
+  if (args.length !== n) throw new UsageError(environmentUsage);
+}
+
+async function startSession(directory: string, record: EnvironmentRecord, signal: AbortSignal) {
+  if (active(directory)) {
+    await requestEnvironment(directory, record.id, "ready", signal);
+    return;
+  }
+  if (await interruptedSession(directory, record)) throw new Error(`The previous session was interrupted. Run fabric env stop ${record.name} to withdraw its workspace export before restarting.`);
+  signal.throwIfAborted();
+  const child = fork(mainModule, ["env", "_serve", record.name, record.id], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true, execArgv: [],
+  });
+  const exit = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  child.once("error", error => { ready.reject(error); exit.resolve(); });
+  child.once("exit", (code, reason) => {
+    ready.reject(new Error(`Environment ${record.name} exited during startup (${reason ?? code}). Check fabric env list.`));
+    exit.resolve();
+  });
+  child.once("message", message => {
+    if (message === "ready") ready.resolve();
+    else ready.reject(new Error(typeof message === "string" ? message : "Invalid environment startup response."));
+  });
+  const interrupt = () => { child.kill("SIGTERM"); };
+  using abort = addAbortListener(signal, interrupt);
+  try {
+    await ready.promise;
+    signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => child.send("adopt", error => error ? reject(error) : resolve()));
+    signal.throwIfAborted();
+    child.unref();
+  } catch (error) {
+    interrupt();
+    await exit.promise;
+    throw error;
+  } finally {
+    if (child.connected) child.disconnect();
+  }
+}
+
+async function worker(path: string, id: string, signal: AbortSignal) {
+  if (!process.send || !process.connected) throw new UsageError("Use fabric env start NAME.");
+  const orphan = new AbortController();
+  const disconnected = () => orphan.abort(new Error("The environment starter disconnected."));
+  const notify = (message: string) => {
+    if (process.connected) process.send?.(message, error => { if (error) disconnected(); });
+  };
+  process.once("disconnect", disconnected);
+  process.once("message", message => { if (message === "adopt") process.removeListener("disconnect", disconnected); });
+  try {
+    const record = await readRecord(path);
+    await serveEnvironment(path, id, AbortSignal.any([signal, orphan.signal]),
+      stop => guestSession(fabricHome(), path, record, stop), () => notify("ready"));
+  } catch (error) {
+    notify(error instanceof Error ? error.message : String(error));
+    throw error;
+  } finally {
+    process.removeListener("disconnect", disconnected);
+    if (process.connected) process.disconnect?.();
+  }
+  return 0;
+}
+
+async function manage(action: string, args: string[], directory: string, signal: AbortSignal) {
+  if (action === "list") {
+    const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
+    const rows = await Promise.all((await entries(directory)).map(async record => {
+      const folder = entryPath(directory, record.name);
+      const state = record.kind === "snapshot" ? "snapshot" : active(folder) ? "running" :
+        await interruptedSession(folder, record) ? "interrupted" : "stopped";
+      return { ...record, state };
+    }));
+    if (values.json) console.log(JSON.stringify(rows));
+    else for (const row of rows) console.log(row.name, row.state, row.provider ?? "local provider", row.image ?? "stock guest");
+    return;
+  }
+  if (action === "create") {
+    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+      from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" }, cpus: { type: "string" }, "memory-mib": { type: "string" },
+    } });
+    count(positionals, 1);
+    for (const flag of ["cpus", "memory-mib"] as const) {
+      const value = values[flag];
+      if (value !== undefined && !/^\d+$/.test(value)) throw new UsageError(`--${flag} needs a whole number.`);
+    }
+    const from = values.from === undefined ? undefined : await projectDirectory(values.from).catch(error => {
+      if (error instanceof UsageError || error.code === "ENOENT" || error.code === "ENOTDIR") {
+        throw new UsageError("--from needs an existing project directory separate from your home and Fabric state. Omit --from for an empty workspace.");
+      }
+      throw error;
+    });
+    await createEntry(entryPath(directory, positionals[0]!), "environment", parseConfig({
+      image: values.image, backend: values.backend, provider: values.on, cpus: values.cpus === undefined ? undefined : Number(values.cpus),
+      memoryMiB: values["memory-mib"] === undefined ? undefined : Number(values["memory-mib"]),
+    }), signal, from);
+    return;
+  }
+  const pair = ["snapshot", "fork", "read", "write"].includes(action);
+  count(args, pair ? 2 : 1);
+  const snapshot = action === "fork" || action === "remove-snapshot";
+  const path = entryPath(directory, args[0]!, snapshot ? "snapshot" : "environment");
+  const record = await readRecord(path);
+  using changing = ["snapshot", "remove"].includes(action)
+    ? requireLock(join(path, "operation.sqlite"), `An operation is in progress for ${record.name}.`) : undefined;
+  switch (action) {
+    case "start":
+    case "resume":
+      return startSession(path, record, signal);
+    case "stop":
+      return stopSession(fabricHome(), path, record, signal);
+    case "snapshot":
+    case "fork":
+    case "remove":
+    case "remove-snapshot":
+    case "read":
+    case "write": {
+      if (!snapshot && active(path)) throw new UsageError(`Stop ${record.name} first with fabric env stop ${record.name}.`);
+      if (!snapshot && await interruptedSession(path, record)) throw new Error(`Run fabric env stop ${record.name} to withdraw its earlier workspace export.`);
+      const workspace = await workspaceDirectory(path);
+      if (action === "read") {
+        const file = await open(await workspaceFile(workspace, args[1]!, false), constants.O_RDONLY | constants.O_NOFOLLOW);
+        try { for await (const bytes of file.createReadStream()) await writeOutput(process.stdout, bytes, signal); }
+        finally { await file.close(); }
+      } else if (action === "write") await writeWorkspaceFile(workspace, record.id, args[1]!, process.stdin, signal);
+      else if (action === "remove" || action === "remove-snapshot") await removeEntry(path, record);
+      else {
+        const kind = action === "fork" ? "environment" : "snapshot";
+        await createEntry(entryPath(directory, args[1]!, kind), kind, record, signal, workspace);
+      }
+      return;
+    }
+    default: throw new UsageError(environmentUsage);
+  }
+}
+
+export async function environmentCommand(args: string[], signal: AbortSignal): Promise<number> {
+  const [action, ...rest] = args;
+  if (!action || action === "--help") { console.log(environmentUsage); return 0; }
+  if (!["_serve", "create", "list", "exec", "shell", "start", "resume", "stop", "read", "write", "snapshot", "fork", "remove", "remove-snapshot"].includes(action)) {
+    throw new UsageError(`Unknown environment command ${action}.\n${environmentUsage}`);
+  }
+  if (!rest.length && action !== "list") throw new UsageError(environmentUsage);
+  const directory = await registry(fabricHome());
+  if (action === "_serve") {
+    count(rest, 2);
+    return worker(entryPath(directory, rest[0]!), rest[1]!, signal);
+  }
+  if (action !== "exec" && action !== "shell") {
+    const perEnvironment = ["start", "resume", "stop", "read", "write"].includes(action);
+    using held = perEnvironment ? await operationLock(directory, entryPath(directory, rest[0] ?? ""), signal) : await catalogLock(directory, signal);
+    if (!perEnvironment && action !== "list") await reclaimStaging(directory);
+    await manage(action, rest, directory, signal);
+    return 0;
+  }
+  let command: string[], stdin: boolean, reportFd = 2;
+  const name = rest[0] ?? "";
+  const path = entryPath(directory, name);
+  if (action === "shell") {
+    count(rest, 1);
+    stdin = true;
+    command = ["/bin/sh"];
+  } else {
+    const at = rest.indexOf("--");
+    const opts = at >= 0 ? rest.slice(1, at) : [];
+    if (at < 1 || !rest[at + 1]) throw new UsageError(environmentUsage);
+    const { values } = parseArgs({ args: opts, options: { stdin: { type: "boolean" }, "report-fd": { type: "string" } } });
+    reportFd = reportDescriptor(values["report-fd"]) ?? 2;
+    command = rest.slice(at + 1);
+    stdin = !!values.stdin;
+  }
+  const record = await readRecord(path);
+  const workload = createHash("sha256").update(JSON.stringify([record.id, command])).digest("hex");
+  using store = await history();
+  return await store.track({
+    program: basename(command[0]!), placement: record.provider ?? "local provider", workload, network: "isolated",
+    reason: `The command runs in named environment ${name} on its selected provider.`,
+    requested: { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) },
+  }, signal, async job => {
+    writeSync(reportFd, `fabric: job ${job.id} · environment ${name}\n`);
+    {
+      using held = await operationLock(directory, path, job.signal);
+      if ((await readRecord(path)).id !== record.id) throw new Error("This environment has been replaced.");
+      await startSession(path, record, job.signal);
+    }
+    using terminal = action === "shell" && process.stdin.isTTY && process.stdout.isTTY
+      ? shellTerminal(process.stdin, process.stdout, process.env.TERM || "xterm") : undefined;
+    try {
+      return await requestEnvironment(path, record.id, "exec", job.signal, terminal?.command ?? command,
+        terminal?.bytes ?? (stdin ? process.stdin : undefined), process.stdout, process.stderr, job);
+    } catch (error) {
+      if (!(error instanceof EnvironmentOutcomeUnknown)) throw error;
+      job.update({ state: "unknown", problem: error.message });
+      writeSync(reportFd, `fabric: ${error.message}\n`);
+      return 1;
+    }
+  });
+}

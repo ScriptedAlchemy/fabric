@@ -17,9 +17,8 @@ import * as Scope from "effect/Scope";
 import type { ApplicationHost } from "./types.ts";
 import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 import {
-  DEFAULT_MAX_PENDING, DEFAULT_MESSAGE_BYTES, DEFAULT_REQUEST_TIMEOUT_MS,
-  dispatchApplicationRequest, errorResponse, messageText, parsed, positiveLimit,
-  remoteApplicationHost, responseValue, resultResponse,
+  DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, hostDescription, managedCreate, messageLimits,
+  messageText, parsed, positiveLimit, remoteApplicationHost, responseValue, resultResponse,
 } from "./transport.ts";
 
 export interface WorkerApplicationHostOptions {
@@ -75,8 +74,7 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
   if (module.protocol !== "file:") throw new TypeError("A worker host bootstrap must be a trusted local file");
   options.signal?.throwIfAborted();
   const timeoutMs = positiveLimit(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, "timeoutMs");
-  const maxBytes = positiveLimit(options.maxMessageBytes, DEFAULT_MESSAGE_BYTES, "maxMessageBytes");
-  const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
+  const { maxBytes, maxPending } = messageLimits(options);
   const bootstrap = { module: module.href, data: options.data ?? null, maxMessageBytes: maxBytes, maxPending };
   messageText(resultResponse("bootstrap", bootstrap), maxBytes);
   const entry = import.meta.filename.endsWith(".ts") ? "worker-entry.ts" : "worker-entry.js";
@@ -107,12 +105,7 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
       const response = parsed(parseApplicationHostResponse(value));
       messageText(response, maxBytes);
       if (response.id === "startup") {
-        try {
-          Deferred.doneUnsafe(started, Effect.succeed(parsed(parseApplicationHostDescription(responseValue(response, "startup")))));
-        } catch (error) {
-          fail(error);
-          void worker.terminate();
-        }
+        Deferred.doneUnsafe(started, Effect.succeed(parsed(parseApplicationHostDescription(responseValue(response, "startup")))));
         return;
       }
       const resume = pending.get(response.id);
@@ -131,7 +124,7 @@ export async function createWorkerApplicationHost(options: WorkerApplicationHost
   });
 
   function exchange(message: ApplicationHostRequest, signal?: AbortSignal): Promise<JsonValue> {
-    const managed = message.operation === "create" && message.request.creation !== undefined;
+    const managed = managedCreate(message);
     createBeforeDispatch(managed, () => {
       if (failure !== undefined) throw failure;
       signal?.throwIfAborted();
@@ -189,8 +182,7 @@ function requireParentPort() {
 /** Exposes a host from inside a worker. There is no network listener or untrusted bootstrap. */
 export function serveWorkerApplicationHost(host: ApplicationHost, options: WorkerApplicationServerOptions = {}): { close(): Promise<void> } {
   const port = requireParentPort();
-  const maxBytes = positiveLimit(options.maxMessageBytes, DEFAULT_MESSAGE_BYTES, "maxMessageBytes");
-  const maxPending = positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending");
+  const { maxBytes, maxPending } = messageLimits(options);
   const session = supervisedRunner(() => new Error("Application worker is closing"));
   const active = new Map<string, AbortController>();
   let closing: Promise<void> | undefined;
@@ -254,7 +246,6 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
     })();
   });
   port.once("close", () => { void close().catch(() => undefined); });
-  const description = parsed(parseApplicationHostDescription({ id: host.id, kind: host.kind, resources: [...host.resources] }));
-  send(resultResponse("startup", description));
+  send(resultResponse("startup", hostDescription(host)));
   return { async close() { try { await close(); } finally { port.close(); } } };
 }

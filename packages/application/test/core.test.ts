@@ -60,13 +60,6 @@ function counterLoader(options: {
   };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
-
 test("local resources and dependencies keep object identity while instances preserve state", async () => {
   const resource = new Map<string, number>();
   const contexts: ApplicationModuleContext[] = [];
@@ -101,7 +94,7 @@ test("service submission snapshots nested options before placement and dependenc
   }) });
   const source = await local.create({ name: "source", capability: Counter.id });
   const colocate = await local.create({ name: "colocate", capability: Counter.id });
-  const inspecting = deferred<void>(), continueInspection = deferred<void>();
+  const inspecting = Promise.withResolvers<void>(), continueInspection = Promise.withResolvers<void>();
   const left = { ...local, async inspect(name: string) {
     if (name === colocate.name) {
       inspecting.resolve();
@@ -154,8 +147,8 @@ test("detaching observers and disposing an attaching fabric preserve a host-owne
 });
 
 test("an attachment awaiting inspect cannot create an observer after fabric disposal", async () => {
-  const inspecting = deferred<void>();
-  const finish = deferred<void>();
+  const inspecting = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
   let closed = 0;
   const host = createLocalApplicationHost({ id: "shared", load: counterLoader({ closed() { closed++; } }) });
   const fabric = createApplicationFabric({ hosts: [host] });
@@ -187,8 +180,8 @@ test("an attachment awaiting inspect cannot create an observer after fabric disp
 });
 
 test("observer close shares in-flight cleanup and remains idempotent after completion", { timeout: 2_000 }, async () => {
-  const started = deferred<void>();
-  const finish = deferred<void>();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
   let closed = 0;
   const host = createLocalApplicationHost({ id: "host", load: counterLoader({ async closed() {
     closed++;
@@ -349,7 +342,7 @@ test("invalid loader output is refused without invalidating the service", async 
 
 test("per-call cancellation preserves the abort reason, service lifetime and later calls", async () => {
   let lifetime: AbortSignal | undefined;
-  const entered = deferred<void>();
+  const entered = Promise.withResolvers<void>();
   const host = createLocalApplicationHost({ id: "host", load: async (request, context) => {
     lifetime = context.signal;
     const loaded = await counterLoader()(request, context);
@@ -378,8 +371,8 @@ test("per-call cancellation preserves the abort reason, service lifetime and lat
 });
 
 test("close aborts callers and drains actual work before releasing the capability", async () => {
-  const started = deferred<void>();
-  const finish = deferred<JsonValue>();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<JsonValue>();
   let disposed = false;
   const host = createLocalApplicationHost({ id: "host", load: async (request, context) => {
     const loaded = await counterLoader()(request, context);
@@ -399,9 +392,9 @@ test("close aborts callers and drains actual work before releasing the capabilit
 });
 
 test("a loader that returns after cancelled startup is still disposed", async () => {
-  const entered = deferred<void>();
-  const finish = deferred<LoadedApplicationCapability>();
-  const cleaned = deferred<void>();
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<LoadedApplicationCapability>();
+  const cleaned = Promise.withResolvers<void>();
   const host = createLocalApplicationHost({ id: "host", load: async () => { entered.resolve(); return finish.promise; } });
   const controller = new AbortController();
   const opening = host.create({ name: "counter", capability: "example.counter" }, { signal: controller.signal });
@@ -420,7 +413,7 @@ test("a loader that returns after cancelled startup is still disposed", async ()
 });
 
 test("disposing a fabric cancels pending service adoption", async () => {
-  const started = deferred<void>();
+  const started = Promise.withResolvers<void>();
   const host = createLocalApplicationHost({ id: "host", load: async (_request, context) => {
     started.resolve();
     return new Promise<LoadedApplicationCapability>((_resolve, reject) => {
@@ -493,7 +486,7 @@ test("an explicit reference to the same name on another host is not an owned cyc
 });
 
 test("a capability is created at most once under simultaneous requests", async () => {
-  const hold = deferred<void>();
+  const hold = Promise.withResolvers<void>();
   let opened = 0;
   const host = createLocalApplicationHost({ id: "host", load: async (request, context) => {
     opened++;
@@ -509,9 +502,9 @@ test("a capability is created at most once under simultaneous requests", async (
 });
 
 test("cancellation during a pending foreign retain releases a lease that succeeds later", async () => {
-  const retaining = deferred<void>();
-  const finish = deferred<void>();
-  const released = deferred<void>();
+  const retaining = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
   const source = createLocalApplicationHost({ id: "source", load: counterLoader() });
   await source.create({ name: "counter", capability: "example.counter" });
   const peer = {
@@ -542,7 +535,7 @@ test("cancellation during a pending foreign retain releases a lease that succeed
 });
 
 test("a pending coordinator name is reserved before its host creates anything", async () => {
-  const hold = deferred<void>();
+  const hold = Promise.withResolvers<void>();
   let opened = 0;
   const host = createLocalApplicationHost({ id: "host", load: async (request, context) => {
     opened++;
@@ -660,10 +653,10 @@ test("a failed dependency release remains owned and an idempotent close can retr
 });
 
 test("cancelled late factories keep dependencies alive until their actual disposer finishes", async () => {
-  const entered = deferred<void>();
-  const factory = deferred<LoadedApplicationCapability>();
-  const disposing = deferred<void>();
-  const finishDispose = deferred<void>();
+  const entered = Promise.withResolvers<void>();
+  const factory = Promise.withResolvers<LoadedApplicationCapability>();
+  const disposing = Promise.withResolvers<void>();
+  const finishDispose = Promise.withResolvers<void>();
   const source = createLocalApplicationHost({ id: "source", load: counterLoader() });
   await source.create({ name: "counter", capability: "example.counter" });
   const host = createLocalApplicationHost({ id: "dependent", load: async () => { entered.resolve(); return factory.promise; }, resolveHost: () => source });

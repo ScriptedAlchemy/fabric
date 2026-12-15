@@ -25,13 +25,17 @@ export function localControl<T>(home: string, method: string, path: string, deco
     .then(response => membershipReply(response, decode, membershipBodyLimit));
 }
 
-export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) {
+async function runningMembership(home: string) {
   const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
     if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     throw error;
   });
   const local = declaredLinks(self);
-  const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
+  return { enrollment, self, local, client: membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local) };
+}
+
+export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) {
+  const { enrollment, self, local, client } = await runningMembership(home);
   const identity = await providerIdentity(home);
   if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
   return new EnrolledProviderPool(new ProviderRegistry({ client, localLinks: local,
@@ -40,12 +44,7 @@ export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) 
 }
 
 export async function discoverMembership(home = fabricHome(), probe?: TransportProbe) {
-  const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
-    if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
-    throw error;
-  });
-  const local = declaredLinks(self);
-  const client = membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local);
+  const { enrollment, self, local, client } = await runningMembership(home);
   const registry = new ProviderRegistry({ client, localLinks: local,
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { probe }); } }),
   });

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { Duplex, duplexPair } from "node:stream";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import type { TestContext } from "node:test";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { encodePeerHeader, peerOperation } from "@fabric/contract/peer";
 import type { PeerHeader } from "@fabric/contract/peer";
 import { PeerFrames } from "../src/frames.ts";
@@ -10,31 +11,60 @@ const keepaliveMs = 30;
 const silent = () => new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
 const answer = async () => ({});
 
-test("a session in use closes after its peer sends nothing for three keepalive intervals", async () => {
+/**
+ * Drives the keepalive on a test clock: `performance.now()` and `setInterval` advance only when the test says so,
+ * and socket I/O settles between steps, so host load cannot stretch the silence a session sees.
+ */
+function testClock(t: TestContext) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  return async (ms: number) => {
+    for (let step = 0; step < ms; step++) {
+      now++;
+      t.mock.timers.tick(1);
+      for (let turn = 0; turn < 4; turn++) await setImmediate();
+    }
+  };
+}
+
+test("a session in use closes after its peer sends nothing for three keepalive intervals", async t => {
+  const advance = testClock(t);
   const frames = new PeerFrames(silent(), true, answer, () => {}, keepaliveMs);
   const release = frames.retain();
-  await new Promise(resolve => frames.signal.addEventListener("abort", resolve, { once: true }));
+  await advance(3 * keepaliveMs - 1);
+  assert.equal(frames.signal.aborted, false, String(frames.signal.reason));
+  await advance(keepaliveMs / 3);
+  assert.equal(frames.signal.aborted, true);
   assert.match(String(frames.signal.reason), /sent nothing/);
   release();
 });
 
 test("a session whose peer answers its pings stays open while in use with no other traffic", async t => {
+  const advance = testClock(t);
   const [left, right] = duplexPair();
+  const writes = t.mock.method(left, "write");
   const local = new PeerFrames(left, true, answer, () => {}, keepaliveMs);
   const remote = new PeerFrames(right, false, answer, () => {}, keepaliveMs);
   t.after(() => { local.close(); remote.close(); });
   const release = local.retain();
-  await delay(keepaliveMs * 8);
+  await advance(keepaliveMs * 10);
   assert.equal(local.signal.aborted, false, String(local.signal.reason));
   assert.equal(remote.signal.aborted, false);
+  // Each ping is one header write, and one goes out after each keepalive interval of silence.
+  assert.equal(writes.mock.callCount(), 10);
   release();
 });
 
 test("an idle session is not pinged and does not close", async t => {
-  const frames = new PeerFrames(silent(), true, answer, () => {}, keepaliveMs);
+  const advance = testClock(t);
+  const socket = silent();
+  const writes = t.mock.method(socket, "write");
+  const frames = new PeerFrames(socket, true, answer, () => {}, keepaliveMs);
   t.after(() => frames.close());
-  await delay(keepaliveMs * 5);
+  await advance(keepaliveMs * 10);
   assert.equal(frames.signal.aborted, false);
+  assert.equal(writes.mock.callCount(), 0);
 });
 
 test("a call its caller abandoned keeps its credit but not the session in use", async t => {
@@ -54,6 +84,7 @@ function header(fields: Partial<PeerHeader> & Pick<PeerHeader, "sequence" | "req
 }
 
 test("a frame body still arriving keeps a session open past the keepalive limit", async t => {
+  const advance = testClock(t);
   const [left, right] = duplexPair();
   const received = Promise.withResolvers<Buffer>();
   const frames = new PeerFrames(left, true, async (_frame, body) => { received.resolve(body); return {}; }, () => {}, keepaliveMs);
@@ -61,9 +92,9 @@ test("a frame body still arriving keeps a session open past the keepalive limit"
   const release = frames.retain();
   const body = Buffer.alloc(16, 7);
   right.write(header({ sequence: 1n, request: 1n, stream: 0x80000001, operation: peerOperation.job, direction: 0, length: body.length }));
-  // One byte at a time, spread over well past three keepalive intervals.
+  // One byte each half keepalive interval: no ping is answered, and the body takes well past three intervals.
   for (const byte of body) {
-    await delay(keepaliveMs / 2);
+    await advance(keepaliveMs / 2);
     assert.equal(frames.signal.aborted, false, String(frames.signal.reason));
     right.write(Buffer.of(byte));
   }

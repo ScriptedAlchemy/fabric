@@ -115,6 +115,7 @@ async function staleSocket(address: string) {
 export async function listenControl(server: Server, home: string) {
   const socket = await openAddress(home);
   const listen = async () => {
+    socketEntry(socket.address);
     server.listen(socket.address);
     await once(server, "listening");
   };

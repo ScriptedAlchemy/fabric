@@ -1,3 +1,4 @@
+import { hostCpuSampler } from "./host-cpu.ts";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
@@ -188,8 +189,7 @@ async function launch({ command, args, home }: Launch) {
     return client.providers(signal);
   }
   async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
-    const current = await providers(signal);
-    return new Set(current.map(provider => provider.id));
+    return new Set((await providers(signal)).map(provider => provider.id));
   }
   let fileOwner: Awaited<ReturnType<typeof createFileExports>> | undefined;
   let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
@@ -373,7 +373,7 @@ async function launch({ command, args, home }: Launch) {
           }), signal);
           return { ...fs, close: local.close, transfer: () => undefined };
         }
-        const current = authority ? [address, ...authority.providers()] : await client?.providers(signal).catch(() => []) ?? [];
+        const current = await providers(signal).catch(() => []);
         const url = new URL(grant.value.url).origin;
         const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };
         return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id, ...(mount.snapshot && { snapshot: mount.snapshot }) }, signal);
@@ -407,11 +407,16 @@ async function launch({ command, args, home }: Launch) {
         throw new MembershipError(503, "The authority could not verify the grant");
       });
     }
+    const sampleCpu = hostCpuSampler();
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
-      offer: () => ({ ...(roots && { roots: roots.offer() }), provider: id, freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
-        freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() }),
+      offer: () => {
+        const hostCpuPercent = sampleCpu();
+        return { provider: id, ...(roots && { roots: roots.offer() }), ...(hostCpuPercent !== undefined && { hostCpuPercent }),
+          freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
+          freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() };
+      },
     });
     server = await createWorkspaceServer({
       membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),

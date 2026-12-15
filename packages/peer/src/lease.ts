@@ -6,6 +6,8 @@ const refreshIntervalMs = 250;
 type View = ReadonlySet<ProviderId>;
 type LoadView = (signal: AbortSignal) => View | Promise<View>;
 
+const expired = () => new Error("Mount membership lease expired");
+
 type AdmissionObservation = { time: bigint; deadline: bigint };
 
 /** Keeps counts and the timestamps that bracket the cutoff without retaining requests. */
@@ -53,8 +55,15 @@ export class MembershipLease {
 
   get deadline() { return this.#deadline; }
 
+  /** Closes the lease once its deadline has passed and reports whether it did. */
+  closeIfExpired() {
+    if (this.#deadline > this.#now()) return false;
+    this.close(expired());
+    return true;
+  }
+
   check() {
-    if (this.#deadline <= this.#now()) this.close(new Error("Mount membership lease expired"));
+    this.closeIfExpired();
     this.signal.throwIfAborted();
   }
 
@@ -63,7 +72,7 @@ export class MembershipLease {
     const deadline = this.#deadline;
     const allowed = !this.signal.aborted && time < deadline;
     audit.record(time, deadline, allowed);
-    if (!allowed && time >= deadline) this.close(new Error("Mount membership lease expired"));
+    if (!allowed && time >= deadline) this.close(expired());
     this.signal.throwIfAborted();
   }
 
@@ -73,10 +82,7 @@ export class MembershipLease {
       this.close(new Error("Mount member revoked"));
       return;
     }
-    if (this.#deadline <= this.#now()) {
-      this.close(new Error("Mount membership lease expired"));
-      return;
-    }
+    if (this.closeIfExpired()) return;
     if (deadline > this.#deadline) this.#deadline = deadline;
   }
 
@@ -133,7 +139,7 @@ export class MembershipLeases {
   }
 
   refresh() {
-    for (const lease of this.#active.keys()) if (lease.deadline <= this.#now()) lease.close(new Error("Mount membership lease expired"));
+    for (const lease of this.#active.keys()) lease.closeIfExpired();
     if (this.#renewing) return this.#renewing;
     if (!this.#active.size) return Promise.resolve();
     // A late view must not revoke or renew bindings admitted after the request began.
@@ -145,7 +151,7 @@ export class MembershipLeases {
         if (!lease.signal.aborted && lease.deadline !== previous) updateEngine(lease.deadline);
       }
     }).catch(() => {
-      for (const [lease] of leases) if (lease.deadline <= this.#now()) lease.close(new Error("Mount membership lease expired"));
+      for (const [lease] of leases) lease.closeIfExpired();
     }).finally(() => { this.#renewing = undefined; });
     return this.#renewing;
   }

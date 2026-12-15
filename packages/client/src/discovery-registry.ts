@@ -13,6 +13,11 @@ type RegistryOptions = {
   localLinks?: readonly LinkInterface[];
 };
 
+/** The ID and name a view carries, whether or not its provider answered. */
+export function providerIdentity(view: ProviderView): { id: ProviderId; name: string } {
+  return view.state === "ready" ? { id: view.capabilities.id, name: view.capabilities.name } : { id: view.id, name: view.name };
+}
+
 export class ProviderRegistry {
   readonly #client: RegistryOptions["client"];
   readonly #onAddress: RegistryOptions["onAddress"];
@@ -150,7 +155,7 @@ export class ProviderRegistry {
 
   #unreachable(id: ProviderId, why: string, retainWorkspaces = true) {
     const previous = this.#views.get(id);
-    const name = previous?.state === "ready" ? previous.capabilities.name : previous?.name ?? id;
+    const name = previous ? providerIdentity(previous).name : id;
     const workspaces = previous?.state === "ready" ? previous.capabilities.workspaces : previous?.workspaces;
     this.#update(id, {
       state: "unreachable", id, name, why, lastSeen: this.#lastSeen.get(id) ?? 0,

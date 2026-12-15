@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
+import { createPrivateKey, X509Certificate } from "node:crypto";
 import { existsSync } from "node:fs";
-import { access, chmod, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, link, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { parseArgs, promisify } from "node:util";
-import { fabricHome } from "@fabric/provider/provider-identity";
+import { isDeepStrictEqual, parseArgs, promisify } from "node:util";
+import { decodeJsonText } from "@fabric/contract";
+import { certificateIdentity } from "@fabric/contract/membership-tls";
+import { fabricHome, privateRead } from "@fabric/provider/provider-identity";
 import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
-import { installed, mainModule, nodeBuildDir } from "./build-dir.ts";
+import { buildDir, installed, mainModule, nativeImageDir, nodeBuildDir } from "./build-dir.ts";
 import { parseProviderOptions } from "./provider-options.ts";
 import { serviceUsage, UsageError } from "./usage.ts";
 
@@ -47,6 +50,8 @@ export type ServiceRecord = {
   execPath: string;
   cli: string;
   logPath: string;
+  buildDir?: string;
+  nativeImageDir?: string;
 };
 
 export type ServiceDeps = {
@@ -55,6 +60,7 @@ export type ServiceDeps = {
   fabricHome?: string;
   execPath?: string;
   cwd?: string;
+  fresh?: boolean;
   /** Names of groups this user has that the running service lacks. */
   missingGroups?: () => Promise<string[]>;
   /** Why the recorded command could not start from this build. Defaults to `startProblem` on the recorded home. */
@@ -92,6 +98,10 @@ async function serviceMissingGroups(run: CommandRunner): Promise<string[]> {
   } catch {
     return [];
   }
+}
+
+function isMissing(error: unknown) {
+  return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
 }
 
 function groupWarning(missing: readonly string[], uid: number): string | undefined {
@@ -163,6 +173,8 @@ export function parseServiceRecord(value: unknown): ServiceRecord {
     execPath: stringField(field(value, "execPath"), "execPath"),
     cli: stringField(field(value, "cli"), "cli"),
     logPath: stringField(field(value, "logPath"), "logPath"),
+    ...(field(value, "buildDir") !== undefined && { buildDir: stringField(field(value, "buildDir"), "buildDir") }),
+    ...(field(value, "nativeImageDir") !== undefined && { nativeImageDir: stringField(field(value, "nativeImageDir"), "nativeImageDir") }),
   };
 }
 
@@ -171,15 +183,12 @@ export async function readServiceRecord(path: string): Promise<ServiceRecord> {
   try {
     text = await readFile(path, "utf8");
   } catch (error) {
-    if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") throw new Error("No Fabric service is installed for this user.");
+    if (isMissing(error)) throw new Error("No Fabric service is installed for this user.");
     throw error;
   }
-  try {
-    return parseServiceRecord(JSON.parse(text));
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new Error("The Fabric service record is not valid JSON.");
-    throw error;
-  }
+  const decoded = decodeJsonText(text);
+  if (!decoded.ok) throw new Error("The Fabric service record is not valid JSON.");
+  return parseServiceRecord(decoded.value);
 }
 
 export function parseServiceInstall(args: readonly string[]): { command: "up" | "join"; args: string[] } {
@@ -230,15 +239,26 @@ function logAssignment(path: string): string {
   return path.replace(/%/g, "%%");
 }
 
+function serviceEnvironment(record: ServiceRecord) {
+  return Object.entries({ FABRIC_HOME: record.home,
+    ...(record.buildDir && { UNKERNEL_BUILD_DIR: record.buildDir }),
+    ...(record.nativeImageDir && { FABRIC_NATIVE_IMAGE_DIR: record.nativeImageDir }),
+  });
+}
+
+function serviceArgv(record: ServiceRecord, recordPath: string) {
+  return [record.execPath, record.cli, "service", "run", "--record", recordPath];
+}
+
 export function systemdUnit(record: ServiceRecord, recordPath: string): string {
-  const argv = [record.execPath, record.cli, "service", "run", "--record", recordPath];
+  const argv = serviceArgv(record, recordPath);
   const log = logAssignment(record.logPath);
   return `[Unit]
 Description=Fabric provider
 
 [Service]
 Type=simple
-Environment=${systemdArg(`FABRIC_HOME=${record.home}`)}
+${serviceEnvironment(record).map(([key, value]) => `Environment=${systemdArg(`${key}=${value}`)}`).join("\n")}
 WorkingDirectory=${workingDirectory(record.cwd)}
 ExecStart=${argv.map(execArg).join(" ")}
 Restart=on-failure
@@ -256,8 +276,7 @@ function xml(value: string): string {
 }
 
 export function launchdPlist(record: ServiceRecord, recordPath: string): string {
-  const argv = [record.execPath, record.cli, "service", "run", "--record", recordPath];
-  const args = argv.map(arg => `    <string>${xml(arg)}</string>`).join("\n");
+  const args = serviceArgv(record, recordPath).map(arg => `    <string>${xml(arg)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -270,8 +289,7 @@ ${args}
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>FABRIC_HOME</key>
-    <string>${xml(record.home)}</string>
+${serviceEnvironment(record).map(([key, value]) => `    <key>${key}</key>\n    <string>${xml(value)}</string>`).join("\n")}
   </dict>
   <key>WorkingDirectory</key>
   <string>${xml(record.cwd)}</string>
@@ -328,6 +346,29 @@ async function writeText(path: string, data: string, mode: number) {
   await chmod(path, mode);
 }
 
+async function createServiceFiles(files: readonly { path: string; data: string; mode: number }[]) {
+  const created = [];
+  await using temps = new AsyncDisposableStack();
+  try {
+    for (const { path, data, mode } of files) {
+      await mkdir(dirname(path), { recursive: true });
+      const dir = await mkdtemp(join(dirname(path), ".fabric-install-"));
+      temps.defer(() => rm(dir, { force: true, recursive: true }));
+      const source = join(dir, "file");
+      await writeText(source, data, mode);
+      const info = await lstat(source);
+      await link(source, path);
+      created.push({ path, info });
+    }
+  } catch (error) {
+    for (const { path, info } of created) {
+      const current = await lstat(path).catch(() => undefined);
+      if (current?.ino === info.ino && current.dev === info.dev) await rm(path, { force: true });
+    }
+    throw error;
+  }
+}
+
 function layoutOf(deps: ServiceDeps): ServiceLayout {
   return deps.paths ?? serviceLayout();
 }
@@ -341,9 +382,13 @@ async function membershipSaved(home: string): Promise<boolean> {
     await access(join(home, savedState.enrollment.file));
     return true;
   } catch (error) {
-    if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return false;
+    if (isMissing(error)) return false;
     throw error;
   }
+}
+
+async function serviceGroupWarning(deps: ServiceDeps, run: CommandRunner, uid: number) {
+  return groupWarning(await (deps.missingGroups ?? (() => serviceMissingGroups(run)))(), uid);
 }
 
 type Linger = "yes" | "no" | "unknown";
@@ -377,6 +422,8 @@ function recordFrom(parsed: { command: "up" | "join"; args: string[] }, deps: Se
     execPath: deps.execPath ?? process.execPath,
     cli: mainModule,
     logPath: layout.logPath,
+    ...(process.env.UNKERNEL_BUILD_DIR && { buildDir }),
+    ...(process.env.FABRIC_NATIVE_IMAGE_DIR && { nativeImageDir }),
   };
 }
 
@@ -385,16 +432,112 @@ function recordFrom(parsed: { command: "up" | "join"; args: string[] }, deps: Se
  * Two real installs did: one from a checkout that was never built, and one whose build could not parse a saved file
  * an earlier build wrote.
  */
-export async function startProblem(home: string, buildDir = nodeBuildDir): Promise<string | undefined> {
+export async function startProblem(home: string, buildDir = nodeBuildDir, provider?: Pick<ServiceRecord, "command" | "args">): Promise<string | undefined> {
   const unreadable = await unreadableSavedState(home);
   if (unreadable) {
     return `This build cannot read ${unreadable}. The service would restart in a loop. `
       + "Migrate the file to the shape this build writes, or install the build that wrote it.";
   }
+  const seed = join(home, savedState.authority.file);
+  const joined = join(home, savedState.enrollment.file);
+  const authority = existsSync(seed) ? savedState.authority.parse(await privateRead(seed)) : undefined;
+  const member = existsSync(joined) ? savedState.enrollment.parse(await privateRead(joined)) : undefined;
+  if (authority && member) {
+    return `Both seed and member state exist in ${home}. Check FABRIC_HOME before starting the service.`;
+  }
+  if (provider) {
+    const { values } = parseProviderOptions(provider.command, provider.args);
+    if (provider.command === "up" && member) return "This home is already a member. Use fabric service install join to resume it.";
+    if (provider.command === "join" && authority) return "This home owns a fabric. Use fabric service install up to resume it.";
+    if (provider.command === "join" && !member && !values["invite-file"]) return "The first join needs --invite-file FILE.";
+    if (authority && values["fabric-name"] && authority.fabricName !== values["fabric-name"]) {
+      return `This home owns fabric ${authority.fabricName}. Check --fabric-name and FABRIC_HOME.`;
+    }
+  }
+  const owner = authority?.self.id ?? member?.access.id;
+  if (owner) {
+    // providerIdentity would create a new key on a machine with an incomplete backup.
+    const path = join(home, "identity.pem");
+    try {
+      const pem = await privateRead(path);
+      if (certificateIdentity(pem) !== owner || !new X509Certificate(pem).checkPrivateKey(createPrivateKey(pem))) {
+        return `The identity at ${path} does not match the saved enrollment. Restore the original identity for ${owner}.`;
+      }
+    } catch {
+      return `Cannot read the saved identity at ${path}. Check FABRIC_HOME and restore the original owner-only identity for ${owner}.`;
+    }
+  }
   if (!existsSync(join(buildDir, "mf-manifest.json"))) {
     return `Fabric has no build at ${buildDir}, so the service could not start.${installed ? "" : " Run npm run build, then install again."}`;
   }
   return undefined;
+}
+
+export function serviceFile(layout: ServiceLayout) {
+  return layout.platform === "linux" ? layout.unitPath : layout.plistPath;
+}
+
+function serviceDefinition(layout: ServiceLayout, record: ServiceRecord) {
+  return layout.platform === "linux" ? systemdUnit(record, layout.recordPath) : launchdPlist(record, layout.recordPath);
+}
+
+async function serviceEntry(path: string) {
+  try {
+    const entry = await lstat(path);
+    if (!entry.isFile() || entry.nlink !== 1) throw new Error(`Inspect ${path} before changing the service. Expected a regular file without links.`);
+    return entry;
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+}
+
+/** A unit name alone does not establish that Fabric installed the service. */
+async function serviceFiles(layout: ServiceLayout) {
+  const file = serviceFile(layout);
+  const [definition, saved] = await Promise.all([serviceEntry(file), serviceEntry(layout.recordPath)]);
+  if (!saved) {
+    if (definition) throw new Error(`Found ${file} without a Fabric service record. Check who owns the service before changing it.`);
+    return;
+  }
+  const record = await readServiceRecord(layout.recordPath);
+  if (definition && await readFile(file, "utf8") !== serviceDefinition(layout, record)) {
+    throw new Error(`The service file ${file} differs from the recorded Fabric service. Inspect it before changing the service.`);
+  }
+  return { record, complete: Boolean(definition) };
+}
+
+export async function existingService(layout: ServiceLayout) {
+  const files = await serviceFiles(layout);
+  if (files && !files.complete) {
+    throw new Error(`The service record for ${files.record.home} exists, but ${serviceFile(layout)} is missing. ` +
+      `Inspect ${layout.recordPath} and repeat fabric service install with the recorded command, options and working directory.`);
+  }
+  return files?.record;
+}
+
+export function serviceRecovery(layout: ServiceLayout) {
+  const start = layout.platform === "linux"
+    ? "systemctl --user daemon-reload && systemctl --user enable --now fabric.service"
+    : `launchctl bootstrap gui/${layout.uid} "$HOME/Library/LaunchAgents/fabric.plist"`;
+  return `Check fabric service status and fabric service logs. If this is your intended service and it is unloaded, run\n  ${start}`;
+}
+
+/** Check before spending an invite, and again immediately before publishing the service files. */
+export async function checkFreshService(layout: ServiceLayout, run: CommandRunner = defaultRun) {
+  const linux = layout.platform === "linux";
+  const manager = linux ? "systemd user manager" : "launchd GUI session";
+  const hint = linux ? "Log in with a systemd user session." : "Log in to the macOS desktop with this account.";
+  try {
+    if (linux) await must(run, "systemctl", ["--user", "show", "--property=Version", "--value"]);
+    else await must(run, "launchctl", ["print-disabled", `gui/${layout.uid}`]);
+    const loaded = linux ? await run("systemctl", ["--user", "show", "fabric.service", "--property=LoadState", "--value"])
+      : await run("launchctl", ["print", `gui/${layout.uid}/fabric`]);
+    if (linux ? loaded.stdout.trim() === "not-found" : loaded.code === 113) return;
+    if (loaded.code !== 0) throw new Error(loaded.stderr.trim() || `Service lookup exited with ${loaded.code}.`);
+  } catch (error) {
+    throw new Error(`Could not check the ${manager}. ${hint} ${error instanceof Error ? error.message : error}`, { cause: error });
+  }
+  throw new Error("A Fabric service already exists in the user service manager. Check fabric service status.");
 }
 
 export async function installService(args: readonly string[], deps: ServiceDeps = {}): Promise<string> {
@@ -403,29 +546,50 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
   const run = runnerOf(deps);
   const record = recordFrom(parsed, deps, layout);
   // Refuse before anything is written or restarted. A provider that cannot start is restarted every five seconds.
-  const problem = await (deps.startProblem ?? (() => startProblem(record.home)))();
+  const problem = await (deps.startProblem ?? (() => startProblem(record.home, nodeBuildDir, record)))();
   if (problem) throw new Error(problem);
+  const previous = deps.fresh ? undefined : await serviceFiles(layout);
+  if (previous && previous.record.home !== record.home) {
+    throw new Error(`The installed service uses FABRIC_HOME ${previous.record.home}. Check FABRIC_HOME before changing the service.`);
+  }
+  if (previous && !previous.complete && !isDeepStrictEqual(previous.record, record)) {
+    throw new Error(`The service definition is missing. Restore it with the same installation and settings recorded in ${layout.recordPath}.`);
+  }
+  if (!previous?.complete) await checkFreshService(layout, run);
   await mkdir(dirname(layout.logPath), { recursive: true });
-  await writeText(layout.recordPath, `${JSON.stringify(record, null, 2)}\n`, 0o600);
+  const saved = { path: layout.recordPath, data: `${JSON.stringify(record, null, 2)}\n`, mode: 0o600 };
+  const definition = { path: serviceFile(layout), data: serviceDefinition(layout, record), mode: 0o644 };
+  if (!previous?.complete) await createServiceFiles(previous ? [definition] : [saved, definition]);
+  else for (const { path, data, mode } of [saved, definition]) await writeText(path, data, mode);
+  return activateService(layout, record, run, deps, Boolean(previous?.complete)).catch(error => {
+    if (previous?.complete) throw error;
+    throw new Error(`${error instanceof Error ? error.message : error}\nThe service files were saved. ${serviceRecovery(layout)}`, { cause: error });
+  });
+}
+
+async function activateService(layout: ServiceLayout, record: ServiceRecord, run: CommandRunner, deps: ServiceDeps, replacing: boolean) {
   if (layout.platform === "linux") {
-    const replacing = existsSync(layout.unitPath);
-    await writeText(layout.unitPath, systemdUnit(record, layout.recordPath), 0o644);
     await must(run, "systemctl", ["--user", "daemon-reload"]);
     await must(run, "systemctl", ["--user", "enable", "--now", "fabric.service"]);
     if (replacing) await must(run, "systemctl", ["--user", "restart", "fabric.service"]);
     await mustLoad(run);
-    const warning = groupWarning(await (deps.missingGroups ?? (() => serviceMissingGroups(run)))(), layout.uid);
-    const message = installedMessage(layout, record, await lingerState(run, layout.uid));
+    const warning = await serviceGroupWarning(deps, run, layout.uid);
+    const message = installedMessage(layout, record, await lingerState(run, layout.uid).catch(() => "unknown" as const));
     return warning ? `${message}\n${warning}` : message;
   }
-  await writeText(layout.plistPath, launchdPlist(record, layout.recordPath), 0o644);
-  await run("launchctl", ["bootout", `gui/${layout.uid}`, layout.plistPath]);
+  if (replacing) await run("launchctl", ["bootout", `gui/${layout.uid}`, layout.plistPath]);
   await must(run, "launchctl", ["bootstrap", `gui/${layout.uid}`, layout.plistPath]);
   return installedMessage(layout, record, "yes");
 }
 
-export async function uninstallService(deps: ServiceDeps = {}): Promise<string> {
+async function installedLayout(deps: ServiceDeps) {
   const layout = layoutOf(deps);
+  if (!await existingService(layout)) throw new Error("No Fabric service is installed for this user.");
+  return layout;
+}
+
+export async function uninstallService(deps: ServiceDeps = {}): Promise<string> {
+  const layout = await installedLayout(deps);
   const run = runnerOf(deps);
   if (layout.platform === "linux") {
     await must(run, "systemctl", ["--user", "disable", "--now", "fabric.service"]);
@@ -439,12 +603,11 @@ export async function uninstallService(deps: ServiceDeps = {}): Promise<string> 
 }
 
 export async function serviceStatus(deps: ServiceDeps = {}): Promise<CommandResult> {
-  const layout = layoutOf(deps);
-  await readServiceRecord(layout.recordPath);
+  const layout = await installedLayout(deps);
   const run = runnerOf(deps);
   if (layout.platform === "linux") {
     const status = await run("systemctl", ["--user", "--no-pager", "status", "fabric.service"]);
-    const warning = groupWarning(await (deps.missingGroups ?? (() => serviceMissingGroups(run)))(), layout.uid);
+    const warning = await serviceGroupWarning(deps, run, layout.uid);
     return warning ? { ...status, stdout: `${status.stdout}${status.stdout.endsWith("\n") || !status.stdout ? "" : "\n"}${warning}\n` } : status;
   }
   return run("launchctl", ["print", `gui/${layout.uid}/fabric`]);
@@ -486,7 +649,7 @@ export async function serviceLogText(deps: ServiceDeps = {}, lines = 50): Promis
       clipped = available < lines || (available === lines && buffer[0] !== 0x0a);
     }
   } catch (error) {
-    if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") throw new Error("The Fabric service has not written a log yet.");
+    if (isMissing(error)) throw new Error("The Fabric service has not written a log yet.");
     throw error;
   }
   if (text.length === 0) throw new Error("The Fabric service has not written a log yet.");
@@ -509,7 +672,7 @@ export async function runInstalledService(recordPath: string): Promise<number> {
   try {
     await access(record.cwd);
   } catch (error) {
-    if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") throw new Error(`The recorded working directory does not exist: ${record.cwd}`);
+    if (isMissing(error)) throw new Error(`The recorded working directory does not exist: ${record.cwd}`);
     throw error;
   }
   process.chdir(record.cwd);
@@ -550,11 +713,8 @@ export async function serviceCommand(args: string[], deps: ServiceDeps = {}): Pr
     case "run": {
       let recordPath: string | undefined;
       try {
-        const value = parseArgs({ args: rest, options: { record: { type: "string" } } }).values.record;
-        if (typeof value !== "string" && value !== undefined) throw new UsageError("--record needs a path.");
-        recordPath = value;
+        recordPath = parseArgs({ args: rest, options: { record: { type: "string" } } }).values.record;
       } catch (error) {
-        if (error instanceof UsageError) throw error;
         throw new UsageError(error instanceof Error ? error.message : String(error));
       }
       return runInstalledService(recordPath ?? layoutOf(deps).recordPath);

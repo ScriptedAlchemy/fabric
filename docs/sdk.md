@@ -1,0 +1,129 @@
+# Fabric for TypeScript and coding agents
+
+Install the [Fabric release](../README.md#install) in your Node project. The SDK uses the same Fabric home, enrollment, guest images and job history as the CLI. Run it from the machine that owns the project. Give `createFabric` a `project` or `home` path to change either default.
+
+## Run a development command
+
+```ts
+import { createFabric } from "@fabric/cli/sdk";
+
+await using fabric = createFabric({ project: process.cwd() });
+const job = fabric.submit("npm", ["test", "--", "--runInBand"], {
+  placement: { on: "beta" },
+  image: "node:24-bookworm",
+  onStdout(bytes) { process.stdout.write(bytes); },
+});
+console.log("job", await job.id);
+const result = await job.result;
+console.log(result.exitCode, (await fabric.inspect(await job.id)).placement);
+```
+
+`fabric.status()` lists enrolled machines and current capacity. `fabric.run(file, args, options)` returns the command result directly. Arguments travel individually. A nonzero exit returns an exit code and the guest’s output. `result.id` identifies the job in history. If the CLI fails before creating a job, `job.id` rejects and `result.id` is absent. Check `stderr` and `diagnostics` for the reason.
+
+Pass an `AbortSignal` as `signal` or call `job.cancel()` to cancel a submission. The local result rejects. A second client sharing the home can request cancellation with `fabric.cancel(id)`. Inspect the job to see its final state. Client disposal cancels outstanding submissions and closes owned sessions. Named environments and saved actors persist across clients.
+
+The project is mounted read-write at `/workspace` by default. Pass `project: false` to omit it. Choose `"local"`, `"fleet"`, `"distributed"`, `"auto"` or `{ on: name }` for placement. `"portable"` starts a local Wasm guest with the stock filesystem and takes an explicit project directory to mount files. Set `network: "direct"` for direct networking in a portable guest. The default is isolated. These commands run in Linux guests. Host workspace commands require the separate `fabric shell` interface and its enrollment scope.
+
+Pass `stdin` as a string or byte array. The SDK copies the bytes at submission. Output callbacks receive every byte and can return promises to apply backpressure. The result captures the first 1 MiB of each output stream and diagnostics separately. Check `clipped` before parsing captured output. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same retained history as the CLI without creating a database. Logs contain combined raw output, capped at 1 MiB per retained job.
+
+## Independent tasks and reusable sessions
+
+```ts
+const check = fabric.task("sh", {
+  placement: "fleet",
+  image: "node:24-bookworm",
+  cpus: 2,
+  memoryMiB: 1024,
+});
+const results = await check.map([["scripts/lint.sh"], ["scripts/unit.sh"]], { concurrency: 2 });
+for (const r of results) console.log(r.id, r.exitCode, r.stderr.toString());
+```
+
+Each task invocation submits a fresh guest job. Use `check.run(args)` for one result or `check.submit(args)` to get a cancellable submission. Tasks snapshot their configuration, including environment variables and stdin. The fleet scheduler chooses a provider with capacity for each job. A command can write to the shared project, so give concurrent writers separate output paths.
+
+Both map methods validate arguments before dispatch, preserve input order and accept `{ concurrency, signal }`. Concurrency defaults to four. Nonzero exits are ordinary command results. If a submission rejects, `map` cancels the remaining work and rejects. Use `mapSettled` to keep each outcome and let the other inputs continue.
+
+```ts
+const outcomes = await check.mapSettled([["scripts/lint.sh"], ["scripts/unit.sh"]]);
+for (const outcome of outcomes) {
+  if (outcome.status === "fulfilled") console.log(outcome.value.id, outcome.value.exitCode);
+  else console.error(outcome.id, outcome.reason);
+}
+```
+
+Aborting a map cancels active submissions and leaves queued inputs unstarted. `mapSettled` reports rejected entries for both, with a job ID when available. The scheduler may move a confirmed admission refusal. After an uncertain submission or a lost accepted job, inspect the receipt and effects before issuing a new command.
+
+For repeated commands in already booted guests, open one session and reuse it. Eligible child processes can execute on a second member. The command’s threads run in the member that starts it.
+
+```ts
+await using session = await fabric.session({ providers: ["alpha", "beta"], cpus: 2, memoryMiB: 512 });
+console.log(await session.run("uname", ["-sm"]));
+console.log(await session.run("sh", ["-c", "echo $HOME"]));
+```
+
+`session()` loads the Node Module Federation `span` expose from the installed manifest. That remote verifies its Span member, stub and trampoline against the SHA-256 values in its own asset manifest. To use a release hosted elsewhere, pass `manifestUrl: new URL("https://fabric.example/releases/v1/node/mf-manifest.json")` to `createFabric`. Choose a trusted source because these modules execute in your Node process. Ordinary CLI-backed commands use the installed CLI’s runtime.
+
+## Named environments and files
+
+```ts
+const env = await fabric.environments.create("compiler", { from: ".", on: "beta", image: "node:24-bookworm" });
+await env.files.write("hello.mjs", 'console.log("hello")\n');
+const hello = await env.exec("node", ["hello.mjs"]);
+console.log(hello.stdout.toString());
+await env.stop();
+console.log(await env.files.readText("hello.mjs"));
+await env.snapshot("before-edit");
+const branch = await fabric.environments.fork("before-edit", "experiment");
+for (const { kind, name, state } of await fabric.environments.list()) console.log(kind, name, state);
+await branch.files.write("hello.mjs", 'console.log("experiment")\n');
+await branch.remove();
+await fabric.environments.removeSnapshot("before-edit");
+await env.remove();
+```
+
+`create` copies the selected source into an owned workspace. `fabric.environments.list()` returns environments and snapshots with their IDs, configuration and current state. `fabric.environments.get(name)` reconnects by name. `exec` starts a stopped environment and later commands reuse the running guest. Use `env.submit` to get a job ID before the command finishes. Stopping retains the workspace. If a session is `interrupted`, call `env.stop()` to release its workspace export.
+
+Stop the environment before using its file methods, taking a snapshot or removing it. Paths are relative to the workspace. Parent directories must exist and paths cannot cross symlinks. `files.write(path, data)` takes text or bytes. `files.read(path)` returns a Buffer and `files.readText(path)` rejects invalid UTF-8. Both read up to 1 MiB. Use `files.stream(path, sink)` for larger files. Environment and file methods accept `{ signal }` in their options. If a change is interrupted, check the listing or the file contents before trying again.
+
+## Stateful actors
+
+An actor runs a command in a named environment for each message. Its worker reads one JSON object with `id`, `state` and `message` from stdin. It returns exactly one JSON object with `state` and `reply` on stdout. Diagnostics belong on stderr. Committed state and request IDs live in the caller’s Fabric home. Use an explicit call ID when you may need to reconnect.
+
+```ts
+const env = await fabric.environments.create("workers", { image: "node:24-bookworm", on: "beta" });
+await env.files.write("counter.mjs", [
+  'import { readFileSync } from "node:fs";',
+  'const { state, message } = JSON.parse(readFileSync(0, "utf8"));',
+  'const next = state + message;',
+  'console.log(JSON.stringify({ state: next, reply: next }));',
+].join("\n"));
+const counter = await fabric.actor("count", {
+  environment: env.name, command: ["node", "counter.mjs"], initialState: 0,
+});
+console.log(await counter.call(2, { id: "order-348" }));
+```
+
+Calls through one handle execute in order. A call from another handle encounters a busy actor while a message is outstanding. Each message, state and reply must fit 1 MiB, and the complete worker response must fit the output capture limit. Repeating a committed call ID with the same message returns its saved reply.
+
+Pass `{ id, signal }` to `call`. Cancelling a queued message releases its caller immediately and leaves the actor’s state unchanged. Once dispatched, a cancellation, lost process, invalid output or nonzero worker exit leaves an unresolved call and blocks later calls. Catch `ActorOutcomeUnknown` from `@fabric/cli/sdk` to get the call’s `id`, the original `cause` and the worker’s `jobId` when available.
+
+Reconnect with `await fabric.actor("count")` and read `await counter.status()`. After reconciling external effects, `await counter.recover(id, state, reply)` commits your verified result. Recovery requires an unknown call whose execution owner has finished or disappeared. The SDK never automatically replays the worker. `await counter.remove()` deletes the actor and its request history. Stop and remove the environment separately when its files are no longer needed.
+
+## Coding agents
+
+Point an MCP client’s stdio configuration at your installed Fabric executable and project directory.
+
+```json
+{
+  "mcpServers": {
+    "project-runner": {
+      "command": "fabric",
+      "args": ["agent", "--project", "/absolute/path/to/repo"]
+    }
+  }
+}
+```
+
+`fabric_run` takes `command`, an optional `args` array and optional UTF-8 `stdin`. It starts a guest with read-write access to the chosen project and returns stdout, stderr, diagnostics and the job ID. Each displayed output stream is capped at 64 KiB. `fabric_jobs` lists retained jobs from this session, including work in progress. `fabric_job` takes a full job ID from that list and returns its state and recent output. Use these tools to check for effects after cancelling a request.
+
+Pass `--environment NAME` to scope the agent to an existing environment. While stopped, `fabric_read` takes a relative `path` and `fabric_write` takes `path` and UTF-8 `text`. The first `fabric_run` starts the environment. Use guest commands for files while it runs, or stop it through the CLI or SDK to resume using the file tools. Disconnecting cancels pending calls and leaves the environment available.

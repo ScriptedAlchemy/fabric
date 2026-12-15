@@ -7,12 +7,16 @@ import { join } from "node:path";
 import { afterAll, beforeAll, test } from "@rstest/core";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { fabricRemotes, ReleaseRefused } from "@fabric/client";
+import { loadNodeRemote } from "@fabric/client/node";
 import { peerRelease } from "@fabric/client/release/peer";
 import { parsePeerArtifactRequest, peerBulkBytes, peerOperation } from "@fabric/contract/peer";
 import { PeerSessions } from "@fabric/peer";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { stampPath } from "@fabric/client/release/bytes";
+import { skipReason } from "../capability-test.ts";
+import { kernelMissing, remoteBuild } from "./build.ts";
+import { unixSocketUnavailable } from "../../../packages/cli/test/support/unix-socket.ts";
 import { buildRelease, publisher, reseal } from "../../release-fixture.mjs";
 
 let work;
@@ -321,4 +325,83 @@ test("an enrolled release reads its chunks over a pinned session and refuses alt
   assert.deepEqual(await (await host.loadRemote(`${release.name}/lazy`)).value(), { late: "late-L", equal: true });
   assert.ok(completed.has(lazyChunk));
   assert.equal(paths.size, 0);
+});
+
+test.skipIf(Boolean(unixSocketUnavailable))("cancelling provider discovery leaves the gate unused", skipReason(unixSocketUnavailable), async t => {
+  const { loadFrom } = await import("@fabric/cli/sdk");
+  const { listenControl } = await import("../../../packages/cli/src/control-socket.ts");
+  const home = await mkdtemp(join(tmpdir(), "fabric-cancel-release-"));
+  t.onTestFinished(() => rm(home, { recursive: true, force: true }));
+  const asked = Promise.withResolvers();
+  const listener = await listenControl(createServer((_, response) => asked.resolve(response)), home);
+  t.onTestFinished(() => listener[Symbol.asyncDispose]());
+  const gate = fabricRemotes({ cache: join(home, "cache"), pins: [{ publisher, artifactManifest: sealed.digest }] });
+  const host = createInstance({ name: `fabric_gate_host_${hosts++}`, remotes: [], plugins: [gate] });
+  const stop = new AbortController();
+  const options = { host, gate, home, digest: sealed.digest, signal: stop.signal };
+  const loading = loadFrom("beta", "run", options);
+  const response = await asked.promise;
+  try {
+    stop.abort(new Error("cancel discovery"));
+    await assert.rejects(loading, error => error === stop.signal.reason);
+    await assert.rejects(loadFrom("beta", "run", options), error => error === stop.signal.reason);
+    assert.deepEqual(host.options.remotes, []);
+  } finally {
+    response.writeHead(503).end();
+  }
+});
+
+const unavailable = kernelMissing || unixSocketUnavailable;
+test.skipIf(Boolean(unavailable))("an enrolled provider name resolves a pinned release without a manifest URL", skipReason(unavailable), async t => {
+  const { adoptFrom, loadFrom } = await import("@fabric/cli/sdk");
+  const { startLoopbackFleet } = await import("../../../packages/cli/src/loopback-fleet.ts");
+  const { directory, digest } = await resealed(t);
+  const prior = { home: process.env.FABRIC_HOME, dir: process.env.UNKERNEL_BUILD_DIR };
+  const root = await mkdtemp(join(tmpdir(), "fabric-named-release-"));
+  process.env.FABRIC_HOME = root;
+  process.env.UNKERNEL_BUILD_DIR = remoteBuild().path;
+  let fleet;
+  try {
+    fleet = await startLoopbackFleet(new AbortController().signal, ["--publish-release", directory]);
+    await fleet.join("fleet-2");
+    const home = fleet.home;
+    const { openControl } = await loadNodeRemote(remoteBuild().disk, "control");
+    const status = await openControl({ home }).status();
+    const peer = status.machines.find(machine => machine.name === "fleet-2");
+    assert.equal(peer?.state, "ready");
+    const cache = join(fleet.directory, "cache");
+    const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }] });
+    const stop = new AbortController();
+    const reason = new Error("cancel during Federation loading");
+    const host = createInstance({ name: `fabric_named_host_${hosts++}`, remotes: [], plugins: [gate, {
+      name: "cancel_first_load",
+      beforeRequest(args) { stop.abort(reason); return args; },
+    }] });
+    const options = { home, host, gate, digest };
+    await assert.rejects(adoptFrom(gate, "absent", digest, { home }), /No ready provider named "absent".*fabric status/);
+    await assert.rejects(loadFrom(peer.name, "run", { ...options, digest: sealed.digest }), { kind: "digest-mismatch" });
+    await assert.rejects(loadFrom(peer.name, "run", { ...options, contractVersion: 2 }), /Name the capability/);
+    await assert.rejects(loadFrom(peer.name, "run", { ...options, capability: "fabric.run", contractVersion: 2 }),
+      { kind: "unsupported-contract" });
+    assert.deepEqual(host.options.remotes, []);
+
+    await assert.rejects(loadFrom(peer.name, "run", { ...options, signal: stop.signal }), error => error === reason);
+    const run = await loadFrom(peer.name, "run", { ...options, capability: "fabric.run", contractVersion: 1 });
+    assert.deepEqual(await (await run.open()).run({ id: "named" }), { id: "named", release: "L" });
+
+    // The machine serving the release is independent of its publisher, even with a warm cache.
+    const otherGate = fabricRemotes({ cache, pins: [{ publisher: peer.id, artifactManifest: digest }] });
+    const otherHost = createInstance({ name: `fabric_named_host_${hosts++}`, remotes: [], plugins: [otherGate] });
+    await assert.rejects(loadFrom(peer.id, "run", { ...options, gate: otherGate }), /gate on this host/);
+    await assert.rejects(loadFrom(peer.id, "run", { ...options, gate: otherGate, host: otherHost }), { kind: "untrusted-publisher" });
+    assert.deepEqual(otherHost.options.remotes, []);
+    await assert.rejects(loadFrom(peer.id, "lazy", { ...options, capability: "fabric.run" }), { kind: "missing-expose" });
+    const lazy = await loadFrom(peer.id, "lazy", options);
+    assert.deepEqual(await lazy.value(), { late: "late-L", equal: true });
+  } finally {
+    await fleet?.[Symbol.asyncDispose]();
+    if (prior.home === undefined) delete process.env.FABRIC_HOME; else process.env.FABRIC_HOME = prior.home;
+    if (prior.dir === undefined) delete process.env.UNKERNEL_BUILD_DIR; else process.env.UNKERNEL_BUILD_DIR = prior.dir;
+    await rm(root, { recursive: true, force: true });
+  }
 });

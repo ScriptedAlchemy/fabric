@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -29,7 +29,8 @@ export interface RootManifest {
   architecture: string;
   filesystem: "ext2";
   source: { path: string; bytes: number; mtimeNs: string; sha256: string; entries: number };
-  image: { bytes: number };
+  /** Older manifests lack the file identity and cannot authorize eviction. */
+  image: { bytes: number; ino?: string; mtimeNs?: string };
   /** The digest of the native image whose BusyBox built this root. */
   builtWith: string;
   buildMs: number;
@@ -352,6 +353,11 @@ function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }) {
   return createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
 }
 
+function containerKey(source: string, kind: "root" | "archive") {
+  const recipe = kind === "root" ? "fabric-container-root-2" : "fabric-container-archive-1";
+  return createHash("sha256").update(`${recipe}\0${source}`).digest("hex");
+}
+
 async function cacheFile(path: string) {
   const info = await cacheStat(path);
   return info?.isFile() ? info : undefined;
@@ -360,7 +366,29 @@ async function cacheFile(path: string) {
 async function cacheStat(path: string) {
   try { return await lstat(path, { bigint: true }); }
   catch (error) {
-    if (field(error, "code") !== "ENOENT") throw error;
+    if (!missing(error)) throw error;
+  }
+}
+
+function missing(error: unknown) {
+  return field(error, "code") === "ENOENT" || field(error, "code") === "ENOTDIR";
+}
+
+function sameFile(info: BigIntStats | undefined, expected: BigIntStats) {
+  return info?.dev === expected.dev && info.ino === expected.ino;
+}
+
+function fileAt(path: string) {
+  return lstatSync(path, { bigint: true, throwIfNoEntry: false });
+}
+
+// A pin owns one hard link, never a replacement file or other children.
+async function releasePin(directory: string, owner: BigIntStats, pinned: string, expected: BigIntStats) {
+  if (!sameFile(fileAt(directory), owner)) return;
+  if (sameFile(fileAt(pinned), expected)) unlinkSync(pinned);
+  try { rmdirSync(directory); }
+  catch (error) {
+    if (!missing(error) && field(error, "code") !== "ENOTEMPTY") throw error;
   }
 }
 
@@ -368,24 +396,25 @@ async function pinImage(image: string, cacheDir: string, key: string, expected: 
   // Keep the link on the cache filesystem, outside the directory a newer build sweeps.
   const directory = join(cacheDir, `${key}.${process.pid}.${randomUUID()}.pin`);
   await mkdir(directory, { mode: 0o700 });
+  const owner = await lstat(directory, { bigint: true });
   const pinned = join(directory, basename(image));
   let kept = false;
   try {
     await requireDisk(image, cacheContents);
     await link(image, pinned);
     const info = await cacheFile(pinned);
-    if (!info || info.dev !== expected.dev || info.ino !== expected.ino || info.size !== expected.size || info.mtimeNs !== expected.mtimeNs) return;
+    if (!info || !sameFile(info, expected) || info.size !== expected.size || info.mtimeNs !== expected.mtimeNs) return;
     await requireDisk(pinned, cacheContents);
     kept = true;
   } catch (error) {
     if (!(error instanceof DiskBackingError) && !["ENOENT", "EXDEV"].includes(String(field(error, "code")))) throw error;
     return;
   } finally {
-    if (!kept) await rm(directory, { recursive: true, force: true });
+    if (!kept) await releasePin(directory, owner, pinned, expected);
   }
   let closing: Promise<void> | undefined;
   return { image: pinned, [Symbol.asyncDispose]() {
-    return closing ??= rm(directory, { recursive: true, force: true });
+    return closing ??= releasePin(directory, owner, pinned, expected);
   } };
 }
 
@@ -401,16 +430,18 @@ export async function cachedRootSource(archive: string, cacheDir: string) {
     if (field(error, "code") === "ENOENT") return;
     throw error;
   }
-  const image = join(directory, "root.img");
+  if (!await cacheLockFile(cacheDir, key)) return;
+  using lock = await tryRootBuildLock(directory + ".build.lock");
+  if (!lock) return;
   const facts = await cacheEntryFile(directory, "root.img");
   if (!facts) return;
   const manifest = await cached(directory, facts);
   if (!manifest || manifest.source.path !== source || manifest.source.bytes !== Number(info.size) ||
-      manifest.source.mtimeNs !== String(info.mtimeNs) || !parseSha256(manifest.builtWith).ok) return;
+      manifest.source.mtimeNs !== String(info.mtimeNs)) return;
   const root = parseGuestRoot({ sha256: manifest.source.sha256, archiveBytes: manifest.source.bytes, imageBytes: manifest.image.bytes });
   if (!root.ok) return;
   const builder = rootBuilderIdentity(manifest.builtWith);
-  const pin = await pinImage(image, cacheDir, key, facts);
+  const pin = await pinImage(join(directory, "root.img"), cacheDir, key, facts);
   if (pin) return { ...pin, root: root.value, builder };
 }
 
@@ -450,8 +481,11 @@ function manifestAt(value: unknown): RootManifest | undefined {
   const { source, image } = value;
   if (!isRecord(source) || typeof source.path !== "string" || typeof source.bytes !== "number" || typeof source.mtimeNs !== "string" ||
       typeof source.sha256 !== "string" || typeof source.entries !== "number" || !isRecord(image) || typeof image.bytes !== "number") return undefined;
+  const stamp = typeof image.ino === "string" && typeof image.mtimeNs === "string" &&
+    { ino: image.ino, mtimeNs: image.mtimeNs };
+  if (!stamp && (image.ino !== undefined || image.mtimeNs !== undefined)) return;
   return { format: 1, architecture: value.architecture, filesystem: "ext2", builtWith: value.builtWith, buildMs: value.buildMs,
-    builtAt: value.builtAt, image: { bytes: image.bytes },
+    builtAt: value.builtAt, image: { bytes: image.bytes, ...stamp },
     source: { path: source.path, bytes: source.bytes, mtimeNs: source.mtimeNs, sha256: source.sha256, entries: source.entries } };
 }
 
@@ -462,31 +496,28 @@ async function cacheEntryFile(directory: string, file: string) {
   if (info?.dev === entry.dev) return info;
 }
 
-/** The manifest of a complete cache entry, or undefined when the directory holds none. */
-async function cached(directory: string, info: BigIntStats) {
+/** The decoded JSON of a small metadata file on the same device as the entry's data file `info`. */
+async function entryMetadata(directory: string, name: string, info: BigIntStats) {
   try {
-    const path = join(directory, "root.json");
+    const path = join(directory, name);
     const metadata = await cacheFile(path);
-    if (metadata?.dev !== info.dev) return;
+    if (metadata?.dev !== info.dev || metadata.size > 65536n) return;
     const decoded = decodeJsonText(await readFile(path, "utf8"));
-    const manifest = decoded.ok ? manifestAt(decoded.value) : undefined;
-    return manifest && Number(info.size) === manifest.image.bytes && parseSha256(manifest.builtWith).ok ? manifest : undefined;
+    return decoded.ok ? decoded.value : undefined;
   } catch (error) {
     if (field(error, "code") === "ENOENT") return undefined;
     throw error;
   }
 }
 
-/** Remove what earlier runs left in the cache: earlier versions of this entry, and the work of builders that died. */
-async function sweep(cacheDir: string, key: string, replaces: (directory: string) => Promise<boolean>) {
-  for (const name of await readdir(cacheDir)) {
-    const owner = /\.(\d+)\.partial$/.exec(name)?.[1]
-      ?? /^[a-f0-9]{64}\.(\d+)\.[a-f0-9-]{36}\.pin$/.exec(name)?.[1];
-    // PID reuse retains an abandoned pin conservatively until that process also exits.
-    const stale = owner !== undefined ? !alive(Number(owner))
-      : name !== key && !name.includes(".") && await replaces(join(cacheDir, name));
-    if (stale) await rm(join(cacheDir, name), { recursive: true, force: true });
-  }
+/** The manifest of a complete cache entry, or undefined when the directory holds none. */
+async function cached(directory: string, info: BigIntStats) {
+  const manifest = manifestAt(await entryMetadata(directory, "root.json", info));
+  if (!manifest || Number(info.size) !== manifest.image.bytes || !parseSha256(manifest.builtWith).ok ||
+      !parseSha256(manifest.source.sha256).ok) return;
+  if (manifest.image.ino !== undefined &&
+      (manifest.image.ino !== String(info.ino) || manifest.image.mtimeNs !== String(info.mtimeNs))) return;
+  return manifest;
 }
 
 /**
@@ -514,7 +545,9 @@ function containerSource(identity: string, platform: ContainerPlatform) {
 
 async function exportedArchive(archive: string) {
   const info = await cacheFile(archive);
-  if (!info) throw new RootArchiveError(`The exported archive ${archive} is not a regular cache file.`);
+  if (!info || !owned(info) || info.nlink !== 1n) {
+    throw new RootArchiveError(`The exported archive ${archive} must be a private regular file.`);
+  }
   await requireDisk(archive, cacheContents);
   return info;
 }
@@ -523,7 +556,7 @@ async function exportedArchive(archive: string) {
 export async function prepareContainerRoot(identity: string, platform: ContainerPlatform, reference: string,
   exportArchive: (archive: string) => Promise<void>, options: PrepareRootOptions): Promise<PreparedRoot> {
   const source = containerSource(identity, platform);
-  const key = createHash("sha256").update(`fabric-container-root-2\0${source}`).digest("hex");
+  const key = containerKey(source, "root");
   return prepare(key, source, reference, async (partial, use) => {
     const archive = join(partial, "root.tar");
     try {
@@ -554,27 +587,18 @@ interface ArchiveManifest {
 export type PreparedArchive = AsyncDisposable & { readonly archive: string; readonly root: GuestRoot; readonly cache: "hit" | "miss" };
 
 async function cachedArchive(directory: string, info: BigIntStats): Promise<ArchiveManifest | undefined> {
-  try {
-    const path = join(directory, "archive.json");
-    const metadata = await cacheFile(path);
-    if (metadata?.dev !== info.dev) return;
-    const decoded = decodeJsonText(await readFile(path, "utf8"));
-    const value = decoded.ok ? decoded.value : undefined;
-    if (!isRecord(value) || value.format !== 1 || typeof value.source !== "string" || typeof value.reference !== "string" ||
-        typeof value.platform !== "string" || typeof value.builtAt !== "string") return undefined;
-    const root = parseGuestRoot(value.root);
-    const file: unknown = value.file;
-    if (!isRecord(file)) return undefined;
-    const { bytes, mtimeNs, ino } = file;
-    if (!root.ok || typeof bytes !== "number" || typeof mtimeNs !== "string" || typeof ino !== "string") return undefined;
-    if (Number(info.size) !== bytes || String(info.mtimeNs) !== mtimeNs || String(info.ino) !== ino ||
-        bytes !== root.value.archiveBytes) return undefined;
-    return { format: 1, source: value.source, reference: value.reference, platform: value.platform, root: root.value,
-      file: { bytes, mtimeNs, ino }, builtAt: value.builtAt };
-  } catch (error) {
-    if (field(error, "code") === "ENOENT") return undefined;
-    throw error;
-  }
+  const value = await entryMetadata(directory, "archive.json", info);
+  if (!isRecord(value) || value.format !== 1 || typeof value.source !== "string" || typeof value.reference !== "string" ||
+      typeof value.platform !== "string" || typeof value.builtAt !== "string") return undefined;
+  const root = parseGuestRoot(value.root);
+  const file: unknown = value.file;
+  if (!isRecord(file)) return undefined;
+  const { bytes, mtimeNs, ino } = file;
+  if (!root.ok || typeof bytes !== "number" || typeof mtimeNs !== "string" || typeof ino !== "string") return undefined;
+  if (Number(info.size) !== bytes || String(info.mtimeNs) !== mtimeNs || String(info.ino) !== ino ||
+      bytes !== root.value.archiveBytes) return undefined;
+  return { format: 1, source: value.source, reference: value.reference, platform: value.platform, root: root.value,
+    file: { bytes, mtimeNs, ino }, builtAt: value.builtAt };
 }
 
 /**
@@ -587,15 +611,11 @@ export async function prepareContainerArchive(identity: string, platform: Contai
   exportArchive: (archive: string) => Promise<void>, { cacheDir, signal, onBuild }: Pick<PrepareRootOptions, "cacheDir" | "signal" | "onBuild">,
 ): Promise<PreparedArchive> {
   const source = containerSource(identity, platform);
-  const key = createHash("sha256").update(`fabric-container-archive-1\0${source}`).digest("hex");
+  const key = containerKey(source, "archive");
   const { image, manifest, cache, [Symbol.asyncDispose]: dispose } = await prepareEntry(cacheDir, key, {
     file: "root.tar",
     read: cachedArchive,
-    async replaces(directory) {
-      const info = await cacheEntryFile(directory, "root.tar");
-      const other = info && await cachedArchive(directory, info);
-      return other?.reference === reference && other.platform === platform;
-    },
+    replaces: other => "reference" in other && other.reference === reference && other.platform === platform,
     async build(partial) {
       const archive = join(partial, "root.tar");
       await exportArchive(archive);
@@ -608,7 +628,7 @@ export async function prepareContainerArchive(identity: string, platform: Contai
       await chmod(archive, 0o400);
       const manifest: ArchiveManifest = { format: 1, source, reference, platform, root: root.value,
         file: { bytes: archiveBytes, mtimeNs: String(info.mtimeNs), ino: String(info.ino) }, builtAt: new Date().toISOString() };
-      await writeFile(join(partial, "archive.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+      await writeFile(join(partial, "archive.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600, flag: "wx" });
       return manifest;
     },
   }, { ...(signal && { signal }), ...(onBuild && { onBuild }) });
@@ -623,10 +643,7 @@ async function prepare(key: string, source: string, label: string,
   const { manifest, cache, ...lease } = await prepareEntry(cacheDir, key, {
     file: "root.img",
     read: cached,
-    async replaces(directory) {
-      const info = await cacheEntryFile(directory, "root.img");
-      return !!info && (await cached(directory, info))?.source.path === source;
-    },
+    replaces: other => typeof other.source !== "string" && other.source.path === source,
     build(partial) {
       const started = performance.now();
       return withArchive(partial, async (archive, info, verify) => {
@@ -639,10 +656,12 @@ async function prepare(key: string, source: string, label: string,
           const build = await buildImage(archive, label, image, size.bytesPerInode, scan, { ...native, ...(signal && { signal }) });
           await verify?.();
           await file.sync();
+          const built = await file.stat({ bigint: true });
           const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
             source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
-            image: { bytes: size.bytes }, builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
-          await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600 });
+            image: { bytes: size.bytes, ino: String(built.ino), mtimeNs: String(built.mtimeNs) },
+            builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
+          await writeFile(join(partial, "root.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600, flag: "wx" });
           return manifest;
         } finally {
           await file.close();
@@ -659,20 +678,20 @@ const cacheContents = "Root images and container archives";
 /** How one kind of cache entry is read, built and superseded. */
 interface CacheRecipe<M> {
   /** The file in the entry that a lease keeps. */
-  file: string;
+  file: "root.img" | "root.tar";
   /** The manifest of a complete entry in the directory, or undefined when it holds none. */
   read(directory: string, info: BigIntStats): Promise<M | undefined>;
   /** Write a complete entry into an empty directory. */
   build(partial: string): Promise<M>;
   /** Whether another complete entry is an earlier version of this one, which publishing this one removes. */
-  replaces(directory: string): Promise<boolean>;
+  replaces(manifest: RootManifest | ArchiveManifest): boolean;
 }
 
 /**
  * The entry `key` under `cacheDir`, built under its build lock when no complete one exists. Concurrent callers,
  * in this process or another, share one build: the others wait for the lock and then find the entry.
  */
-async function prepareEntry<M>(cacheDir: string, key: string, recipe: CacheRecipe<M>,
+async function prepareEntry<M extends RootManifest | ArchiveManifest>(cacheDir: string, key: string, recipe: CacheRecipe<M>,
   { signal, onBuild }: Pick<PrepareRootOptions, "signal" | "onBuild">): Promise<RootImageLease & { manifest: M; cache: "hit" | "miss" }> {
   type Entry = RootImageLease & { manifest: M; cache: "hit" | "miss" };
   const directory = join(cacheDir, key);
@@ -683,54 +702,230 @@ async function prepareEntry<M>(cacheDir: string, key: string, recipe: CacheRecip
     const lifetime = pins.move();
     return { ...entry, [Symbol.asyncDispose]: () => lifetime.disposeAsync() };
   };
-  const hit = async (): Promise<Entry | undefined> => {
-    const info = await cacheEntryFile(directory, recipe.file);
-    if (!info) return;
-    const manifest = await recipe.read(directory, info);
-    if (!manifest) return;
-    const pin = await pinImage(join(directory, recipe.file), cacheDir, key, info);
-    if (pin) return { ...pin, manifest, cache: "hit" };
-  };
+  // A lease and a clean must take turns even on a cache hit. Otherwise a new hard
+  // link could appear after the cleaner had checked the final link count.
   let lock: Disposable | undefined;
   while (!lock) {
     signal?.throwIfAborted();
-    const found = await hit();
-    if (found) {
-      pins.use(found);
-      signal?.throwIfAborted();
-      return deliver(found);
+    if (!ownedDirectory(await cacheStat(cacheDir)) ||
+        await cacheStat(directory + ".build.lock") && !await cacheLockFile(cacheDir, key)) {
+      throw new RootArchiveError(`Cannot verify the cache directory or build lock for ${directory}.`);
     }
-    // A new suffix avoids opening a pre-upgrade PID lock file as SQLite.
-    lock = await tryRootBuildLock(`${directory}.build.lock`);
+    lock = await tryRootBuildLock(directory + ".build.lock");
     if (!lock) await sleep(200, undefined, { signal });
   }
   using held = lock;
   signal?.throwIfAborted();
-  const partial = `${directory}.${process.pid}.partial`;
-  let prepared: Entry;
-  try {
-    // The previous holder may have published the entry between the check above and the lock.
-    const found = await hit();
-    if (found) prepared = pins.use(found);
-    else {
-      onBuild?.();
-      await rm(partial, { recursive: true, force: true });
-      await mkdir(partial, { mode: 0o700 });
-      const manifest = await recipe.build(partial);
-      // Pin while the unpublished entry is still ours, before another version can sweep it.
-      const info = await cacheEntryFile(partial, recipe.file);
-      const pinned = info && await pinImage(join(partial, recipe.file), cacheDir, key, info);
-      if (!pinned) throw new RootArchiveError(`Cannot lease the cache file ${join(partial, recipe.file)}.`);
-      const pin = pins.use(pinned);
+  const info = await cacheEntryFile(directory, recipe.file);
+  if (info) {
+    const manifest = await recipe.read(directory, info);
+    const pin = manifest && manifestKey(manifest) === key && await pinImage(join(directory, recipe.file), cacheDir, key, info);
+    if (manifest && pin) {
+      pins.use(pin);
       signal?.throwIfAborted();
-      await rm(directory, { recursive: true, force: true });
-      await rename(partial, directory);
-      await sweep(cacheDir, basename(directory), recipe.replaces);
-      prepared = { ...pin, manifest, cache: "miss" };
+      return deliver({ ...pin, manifest, cache: "hit" });
     }
-  } finally {
-    await rm(partial, { recursive: true, force: true });
   }
-  signal?.throwIfAborted();
-  return deliver(prepared);
+  onBuild?.();
+  const partial = `${directory}.${process.pid}.${randomUUID()}.partial`;
+  const metadata = recipe.file === "root.img" ? "root.json" : "archive.json";
+  await mkdir(partial, { mode: 0o700 });
+  const staging = await lstat(partial, { bigint: true });
+  try {
+    const manifest = await recipe.build(partial);
+    if (!sameFile(fileAt(partial), staging)) throw new RootArchiveError(`Cache staging directory ${partial} was replaced.`);
+    const built = await cacheEntryFile(partial, recipe.file);
+    const pinned = built && await pinImage(join(partial, recipe.file), cacheDir, key, built);
+    if (!pinned) throw new RootArchiveError(`Cannot lease the cache file ${join(partial, recipe.file)}.`);
+    const pin = pins.use(pinned);
+    signal?.throwIfAborted();
+    // A miss may be a damaged entry or a symlink. Never recursively delete an
+    // unverified directory to make room for the new build.
+    const previous = await cacheStat(directory);
+    if (previous) {
+      if (!previous.isSymbolicLink() && (!ownedDirectory(previous) ||
+          (await readdir(directory)).some(name => name !== recipe.file && name !== metadata))) {
+        throw new RootArchiveError(`Cannot replace unrecognized files at ${directory}.`);
+      }
+      await rename(directory, `${directory}.${randomUUID()}.unverified`);
+    }
+    await rename(partial, directory);
+    await sweep(cacheDir, key, recipe);
+    signal?.throwIfAborted();
+    return deliver({ ...pin, manifest, cache: "miss" });
+  } finally {
+    if (sameFile(fileAt(partial), staging)) {
+      const children = readdirSync(partial);
+      if (children.every(name => (name === recipe.file || name === metadata) && fileAt(join(partial, name))?.isFile())) {
+        for (const name of children) unlinkSync(join(partial, name));
+        rmdirSync(partial);
+      }
+    }
+  }
+}
+
+function owned(info: BigIntStats) {
+  return !process.getuid || info.uid === BigInt(process.getuid());
+}
+
+function ownedDirectory(info: BigIntStats | undefined): info is BigIntStats {
+  return !!info && info.isDirectory() && owned(info) && !(info.mode & 0o022n);
+}
+
+const cacheKey = /^[0-9a-f]{64}$/;
+
+// The builder keeps an empty SQLite lock file for each key, even between
+// builds. A preview must never open SQLite or create a missing lock.
+async function cacheLockFile(cache: string, key: string) {
+  if (!cacheKey.test(key)) return;
+  const parent = await cacheStat(cache);
+  if (!ownedDirectory(parent)) return;
+  const lock = await cacheFile(join(cache, key + ".build.lock"));
+  if (lock && owned(lock) && lock.dev === parent.dev && lock.size === 0n && lock.nlink === 1n) return lock;
+}
+
+export interface CachedImage {
+  kind: "roots" | "image-archives";
+  key: string;
+  bytes: number;
+  built: number;
+  pinned: boolean;
+  inode: string;
+  busy: boolean;
+  path: string;
+  revision: string;
+}
+
+function manifestKey(manifest: RootManifest | ArchiveManifest) {
+  if ("file" in manifest) {
+    if (!manifest.source.startsWith("docker:") || !manifest.platform.startsWith("linux/") ||
+        !manifest.source.endsWith(" " + manifest.platform)) return;
+    return containerKey(manifest.source, "archive");
+  }
+  const { source } = manifest;
+  if (!Number.isSafeInteger(source.bytes) || source.bytes <= 0 ||
+      !Number.isSafeInteger(source.entries) || source.entries <= 0 || !/^-?\d+$/.test(source.mtimeNs) ||
+      manifest.image.bytes !== imageSize(source.bytes, source.entries).bytes) return;
+  if (source.path.startsWith("docker:")) {
+    return containerKey(source.path, "root");
+  }
+  if (source.path.startsWith("/")) return localRootKey(source.path, { size: BigInt(source.bytes), mtimeNs: BigInt(source.mtimeNs) });
+}
+
+function version(info: BigIntStats) {
+  return `${info.dev}:${info.ino}:${info.ctimeNs}:${info.nlink}:${info.size}`;
+}
+
+async function inspectCachedImage(cache: string, kind: CachedImage["kind"], key: string) {
+  const lock = await cacheLockFile(cache, key);
+  if (!lock) return;
+  const path = join(cache, key);
+  const directory = await cacheStat(path);
+  if (!ownedDirectory(directory) || directory.dev !== lock.dev) return;
+  const archive = kind === "image-archives";
+  const file = archive ? "root.tar" : "root.img";
+  const metadata = archive ? "archive.json" : "root.json";
+  const data = await cacheFile(join(path, file));
+  const json = await cacheFile(join(path, metadata));
+  if (!data || !json || data.dev !== directory.dev || json.dev !== directory.dev || !owned(data) || !owned(json) ||
+      json.size > 65536n || json.nlink !== 1n) return;
+  const names = await readdir(path);
+  if (names.length !== 2 || !names.includes(file) || !names.includes(metadata)) return;
+  const manifest = archive ? await cachedArchive(path, data) : await cached(path, data);
+  if (!manifest || ("image" in manifest && !manifest.image.ino) || manifestKey(manifest) !== key) return;
+  const built = Date.parse(manifest.builtAt);
+  if (!Number.isFinite(built) || new Date(built).toISOString() !== manifest.builtAt) return;
+  const revision = createHash("sha256").update([directory, lock, json, data].map(version).join("/")).digest("hex");
+  const busy = !!(await cacheStat(path + ".build.lock-journal") || await cacheStat(path + ".build.lock-wal") ||
+    await cacheStat(path + ".build.lock-shm"));
+  const entry: CachedImage = { kind, key, path, built, revision, busy, pinned: data.nlink !== 1n,
+    bytes: Number(directory.blocks + data.blocks + json.blocks) * 512, inode: `${data.dev}:${data.ino}` };
+  return { entry, manifest, directory, lock, json, data, file, metadata };
+}
+
+type Inspected = NonNullable<Awaited<ReturnType<typeof inspectCachedImage>>>;
+
+// The caller holds this key's lock. Recheck identities right at unlink and
+// remove only the two files we inspected. A new child is never ours to unlink.
+function unlinkEntry({ entry: { path }, directory, lock, data, json, file, metadata }: Inspected) {
+  const unchanged = (name: string, expected: BigIntStats) => {
+    const current = fileAt(name);
+    return current && version(current) === version(expected);
+  };
+  if (!unchanged(path, directory) || !unchanged(path + ".build.lock", lock) ||
+      !unchanged(join(path, file), data) || !unchanged(join(path, metadata), json)) return false;
+  unlinkSync(join(path, file));
+  unlinkSync(join(path, metadata));
+  rmdirSync(path);
+  return true;
+}
+
+function disappeared(error: unknown) {
+  if (!missing(error)) throw error;
+}
+
+/** Superseding a version may retire its published path while consumers hold
+ * private links. Do not touch an unknown link, a busy key or a partial tree. */
+async function sweep<M>(cache: string, key: string, recipe: CacheRecipe<M>) {
+  const kind = recipe.file === "root.img" ? "roots" : "image-archives";
+  const names = await readdir(cache);
+  for (const other of names) {
+    if (other === key || !cacheKey.test(other)) continue;
+    const prior = await inspectCachedImage(cache, kind, other).catch(disappeared);
+    if (!prior || prior.entry.busy || !recipe.replaces(prior.manifest) && !prior.entry.pinned) continue;
+    using lock = await tryRootBuildLock(prior.entry.path + ".build.lock");
+    if (!lock) continue;
+    const current = await inspectCachedImage(cache, kind, other).catch(disappeared);
+    if (!current || current.entry.revision !== prior.entry.revision) continue;
+    let links = 1n;
+    if (current.entry.pinned) {
+      for (const name of names) {
+        const pin = /^([a-f0-9]{64})\.([1-9]\d{0,9})\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.pin$/.exec(name);
+        if (!pin || pin[1] !== other) continue;
+        const directory = join(cache, name), file = join(directory, recipe.file);
+        const owner = await cacheStat(directory);
+        if (!owner?.isDirectory() || !sameFile(await cacheEntryFile(directory, recipe.file), current.data) ||
+            (await readdir(directory).catch(disappeared))?.length !== 1) continue;
+        if (alive(Number(pin[2]))) links++;
+        else await releasePin(directory, owner, file, current.data);
+      }
+    }
+    if (!recipe.replaces(current.manifest)) continue;
+    const data = await cacheEntryFile(current.entry.path, recipe.file);
+    if (data && sameFile(data, current.data) && data.nlink === links) unlinkEntry({ ...current, data });
+  }
+}
+
+export async function cachedImages(home: string) {
+  const images: CachedImage[] = [];
+  const seen = new Set<string>();
+  if (!(await cacheStat(home))?.isDirectory()) return images;
+  for (const kind of ["roots", "image-archives"] as const) {
+    const cache = join(home, kind);
+    if (!ownedDirectory(await cacheStat(cache))) continue;
+    const names = await readdir(cache).catch(disappeared);
+    for (const key of names ?? []) {
+      const inspected = await inspectCachedImage(cache, kind, key).catch(disappeared);
+      if (!inspected) continue;
+      const { entry, data } = inspected;
+      if (seen.has(entry.inode)) entry.bytes -= Number(data.blocks) * 512;
+      seen.add(entry.inode);
+      images.push(entry);
+    }
+  }
+  return images;
+}
+
+export async function removeCachedImage(home: string, entry: CachedImage) {
+  const { kind, key } = entry;
+  if (kind !== "roots" && kind !== "image-archives" || entry.pinned || entry.busy || !(await cacheStat(home))?.isDirectory()) return false;
+  const cache = join(home, kind);
+  const matches = (current: Inspected) => !current.entry.pinned &&
+    current.entry.revision === entry.revision && current.entry.inode === entry.inode && current.entry.built === entry.built;
+  const prior = await inspectCachedImage(cache, kind, key).catch(disappeared);
+  if (!prior || prior.entry.busy || !matches(prior)) return false;
+  using lock = await tryRootBuildLock(prior.entry.path + ".build.lock");
+  if (!lock) return false;
+  const current = await inspectCachedImage(cache, kind, key).catch(disappeared);
+  return !!current && matches(current) && unlinkEntry(current);
 }

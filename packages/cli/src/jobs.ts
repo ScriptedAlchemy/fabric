@@ -1,0 +1,251 @@
+import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { writeOutput } from "./output.ts";
+import { parseArgs } from "node:util";
+import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
+import { UsageError } from "./usage.ts";
+
+const logLimit = 1024 * 1024;
+const week = 7 * 86400_000;
+
+export interface JobSpec {
+  program: string;
+  placement: string;
+  reason: string;
+  workload: string;
+  mode?: "span" | "local" | "portable" | "fleet";
+  network?: "isolated" | "direct";
+  requested?: { cpus?: number; memoryMiB?: number };
+}
+
+export interface Job extends JobSpec {
+  id: string;
+  state: string;
+  started: number;
+  finished?: number;
+  exitCode?: number;
+  problem?: string;
+  receipt?: unknown;
+  clipped?: boolean;
+  remoteProcesses?: number;
+  resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; execMs?: number; processes?: number }[];
+}
+
+function jobReader(db: DatabaseSync, persist?: (job: Job) => void) {
+  const all = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC");
+  const lookup = db.prepare("SELECT details,owner,cancelled FROM jobs WHERE substr(id,1,length(?))=? LIMIT 2");
+  const output = db.prepare("SELECT coalesce(substr(output,?),x'') AS bytes FROM jobs WHERE id=?");
+  function readRow(row: Record<string, unknown>) {
+    const job: Job = JSON.parse(String(row.details));
+    if (job.finished === undefined) {
+      if (row.cancelled) job.state = "cancelling";
+      try { process.kill(Number(row.owner), 0); }
+      catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") {
+          job.state = "unknown";
+          job.problem = "The submitting process disappeared. Check for side effects before retrying.";
+          job.finished = Date.now();
+          persist?.(job);
+        }
+      }
+    }
+    return job;
+  }
+  function list() { return all.all().map(readRow); }
+  function find(prefix: string) {
+    const matches = lookup.all(prefix, prefix);
+    if (matches.length !== 1 || !prefix) throw new UsageError(matches.length ? "Ambiguous job ID." : "No matching job.");
+    return readRow(matches[0]!);
+  }
+  return {
+    [Symbol.dispose]() { db.close(); },
+    list, find,
+    logs(prefix: string, offset = 0) {
+      const row = output.get(offset + 1, find(prefix).id);
+      if (!(row?.bytes instanceof Uint8Array)) throw new Error("Job logs expired.");
+      return Buffer.from(row.bytes);
+    },
+  };
+}
+
+export async function readHistory(home: string) {
+  const file = join(home, "jobs.sqlite");
+  try {
+    const directory = await lstat(home);
+    if (!directory.isDirectory() || directory.mode & 0o077) throw new Error("Fabric state must be a private directory.");
+    if (!(await lstat(file)).isFile()) throw new Error("Expected a job database.");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  return jobReader(new DatabaseSync(file, { timeout: 5000, readOnly: true }));
+}
+
+export async function history(home = fabricHome()) {
+  await privateDirectory(home);
+  const db = new DatabaseSync(join(home, "jobs.sqlite"), { timeout: 5000 });
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS jobs (
+      id TEXT PRIMARY KEY, owner INTEGER NOT NULL, started INTEGER NOT NULL, finished INTEGER,
+      cancelled INTEGER DEFAULT 0, details TEXT NOT NULL, output BLOB DEFAULT x''
+    ) STRICT`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const save = db.prepare("UPDATE jobs SET details=?, finished=? WHERE id=? AND finished IS NULL");
+  const reader = jobReader(db, job => save.run(JSON.stringify(job), job.finished ?? null, job.id));
+  const { list, find } = reader;
+  function prune(olderThan: number, keep: number, dry = false) {
+    const expired = list().filter(job => job.finished !== undefined)
+      .filter((job, i) => job.finished! <= olderThan || i >= keep);
+    if (!dry) {
+      const remove = db.prepare("DELETE FROM jobs WHERE id=? AND finished IS NOT NULL");
+      for (const job of expired) remove.run(job.id);
+    }
+    return expired.map(job => job.id);
+  }
+  return {
+    ...reader, prune,
+    cancel(prefix: string) {
+      const job = find(prefix);
+      if (!db.prepare("UPDATE jobs SET cancelled=1 WHERE id=? AND finished IS NULL").run(job.id).changes) {
+        throw new UsageError("That job has already ended.");
+      }
+      return job.id;
+    },
+    async track(spec: JobSpec, parent: AbortSignal, execute: (context: JobContext) => Promise<number>) {
+      prune(Date.now() - week, 99);
+      const job: Job = { ...spec, id: randomUUID(), started: Date.now(), state: "starting" };
+      const update = () => save.run(JSON.stringify(job), job.finished ?? null, job.id);
+      const stop = new AbortController();
+      const signal = AbortSignal.any([parent, stop.signal]);
+      const cancellation = db.prepare("SELECT cancelled FROM jobs WHERE id=?");
+      const append = db.prepare("UPDATE jobs SET output=CAST(output || ? AS BLOB) WHERE id=?");
+      db.prepare("INSERT INTO jobs(id,owner,started,details) VALUES (?,?,?,?)")
+        .run(job.id, process.pid, job.started, JSON.stringify(job));
+      let remaining = logLimit;
+      let pending = 0;
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      function flush() {
+        if (pending) append.run(buffer.subarray(0, pending), job.id);
+        pending = 0;
+      }
+      const timer = setInterval(() => {
+        try {
+          flush();
+          if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
+        } catch (error) { stop.abort(error); }
+      }, 200);
+      timer.unref();
+      try {
+        signal.throwIfAborted();
+        job.exitCode = await execute({
+          id: job.id, signal,
+          output(bytes) {
+            const take = Math.min(remaining, bytes.length);
+            if (pending + take > buffer.length) flush();
+            if (take && (take >= buffer.length || remaining === logLimit)) append.run(bytes.subarray(0, take), job.id);
+            else if (take) {
+              buffer.set(bytes.subarray(0, take), pending);
+              pending += take;
+            }
+            remaining -= take;
+            if (take < bytes.length && !job.clipped) { job.clipped = true; update(); }
+          },
+          update(fields) { Object.assign(job, fields); update(); },
+        });
+        if (!["unknown", "lost", "refused", "queued"].includes(job.state)) job.state = job.exitCode ? "failed" : "succeeded";
+        return job.exitCode;
+      } catch (error) {
+        job.problem = error instanceof Error ? error.message : String(error);
+        job.state = "failed";
+        throw error;
+      } finally {
+        clearInterval(timer);
+        flush();
+        if (signal.aborted) job.state = "cancelled";
+        job.finished = Date.now();
+        update();
+      }
+    },
+  };
+}
+
+export interface JobContext {
+  id: string;
+  signal: AbortSignal;
+  output(bytes: Uint8Array): void;
+  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources">>): void;
+}
+
+export async function jobCommand(command: string, args: string[], signal: AbortSignal) {
+  const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+    json: { type: "boolean" }, follow: { type: "boolean", short: "f" }, watch: { type: "boolean" },
+  } });
+  if (values.follow && (command !== "logs" || values.json)) throw new UsageError("Use fabric logs JOB --follow without --json.");
+  if (values.watch && (command !== "top" || values.json)) throw new UsageError("Use fabric top --watch without --json.");
+  const listing = command === "ps" || command === "top";
+  if (positionals.length !== (listing ? 0 : 1)) throw new UsageError(`Use fabric ${command}${listing ? "" : " JOB"} [--json].`);
+  const id = positionals[0]!;
+  if (command === "cancel") {
+    using store = await history();
+    const cancelled = store.cancel(id);
+    console.log(values.json ? JSON.stringify({ cancelled }) : `Cancellation requested for ${cancelled}`);
+    return 0;
+  }
+  if (listing) {
+    do {
+      using store = await readHistory(fabricHome());
+      const jobs = (store?.list() ?? []).filter(job => command === "ps" || job.finished === undefined);
+      if (values.json) console.log(JSON.stringify(jobs));
+      else {
+        if (values.watch && process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[H");
+        if (command === "top") await (await import("./status.ts")).statusCommand([]);
+        if (!jobs.length) console.log(command === "ps" ? "No jobs yet. Try fabric run --no-project uname -sm." : "No active jobs.");
+        else console.log("JOB          STATE        ELAPSED    PLACEMENT     PROGRAM");
+        for (const job of jobs) console.log(job.id.slice(0, 12), job.state.padEnd(12),
+          ((((job.finished ?? Date.now()) - job.started) / 1000).toFixed(1) + "s").padEnd(10), job.placement.padEnd(13), job.program);
+      }
+      if (values.watch) await delay(2000, undefined, { signal });
+    } while (values.watch);
+    return 0;
+  }
+  using store = await readHistory(fabricHome());
+  if (!store) throw new UsageError("No matching job.");
+  if (command === "logs") {
+    let job = store.find(id);
+    let offset = 0;
+    for (;;) {
+      const bytes = store.logs(job.id, offset);
+      if (values.json) console.log(JSON.stringify({ output: bytes.toString(), clipped: !!job.clipped }));
+      else if (bytes.length) await writeOutput(process.stdout, bytes, signal);
+      offset += bytes.length;
+      if (!values.follow || job.finished !== undefined || job.clipped) break;
+      await delay(200, undefined, { signal });
+      job = store.find(job.id);
+    }
+    if (job.clipped && !values.json) console.error("fabric: log clipped at 1 MiB.");
+  } else {
+    const job = store.find(id);
+    if (values.json || command === "inspect") console.log(JSON.stringify(job, null, values.json ? 0 : 2));
+    else {
+      const elapsed = (job.finished ?? Date.now()) - job.started;
+      console.log(`${job.program} on ${job.placement} · ${job.state} · ${elapsed} ms`);
+      console.log(job.reason);
+      for (const host of job.resources ?? []) {
+        const parts = [host.provider, host.backend, host.cpus && `${host.cpus} vCPU${host.cpus === 1 ? "" : "s"}`, host.memoryMiB && `${host.memoryMiB} MiB`,
+          host.execMs !== undefined && `${Math.round(host.execMs)} ms executing`,
+          host.processes !== undefined && `${host.processes} processes`, host.cpuMs !== undefined && `${Math.round(host.cpuMs)} ms CPU`];
+        console.log(parts.filter(Boolean).join(" · "));
+      }
+      if (job.problem) console.log(job.problem);
+      if ((job.state === "unknown" || job.state === "lost") && !job.problem?.includes("before retrying")) console.log("Check for side effects before retrying.");
+      if (job.exitCode) console.log(`Exit ${job.exitCode}. Check fabric logs ${job.id.slice(0, 12)}.`);
+    }
+  }
+  return 0;
+}

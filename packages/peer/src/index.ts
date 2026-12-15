@@ -13,7 +13,7 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { invalidateTransportSelection, selectTransports, sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { LinkInterface, TransportCandidate, TransportProbe } from "@fabric/contract/transports";
 import { peerOperation } from "@fabric/contract/peer";
-import { peerCommands } from "./commands.ts";
+import { cancellable, peerCommands } from "./commands.ts";
 import { PeerFrames } from "./frames.ts";
 import type { PeerCommandHeader, PeerReply } from "./frames.ts";
 import { LaneMemory } from "./lane-memory.ts";
@@ -69,15 +69,6 @@ class JoinInboundSession extends Error {
     super("Peer won simultaneous session admission");
     this.incarnation = incarnation;
   }
-}
-
-async function untilAborted<T>(result: Promise<T>, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const cancelled = Promise.withResolvers<never>();
-  const abort = () => cancelled.reject(signal.reason);
-  signal.addEventListener("abort", abort, { once: true });
-  try { return await Promise.race([result, cancelled.promise]); }
-  finally { signal.removeEventListener("abort", abort); }
 }
 
 function laneKey(socket: TLSSocket, initiator: string, acceptor: string, attempt: string, link: TransferLink) {
@@ -267,7 +258,7 @@ export class PeerSessions {
         return this.#attach(peer.id, remote, socket, true, lane, fallback);
       } catch (error) {
         if (error instanceof JoinInboundSession) {
-          const winning = await untilAborted(inbound, AbortSignal.any([lifetime, AbortSignal.timeout(4000)]));
+          const winning = await cancellable(inbound, AbortSignal.any([lifetime, AbortSignal.timeout(4000)]));
           if (winning.incarnation !== error.incarnation) throw new SessionRefusal("Simultaneous admission changed the peer incarnation");
           return winning;
         }
@@ -285,7 +276,7 @@ export class PeerSessions {
     this.#lifetime.signal.throwIfAborted();
     const accepted = this.#inboundProviders.get(peer.id);
     if (accepted && !accepted.frames.signal.aborted) {
-      if (accepted.native) await untilAborted(accepted.native.ready, signal);
+      if (accepted.native) await cancellable(accepted.native.ready, signal);
       signal.throwIfAborted();
       accepted.frames.signal.throwIfAborted();
       return accepted;
@@ -304,7 +295,7 @@ export class PeerSessions {
         else session.frames.signal.addEventListener("abort", forget, { once: true });
       }, forget);
     }
-    const session = await untilAborted(current.opening, signal);
+    const session = await cancellable(current.opening, signal);
     signal.throwIfAborted();
     session.frames.signal.throwIfAborted();
     return session;

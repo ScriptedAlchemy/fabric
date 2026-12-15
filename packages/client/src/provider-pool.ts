@@ -16,6 +16,7 @@ import { declaredLinks, transportCandidates } from "@fabric/contract/transports"
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
+import { providerIdentity } from "./discovery-registry.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 import { stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
@@ -91,7 +92,6 @@ async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSig
   throw failure instanceof Unavailable ? failure.cause : failure;
 }
 
-const identity = ({ capabilities: { id, name } }: ReadyProviderView) => ({ id, name });
 const defaultMemory = (maximum: number) => Math.min(2048, maximum);
 
 function holdsRoot(job: GuestJob, offer: Offer) {
@@ -240,7 +240,10 @@ export class EnrolledProviderPool {
       Effect.match({ onSuccess: found => found.exports, onFailure: error => message(error.cause) }),
     );
     return Effect.map(published, exports => {
-      const known = new Map(this.registry.list().map(view => view.state === "unreachable" ? [view.id, view.name] : [view.capabilities.id, view.capabilities.name]));
+      const known = new Map(this.registry.list().map(view => {
+        const { id, name } = providerIdentity(view);
+        return [id, name];
+      }));
       const named = (ids: readonly ProviderId[]) => ids.map(id => known.get(id) ?? id).join(", ");
       return jobs.map(job => {
         const limits: { export: ExportName; ids: readonly ProviderId[] }[] = [];
@@ -304,7 +307,7 @@ export class EnrolledProviderPool {
     const results: ScheduledJob[] = [];
     const allowed = (id: ProviderId) => !providers || providers.has(id);
     const self = this;
-    const views = () => self.registry.list().filter(view => allowed(view.state === "unreachable" ? view.id : view.capabilities.id));
+    const views = () => self.registry.list().filter(view => allowed(providerIdentity(view).id));
     const deadlineAt = performance.now() + deadlineMs;
     const remaining = () => deadlineAt - performance.now();
     /** None once the queue deadline passes. A request still in flight is aborted then, and none starts after it. */
@@ -324,12 +327,13 @@ export class EnrolledProviderPool {
       catch { /* Observers do not control the schedule. */ }
     };
     const expire = (work: Queued) => {
-      const reason = views().map(view => view.state === "ready"
-        ? { provider: view.capabilities.id, name: view.capabilities.name, state: view.state,
-          why: work.job.where.kind === "provider" && work.job.where.id !== view.capabilities.id
-            ? "Job is pinned to another provider" : work.mountable && !work.mountable.has(view.capabilities.id)
-              ? "May not mount the job's exports" : fit(work.job, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" }
-        : { provider: view.id, name: view.name, state: view.state, why: view.why });
+      const reason = views().map(view => {
+        const { id, name } = providerIdentity(view);
+        return { provider: id, name, state: view.state, why: view.state !== "ready" ? view.why
+          : work.job.where.kind === "provider" && work.job.where.id !== id ? "Job is pinned to another provider"
+            : work.mountable && !work.mountable.has(id) ? "May not mount the job's exports"
+              : fit(work.job, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
+      });
       const diagnostics: FleetDiagnostic[] = [...reason];
       if (probeFailure || !reason.length) diagnostics.push({ name: "fabric", state: "unreachable", why: probeFailure ?? "No eligible providers discovered" });
       complete({ index: work.index, outcome: { status: "queued", reason: diagnostics }, refusals: [...work.refusals.values()] });
@@ -337,8 +341,10 @@ export class EnrolledProviderPool {
 
     /** One admission attempt. Its reservation lasts until pre-dispatch is abandoned or the guest settles. */
     const attempt = (work: Queued, view: ReadyProviderView, reservation: Reservation) => Effect.gen(function*() {
-      const provider = identity(view);
+      const provider = providerIdentity(view);
       const started = performance.now();
+      const finish = (outcome: ScheduledJob["outcome"]) => complete({ index: work.index, provider, outcome,
+        refusals: [...work.refusals.values()], elapsedMs: performance.now() - started });
       const park = () => {
         // An in-flight attempt can give up after the placement loop has stopped.
         if (queueExpired) expire(work);
@@ -368,9 +374,7 @@ export class EnrolledProviderPool {
         const granted = yield* Effect.result(beforeDeadline(self.#mountGrants(requested, provider.id, id.value)));
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
-          complete({ index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
-            outcome: { status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(granted.failure.cause) } } });
-          return;
+          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(granted.failure.cause) } });
         }
         if (Option.isNone(granted.success)) return park();
         grants = granted.success.value;
@@ -386,9 +390,7 @@ export class EnrolledProviderPool {
         if (prepared?.status === "busy") return retry("root staging", prepared.reason);
         if (prepared?.status !== "ready") {
           const why = Result.isFailure(staged) ? message(staged.failure.cause) : prepared?.reason ?? "Queue deadline elapsed during root preparation";
-          complete({ index: work.index, provider, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started,
-            outcome: { status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } } });
-          return;
+          return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
         }
         reservation.preparingRoot = false;
         if (prepared.transfer) {
@@ -410,7 +412,7 @@ export class EnrolledProviderPool {
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         return retry("refused", why);
       }
-      complete({ index: work.index, provider, outcome, refusals: [...work.refusals.values()], elapsedMs: performance.now() - started });
+      finish(outcome);
     }).pipe(Effect.ensuring(Effect.sync(() => { reserved.delete(reservation); })));
 
     const queue = Effect.gen(function*() {

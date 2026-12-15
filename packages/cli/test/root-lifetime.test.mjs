@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import fsPromises, { mkdtemp, open, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { existsSync, watch } from "node:fs";
+import { mkdtemp, open, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -120,13 +121,11 @@ for (const failOpen of [false, true]) {
     const [image] = await pins(cacheDir);
     assert.ok(image);
     const released = Promise.withResolvers();
-    const original = fsPromises.rm;
-    const remove = t.mock.method(fsPromises, "rm", async (path, ...args) => {
-      await original(path, ...args);
-      if (path === dirname(image)) released.resolve();
+    const watcher = watch(cacheDir, () => {
+      if (!existsSync(dirname(image))) released.resolve();
     });
-    syncBuiltinESMExports();
-    t.after(() => { remove.mock.restore(); syncBuiltinESMExports(); });
+    watcher.on("error", released.reject);
+    t.after(() => watcher.close());
     let closing;
     if (failOpen) { ready.reject(reason); await failed; }
     else { ready.resolve([]); closing = (await opening).close(); }
@@ -135,7 +134,8 @@ for (const failOpen of [false, true]) {
     assert.equal(await stamp(image), sha256);
     ended.resolve();
     if (closing) await closing;
-    await released.promise;
+    if (existsSync(dirname(image))) await released.promise;
+    await assert.rejects(stat(dirname(image)), { code: "ENOENT" });
     await assert.rejects(stat(image), { code: "ENOENT" });
   });
 }

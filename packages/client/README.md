@@ -59,6 +59,6 @@ An enrolled provider publishes a sealed directory with `fabric up --publish-rele
 
 - **No publisher signatures.** The publisher in a pin is compared with the `publisher` field of the release's own artifact manifest. Anyone can write that field, so it adds nothing on its own. The digest is the real pin.
 - **No browser path.** Web builds load remotes with the ordinary Module Federation runtime and go through none of these checks. A release loaded in a browser is unverified.
-- **No discovery.** The caller supplies the release directory and the pin. Nothing here finds, downloads, updates or revokes releases.
+- **Explicit release selection.** The gate requires a pin. The [SDK’s `adoptFrom`](../../docs/federated-control.md#load-a-release-by-provider-name) locates an enrolled publisher by name or ID and fetches the specified release. LAN announcements never select code to load.
 - **No sandbox.** A pinned release runs with the full authority of the Node process. Pinning decides which code runs. It does not limit what that code can do. The guarantee covers the loading Fabric does for a release (its entry, its chunks and its shared modules all come from verified bytes or are refused). It does not hold against the release itself: pinned code can switch off its own container's fetch hook, or call `fetch` and `eval` directly, and then run bytes nobody verified. Pin only publishers whose code you would run as yourself.
 

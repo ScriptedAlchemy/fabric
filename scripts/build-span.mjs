@@ -57,10 +57,10 @@ function compilerWorks(compiler) {
   return spawnSync(compiler, ["--version"], { encoding: "utf8" }).status === 0;
 }
 
-function buildShimNative(out, name, sourceFiles, compiler) {
+function buildShimNative(out, name, sourceFiles, compiler, args = []) {
   mkdirSync(out, { recursive: true });
   const target = join(out, name);
-  execFileSync(compiler, ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+  execFileSync(compiler, [...args, "-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
     ...sourceFiles.map(file => join(source, "shim", file)), "-o", target], { stdio: "inherit" });
   return target;
 }
@@ -97,7 +97,10 @@ function buildShim(out, name, sourceFiles) {
   if (spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0) {
     return buildShimDocker(out, name, sourceFiles);
   }
-  throw new Error("needs aarch64-linux-gnu-gcc or Docker to build the static Span shims");
+  if (spawnSync("zig", ["version"]).status === 0) {
+    return buildShimNative(out, name, sourceFiles, "zig", ["cc", "-target", "aarch64-linux-musl"]);
+  }
+  throw new Error("needs aarch64-linux-gnu-gcc, Docker or Zig to build the static Span shims");
 }
 
 export function buildMapwrite(out) {

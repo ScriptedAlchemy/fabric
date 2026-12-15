@@ -1,3 +1,5 @@
+import type { ParseResult } from "@fabric/contract";
+
 export class ApplicationError extends Error {
   readonly code: string;
 
@@ -6,6 +8,12 @@ export class ApplicationError extends Error {
     this.name = "ApplicationError";
     this.code = code;
   }
+}
+
+/** Returns a parsed value, or throws its first failure as an ApplicationError with `code`. */
+export function applicationValue<T>(result: ParseResult<T>, code: string): T {
+  if (!result.ok) throw new ApplicationError(code, `${result.error.path}: ${result.error.message}`);
+  return result.value;
 }
 
 /** A managed create was not dispatched, accepted, or left owned after a confirmed rollback. */

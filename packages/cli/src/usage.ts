@@ -52,3 +52,13 @@ export function reportDescriptor(value: string | undefined) {
   catch { throw new UsageError(`Report descriptor ${fd} is not writable.`); }
   return fd;
 }
+
+export const environmentUsage = `  fabric env create NAME [--from DIR] [--backend wasm|native-vm] [--image REF] [--on PROVIDER] [--cpus N] [--memory-mib N]
+  fabric env exec NAME [--stdin] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric env shell NAME
+  fabric env list [--json]
+  fabric env start|resume|stop|remove NAME
+  fabric env snapshot NAME SNAPSHOT
+  fabric env fork SNAPSHOT NEW_NAME
+  fabric env remove-snapshot SNAPSHOT
+  fabric env read|write NAME PATH`;

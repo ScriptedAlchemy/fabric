@@ -4,6 +4,8 @@
 
 The output below came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
 
+The examples use the original explicit `-- COMMAND` form. [Project commands](../project-commands.md) add automatic mounts, job history and an opt-in network for local Wasm guests.
+
 ## What you need
 
 You need a [built checkout and the host tools](README.md#before-you-start). A native guest also needs its image, which `scripts/build-native-vm-image.sh arm64` builds once with Docker. On a Mac it needs Apple Silicon and the Apple Virtualization helper that `npm run build` signs. The `local` preset, the default, runs a native VM when this machine can and a Wasm guest otherwise. The `portable` preset always runs Wasm.

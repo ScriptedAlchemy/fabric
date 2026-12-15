@@ -300,6 +300,8 @@ export interface Offer {
   readonly freeMemoryMiB: number;
   /** Remaining declared guest RAM budget, never below `freeMemoryMiB`. */
   readonly freeGuestBudgetMiB: number;
+  /** Percentage of busy CPU time across the host between samples, when available. */
+  readonly hostCpuPercent?: number;
   readonly at: number;
   readonly roots?: GuestRootOffer;
 }

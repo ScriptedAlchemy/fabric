@@ -86,7 +86,8 @@ export async function prepareWasm() {
   }
 }
 
-export async function localWasm({ command, size, cwd, env, user, timeoutMs }: GuestRequest, { signal: cancelled, stdout, stderr, onStdin }: GuestIo) {
+export async function localWasm({ command, size, cwd, env, user, timeoutMs }: GuestRequest,
+  { signal: cancelled, stdout, stderr, onStdin }: GuestIo, access: { direct: boolean; project: string | undefined } = { direct: false, project: undefined }) {
   const started = performance.now();
   const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
   const signal = timeout ? AbortSignal.any([cancelled, timeout]) : cancelled;
@@ -104,7 +105,13 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   let result, observed, jit, bootMs, execMs, startupMs;
   let stopMs = 0;
   try {
-    vm = await machine.boot(kernel, { memoryMiB, cpus, signal });
+    vm = await machine.boot(kernel, { memoryMiB, cpus, signal,
+      ...(access.direct && { net: { kind: "net", backend: { kind: "direct" }, hostLoopback: false } }),
+    });
+    if (access.project) {
+      const { nodeFs } = await import("@fabric/guest/filesystem");
+      await vm.mount("/workspace", nodeFs(access.project));
+    }
     const probe = await vm.exec(...guestProbe, { signal });
     if (probe.exitCode !== 0) throw new Error(`Could not read Wasm guest CPU and memory: ${probe.stderr}`);
     observed = parseGuestProbe(probe.stdout);

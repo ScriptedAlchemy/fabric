@@ -4,6 +4,11 @@ Start with the page that matches what you want to do.
 
 | You want to | Read |
 | --- | --- |
+| Install and find machines on your LAN | [Setup and pairing](setup.md) |
+| Run a project, understand placement or reclaim disk space | [Project commands](project-commands.md) |
+| Keep a guest running or fork its workspace | [Environments](environments.md) |
+| Submit tasks, run actors or connect a coding agent | [TypeScript SDK](sdk.md) |
+| Open the dashboard or load a module by provider name | [Federated control](federated-control.md) |
 | See real projects build and test on two machines | [A day with Fabric](day-to-day.md) |
 | Understand where a span runs each process | [Span](span.md) |
 | Try every mode on one machine in ten minutes | [Tour](tour.md) |

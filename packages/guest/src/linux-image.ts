@@ -134,6 +134,15 @@ export function qemuArguments(arch: string, { kernel, initrd, disks = [], append
   return args;
 }
 
+/**
+ * setpriv arguments that run `executable` and kill it when this process exits. Ubuntu QEMU 8 has no
+ * exit-with-parent option. The PPID check after arming the signal covers a parent that exits during exec.
+ */
+export function parentBound(name: string, executable: string, args: readonly string[]) {
+  return ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
+    name, String(process.pid), executable, ...args];
+}
+
 export function serialGuest(child: ChildProcessWithoutNullStreams, { backend, signal, readyText, onConsole, cleanup, stopTimeoutMs = 2000 }: SerialOptions) {
   const ready = Promise.withResolvers<void>();
   ready.promise.catch(() => {});
@@ -238,11 +247,7 @@ export async function runLinuxImage(options: Partial<LinuxImageOptions> = {}) {
     const args = backend === "kvm" ? qemuArguments(process.arch, image)
       : ["boot", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), ...(image.disks ? ["--disks", JSON.stringify(image.disks)] : []),
         "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--append", append];
-    // Ubuntu QEMU 8 has no exit-with-parent option. Check PPID after arming the signal to cover parent exit during exec.
-    const child = backend === "kvm"
-      ? spawn("setpriv", ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
-          "unkernel-kvm", String(process.pid), executable, ...args])
-      : spawn(executable, args);
+    const child = backend === "kvm" ? spawn("setpriv", parentBound("unkernel-kvm", executable, args)) : spawn(executable, args);
     return serialGuest(child, { backend, readyText, onConsole, signal, cleanup });
   } catch (error) {
     await cleanup();

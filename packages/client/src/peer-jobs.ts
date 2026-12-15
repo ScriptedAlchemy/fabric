@@ -156,6 +156,11 @@ export class PeerJobClient {
       return session.frames.exchange({ operation: peerOperation.job, stream, handle: peerJobControl.cancel }, session.frames.signal, { unref: !start.span })
         .catch(() => {});
     };
+    /** A Span member's stop must reach the provider before the submission settles. */
+    const stopBeforeAdmission = async () => {
+      const stopped = stopJob();
+      if (start.span) await stopped;
+    };
     const cancel = () => {
       closeInput();
       stopJob();
@@ -169,15 +174,13 @@ export class PeerJobClient {
         admission.signal.throwIfAborted();
       } catch (error) {
         // A job admitted after this call was abandoned still belongs to this stream until cancelled.
-        const stopped = stopJob();
-        if (start.span) await stopped;
+        await stopBeforeAdmission();
         if (signal.aborted) throw signal.reason;
         return { lost: `The submission got no answer: ${message(error)}`, admitted: false };
       }
       const parsed = parsePeerJobReply(reply);
       if (!parsed.ok) {
-        const stopped = stopJob();
-        if (start.span) await stopped;
+        await stopBeforeAdmission();
         return { lost: `Invalid provider job reply: ${parsed.error.message}`, admitted: false };
       }
       if ("refused" in parsed.value) return { refused: parsed.value.refused };

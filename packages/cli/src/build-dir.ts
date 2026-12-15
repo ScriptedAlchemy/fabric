@@ -12,7 +12,6 @@ while (!existsSync(join(packageRoot, "package.json"))) {
   packageRoot = parent;
 }
 
-
 const packagedRemote = join(packageRoot, "remote/node");
 
 /** A packed @fabric/cli carries the Node remote and its Wasm kernels in remote/node. */
@@ -48,6 +47,6 @@ export const nativeOptions = { assetBase: nodeAssetBase, imageDir: nativeImageDi
 /** What `fabric bench local|portable` runs and where it writes, for a checkout or an installed CLI. */
 export const benchLocations = { nodeDir: pathToFileURL(`${nodeBuildDir}/`), nativeImageDir, resultsDir };
 
-const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
+export const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
 
 export const location = `Fabric ${version} from the ${installed ? `installed package at ${packageRoot}` : `checkout at ${base}`}`;

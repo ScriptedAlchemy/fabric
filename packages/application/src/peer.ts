@@ -9,7 +9,7 @@ import type { PeerHandler, PeerSession, PeerSessions } from "@fabric/peer";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { MembershipLease } from "@fabric/peer/lease";
 import {
-  DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, messageText, parsed,
+  DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, managedCreate, messageText, parsed,
   remoteApplicationHost, responseValue,
 } from "./transport.ts";
 import type { ApplicationHost } from "./types.ts";
@@ -42,7 +42,7 @@ export async function createPeerApplicationHost(options: {
   const incarnation = attached.incarnation;
 
   async function exchange(message: ApplicationHostRequest, outer?: AbortSignal) {
-    const managed = message.operation === "create" && message.request.creation !== undefined;
+    const managed = managedCreate(message);
     const body = createBeforeDispatch(managed, () => Buffer.from(messageText(message, peerSmallBytes)));
     const signal = AbortSignal.any([lifetime.signal, outer ?? lifetime.signal, AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS)]);
     const session = await sessions.connect(target, signal).catch(error => {
@@ -75,13 +75,14 @@ export function servePeerApplicationHost(options: {
   async function membership(session: PeerSession, signal: AbortSignal) {
     let current = binding.get(session);
     if (current === undefined) {
-      current = leases.bind(session.peer, session.frames.signal, () => {});
-      binding.set(session, current);
-      void current.then(lease => {
-        const forget = () => { if (binding.get(session) === current) binding.delete(session); };
+      const bound = leases.bind(session.peer, session.frames.signal, () => {});
+      const forget = () => { if (binding.get(session) === bound) binding.delete(session); };
+      binding.set(session, bound);
+      void bound.then(lease => {
         if (lease.signal.aborted) forget();
         else lease.signal.addEventListener("abort", forget, { once: true });
-      }, () => { if (binding.get(session) === current) binding.delete(session); });
+      }, forget);
+      current = bound;
     }
     const lease = await current;
     signal.throwIfAborted();

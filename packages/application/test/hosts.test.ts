@@ -180,10 +180,8 @@ test("HTTP cancellation ends the call without destroying or replaying its servic
 test("HTTP cancellation reaches descriptor lookup before an uncached invocation", async t => {
   const local = createHost({ id: "lookup-host" });
   await local.create({ name: "counter", capability: "counter" });
-  let inspected!: () => void;
-  const seen = new Promise<void>(resolve => { inspected = resolve; });
-  let resume!: () => void;
-  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const { promise: seen, resolve: inspected } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: resume } = Promise.withResolvers<void>();
   let invoked = 0;
   const host: ApplicationHost = { ...local,
     async inspect(name) { inspected(); await gate; return local.inspect(name); },
@@ -258,12 +256,9 @@ test("HTTP server disposal refusal leaves the host accessible to its dependents"
 test("a cancelled HTTP retain cannot attach its owner after rollback has released it", async t => {
   const local = createHost({ id: "lease-host" });
   await local.create({ name: "counter", capability: "counter" });
-  let started!: () => void;
-  const seen = new Promise<void>(resolve => { started = resolve; });
-  let resume!: () => void;
-  const gate = new Promise<void>(resolve => { resume = resolve; });
-  let finished!: () => void;
-  const retained = new Promise<void>(resolve => { finished = resolve; });
+  const { promise: seen, resolve: started } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: resume } = Promise.withResolvers<void>();
+  const { promise: retained, resolve: finished } = Promise.withResolvers<void>();
   const delayed: ApplicationHost = { ...local, async retain(name, owner, options) {
     started();
     await gate;

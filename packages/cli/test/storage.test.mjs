@@ -1,0 +1,328 @@
+import assert from "node:assert/strict";
+import fs, { link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import test from "node:test";
+import { tar } from "../../../test/root-tar.mjs";
+import { tryRootBuildLock } from "../../guest/src/root-build-lock.ts";
+
+// Substitute only the native VM. Use the real sparse image, archive, manifests,
+// build locks, pin links, filesystem accounting and cleanup paths.
+const hooks = registerHooks({ resolve(specifier, context, next) {
+  if (context.parentURL?.endsWith("/guest/src/root-image.ts") && specifier === "./native-job.ts") {
+    return { url: new URL("../../guest/test/support/root-image-builder.mjs", import.meta.url).href, shortCircuit: true };
+  }
+  return next(specifier, context);
+} });
+const { prepareRoot, prepareContainerArchive, removeCachedImage } = await import("@fabric/guest/root-image");
+const { manageCache, storageOverview, storageCommand } = await import("../src/storage.ts");
+hooks.deregister();
+
+const all = { budgetMiB: 0, days: 7 };
+
+async function fixture(t) {
+  const home = await mkdtemp(join(tmpdir(), "fabric-storage-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cacheDir = join(home, "image-archives");
+  const bytes = tar([{ path: "test", data: "fixture" }]);
+  const prepare = (id = "a", reference = id, data = bytes) => prepareContainerArchive("sha256:" + id.repeat(64),
+    "linux/arm64", reference, file => writeFile(file, data), { cacheDir });
+  const publish = async (...args) => {
+    await using lease = await prepare(...args);
+    return join(cacheDir, basename(dirname(lease.archive)).split(".")[0]);
+  };
+  return { home, cacheDir, bytes, prepare, publish };
+}
+
+async function allocated(...paths) {
+  const files = await Promise.all(paths.map(path => lstat(path, { bigint: true })));
+  return files.reduce((sum, file) => sum + Number(file.blocks) * 512, 0);
+}
+
+test("cache eviction respects pins, unexpected files, symlinks and dry runs", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-cache-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cacheDir = join(home, "image-archives");
+  const bytes = tar([{ path: "project.txt", data: "user content" }]);
+  const original = join(home, "mine.tar");
+  await writeFile(original, bytes);
+  const policy = { days: 0, budgetMiB: 0 };
+  const prepare = () => prepareContainerArchive("sha256:" + "a".repeat(64), "linux/arm64", "test",
+    file => writeFile(file, bytes), { cacheDir });
+  {
+    await using lease = await prepare();
+    const result = await manageCache(home, policy, false);
+    assert.equal(result.entries.length, 1);
+    assert.equal(result.entries[0].pinned, true);
+    assert.deepEqual(result.actions, []);
+    assert.deepEqual(await readFile(lease.archive), bytes);
+  }
+  const preview = await manageCache(home, policy, true);
+  assert.equal(preview.actions[0].action, "would remove");
+  assert.ok(preview.reclaimed > 0);
+  const dir = join(cacheDir, preview.entries[0].key);
+  assert.deepEqual(await readFile(join(dir, "root.tar")), bytes);
+  const extra = join(dir, "user.txt");
+  await writeFile(extra, "mine");
+  assert.deepEqual((await manageCache(home, policy, false)).actions, []);
+  assert.equal(await readFile(extra, "utf8"), "mine");
+  await rm(extra);
+  await symlink(dir, join(home, "roots"));
+  assert.equal((await storageOverview(home)).images.length, 1);
+  assert.deepEqual((await manageCache(home, { days: 7, budgetMiB: 512 }, false)).actions, []);
+  const result = await manageCache(home, policy, false);
+  assert.equal(result.reclaimed, preview.reclaimed);
+  assert.equal(result.actions[0].action, "removed");
+  assert.deepEqual(await readdir(cacheDir), [preview.entries[0].key + ".build.lock"]);
+  assert.deepEqual(await readFile(original), bytes);
+});
+
+test("storage measures allocated disk blocks once and keeps persistent files out of the eviction budget", async t => {
+  const { home, bytes } = await fixture(t);
+  const cacheDir = join(home, "roots");
+  const archive = join(home, "work.tar");
+  await writeFile(archive, bytes);
+  const environment = join(home, "environments");
+  await mkdir(environment);
+  const workspace = join(environment, "workspace");
+  await writeFile(workspace, "user workspace");
+  await link(workspace, join(environment, "also-workspace"));
+  const snapshot = join(environment, "snapshot");
+  await writeFile(snapshot, "snapshot");
+  await truncate(snapshot, 128 * 1024 ** 2);
+  const external = await mkdtemp(join(tmpdir(), "fabric-user-data-"));
+  t.after(() => rm(external, { recursive: true, force: true }));
+  await writeFile(join(external, "project"), Buffer.alloc(1024 ** 2));
+  const pointer = join(environment, "project");
+  await symlink(external, pointer);
+  const expected = await allocated(environment, workspace, snapshot, pointer);
+  {
+    await using lease = await prepareRoot(archive, { cacheDir });
+    const overview = await storageOverview(home);
+    const row = overview.usage.find(row => row.name === "environments");
+    assert.equal(row.bytes, expected);
+    assert.equal(row.protectedBytes, expected);
+    assert.equal(overview.protectedBytes, overview.total);
+    assert.equal(overview.reclaimable, 0);
+    assert.equal(overview.images.length, 1);
+    assert.ok(overview.available > 0);
+    assert.equal(overview.images[0].pinned, true);
+    assert.equal(overview.cacheBytes, await allocated(overview.images[0].path, lease.image, join(overview.images[0].path, "root.json")));
+    assert.ok(overview.cacheBytes < (await lstat(lease.image)).size);
+  }
+  const idle = await manageCache(home, { budgetMiB: 1, days: 7 }, true);
+  assert.deepEqual(idle.actions, []);
+  const cleaned = await manageCache(home, all, false);
+  assert.equal(cleaned.reclaimed, idle.total);
+  assert.equal((await storageOverview(home)).images.length, 0);
+  assert.equal(await allocated(environment, workspace, snapshot, pointer), expected);
+  assert.deepEqual(await readFile(archive), bytes);
+  assert.equal(await readFile(workspace, "utf8"), "user workspace");
+});
+
+test("expiry and oldest-first budget apply independently, including the exact expiry boundary", async t => {
+  const { home, publish } = await fixture(t);
+  const day = 86_400_000;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2030, 0, 1) });
+  const payload = tar([{ path: "large", data: "x".repeat(700 * 1024) }]);
+  const old = await publish("a", "old", payload);
+  t.mock.timers.tick(6 * day);
+  const next = await publish("b", "middle", payload);
+  t.mock.timers.tick(day);
+  const latest = await publish("c", "latest", payload);
+  const expired = await manageCache(home, { days: 7, budgetMiB: 16 }, true);
+  assert.deepEqual(expired.actions.map(a => [a.path, a.reason]), [[old, "expired"]]);
+  const policy = { days: 7, budgetMiB: 1 };
+  const preview = await manageCache(home, policy, true);
+  assert.deepEqual(preview.actions.map(a => [a.path, a.reason]), [[old, "expired"], [next, "over budget"]]);
+  {
+    using removing = await tryRootBuildLock(old + ".build.lock");
+    assert.ok(removing);
+    const during = await manageCache(home, policy, true);
+    assert.deepEqual(during.actions.map(a => a.path), [next], "a second cleaner must not evict the newest image");
+  }
+  const results = await Promise.all([manageCache(home, policy, false), manageCache(home, policy, false)]);
+  assert.equal(results[0].reclaimed + results[1].reclaimed, preview.reclaimed);
+  assert.deepEqual((await manageCache(home, policy, true)).entries.map(a => a.path), [latest]);
+  const immediate = await manageCache(home, { days: 0, budgetMiB: 16 }, true);
+  assert.deepEqual(immediate.actions.map(a => a.path), [latest]);
+});
+
+test("a cache hit acquiring a lease and a held build lock protect the image from previews and concurrent clean", async t => {
+  const { home, publish, prepare, bytes } = await fixture(t);
+  const path = await publish();
+  const [stale] = (await manageCache(home, all, true)).entries;
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  const original = fs.link;
+  const hook = t.mock.method(fs, "link", async (source, target) => {
+    if (source === join(path, "root.tar")) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return original(source, target);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  const acquiring = prepare();
+  try {
+    await Promise.race([entered.promise, acquiring.then(() => assert.fail("cache hit bypassed the lease"))]);
+    for (const dryRun of [true, false]) {
+      const result = await manageCache(home, all, dryRun);
+      assert.equal(result.entries[0].busy, true);
+      assert.equal(result.protectedBytes, result.total);
+      assert.deepEqual(result.actions, []);
+    }
+    assert.equal(await removeCachedImage(home, stale), false);
+  } finally {
+    resume.resolve();
+  }
+  {
+    await using lease = await acquiring;
+    assert.equal(lease.cache, "hit");
+    assert.deepEqual(await readFile(lease.archive), bytes);
+    assert.equal(await removeCachedImage(home, stale), false);
+  }
+  {
+    using lock = await tryRootBuildLock(path + ".build.lock");
+    assert.ok(lock);
+    assert.deepEqual((await manageCache(home, all, false)).actions, []);
+  }
+  assert.equal((await manageCache(home, all, false)).reclaimed, stale.bytes);
+});
+
+test("replacement, unexpected files, shared files and misleading cache names survive cleanup and version sweeps", async t => {
+  const { home, cacheDir, publish, bytes } = await fixture(t);
+  const dir = await publish("a", "app");
+  const metadata = join(dir, "archive.json"), file = join(dir, "root.tar");
+  const [stale] = (await manageCache(home, all, true)).entries;
+  const original = await readFile(metadata);
+  await rename(metadata, join(home, "old-metadata"));
+  await writeFile(metadata, original);
+  assert.equal(await removeCachedImage(home, stale), false, "a new manifest must be re-inventoried");
+  const shared = join(home, "persistent.tar");
+  await link(file, shared);
+  const protectedResult = await manageCache(home, all, false);
+  assert.deepEqual(protectedResult.actions, []);
+  assert.equal(protectedResult.protectedBytes, protectedResult.total);
+  const partial = join(cacheDir, "mine.99999999.partial");
+  const fake = join(cacheDir, "b".repeat(64) + ".99999999." + "a".repeat(36) + ".pin");
+  for (const path of [partial, fake]) {
+    await mkdir(path);
+    await writeFile(join(path, "notes"), "mine");
+  }
+  const second = await publish("b", "app");
+  assert.deepEqual(await readFile(file), bytes);
+  await writeFile(join(second, "notes"), "mine");
+  const third = await publish("c", "app");
+  for (const path of [partial, fake, second]) assert.equal(await readFile(join(path, "notes"), "utf8"), "mine");
+  await rm(shared);
+  await rename(file, shared);
+  await writeFile(file, bytes);
+  await link(join(third, "archive.json"), join(home, "my-manifest"));
+  assert.deepEqual((await manageCache(home, all, false)).actions, []);
+  assert.deepEqual(await readFile(file), bytes);
+  assert.deepEqual(await readFile(shared), bytes);
+});
+
+test("an equal-sized replacement root, invalid manifest or linked cache lock never authorizes deletion", async t => {
+  const { home, bytes, publish } = await fixture(t);
+  const source = join(home, "archive.tar");
+  await writeFile(source, bytes);
+  const built = await prepareRoot(source, { cacheDir: join(home, "roots") });
+  await built[Symbol.asyncDispose]();
+  const [root] = (await manageCache(home, all, true)).entries;
+  const image = join(root.path, "root.img");
+  const manifestFile = join(root.path, "root.json");
+  const original = await readFile(manifestFile);
+  const legacy = JSON.parse(original);
+  legacy.image = { bytes: legacy.image.bytes };
+  await writeFile(manifestFile, JSON.stringify(legacy));
+  {
+    await using hit = await prepareRoot(source, { cacheDir: join(home, "roots") });
+    assert.equal(hit.cache, "hit");
+  }
+  assert.deepEqual((await manageCache(home, all, false)).actions, [], "a legacy manifest cannot identify the image inode");
+  await writeFile(manifestFile, original);
+  const size = (await lstat(image)).size;
+  await rename(image, join(home, "actual.img"));
+  await writeFile(image, "user disk");
+  await truncate(image, size);
+  assert.equal(await removeCachedImage(home, root), false);
+  const malformed = await publish();
+  await writeFile(join(malformed, "archive.json"), "{");
+  const linked = await publish("b");
+  const lock = linked + ".build.lock";
+  await rename(lock, join(home, "lock"));
+  await symlink(join(home, "lock"), lock);
+  assert.deepEqual((await manageCache(home, all, false)).actions, []);
+  assert.equal((await lstat(image)).size, size);
+  assert.deepEqual(await readFile(join(linked, "root.tar")), bytes);
+  assert.equal(await readFile(join(malformed, "archive.json"), "utf8"), "{");
+});
+
+test("storage and clean show real paths, policy, protection and matching commands without creating missing homes", async t => {
+  const { home, publish } = await fixture(t);
+  const absent = join(home, "absent");
+  assert.equal((await storageOverview(absent)).total, 0);
+  assert.deepEqual((await manageCache(absent, all, false)).entries, []);
+  await assert.rejects(lstat(absent), { code: "ENOENT" });
+  const dir = await publish();
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home, FABRIC_CACHE_MIB: "0", FABRIC_CACHE_DAYS: "3" });
+  const log = t.mock.method(console, "log", () => {});
+  const run = async (command, ...args) => {
+    log.mock.resetCalls();
+    assert.equal(await storageCommand(command, args), 0);
+    return log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  };
+  const overview = JSON.parse(await run("storage", "--json"));
+  const preview = JSON.parse(await run("clean", "--dry-run", "--json"));
+  assert.equal(overview.reclaimable, preview.reclaimed);
+  assert.equal(overview.reclaimable, preview.actions[0].bytes);
+  assert.equal(overview.total, overview.protectedBytes + overview.reclaimable);
+  assert.equal(preview.actions[0].action, "would remove");
+  const text = await run("storage");
+  assert.ok(text.includes(home));
+  assert.match(text, /KiB on disk.*available/);
+  assert.match(text, /reclaimable.*protected/);
+  assert.match(text, /fabric clean --dry-run/);
+  const dry = await run("clean", "--budget-mib", "3", "--older-than-days", "0", "--dry-run");
+  assert.ok(dry.includes(dir));
+  assert.match(dry, /would remove.*expired/);
+  assert.match(dry, /fabric clean --budget-mib 3 --older-than-days 0/);
+  await assert.rejects(storageCommand("clean", ["--older-than-days", "1.5"]), /nonnegative whole number/);
+  await assert.rejects(storageCommand("storage", ["--budget-mib", "0"]), /fabric storage/);
+  const actual = JSON.parse(await run("clean", "--json"));
+  assert.equal(actual.reclaimed, preview.reclaimed);
+  assert.equal(actual.actions[0].action, "removed");
+});
+
+test("cleanup during an export and disposal after an interruption preserve foreign files", async t => {
+  const { home, cacheDir, bytes, prepare } = await fixture(t);
+  const source = join(home, "user.tar");
+  await writeFile(source, bytes);
+  const mode = (await lstat(source)).mode;
+  await assert.rejects(prepareContainerArchive("sha256:" + "a".repeat(64), "linux/arm64", "app",
+    path => link(source, path), { cacheDir }), /private regular file/);
+  assert.equal((await lstat(source)).mode, mode, "a shared export must not chmod a user file");
+  let directory;
+  const interrupted = new Error("interrupted export");
+  await assert.rejects(prepareContainerArchive("sha256:" + "a".repeat(64), "linux/arm64", "app", async file => {
+    directory = dirname(file);
+    await writeFile(file, bytes);
+    await writeFile(join(directory, "notes"), "foreign");
+    const overview = await storageOverview(home);
+    assert.equal(overview.protectedBytes, overview.total);
+    assert.equal(overview.reclaimable, 0);
+    assert.deepEqual((await manageCache(home, all, false)).actions, []);
+    assert.deepEqual(await readFile(file), bytes);
+    throw interrupted;
+  }, { cacheDir }), error => error === interrupted);
+  const lease = await prepare();
+  const note = join(dirname(lease.archive), "notes");
+  await writeFile(note, "separate user file");
+  await lease[Symbol.asyncDispose]();
+  assert.equal((await manageCache(home, all, false)).actions[0].action, "removed");
+  assert.equal(await readFile(note, "utf8"), "separate user file");
+  assert.equal(await readFile(join(directory, "notes"), "utf8"), "foreign");
+});

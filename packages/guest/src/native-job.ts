@@ -1,6 +1,5 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { addAbortListener } from "node:events";
 import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,7 +9,7 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
-import { kvmUnavailable, qemuArguments } from "./linux-image.ts";
+import { kvmUnavailable, parentBound, qemuArguments } from "./linux-image.ts";
 import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import { defaultWorkDiskDirectory, defaultWorkDiskMiB, openWorkDisks, pinWorkDisk, releaseWorkDisk, workDiskBytesPerInode, workDiskSerial } from "./work-disk.ts";
@@ -284,11 +283,7 @@ async function probeForJob({ imageDir, signal, ...options }: ProbeOptions) {
     });
     pendingJobProbes.set(key, pending);
   }
-  if (!signal) return pending;
-
-  const aborted = Promise.withResolvers<never>();
-  using listener = addAbortListener(signal, () => aborted.reject(signal.reason));
-  return await Promise.race([pending, aborted.promise]);
+  return abortable(() => pending, signal);
 }
 
 function bytes(value: JobBytes, label: string) {
@@ -510,8 +505,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     ? ["boot", "--job", "1", "--kernel", image.kernel, "--initrd", image.initrd, "--append", image.append,
       "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--shares", JSON.stringify(mounts),
       "--disks", JSON.stringify(disks), "--exports", JSON.stringify(ports)]
-    : ["--pdeathsig", "KILL", "--", "sh", "-c", 'test "$PPID" = "$1" || exit 1; shift; exec "$@"',
-      "fabric-kvm", String(process.pid), executable, "-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports)];
+    : parentBound("fabric-kvm", executable, ["-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports)]);
   if (!vz) stdio.push(file.fd);
   signal?.throwIfAborted();
   emitter(options.onEvent)("boot", { cpus, memoryMiB });

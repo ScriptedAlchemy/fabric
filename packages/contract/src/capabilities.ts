@@ -19,7 +19,7 @@ import {
   child,
   dictionary,
   fail,
-  fieldAt,
+  requiredAt,
   jsonParser,
   literalAt,
   numberAt,
@@ -68,15 +68,11 @@ function parseUnavailable(value: unknown, path: string): ParseResult<ProviderCap
     if (!record.ok) return record;
     const unexpected = onlyFields(record.value, ["kind", "why", "fix"], itemPath);
     if (unexpected) return unexpected;
-    const kindField = fieldAt(record.value, "kind", itemPath);
-    if (!kindField.ok) return kindField;
-    const kind = literalAt(kindField.value, ["native-vm", "wasm", "process"] as const, child(itemPath, "kind"));
+    const kind = requiredAt(record.value, "kind", itemPath, (item, at) => literalAt(item, ["native-vm", "wasm", "process"] as const, at));
     if (!kind.ok) return kind;
     if (seen.has(kind.value)) return fail(child(itemPath, "kind"), "invalid-value", "Unavailable backend kinds must be unique.");
     seen.add(kind.value);
-    const whyField = fieldAt(record.value, "why", itemPath);
-    if (!whyField.ok) return whyField;
-    const why = stringAt(whyField.value, child(itemPath, "why"), true);
+    const why = requiredAt(record.value, "why", itemPath, (item, at) => stringAt(item, at, true));
     if (!why.ok) return why;
     const fix = optionalStringField(record.value, "fix", itemPath);
     if (!fix.ok) return fix;
@@ -98,31 +94,19 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   );
   if (unexpected) return unexpected;
 
-  const schemaField = fieldAt(record.value, "schema", path);
-  if (!schemaField.ok) return schemaField;
-  const schema = literalAt(schemaField.value, [1] as const, child(path, "schema"));
+  const schema = requiredAt(record.value, "schema", path, (item, at) => literalAt(item, [1] as const, at));
   if (!schema.ok) return schema;
-  const idField = fieldAt(record.value, "id", path);
-  if (!idField.ok) return idField;
-  const id = providerIdAt(idField.value, child(path, "id"));
+  const id = requiredAt(record.value, "id", path, providerIdAt);
   if (!id.ok) return id;
-  const nameField = fieldAt(record.value, "name", path);
-  if (!nameField.ok) return nameField;
-  const name = stringAt(nameField.value, child(path, "name"), true);
+  const name = requiredAt(record.value, "name", path, (item, at) => stringAt(item, at, true));
   if (!name.ok) return name;
-  const platformField = fieldAt(record.value, "platform", path);
-  if (!platformField.ok) return platformField;
-  const platform = stringAt(platformField.value, child(path, "platform"), true);
+  const platform = requiredAt(record.value, "platform", path, (item, at) => stringAt(item, at, true));
   if (!platform.ok) return platform;
-  const architectureField = fieldAt(record.value, "architecture", path);
-  if (!architectureField.ok) return architectureField;
-  const architecture = guestArchitectureAt(architectureField.value, child(path, "architecture"));
+  const architecture = requiredAt(record.value, "architecture", path, guestArchitectureAt);
   if (!architecture.ok) return architecture;
 
-  const releaseField = fieldAt(record.value, "release", path);
-  if (!releaseField.ok) return releaseField;
   const releasePath = child(path, "release");
-  const releaseRecord = recordAt(releaseField.value, releasePath);
+  const releaseRecord = requiredAt(record.value, "release", path, recordAt);
   if (!releaseRecord.ok) return releaseRecord;
   const unexpectedRelease = onlyFields(
     releaseRecord.value,
@@ -130,30 +114,20 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     releasePath,
   );
   if (unexpectedRelease) return unexpectedRelease;
-  const releaseNameField = fieldAt(releaseRecord.value, "name", releasePath);
-  if (!releaseNameField.ok) return releaseNameField;
-  const releaseName = releaseNameAt(releaseNameField.value, child(releasePath, "name"));
+  const releaseName = requiredAt(releaseRecord.value, "name", releasePath, releaseNameAt);
   if (!releaseName.ok) return releaseName;
-  const publisherField = fieldAt(releaseRecord.value, "publisher", releasePath);
-  if (!publisherField.ok) return publisherField;
-  const publisher = publisherIdAt(publisherField.value, child(releasePath, "publisher"));
+  const publisher = requiredAt(releaseRecord.value, "publisher", releasePath, publisherIdAt);
   if (!publisher.ok) return publisher;
-  const versionField = fieldAt(releaseRecord.value, "version", releasePath);
-  if (!versionField.ok) return versionField;
-  const version = stringAt(versionField.value, child(releasePath, "version"), true);
+  const version = requiredAt(releaseRecord.value, "version", releasePath, (item, at) => stringAt(item, at, true));
   if (!version.ok) return version;
-  const manifestField = fieldAt(releaseRecord.value, "artifactManifest", releasePath);
-  if (!manifestField.ok) return manifestField;
-  const artifactManifest = sha256At(manifestField.value, child(releasePath, "artifactManifest"));
+  const artifactManifest = requiredAt(releaseRecord.value, "artifactManifest", releasePath, sha256At);
   if (!artifactManifest.ok) return artifactManifest;
   if (releaseName.value !== `fabric_${artifactManifest.value}`) {
     return fail(child(releasePath, "name"), "invalid-value", "Release name must be derived from the artifact manifest digest.");
   }
 
-  const backendsField = fieldAt(record.value, "backends", path);
-  if (!backendsField.ok) return backendsField;
   const backendsPath = child(path, "backends");
-  const backendArray = arrayAt(backendsField.value, backendsPath);
+  const backendArray = requiredAt(record.value, "backends", path, arrayAt);
   if (!backendArray.ok) return backendArray;
   const backends: Backend[] = [];
   const availableKinds = new Set<Backend["kind"]>();
@@ -167,9 +141,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     backends.push(parsed.value);
   }
 
-  const unavailableField = fieldAt(record.value, "unavailable", path);
-  if (!unavailableField.ok) return unavailableField;
-  const unavailable = parseUnavailable(unavailableField.value, child(path, "unavailable"));
+  const unavailable = requiredAt(record.value, "unavailable", path, parseUnavailable);
   if (!unavailable.ok) return unavailable;
   for (const [index, backend] of unavailable.value.entries()) {
     if (availableKinds.has(backend.kind)) {
@@ -181,10 +153,8 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     }
   }
 
-  const limitsField = fieldAt(record.value, "limits", path);
-  if (!limitsField.ok) return limitsField;
   const limitsPath = child(path, "limits");
-  const limitsRecord = recordAt(limitsField.value, limitsPath);
+  const limitsRecord = requiredAt(record.value, "limits", path, recordAt);
   if (!limitsRecord.ok) return limitsRecord;
   const unexpectedLimits = onlyFields(
     limitsRecord.value,
@@ -194,17 +164,13 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (unexpectedLimits) return unexpectedLimits;
   const limits: Record<string, number> = {};
   for (const key of ["cores", "capacitySlots", "maxGuestMemoryMiB", "maxSeconds"] as const) {
-    const field = fieldAt(limitsRecord.value, key, limitsPath);
-    if (!field.ok) return field;
-    const parsed = numberAt(field.value, child(limitsPath, key), { integer: true, minimum: 1 });
+    const parsed = requiredAt(limitsRecord.value, key, limitsPath, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
     if (!parsed.ok) return parsed;
     limits[key] = parsed.value;
   }
 
-  const workspacesField = fieldAt(record.value, "workspaces", path);
-  if (!workspacesField.ok) return workspacesField;
   const workspacesPath = child(path, "workspaces");
-  const workspaceArray = arrayAt(workspacesField.value, workspacesPath);
+  const workspaceArray = requiredAt(record.value, "workspaces", path, arrayAt);
   if (!workspaceArray.ok) return workspaceArray;
   const workspaces = [];
   const workspaceNames = new Set<string>();
@@ -248,28 +214,24 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "at", "roots"], path);
+  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "hostCpuPercent", "at", "roots"], path);
   if (unexpected) return unexpected;
-  const providerField = fieldAt(record.value, "provider", path);
-  if (!providerField.ok) return providerField;
-  const provider = providerIdAt(providerField.value, child(path, "provider"));
+  const provider = requiredAt(record.value, "provider", path, providerIdAt);
   if (!provider.ok) return provider;
   const values: Record<string, number> = {};
   for (const key of ["freeCores", "freeSlots", "freeMemoryMiB"] as const) {
-    const field = fieldAt(record.value, key, path);
-    if (!field.ok) return field;
-    const parsed = numberAt(field.value, child(path, key), { integer: true, minimum: 0 });
+    const parsed = requiredAt(record.value, key, path, (item, at) => numberAt(item, at, { integer: true, minimum: 0 }));
     if (!parsed.ok) return parsed;
     values[key] = parsed.value;
   }
-  const atField = fieldAt(record.value, "at", path);
-  if (!atField.ok) return atField;
-  const at = numberAt(atField.value, child(path, "at"), { minimum: 0 });
+  const at = requiredAt(record.value, "at", path, (item, where) => numberAt(item, where, { minimum: 0 }));
   if (!at.ok) return at;
-  const budgetField = fieldAt(record.value, "freeGuestBudgetMiB", path);
-  if (!budgetField.ok) return budgetField;
-  const budget = numberAt(budgetField.value, child(path, "freeGuestBudgetMiB"), { integer: true, minimum: values.freeMemoryMiB! });
+  const budget = requiredAt(record.value, "freeGuestBudgetMiB", path, (item, at) => numberAt(item, at, { integer: true, minimum: values.freeMemoryMiB! }));
   if (!budget.ok) return budget;
+  const cpu = Object.hasOwn(record.value, "hostCpuPercent")
+    ? numberAt(record.value.hostCpuPercent, child(path, "hostCpuPercent"), { integer: true, minimum: 0, maximum: 100 })
+    : ok(undefined);
+  if (!cpu.ok) return cpu;
   const roots = Object.hasOwn(record.value, "roots") ? guestRootOfferAt(record.value.roots, child(path, "roots")) : ok(undefined);
   if (!roots.ok) return roots;
   return ok({
@@ -279,6 +241,7 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
     freeSlots: values.freeSlots!,
     freeMemoryMiB: values.freeMemoryMiB!,
     freeGuestBudgetMiB: budget.value,
+    ...(cpu.value !== undefined && { hostCpuPercent: cpu.value }),
     at: at.value,
   });
 }
@@ -292,36 +255,22 @@ export function parseMountGrant(value: unknown): ParseResult<MountGrant> {
   const unexpected = onlyFields(record.value, ["export", "mode", "job", "exporter", "url", "token", "expiresAt", "snapshot"], path);
   if (unexpected) return unexpected;
 
-  const exportField = fieldAt(record.value, "export", path);
-  if (!exportField.ok) return exportField;
-  const exportName = exportNameAt(exportField.value, child(path, "export"));
+  const exportName = requiredAt(record.value, "export", path, exportNameAt);
   if (!exportName.ok) return exportName;
-  const modeField = fieldAt(record.value, "mode", path);
-  if (!modeField.ok) return modeField;
-  const mode = literalAt(modeField.value, ["ro", "rw"] as const, child(path, "mode"));
+  const mode = requiredAt(record.value, "mode", path, (item, at) => literalAt(item, ["ro", "rw"] as const, at));
   if (!mode.ok) return mode;
   const snapshot = Object.hasOwn(record.value, "snapshot") ? exportSnapshotAt(record.value.snapshot, child(path, "snapshot")) : ok(undefined);
   if (!snapshot.ok) return snapshot;
   if (snapshot.value && mode.value !== "ro") return fail(child(path, "mode"), "invalid-value", "Snapshot mounts are read-only.");
-  const jobField = fieldAt(record.value, "job", path);
-  if (!jobField.ok) return jobField;
-  const job = jobIdAt(jobField.value, child(path, "job"));
+  const job = requiredAt(record.value, "job", path, jobIdAt);
   if (!job.ok) return job;
-  const exporterField = fieldAt(record.value, "exporter", path);
-  if (!exporterField.ok) return exporterField;
-  const exporter = providerIdAt(exporterField.value, child(path, "exporter"));
+  const exporter = requiredAt(record.value, "exporter", path, providerIdAt);
   if (!exporter.ok) return exporter;
-  const urlField = fieldAt(record.value, "url", path);
-  if (!urlField.ok) return urlField;
-  const url = textWithoutNulAt(urlField.value, child(path, "url"), true);
+  const url = requiredAt(record.value, "url", path, (item, at) => textWithoutNulAt(item, at, true));
   if (!url.ok) return url;
-  const tokenField = fieldAt(record.value, "token", path);
-  if (!tokenField.ok) return tokenField;
-  const token = textWithoutNulAt(tokenField.value, child(path, "token"), true);
+  const token = requiredAt(record.value, "token", path, (item, at) => textWithoutNulAt(item, at, true));
   if (!token.ok) return token;
-  const expiresField = fieldAt(record.value, "expiresAt", path);
-  if (!expiresField.ok) return expiresField;
-  const expiresAt = numberAt(expiresField.value, child(path, "expiresAt"), { minimum: 0 });
+  const expiresAt = requiredAt(record.value, "expiresAt", path, (item, at) => numberAt(item, at, { minimum: 0 }));
   if (!expiresAt.ok) return expiresAt;
   return ok({
     export: exportName.value,
@@ -353,9 +302,7 @@ function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
   if (!Object.hasOwn(record.value, "type") && Object.hasOwn(record.value, "enum")) {
     const unexpected = onlyFields(record.value, ["enum", "nullable"], path);
     if (unexpected) return unexpected;
-    const enumField = fieldAt(record.value, "enum", path);
-    if (!enumField.ok) return enumField;
-    const values = arrayAt(enumField.value, child(path, "enum"));
+    const values = requiredAt(record.value, "enum", path, arrayAt);
     if (!values.ok) return values;
     if (values.value.length === 0) return fail(child(path, "enum"), "invalid-value", "An enum needs at least one string.");
     if (values.value.length > 256) return fail(child(path, "enum"), "invalid-value", "An enum allows at most 256 strings.");
@@ -373,9 +320,7 @@ function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
     return ok<JsonSchema>(nullPrototype({ enum: entries, ...(nullable.value === undefined ? {} : { nullable: nullable.value }) }));
   }
 
-  const typeField = fieldAt(record.value, "type", path);
-  if (!typeField.ok) return typeField;
-  const type = literalAt(typeField.value, ["object", "string", "number", "integer", "boolean", "array"] as const, child(path, "type"));
+  const type = requiredAt(record.value, "type", path, (item, at) => literalAt(item, ["object", "string", "number", "integer", "boolean", "array"] as const, at));
   if (!type.ok) return type;
 
   if (type.value === "object") {
@@ -430,9 +375,7 @@ function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
   if (type.value === "array") {
     const unexpected = onlyFields(record.value, ["type", "items", "nullable"], path);
     if (unexpected) return unexpected;
-    const itemsField = fieldAt(record.value, "items", path);
-    if (!itemsField.ok) return itemsField;
-    const items = parseSchemaAt(itemsField.value, child(path, "items"));
+    const items = requiredAt(record.value, "items", path, parseSchemaAt);
     if (!items.ok) return items;
     const nullable = nullableAt(record.value, path);
     if (!nullable.ok) return nullable;
@@ -455,18 +398,12 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["id", "contract", "verbs"], path);
   if (unexpected) return unexpected;
-  const idField = fieldAt(record.value, "id", path);
-  if (!idField.ok) return idField;
-  const id = capabilityIdAt(idField.value, child(path, "id"));
+  const id = requiredAt(record.value, "id", path, capabilityIdAt);
   if (!id.ok) return id;
-  const contractField = fieldAt(record.value, "contract", path);
-  if (!contractField.ok) return contractField;
-  const contract = numberAt(contractField.value, child(path, "contract"), { integer: true, minimum: 1 });
+  const contract = requiredAt(record.value, "contract", path, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
   if (!contract.ok) return contract;
-  const verbsField = fieldAt(record.value, "verbs", path);
-  if (!verbsField.ok) return verbsField;
   const verbsPath = child(path, "verbs");
-  const verbsData = checkJsonData(verbsField.value, verbsPath, true);
+  const verbsData = requiredAt(record.value, "verbs", path, (item, at) => checkJsonData(item, at, true));
   if (!verbsData.ok) return verbsData;
   const verbArray = arrayAt(verbsData.value, verbsPath);
   if (!verbArray.ok) return verbArray;
@@ -482,26 +419,18 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
     if (!verbRecord.ok) return verbRecord;
     const unexpectedVerb = onlyFields(verbRecord.value, ["name", "description", "input", "output"], verbPath);
     if (unexpectedVerb) return unexpectedVerb;
-    const nameField = fieldAt(verbRecord.value, "name", verbPath);
-    if (!nameField.ok) return nameField;
-    const name = stringAt(nameField.value, child(verbPath, "name"), true);
+    const name = requiredAt(verbRecord.value, "name", verbPath, (item, at) => stringAt(item, at, true));
     if (!name.ok) return name;
     if (!/^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(name.value)) {
       return fail(child(verbPath, "name"), "invalid-value", "Expected a safe verb name of at most 64 characters.");
     }
     if (names.has(name.value)) return fail(child(verbPath, "name"), "invalid-value", "Verb names must be unique.");
     names.add(name.value);
-    const descriptionField = fieldAt(verbRecord.value, "description", verbPath);
-    if (!descriptionField.ok) return descriptionField;
-    const description = stringAt(descriptionField.value, child(verbPath, "description"), true);
+    const description = requiredAt(verbRecord.value, "description", verbPath, (item, at) => stringAt(item, at, true));
     if (!description.ok) return description;
-    const inputField = fieldAt(verbRecord.value, "input", verbPath);
-    if (!inputField.ok) return inputField;
-    const input = parseSchemaAt(inputField.value, child(verbPath, "input"));
+    const input = requiredAt(verbRecord.value, "input", verbPath, parseSchemaAt);
     if (!input.ok) return input;
-    const outputField = fieldAt(verbRecord.value, "output", verbPath);
-    if (!outputField.ok) return outputField;
-    const output = parseSchemaAt(outputField.value, child(verbPath, "output"));
+    const output = requiredAt(verbRecord.value, "output", verbPath, parseSchemaAt);
     if (!output.ok) return output;
     verbs.push({ name: name.value, description: description.value, input: input.value, output: output.value });
   }
@@ -606,19 +535,13 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   const unexpected = onlyFields(record.value, ["schema", "publisher", "files", "capabilities", "kernels"], path);
   if (unexpected) return unexpected;
 
-  const schemaField = fieldAt(record.value, "schema", path);
-  if (!schemaField.ok) return schemaField;
-  const schema = literalAt(schemaField.value, [1] as const, child(path, "schema"));
+  const schema = requiredAt(record.value, "schema", path, (item, at) => literalAt(item, [1] as const, at));
   if (!schema.ok) return schema;
-  const publisherField = fieldAt(record.value, "publisher", path);
-  if (!publisherField.ok) return publisherField;
-  const publisher = publisherIdAt(publisherField.value, child(path, "publisher"));
+  const publisher = requiredAt(record.value, "publisher", path, publisherIdAt);
   if (!publisher.ok) return publisher;
 
-  const filesField = fieldAt(record.value, "files", path);
-  if (!filesField.ok) return filesField;
   const filesPath = child(path, "files");
-  const fileArray = arrayAt(filesField.value, filesPath);
+  const fileArray = requiredAt(record.value, "files", path, arrayAt);
   if (!fileArray.ok) return fileArray;
   const files: ArtifactManifest["files"][number][] = [];
   const pathTrie: ManifestPathNode = { children: new Map(), file: false };
@@ -628,28 +551,20 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     if (!file.ok) return file;
     const unexpectedFile = onlyFields(file.value, ["path", "sha256", "bytes"], filePath);
     if (unexpectedFile) return unexpectedFile;
-    const pathField = fieldAt(file.value, "path", filePath);
-    if (!pathField.ok) return pathField;
-    const relativePath = artifactPathAt(pathField.value, child(filePath, "path"));
+    const relativePath = requiredAt(file.value, "path", filePath, artifactPathAt);
     if (!relativePath.ok) return relativePath;
     const conflict = addManifestPath(pathTrie, relativePath.value);
     if (conflict === "duplicate") return fail(child(filePath, "path"), "invalid-value", "Manifest paths must be unique.");
     if (conflict === "conflict") return fail(child(filePath, "path"), "invalid-value", "A manifest file cannot be a parent directory.");
-    const digestField = fieldAt(file.value, "sha256", filePath);
-    if (!digestField.ok) return digestField;
-    const sha256 = sha256At(digestField.value, child(filePath, "sha256"));
+    const sha256 = requiredAt(file.value, "sha256", filePath, sha256At);
     if (!sha256.ok) return sha256;
-    const bytesField = fieldAt(file.value, "bytes", filePath);
-    if (!bytesField.ok) return bytesField;
-    const bytes = numberAt(bytesField.value, child(filePath, "bytes"), { integer: true, minimum: 0 });
+    const bytes = requiredAt(file.value, "bytes", filePath, (item, at) => numberAt(item, at, { integer: true, minimum: 0 }));
     if (!bytes.ok) return bytes;
     files.push({ path: relativePath.value, sha256: sha256.value, bytes: bytes.value });
   }
 
-  const capabilitiesField = fieldAt(record.value, "capabilities", path);
-  if (!capabilitiesField.ok) return capabilitiesField;
   const capabilitiesPath = child(path, "capabilities");
-  const capabilitiesRecord = recordAt(capabilitiesField.value, capabilitiesPath);
+  const capabilitiesRecord = requiredAt(record.value, "capabilities", path, recordAt);
   if (!capabilitiesRecord.ok) return capabilitiesRecord;
   const capabilities: [string, ArtifactCapability][] = [];
   for (const id of Object.keys(capabilitiesRecord.value)) {
@@ -660,9 +575,7 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     if (!capability.ok) return capability;
     const unexpectedCapability = onlyFields(capability.value, ["expose", "contract"], capabilityPath);
     if (unexpectedCapability) return unexpectedCapability;
-    const exposeField = fieldAt(capability.value, "expose", capabilityPath);
-    if (!exposeField.ok) return exposeField;
-    const expose = textWithoutNulAt(exposeField.value, child(capabilityPath, "expose"), true);
+    const expose = requiredAt(capability.value, "expose", capabilityPath, (item, at) => textWithoutNulAt(item, at, true));
     if (!expose.ok) return expose;
     if (
       expose.value.length > 256 ||
@@ -671,17 +584,13 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     ) {
       return fail(child(capabilityPath, "expose"), "invalid-value", "Expected a normalized Module Federation expose name.");
     }
-    const contractField = fieldAt(capability.value, "contract", capabilityPath);
-    if (!contractField.ok) return contractField;
-    const contract = numberAt(contractField.value, child(capabilityPath, "contract"), { integer: true, minimum: 1 });
+    const contract = requiredAt(capability.value, "contract", capabilityPath, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
     if (!contract.ok) return contract;
     capabilities.push([id, nullPrototype({ expose: expose.value, contract: contract.value })]);
   }
 
-  const kernelsField = fieldAt(record.value, "kernels", path);
-  if (!kernelsField.ok) return kernelsField;
   const kernelsPath = child(path, "kernels");
-  const kernelArray = arrayAt(kernelsField.value, kernelsPath);
+  const kernelArray = requiredAt(record.value, "kernels", path, arrayAt);
   if (!kernelArray.ok) return kernelArray;
   // JavaScript application releases can expose services without a guest image.
   // Each declared kernel digest is still validated and must be unique.

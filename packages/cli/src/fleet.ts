@@ -1,3 +1,7 @@
+import { addAbortSignal } from "node:stream";
+import { spanExitCode } from "@fabric/contract/span";
+import type { JobContext } from "./jobs.ts";
+import { projectExport } from "./project.ts";
 import { createReadStream } from "node:fs";
 import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
@@ -288,12 +292,19 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin }: GuestIo, { mounts, deadlineMs }: { mounts: readonly Mount[]; deadlineMs: number }) {
+  { signal, stdout, stderr, report, onStdin }: GuestIo, { mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
+    mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
+    distributed: boolean; members?: readonly string[]; stdin: boolean; job: JobContext | undefined;
+  }) {
   const roots = reference !== undefined || requested.root !== undefined;
   await using fleet = await openFleet({ signal, roots });
+  const span = target || distributed || project ? await import("./span.ts") : undefined;
+  const selected = await span?.selectSpanProviders(fleet, target ? [target] : members, architecture);
+  if (distributed && selected!.length < 2) throw new UsageError("--distributed needs two ready providers. Check fabric status.");
+  const pinned = target ? selected![0]!.capabilities.id : undefined;
   let request: GuestRequest, image: ContainerImageReceipt | undefined;
   if (reference !== undefined) {
-    const attached = await attachImage(fleet, requested, reference, architecture, signal);
+    const attached = await attachImage(fleet, requested, reference, architecture, signal, selected);
     request = attached.request;
     const { reference: name, identity, platform } = attached.image;
     image = { reference: name, identity, platform };
@@ -301,26 +312,64 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     request = (await resolveGuestRequest(requested, undefined, signal)).request;
     if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
   }
+  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), tracking && "project-" + tracking.id) : undefined;
+  if (publication) mounts = [...mounts, publication.mount];
+  if (distributed && span && selected) {
+    span.spanRootFits(selected, fleet.architecture);
+    const providers = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
+    const backend = roots ? "native-vm" : undefined;
+    const binaries = await span.prepareSpanMembers(selected, backend);
+    const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
+    tracking?.update({ placement: providers.map(provider => provider.name).join(", "), state: "running" });
+    const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, { ...request, size: { ...request.size, memoryMiB } },
+      { home: fleet.home, mounts, deadlineMs, backend }, {
+        signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
+        output: (fd, bytes) => (fd === 1 ? stdout : stderr)(bytes),
+        diagnostic: async (provider, bytes) => { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
+      });
+    const receipt = { kind: "span", members: result.members, exit: result.exit };
+    const remoteProcesses = result.members.filter(member => member.provider.id !== providers[0]!.id).reduce((n, member) => n + member.processes, 0);
+    tracking?.update({ receipt, remoteProcesses, resources: result.members.map(member => ({
+      provider: member.provider.name, processes: member.processes,
+      ...(member.backend && { backend: member.backend.kind }), ...(member.onlineCpus && { cpus: member.onlineCpus }),
+      ...(member.cpuMs !== null && { cpuMs: member.cpuMs }),
+    })), ...("error" in result.exit && { problem: result.exit.error }) });
+    if ("error" in result.exit) report(`fabric: ${result.exit.error}`);
+    if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
+    report(`fabric: receipt ${JSON.stringify(receipt)}`);
+    return spanExitCode(result.exit);
+  }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await fleet.schedule(request, { signal, mounts, deadlineMs, onStdin, onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
+  const job = await fleet.schedule(request, { signal, mounts, deadlineMs, onStdin, ...(pinned && { provider: pinned }), onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
+    if (event.type === "accepted") tracking?.update({ placement: event.provider, state: "admitted" });
+    if (event.type === "booted") tracking?.update({ state: "running" });
     if (event.type !== "output") return;
     streamed = true;
     return (event.stream === "stdout" ? stdout : stderr)(event.data);
   } });
   const { outcome } = job;
+  tracking?.update({
+    ...(job.provider && { placement: job.provider.name }),
+    ...(outcome.status !== "done" && { state: outcome.status, problem: describe(job) }),
+  });
   if (outcome.status === "done" || outcome.status === "killed") {
     if (!streamed) {
       await stdout(Buffer.from(outcome.stdout));
       await stderr(Buffer.from(outcome.stderr));
     }
     const { receipt } = outcome;
-    report(`fabric: receipt ${JSON.stringify(image && receipt.kind === "guest" && receipt.root
+    const detail = image && receipt.kind === "guest" && receipt.root
       ? { ...receipt, root: { ...receipt.root, image } }
-      : receipt)}`);
+      : receipt;
+    tracking?.update({ receipt: detail, ...(receipt.kind === "guest" && { resources: [{
+      provider: receipt.provider.name, backend: receipt.backend.kind, cpus: receipt.placement.onlineCpus,
+      memoryMiB: receipt.placement.memoryMiB, execMs: receipt.timings.execMs,
+    }] }) });
+    report(`fabric: receipt ${JSON.stringify(detail)}`);
     if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }
   if (outcome.status !== "done") report(`fabric: ${describe(job)}`);

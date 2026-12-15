@@ -6,6 +6,7 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { declaredLinks } from "@fabric/contract/transports";
 import { PeerJobClient, WorkspaceClientError } from "./peer-jobs.ts";
 import type { membershipClient } from "./discovery-enrollment.ts";
+import { providerIdentity } from "./discovery-registry.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 
 export function discoveredWorkspace({ registry, client, identity, self }: {
@@ -16,9 +17,9 @@ export function discoveredWorkspace({ registry, client, identity, self }: {
   self?: ProviderAddress;
 }) {
   const jobs = new PeerJobClient({ key: identity, localLinks: self ? declaredLinks(self) : [] });
+  const nameOf = (id: ProviderId) => registry.list().map(providerIdentity).find(provider => provider.id === id)?.name;
   function describe(id: ProviderId) {
-    const view = registry.list().find(view => (view.state === "unreachable" ? view.id : view.capabilities.id) === id);
-    const name = view?.state === "unreachable" ? view.name : view?.capabilities.name;
+    const name = nameOf(id);
     return name && name !== id ? `${name} (${id})` : id;
   }
 
@@ -40,8 +41,7 @@ export function discoveredWorkspace({ registry, client, identity, self }: {
     }
     const target = registry.target(ownership.owner);
     if (!target) throw new Error(`Workspace ${name}'s owner ${describe(ownership.owner)} is unavailable.`);
-    const view = registry.list().find(view => view.state === "ready" && view.capabilities.id === target.id);
-    return { cwd: path.value, target, name: view?.state === "ready" ? view.capabilities.name : target.id };
+    return { cwd: path.value, target, name: nameOf(target.id) ?? target.id };
   }
 
   async function run(cwd: string, command: string, args: readonly string[], options: {

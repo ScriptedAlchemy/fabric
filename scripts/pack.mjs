@@ -31,14 +31,48 @@ function compiled(target) {
     [condition, condition === "types" ? file : compiled(file)]));
 }
 
+function distribution({ experimental, preview }) {
+  if (experimental !== undefined) {
+    if (preview !== undefined) throw new Error("Choose either an experimental release or a preview.");
+    if (typeof experimental !== "string" || !/^0\.0\.0-experimental\.[0-9]{8}T[0-9]{6}Z\.g[0-9a-f]{12}$/.test(experimental)) {
+      throw new Error("Expected an experimental build version with UTC timestamp and commit.");
+    }
+    return {
+      version: experimental, private: true,
+      dependency: name => `file:./fabric-${name.slice("@fabric/".length)}-${experimental}.tgz`,
+    };
+  }
+  if (preview === undefined) return;
+  const { repository, sha, origin = "https://pkg.pr.new" } = preview;
+  const local = origin !== "https://pkg.pr.new";
+  if (local && (!/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(origin) || !URL.canParse(origin))) {
+    throw new Error("Local preview tests need a loopback origin");
+  }
+  if (!/^[\w-]+\/[\w.-]+$/.test(repository) || /\/\.{1,2}$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error("Preview packages require a GitHub owner/repository and full commit SHA");
+  }
+  return {
+    version: `0.0.0-preview.${sha}`, private: local,
+    dependency: name => `${origin}/${repository}/${name}@${sha}`,
+  };
+}
+
 /** The package.json a tarball ships: compiled entry points, no workspace-only fields. */
-export function publishedManifest(manifest, extraFiles = []) {
-  const { private: _private, scripts: _scripts, devDependencies: _dev, files: _files, ...rest } = manifest;
+export function publishedManifest(manifest, extraFiles = [], options = {}) {
+  const release = distribution(options);
+  const { private: _private, publishConfig: _publish, scripts: _scripts, devDependencies: _dev, files: _files, ...rest } = manifest;
+  if (release) {
+    rest.version = release.version;
+    if (rest.dependencies) {
+      rest.dependencies = Object.fromEntries(Object.entries(rest.dependencies).map(([name, spec]) =>
+        [name, name.startsWith("@fabric/") ? release.dependency(name) : spec]));
+    }
+  }
   return {
     ...rest,
     ...(manifest.exports && { exports: Object.fromEntries(Object.entries(manifest.exports).map(([path, target]) => [path, compiled(target)])) }),
     files: ["dist/src", ...extraFiles],
-    publishConfig: { access: "public" },
+    ...(release?.private ? { private: true } : { publishConfig: { access: "public" } }),
   };
 }
 
@@ -85,8 +119,13 @@ function requireFile(path, action) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview } = {}) {
+export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview, experimental } = {}) {
   const packages = selectedPackages(requested);
+  const plans = packages.map(name => {
+    const directory = join(root, "packages", name);
+    const source = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
+    return { name, directory, manifest: publishedManifest(source, [], { experimental, preview }) };
+  });
   const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {
     requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
@@ -95,12 +134,10 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
   try {
-    return packages.map(name => {
-      const directory = join(root, "packages", name);
+    return plans.map(({ name, directory, manifest }) => {
       const compiledDir = join(directory, "dist/src");
       const stage = join(staging, name);
       copyCompiled(join(directory, "src"), compiledDir, join(stage, "dist/src"));
-      const extra = [];
       if (name === "guest") {
         mkdirSync(join(stage, "dist/vendor"), { recursive: true });
         for (const entry of ["9p", "snapshot"]) {
@@ -108,14 +145,15 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
             const file = `dist/vendor/${entry}.${extension}`;
             requireFile(join(directory, file), "Run npm run build first.");
             cpSync(join(directory, file), join(stage, file));
-            extra.push(file);
+            manifest.files.push(file);
           }
         }
       }
       if (name === "cli") {
         mkdirSync(join(stage, "dist/cli"), { recursive: true });
         cpSync(join(directory, cliBundle), join(stage, cliBundle));
-        extra.push(cliBundle);
+        cpSync(join(directory, "install.sh"), join(stage, "install.sh"));
+        manifest.files.push(cliBundle, "install.sh");
         // The native helper is built per host and not shipped; see RELEASING.md.
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,
@@ -139,20 +177,7 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         });
         // The Rsbuild Node remote is CommonJS; the CLI package is an ES module package.
         writeFileSync(join(stage, "remote/package.json"), JSON.stringify({ type: "commonjs" }) + "\n");
-        extra.push("remote");
-      }
-      const manifest = publishedManifest(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")), extra);
-      if (preview) {
-        const { repository, sha } = preview;
-        if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[a-f0-9]{40}$/.test(sha)) {
-          throw new Error("Preview packages require a GitHub owner/repository and full commit SHA");
-        }
-        manifest.version = `0.0.0-preview.${sha}`;
-        for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-          if (dependency.startsWith("@fabric/")) {
-            manifest.dependencies[dependency] = `https://pkg.pr.new/${repository}/${dependency}@${sha}`;
-          }
-        }
+        manifest.files.push("remote");
       }
       if (manifest.dependencies?.unkernel) {
         bundleUnkernel(stage);

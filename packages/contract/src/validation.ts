@@ -126,7 +126,7 @@ function canonicalDecimal(token: string): string {
 /** Validate the JSON text before JSON.parse constructs a value from it. */
 export function decodeJsonText(text: string, { maxBytes = MAX_JSON_BYTES, maxNodes = MAX_JSON_NODES }: {
   readonly maxBytes?: number; readonly maxNodes?: number;
-} = {}): ParseResult<unknown> {
+} = {}): ParseResult<JsonValue> {
   if (typeof text !== "string") return fail("$", "invalid-type", "Expected JSON text.");
   if (text.length > maxBytes ||
     (text.length > maxBytes / 3 && new TextEncoder().encode(text).length > maxBytes)) {
@@ -315,6 +315,17 @@ export function fieldAt(record: UnknownRecord, key: string, path: string): Parse
   const fieldPath = child(path, key);
   if (!Object.hasOwn(record, key)) return fail(fieldPath, "missing-field", "Field is required.");
   return ok(record[key]);
+}
+
+/** Parse a required field at its own path, reporting a missing field first. */
+export function requiredAt<T>(
+  record: UnknownRecord,
+  key: string,
+  path: string,
+  parse: (value: unknown, path: string) => ParseResult<T>,
+): ParseResult<T> {
+  const field = fieldAt(record, key, path);
+  return field.ok ? parse(field.value, child(path, key)) : field;
 }
 
 export function onlyFields(

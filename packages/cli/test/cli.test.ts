@@ -230,7 +230,7 @@ test("provider commands expose and validate the live host memory floor", () => {
 
 test("unsupported invocations fail before running a workload", () => {
   for (const [args, diagnostic] of [
-    [["run", "uname", "-a"], /positionals|argument/i],
+    [["run", "--on", "alpha", "--local", "uname"], /Choose one of/],
     [["run", "--"], /Pass a Linux command after --/],
     [["run", "--preset", "invalid", "--", "uname"], /Unknown preset/],
     [["run", "--report-fd", "1", "--", "uname"], /descriptor of 3 or higher/],

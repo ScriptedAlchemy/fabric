@@ -30,6 +30,11 @@ const executionFor = (providers, backend = "wasm") => ({
 const memberAccounting = provider => ({ provider,
   text: `fabric-span: member=${provider.name} spawned=0 supervised=0 exec-local=0 exec-remote=0 reasons= outstanding=0`,
 });
+// The client and exporter both sit on the first host, and no host load is sampled.
+const firstHostFixture = (t, physicalHosts) => ({
+  method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
+  sampleLoad: async () => [], signal: t.signal,
+});
 
 test("span benchmark rotates arms, verifies actual files and records every attempt", async t => {
   const root = await mkdtemp(join(tmpdir(), "test-span-bench-"));
@@ -278,8 +283,7 @@ test("mixed Span timing requires a successful tagged workload and every member's
       execution: executionFor(providers),
       work: { command: mixCommand(jobs), expected, output: "out", tier: "base", jobs, remoteJobs,
         inputHashes: { helper: digest("fixture"), scripts: digest("scripts"), tree: digest("inputs") } },
-      method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-      sampleLoad: async () => [], signal: t.signal,
+      ...firstHostFixture(t, physicalHosts),
       async run({ env }) {
         for (const { id } of jobs) {
           const dir = join(root, env.FABRIC_SPAN_RUN.slice(spanMount.length + 1), id);
@@ -364,8 +368,7 @@ test("both persistent commands must place the requested mix job, including after
     only: ["persistent-span"], warmup: false, execution: executionFor(providers),
     work: { command: mixCommand(jobs), expected: new Map([["threads/proof", digest("done")]]), output: "out",
       tier: "base", jobs, remoteJobs: ["threads"] },
-    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-    sampleLoad: async () => [], signal: t.signal,
+    ...firstHostFixture(t, physicalHosts),
     async run({ command, env, repeat }) {
       commands.push(command);
       for (const run of [env, repeat.env]) {
@@ -626,8 +629,7 @@ test("matched Span controls pair budgets and prove first and steady workloads in
     root, providers, physicalHosts, rounds: 2, cpus: 2, backend: "wasm", workload: "command",
     execution: executionFor(providers), warmup: false, matchedControls: true,
     work: { command: ["/bin/sh"], expected: new Map([["proof", digest("hello")]]), output: "steady" },
-    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-    sampleLoad: async () => [{ hostId: "A", loadAverage: [1, 2, 3] }], signal: t.signal,
+    ...firstHostFixture(t, physicalHosts), sampleLoad: async () => [{ hostId: "A", loadAverage: [1, 2, 3] }],
   };
   const observations = [];
   const work = env => join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1));
@@ -696,8 +698,7 @@ test("matched Span comparisons use complete verified cold, first and steady seri
     root, providers, physicalHosts, rounds: 2, cpus: 2, backend: "wasm", workload: "command",
     execution: executionFor(providers), matchedControls: true,
     work: { command: ["/bin/sh"], expected: new Map([["proof", digest("output")]]), output: "out" },
-    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-    sampleLoad: async () => [], signal: t.signal,
+    ...firstHostFixture(t, physicalHosts),
     async run({ providers: members, cpus, memoryMiB, supervise, repeat, env }) {
       const size = members.length > 1 ? "span" : cpus === 4 ? "wide" : "one";
       const coldArm = { one: "supervised", wide: "supervised-wide", span: "span" }[size];
@@ -775,8 +776,7 @@ test("resume rejects and remeasures matched runs without required evidence", asy
     root, providers, physicalHosts, rounds: 1, cpus: 2, backend: "wasm", workload: "command",
     execution: executionFor(providers), matchedControls: true,
     work: { command: ["/bin/sh"], expected: new Map([["proof", digest("output")]]), output: "out" },
-    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-    sampleLoad: async () => [], signal: t.signal,
+    ...firstHostFixture(t, physicalHosts),
   };
   const calls = [];
   let changeAttempt = attempt => attempt;
@@ -905,8 +905,7 @@ test("distributed Span phases count only successful exits on selected remote mem
       root, providers, physicalHosts, rounds: 1, cpus: 1, backend: "wasm", workload: "command",
       execution: executionFor(providers), warmup: false, matchedControls: true, only: ["span", "persistent-span"],
       work: { command: ["/bin/sh"], expected: new Map([["proof", digest("output")]]), output: "out" },
-      method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-      sampleLoad: async () => [], signal: t.signal,
+      ...firstHostFixture(t, physicalHosts),
       async run({ env, repeat }) {
         const proofPath = env => join(root, env.FABRIC_SPAN_OUTPUT.slice(spanMount.length + 1), "proof");
         await writeFile(proofPath(env), "output");
@@ -1002,8 +1001,7 @@ test("Span preflights the reservations of only the selected missing steps", asyn
     root, providers, physicalHosts, rounds: 1, cpus: 5, backend: "wasm", workload: "command",
     execution, warmup: false, matchedControls: true,
     work: { command: ["/bin/sh"], expected: new Map(), output: "out" },
-    method: "fixture", clientHost: physicalHosts[0], exporter: { providerId: "a", host: physicalHosts[0] },
-    sampleLoad: async () => [], signal: t.signal,
+    ...firstHostFixture(t, physicalHosts),
     async run({ providers, cpus, memoryMiB, repeat }) {
       calls.push([providers.map(({ id }) => id), cpus, memoryMiB, Boolean(repeat)]);
       const records = providers.slice(1).map(provider => ({ provider, exit: { status: 0 } }));

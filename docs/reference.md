@@ -2,6 +2,8 @@
 
 This page holds the details the guides leave out: presets, images and receipts, the library, benchmarks, the lower-level APIs, packages and tests. For a first read, start with [a day with Fabric](day-to-day.md).
 
+See [project commands](project-commands.md) for automatic mounts, placement, network access, jobs and cache policy. The [setup guide](setup.md) covers `init`, `add`, `discover` and `status`.
+
 ## Four presets
 
 A preset says where one guest runs. `fabric run --preset PRESET` picks it.
@@ -40,7 +42,7 @@ fabric run --root project.tar --mount .:/work --cwd /work -- pnpm test
 
 The first local run builds a read-only disk image under `FABRIC_HOME/roots`. Later runs reuse it by Docker image ID or by the prepared archive's path, size and modification time. Fabric removes temporary exports and their stopped Docker containers. The guest writes to a [work disk](#work-disks) of its own, so writes outside live mounts and `/dev/shm` disappear when the VM stops and do not count against `--memory-mib`. The receipt gains `"root":{"sha256":…,"cache":"hit"}`, where the digest is the archive's. A `"miss"` adds `buildMs`. With `--image`, the receipt also records `root.image.reference`, `root.image.identity` and `root.image.platform`. The guest looks up `--user` in the root's `/etc/passwd` and uses that home directory unless the environment supplies `HOME`. `--env` may repeat. `--timeout` takes `ms`, `s`, `m` or `h` and defaults to one hour for local native runs.
 
-`--image` and `--root` need a native VM on Linux KVM or Apple Virtualization. Use `--root` when Docker is unavailable. Locally, replacing a prepared archive builds a new image and removes the old cache entry. A pending boot or transfer keeps its image through a private hard link until it finishes. To drop local cached images, stop their consumers before deleting `FABRIC_HOME/roots`. [How the root image is built](#native-linux-images-and-jobs)
+`--image` and `--root` need a native VM on Linux KVM or Apple Virtualization. Use `--root` when Docker is unavailable. Locally, replacing a prepared archive builds a new image and removes the old cache entry. A pending boot or transfer keeps its image through a private hard link until it finishes. Review idle images with `fabric clean --budget-mib 0 --dry-run` and omit `--dry-run` to remove the eligible entries. [How the root image is built](#native-linux-images-and-jobs)
 
 Add `--preset fleet` to run on an enrolled native provider. A bare mount source such as `fixtures:/work` mounts a Fabric export in a native or Wasm fleet guest. With `--image`, the submitting machine exports the image through Docker for the one platform its ready native providers run, such as `linux/arm64`, and places the job only on providers of that platform. When they run several, it refuses before exporting anything and asks for `--platform linux/ARCH`. The export is kept in `FABRIC_HOME/image-archives` by image ID and platform, so a later run of the same image exports and reads nothing, and a new image ID for the same reference replaces it. A local run always uses this host's platform. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
 

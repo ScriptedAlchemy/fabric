@@ -26,7 +26,7 @@ test.skipIf(Boolean(kernelMissing))("bundles the public exposes and places addon
   assert.ok(native.every(file => file.startsWith(`node/native/${process.platform}-${process.arch}/`)), native.join());
   for (const [target, exposes] of [
     ["web", ["./filesystem", "./machine"]],
-    ["node", ["./filesystem", "./machine", "./run", "./sharedMemory", "./span"]],
+    ["node", ["./control", "./filesystem", "./machine", "./run", "./sharedMemory", "./span"]],
   ] as const) {
     const manifest = JSON.parse(await readFile(join(path, target, "mf-manifest.json"), "utf8"));
     assert.deepEqual(manifest.exposes.map((expose: { path: string }) => expose.path).sort(), exposes);

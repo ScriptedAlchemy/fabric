@@ -45,6 +45,8 @@ export interface OpenSpanOptions {
 /** A span whose members stay booted until it closes. Commands run one at a time in the origin member. */
 export interface OpenSpan {
   readonly members: readonly SpanMember[];
+  /** Settles after the members stop and their resources are released, including on provider loss. */
+  ended(): Promise<void>;
   run(command: string, args?: readonly string[], options?: SpanRunOptions): Promise<SpanCommandResult>;
   /** Waits for the commands already started, ends every member and reports. */
   close(): Promise<SpanReport>;
@@ -98,7 +100,7 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
       }
       let report: Promise<SpanReport> | undefined;
       const close = () => report ??= span.close().finally(() => lifetime);
-      opened.resolve({ members, close,
+      opened.resolve({ members, close, ended: () => lifetime,
         run: (command, args, options) => runOnSpan(span, command, args, { ...options, cwd: options?.cwd || request.cwd || "" }),
         async [Symbol.asyncDispose]() { await close(); } });
     } catch (error) {

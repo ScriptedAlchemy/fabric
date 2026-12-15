@@ -1,8 +1,8 @@
 # Fabric
 
-**Fabric runs your Linux builds and tests on every machine you own, from one terminal.** You type a command once. Fabric starts a Linux guest on each machine and runs your command in one of them. When the command starts another program, Fabric can start that program in another guest.
+**Run Linux builds and tests on your own machines from one terminal.** Fabric runs a project command locally by default. Choose a machine by name or use a Span to spread eligible child processes across several machines. Each machine runs its own Linux guest.
 
-[A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Try it](#try-it-on-one-machine) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
+[Run a project](#run-a-project) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Try it](#try-it-on-one-machine) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
 
 ```mermaid
 flowchart LR
@@ -19,6 +19,32 @@ flowchart LR
   src --- a
   src --- b
 ```
+
+## Run a project
+
+From a checkout with the [eight release tarballs](RELEASING.md) in `release/`, install once. The [setup guide](docs/setup.md) also covers published previews, native VM images and LAN discovery.
+
+```sh
+sh packages/cli/install.sh
+export PATH="$HOME/.local/bin:$PATH"
+fabric init --name alpha
+fabric add beta --name beta
+fabric status
+```
+
+Here `beta` is a reachable SSH host you already trust. From a project directory, run these commands in Linux guests with the live directory mounted **read-write** at `/workspace`.
+
+```sh
+fabric run --dry-run --on beta ls -a
+fabric run --on beta ls -a
+fabric run --distributed sh -ec 'pwd; FABRIC_SPAN=remote /bin/ls -a </dev/null'
+fabric ps
+fabric dashboard
+```
+
+The first command previews access. The second lists the project on beta. The third starts a shell on the Span origin and asks the other guest to list the same files. Replace the shell command with `sh check.sh` to run your own script. Use `--local` to stay on this machine, `--no-project` to omit the directory, or `--auto` to choose from observed runs. For example, `fabric run npm test` selects a Node image and needs Docker, a native guest and dependencies prepared for Linux. A [trusted host shell](docs/operators/workspace-shell.md) needs separate approval.
+
+[Jobs and cleanup](docs/project-commands.md) · [Persistent environments](docs/environments.md) · [TypeScript and coding agents](docs/sdk.md) · [Module Federation and the dashboard](docs/federated-control.md)
 
 ## A shell on two machines
 
@@ -95,7 +121,7 @@ Each mode splits your work at a different place. Pick the row that matches what 
 
 Span keeps one command and one set of files across machines. Batch and Groups give each job its own guest and never split a job.
 
-`fabric run` runs one command in one guest, and `--preset` picks where:
+`fabric run --preset` chooses where a single guest runs. Use `--distributed` for a Span.
 
 - `local`, the default, boots a native VM on this machine, or the Wasm guest for a stock command when `fabric doctor` reports that `native-vm` is unavailable.
 - `fleet` uses an enrolled provider with room, which can be this machine.
@@ -205,7 +231,7 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 - Guests share files and pipes. Each guest has its own memory. `/dev/shm` is private to each guest, and only one guest at a time can map a shared file writable.
 - A span's `/tmp` and every other shared directory refuse sockets and FIFOs. For a native program that needs a socket, such as Chromium, give just that program a fresh `TMPDIR` under [`/span-local`](docs/span.md#files) on its guest’s work disk.
 - A span's `/tmp` is shared by every job. Give each heavy job its own shared directory on disk for `TMPDIR` and build output.
-- Guests have no network. Install dependencies in the image, or on the host.
+- Guest networking defaults to isolated. [Direct networking](docs/project-commands.md#choose-a-toolchain-and-network) is opt-in for a local Wasm guest. Prepare dependencies in the image or on the host.
 - A span fails when it loses a machine.
 
 [Every Span limit](docs/span.md#what-span-does-not-do) · [Why each guest runs on one machine](docs/reference.md#why-each-guest-runs-on-one-machine)

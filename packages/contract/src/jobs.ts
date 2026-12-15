@@ -10,6 +10,7 @@ import {
   dictionary,
   fail,
   fieldAt,
+  requiredAt,
   jsonParser,
   literalAt,
   numberAt,
@@ -103,25 +104,17 @@ export function processJob(init: ProcessJobInit): ParseResult<ProcessJob> {
 export function parseBackendAt(value: unknown, path: string): ParseResult<Backend> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const kindField = fieldAt(record.value, "kind", path);
-  if (!kindField.ok) return kindField;
-  const kind = literalAt(kindField.value, backendKinds, child(path, "kind"));
+  const kind = requiredAt(record.value, "kind", path, (item, at) => literalAt(item, backendKinds, at));
   if (!kind.ok) return kind;
 
   if (kind.value === "native-vm") {
     const unexpected = onlyFields(record.value, ["kind", "cost", "hypervisor", "nativeLinuxImage"], path);
     if (unexpected) return unexpected;
-    const hypervisorField = fieldAt(record.value, "hypervisor", path);
-    if (!hypervisorField.ok) return hypervisorField;
-    const hypervisor = literalAt(hypervisorField.value, ["vz", "kvm"] as const, child(path, "hypervisor"));
+    const hypervisor = requiredAt(record.value, "hypervisor", path, (item, at) => literalAt(item, ["vz", "kvm"] as const, at));
     if (!hypervisor.ok) return hypervisor;
-    const digestField = fieldAt(record.value, "nativeLinuxImage", path);
-    if (!digestField.ok) return digestField;
-    const nativeLinuxImage = sha256At(digestField.value, child(path, "nativeLinuxImage"));
+    const nativeLinuxImage = requiredAt(record.value, "nativeLinuxImage", path, sha256At);
     if (!nativeLinuxImage.ok) return nativeLinuxImage;
-    const costField = fieldAt(record.value, "cost", path);
-    if (!costField.ok) return costField;
-    const cost = literalAt(costField.value, ["native"] as const, child(path, "cost"));
+    const cost = requiredAt(record.value, "cost", path, (item, at) => literalAt(item, ["native"] as const, at));
     if (!cost.ok) return cost;
     return ok({ kind: kind.value, cost: cost.value, hypervisor: hypervisor.value, nativeLinuxImage: nativeLinuxImage.value });
   }
@@ -129,30 +122,20 @@ export function parseBackendAt(value: unknown, path: string): ParseResult<Backen
   if (kind.value === "wasm") {
     const unexpected = onlyFields(record.value, ["kind", "cost", "wasmKernel", "jit"], path);
     if (unexpected) return unexpected;
-    const digestField = fieldAt(record.value, "wasmKernel", path);
-    if (!digestField.ok) return digestField;
-    const wasmKernel = sha256At(digestField.value, child(path, "wasmKernel"));
+    const wasmKernel = requiredAt(record.value, "wasmKernel", path, sha256At);
     if (!wasmKernel.ok) return wasmKernel;
-    const jitField = fieldAt(record.value, "jit", path);
-    if (!jitField.ok) return jitField;
-    const jit = booleanAt(jitField.value, child(path, "jit"));
+    const jit = requiredAt(record.value, "jit", path, booleanAt);
     if (!jit.ok) return jit;
-    const costField = fieldAt(record.value, "cost", path);
-    if (!costField.ok) return costField;
-    const cost = literalAt(costField.value, ["emulated"] as const, child(path, "cost"));
+    const cost = requiredAt(record.value, "cost", path, (item, at) => literalAt(item, ["emulated"] as const, at));
     if (!cost.ok) return cost;
     return ok({ kind: kind.value, cost: cost.value, wasmKernel: wasmKernel.value, jit: jit.value });
   }
 
   const unexpected = onlyFields(record.value, ["kind", "cost", "user"], path);
   if (unexpected) return unexpected;
-  const userField = fieldAt(record.value, "user", path);
-  if (!userField.ok) return userField;
-  const user = stringAt(userField.value, child(path, "user"), true);
+  const user = requiredAt(record.value, "user", path, (item, at) => stringAt(item, at, true));
   if (!user.ok) return user;
-  const costField = fieldAt(record.value, "cost", path);
-  if (!costField.ok) return costField;
-  const cost = literalAt(costField.value, ["host-user"] as const, child(path, "cost"));
+  const cost = requiredAt(record.value, "cost", path, (item, at) => literalAt(item, ["host-user"] as const, at));
   if (!cost.ok) return cost;
   return ok({ kind: kind.value, cost: cost.value, user: user.value });
 }
@@ -167,21 +150,15 @@ function mountAt(value: unknown, path: string): ParseResult<Mount> {
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["export", "at", "mode", "coherent", "snapshot"], path);
   if (unexpected) return unexpected;
-  const exportField = fieldAt(record.value, "export", path);
-  if (!exportField.ok) return exportField;
-  const exportName = exportNameAt(exportField.value, child(path, "export"));
+  const exportName = requiredAt(record.value, "export", path, exportNameAt);
   if (!exportName.ok) return exportName;
-  const atField = fieldAt(record.value, "at", path);
-  if (!atField.ok) return atField;
-  const at = absolutePathAt(atField.value, child(path, "at"));
+  const at = requiredAt(record.value, "at", path, absolutePathAt);
   if (!at.ok) return at;
   const normalized = `/${at.value.split("/").filter(Boolean).join("/")}`;
   if (normalized === "/" || normalized.includes(",")) {
     return fail(child(path, "at"), "invalid-value", "Expected a non-root mount destination without a comma.");
   }
-  const modeField = fieldAt(record.value, "mode", path);
-  if (!modeField.ok) return modeField;
-  const mode = literalAt(modeField.value, ["ro", "rw"] as const, child(path, "mode"));
+  const mode = requiredAt(record.value, "mode", path, (item, at) => literalAt(item, ["ro", "rw"] as const, at));
   if (!mode.ok) return mode;
   const coherent = Object.hasOwn(record.value, "coherent");
   if (coherent && record.value.coherent !== true) return fail(child(path, "coherent"), "invalid-value", "Expected true or no field.");
@@ -216,9 +193,7 @@ function binaryInputAt(value: unknown, path: string): ParseResult<BinaryInput> {
   if (!binary.ok) return binary;
   const unexpected = onlyFields(binary.value, ["base64"], path);
   if (unexpected) return unexpected;
-  const base64Field = fieldAt(binary.value, "base64", path);
-  if (!base64Field.ok) return base64Field;
-  const base64 = stringAt(base64Field.value, child(path, "base64"));
+  const base64 = requiredAt(binary.value, "base64", path, stringAt);
   if (!base64.ok) return base64;
   if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64.value)) {
     return fail(child(path, "base64"), "invalid-value", "Expected padded base64 text.");
@@ -227,9 +202,7 @@ function binaryInputAt(value: unknown, path: string): ParseResult<BinaryInput> {
 }
 
 function parseJobCommon(record: Record<string, unknown>, path: string): ParseResult<Mutable<JobCommon>> {
-  const commandField = fieldAt(record, "command", path);
-  if (!commandField.ok) return commandField;
-  const command = textWithoutNulAt(commandField.value, child(path, "command"), true);
+  const command = requiredAt(record, "command", path, (item, at) => textWithoutNulAt(item, at, true));
   if (!command.ok) return command;
   const job: Mutable<JobCommon> = { command: command.value };
 
@@ -307,23 +280,17 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
   if (unexpected) return unexpected;
   const common = parseJobCommon(record, path);
   if (!common.ok) return common;
-  const whereField = fieldAt(record, "where", path);
-  if (!whereField.ok) return whereField;
   const wherePath = child(path, "where");
-  const whereRecord = recordAt(whereField.value, wherePath);
+  const whereRecord = requiredAt(record, "where", path, recordAt);
   if (!whereRecord.ok) return whereRecord;
-  const kindField = fieldAt(whereRecord.value, "kind", wherePath);
-  if (!kindField.ok) return kindField;
-  const kind = literalAt(kindField.value, ["here", "any", "provider"] as const, child(wherePath, "kind"));
+  const kind = requiredAt(whereRecord.value, "kind", wherePath, (item, at) => literalAt(item, ["here", "any", "provider"] as const, at));
   if (!kind.ok) return kind;
 
   let where: GuestJob["where"];
   if (kind.value === "provider") {
     const unexpectedWhere = onlyFields(whereRecord.value, ["kind", "id"], wherePath);
     if (unexpectedWhere) return unexpectedWhere;
-    const idField = fieldAt(whereRecord.value, "id", wherePath);
-    if (!idField.ok) return idField;
-    const id = providerIdAt(idField.value, child(wherePath, "id"));
+    const id = requiredAt(whereRecord.value, "id", wherePath, providerIdAt);
     if (!id.ok) return id;
     where = { kind: kind.value, id: id.value };
   } else {
@@ -427,9 +394,7 @@ export function parseJob(value: unknown): ParseResult<Job> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const isolationField = fieldAt(record.value, "isolation", path);
-  if (!isolationField.ok) return isolationField;
-  const isolation = literalAt(isolationField.value, ["guest", "process"] as const, child(path, "isolation"));
+  const isolation = requiredAt(record.value, "isolation", path, (item, at) => literalAt(item, ["guest", "process"] as const, at));
   if (!isolation.ok) return isolation;
   if (isolation.value === "guest") return parseGuestJob(record.value, path);
 
@@ -437,58 +402,40 @@ export function parseJob(value: unknown): ParseResult<Job> {
   if (unexpected) return unexpected;
   const common = parseJobCommon(record.value, path);
   if (!common.ok) return common;
-  const whereField = fieldAt(record.value, "where", path);
-  if (!whereField.ok) return whereField;
   const wherePath = child(path, "where");
-  const whereRecord = recordAt(whereField.value, wherePath);
+  const whereRecord = requiredAt(record.value, "where", path, recordAt);
   if (!whereRecord.ok) return whereRecord;
   const unexpectedWhere = onlyFields(whereRecord.value, ["kind", "cwd"], wherePath);
   if (unexpectedWhere) return unexpectedWhere;
-  const kindField = fieldAt(whereRecord.value, "kind", wherePath);
-  if (!kindField.ok) return kindField;
-  const kind = literalAt(kindField.value, ["workspace"] as const, child(wherePath, "kind"));
+  const kind = requiredAt(whereRecord.value, "kind", wherePath, (item, at) => literalAt(item, ["workspace"] as const, at));
   if (!kind.ok) return kind;
-  const cwdField = fieldAt(whereRecord.value, "cwd", wherePath);
-  if (!cwdField.ok) return cwdField;
-  const cwd = workspacePathAt(cwdField.value, child(wherePath, "cwd"));
+  const cwd = requiredAt(whereRecord.value, "cwd", wherePath, workspacePathAt);
   if (!cwd.ok) return cwd;
   return ok({ ...common.value, isolation: "process", where: { kind: kind.value, cwd: cwd.value } });
 }
 
 function parseReceiptCommon(record: Record<string, unknown>, path: string) {
-  const jobField = fieldAt(record, "job", path);
-  if (!jobField.ok) return jobField;
-  const job = jobIdAt(jobField.value, child(path, "job"));
+  const job = requiredAt(record, "job", path, jobIdAt);
   if (!job.ok) return job;
 
-  const providerField = fieldAt(record, "provider", path);
-  if (!providerField.ok) return providerField;
   const providerPath = child(path, "provider");
-  const providerRecord = recordAt(providerField.value, providerPath);
+  const providerRecord = requiredAt(record, "provider", path, recordAt);
   if (!providerRecord.ok) return providerRecord;
   const unexpectedProvider = onlyFields(providerRecord.value, ["id", "name"], providerPath);
   if (unexpectedProvider) return unexpectedProvider;
-  const idField = fieldAt(providerRecord.value, "id", providerPath);
-  if (!idField.ok) return idField;
-  const id = providerIdAt(idField.value, child(providerPath, "id"));
+  const id = requiredAt(providerRecord.value, "id", providerPath, providerIdAt);
   if (!id.ok) return id;
-  const nameField = fieldAt(providerRecord.value, "name", providerPath);
-  if (!nameField.ok) return nameField;
-  const name = stringAt(nameField.value, child(providerPath, "name"), true);
+  const name = requiredAt(providerRecord.value, "name", providerPath, (item, at) => stringAt(item, at, true));
   if (!name.ok) return name;
 
-  const timingsField = fieldAt(record, "timings", path);
-  if (!timingsField.ok) return timingsField;
   const timingsPath = child(path, "timings");
-  const timingsRecord = recordAt(timingsField.value, timingsPath);
+  const timingsRecord = requiredAt(record, "timings", path, recordAt);
   if (!timingsRecord.ok) return timingsRecord;
   const unexpectedTimings = onlyFields(timingsRecord.value, ["queuedMs", "bootMs", "execMs", "stopMs", "startupMs"], timingsPath);
   if (unexpectedTimings) return unexpectedTimings;
   const timingValues: Record<string, number> = {};
   for (const key of ["queuedMs", "bootMs", "execMs", "stopMs"] as const) {
-    const field = fieldAt(timingsRecord.value, key, timingsPath);
-    if (!field.ok) return field;
-    const timing = numberAt(field.value, child(timingsPath, key), { minimum: 0 });
+    const timing = requiredAt(timingsRecord.value, key, timingsPath, (item, at) => numberAt(item, at, { minimum: 0 }));
     if (!timing.ok) return timing;
     timingValues[key] = timing.value;
   }
@@ -498,28 +445,14 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
     : ok(undefined);
   if (!startup.ok) return startup;
 
-  const decidedField = fieldAt(record, "decided", path);
-  if (!decidedField.ok) return decidedField;
   const decidedPath = child(path, "decided");
-  const decidedRecord = recordAt(decidedField.value, decidedPath);
+  const decidedRecord = requiredAt(record, "decided", path, recordAt);
   if (!decidedRecord.ok) return decidedRecord;
   const unexpectedDecisions = onlyFields(decidedRecord.value, ["provider", "backend"], decidedPath);
   if (unexpectedDecisions) return unexpectedDecisions;
-  const providerDecisionField = fieldAt(decidedRecord.value, "provider", decidedPath);
-  if (!providerDecisionField.ok) return providerDecisionField;
-  const providerDecision = literalAt(
-    providerDecisionField.value,
-    ["pinned", "workspace-owner", "first-fit"] as const,
-    child(decidedPath, "provider"),
-  );
+  const providerDecision = requiredAt(decidedRecord.value, "provider", decidedPath, (item, at) => literalAt(item, ["pinned", "workspace-owner", "first-fit"] as const, at));
   if (!providerDecision.ok) return providerDecision;
-  const backendDecisionField = fieldAt(decidedRecord.value, "backend", decidedPath);
-  if (!backendDecisionField.ok) return backendDecisionField;
-  const backendDecision = literalAt(
-    backendDecisionField.value,
-    ["pinned", "provider-rule"] as const,
-    child(decidedPath, "backend"),
-  );
+  const backendDecision = requiredAt(decidedRecord.value, "backend", decidedPath, (item, at) => literalAt(item, ["pinned", "provider-rule"] as const, at));
   if (!backendDecision.ok) return backendDecision;
 
   let undelivered: { stdout: number; stderr: number } | undefined;
@@ -531,9 +464,7 @@ function parseReceiptCommon(record: Record<string, unknown>, path: string) {
     if (unexpectedUndelivered) return unexpectedUndelivered;
     const bytes: Record<string, number> = {};
     for (const key of ["stdout", "stderr"] as const) {
-      const field = fieldAt(undeliveredRecord.value, key, undeliveredPath);
-      if (!field.ok) return field;
-      const count = numberAt(field.value, child(undeliveredPath, key), { integer: true, minimum: 0 });
+      const count = requiredAt(undeliveredRecord.value, key, undeliveredPath, (item, at) => numberAt(item, at, { integer: true, minimum: 0 }));
       if (!count.ok) return count;
       bytes[key] = count.value;
     }
@@ -564,9 +495,7 @@ export function parseReceipt(value: unknown): ParseResult<Receipt> {
 function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const kindField = fieldAt(record.value, "kind", path);
-  if (!kindField.ok) return kindField;
-  const kind = literalAt(kindField.value, ["guest", "process"] as const, child(path, "kind"));
+  const kind = requiredAt(record.value, "kind", path, (item, at) => literalAt(item, ["guest", "process"] as const, at));
   if (!kind.ok) return kind;
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers", "undelivered"] as const;
   const unexpected = onlyFields(
@@ -577,37 +506,25 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   if (unexpected) return unexpected;
   const common = parseReceiptCommon(record.value, path);
   if (!common.ok) return common;
-  const transferField = fieldAt(record.value, "transfers", path);
-  if (!transferField.ok) return transferField;
-  const transfers = jobTransfersAt(transferField.value, child(path, "transfers"), kind.value === "process");
+  const transfers = requiredAt(record.value, "transfers", path, (item, at) => jobTransfersAt(item, at, kind.value === "process"));
   if (!transfers.ok) return transfers;
-  const backendField = fieldAt(record.value, "backend", path);
-  if (!backendField.ok) return backendField;
-  const backend = parseBackendAt(backendField.value, child(path, "backend"));
+  const backend = requiredAt(record.value, "backend", path, parseBackendAt);
   if (!backend.ok) return backend;
 
   if (kind.value === "guest") {
     if (backend.value.kind === "process") {
       return fail(child(path, "backend.kind"), "invalid-value", "A guest receipt requires a guest backend.");
     }
-    const placementField = fieldAt(record.value, "placement", path);
-    if (!placementField.ok) return placementField;
     const placementPath = child(path, "placement");
-    const placementRecord = recordAt(placementField.value, placementPath);
+    const placementRecord = requiredAt(record.value, "placement", path, recordAt);
     if (!placementRecord.ok) return placementRecord;
     const unexpectedPlacement = onlyFields(placementRecord.value, ["onlineCpus", "cpuList", "memoryMiB"], placementPath);
     if (unexpectedPlacement) return unexpectedPlacement;
-    const cpusField = fieldAt(placementRecord.value, "onlineCpus", placementPath);
-    if (!cpusField.ok) return cpusField;
-    const onlineCpus = numberAt(cpusField.value, child(placementPath, "onlineCpus"), { integer: true, minimum: 1 });
+    const onlineCpus = requiredAt(placementRecord.value, "onlineCpus", placementPath, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
     if (!onlineCpus.ok) return onlineCpus;
-    const cpuListField = fieldAt(placementRecord.value, "cpuList", placementPath);
-    if (!cpuListField.ok) return cpuListField;
-    const cpuList = stringAt(cpuListField.value, child(placementPath, "cpuList"), true);
+    const cpuList = requiredAt(placementRecord.value, "cpuList", placementPath, (item, at) => stringAt(item, at, true));
     if (!cpuList.ok) return cpuList;
-    const memoryField = fieldAt(placementRecord.value, "memoryMiB", placementPath);
-    if (!memoryField.ok) return memoryField;
-    const memoryMiB = numberAt(memoryField.value, child(placementPath, "memoryMiB"), { integer: true, minimum: 1 });
+    const memoryMiB = requiredAt(placementRecord.value, "memoryMiB", placementPath, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
     if (!memoryMiB.ok) return memoryMiB;
     let fallback: GuestReceipt["fallback"];
     if (Object.hasOwn(record.value, "fallback")) {
@@ -617,13 +534,9 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       if (!fallbackRecord.ok) return fallbackRecord;
       const unexpectedFallback = onlyFields(fallbackRecord.value, ["from", "why"], fallbackPath);
       if (unexpectedFallback) return unexpectedFallback;
-      const fromField = fieldAt(fallbackRecord.value, "from", fallbackPath);
-      if (!fromField.ok) return fromField;
-      const from = literalAt(fromField.value, ["native-vm"] as const, child(fallbackPath, "from"));
+      const from = requiredAt(fallbackRecord.value, "from", fallbackPath, (item, at) => literalAt(item, ["native-vm"] as const, at));
       if (!from.ok) return from;
-      const whyField = fieldAt(fallbackRecord.value, "why", fallbackPath);
-      if (!whyField.ok) return whyField;
-      const why = stringAt(whyField.value, child(fallbackPath, "why"), true);
+      const why = requiredAt(fallbackRecord.value, "why", fallbackPath, (item, at) => stringAt(item, at, true));
       if (!why.ok) return why;
       fallback = { from: from.value, why: why.value };
     }
@@ -633,15 +546,11 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       if (backend.value.kind !== "native-vm") return fail(rootPath, "invalid-value", "Only a native-vm guest receipt records a root.");
       const rootRecord = recordAt(record.value.root, rootPath);
       if (!rootRecord.ok) return rootRecord;
-      const cacheField = fieldAt(rootRecord.value, "cache", rootPath);
-      if (!cacheField.ok) return cacheField;
-      const cache = literalAt(cacheField.value, ["hit", "miss"] as const, child(rootPath, "cache"));
+      const cache = requiredAt(rootRecord.value, "cache", rootPath, (item, at) => literalAt(item, ["hit", "miss"] as const, at));
       if (!cache.ok) return cache;
       const unexpectedRoot = onlyFields(rootRecord.value, cache.value === "miss" ? ["sha256", "cache", "buildMs", "image"] : ["sha256", "cache", "image"], rootPath);
       if (unexpectedRoot) return unexpectedRoot;
-      const digestField = fieldAt(rootRecord.value, "sha256", rootPath);
-      if (!digestField.ok) return digestField;
-      const digest = sha256At(digestField.value, child(rootPath, "sha256"));
+      const digest = requiredAt(rootRecord.value, "sha256", rootPath, sha256At);
       if (!digest.ok) return digest;
       let image: NonNullable<GuestReceipt["root"]>["image"];
       if (Object.hasOwn(rootRecord.value, "image")) {
@@ -666,9 +575,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
         image = { reference: reference.value, identity: `sha256:${imageDigest.value}`, platform: guestPlatform(architecture.value) };
       }
       if (cache.value === "miss") {
-        const buildField = fieldAt(rootRecord.value, "buildMs", rootPath);
-        if (!buildField.ok) return buildField;
-        const buildMs = numberAt(buildField.value, child(rootPath, "buildMs"), { minimum: 0 });
+        const buildMs = requiredAt(rootRecord.value, "buildMs", rootPath, (item, at) => numberAt(item, at, { minimum: 0 }));
         if (!buildMs.ok) return buildMs;
         root = { sha256: digest.value, cache: "miss", buildMs: buildMs.value, ...(image && { image }) };
       } else root = { sha256: digest.value, cache: "hit", ...(image && { image }) };
@@ -691,9 +598,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   if (backend.value.kind !== "process") {
     return fail(child(path, "backend.kind"), "invalid-value", "A process receipt requires the process backend.");
   }
-  const cwdField = fieldAt(record.value, "cwd", path);
-  if (!cwdField.ok) return cwdField;
-  const cwd = workspacePathAt(cwdField.value, child(path, "cwd"));
+  const cwd = requiredAt(record.value, "cwd", path, workspacePathAt);
   if (!cwd.ok) return cwd;
   const receipt: ProcessReceipt = { ...common.value, transfers: transfers.value, kind: "process", backend: backend.value, cwd: cwd.value };
   return ok(receipt);
@@ -702,21 +607,13 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
 function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const kindField = fieldAt(record.value, "kind", path);
-  if (!kindField.ok) return kindField;
-  const kind = literalAt(
-    kindField.value,
-    ["no-fit", "no-owner", "backend-unavailable", "mount-denied", "ambiguous-owner", "owner-unavailable", "provider-mismatch"] as const,
-    child(path, "kind"),
-  );
+  const kind = requiredAt(record.value, "kind", path, (item, at) => literalAt(item, ["no-fit", "no-owner", "backend-unavailable", "mount-denied", "ambiguous-owner", "owner-unavailable", "provider-mismatch"] as const, at));
   if (!kind.ok) return kind;
 
   if (kind.value === "no-fit") {
     const unexpected = onlyFields(record.value, ["kind", "providers"], path);
     if (unexpected) return unexpected;
-    const providersField = fieldAt(record.value, "providers", path);
-    if (!providersField.ok) return providersField;
-    const providers = arrayAt(providersField.value, child(path, "providers"));
+    const providers = requiredAt(record.value, "providers", path, arrayAt);
     if (!providers.ok) return providers;
     const parsed: { name: string; state: string; why: string; fix?: string }[] = [];
     for (const [index, provider] of providers.value.entries()) {
@@ -727,9 +624,7 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
       if (unexpectedProvider) return unexpectedProvider;
       const values: { name: string; state: string; why: string; fix?: string } = { name: "", state: "", why: "" };
       for (const key of ["name", "state", "why"] as const) {
-        const field = fieldAt(item.value, key, providerPath);
-        if (!field.ok) return field;
-        const text = stringAt(field.value, child(providerPath, key), true);
+        const text = requiredAt(item.value, key, providerPath, (item, at) => stringAt(item, at, true));
         if (!text.ok) return text;
         values[key] = text.value;
       }
@@ -744,13 +639,9 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (kind.value === "no-owner") {
     const unexpected = onlyFields(record.value, ["kind", "cwd", "workspaces"], path);
     if (unexpected) return unexpected;
-    const cwdField = fieldAt(record.value, "cwd", path);
-    if (!cwdField.ok) return cwdField;
-    const cwd = absolutePathAt(cwdField.value, child(path, "cwd"));
+    const cwd = requiredAt(record.value, "cwd", path, absolutePathAt);
     if (!cwd.ok) return cwd;
-    const workspacesField = fieldAt(record.value, "workspaces", path);
-    if (!workspacesField.ok) return workspacesField;
-    const workspaces = arrayAt(workspacesField.value, child(path, "workspaces"));
+    const workspaces = requiredAt(record.value, "workspaces", path, arrayAt);
     if (!workspaces.ok) return workspaces;
     const parsed = [];
     for (const [index, workspace] of workspaces.value.entries()) {
@@ -764,13 +655,9 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (kind.value === "backend-unavailable") {
     const unexpected = onlyFields(record.value, ["kind", "backend", "why", "fix"], path);
     if (unexpected) return unexpected;
-    const backendField = fieldAt(record.value, "backend", path);
-    if (!backendField.ok) return backendField;
-    const backend = literalAt(backendField.value, backendKinds, child(path, "backend"));
+    const backend = requiredAt(record.value, "backend", path, (item, at) => literalAt(item, backendKinds, at));
     if (!backend.ok) return backend;
-    const whyField = fieldAt(record.value, "why", path);
-    if (!whyField.ok) return whyField;
-    const why = stringAt(whyField.value, child(path, "why"), true);
+    const why = requiredAt(record.value, "why", path, (item, at) => stringAt(item, at, true));
     if (!why.ok) return why;
     const fix = optionalStringField(record.value, "fix", path);
     if (!fix.ok) return fix;
@@ -780,13 +667,9 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (kind.value === "ambiguous-owner") {
     const unexpected = onlyFields(record.value, ["kind", "workspace", "providers"], path);
     if (unexpected) return unexpected;
-    const workspaceField = fieldAt(record.value, "workspace", path);
-    if (!workspaceField.ok) return workspaceField;
-    const workspace = workspaceNameAt(workspaceField.value, child(path, "workspace"));
+    const workspace = requiredAt(record.value, "workspace", path, workspaceNameAt);
     if (!workspace.ok) return workspace;
-    const providersField = fieldAt(record.value, "providers", path);
-    if (!providersField.ok) return providersField;
-    const providers = arrayAt(providersField.value, child(path, "providers"));
+    const providers = requiredAt(record.value, "providers", path, arrayAt);
     if (!providers.ok) return providers;
     if (providers.value.length < 2) {
       return fail(child(path, "providers"), "invalid-value", "An ambiguous workspace needs at least two owners.");
@@ -808,25 +691,13 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (kind.value === "owner-unavailable") {
     const unexpected = onlyFields(record.value, ["kind", "workspace", "provider", "state", "why"], path);
     if (unexpected) return unexpected;
-    const workspaceField = fieldAt(record.value, "workspace", path);
-    if (!workspaceField.ok) return workspaceField;
-    const workspace = workspaceNameAt(workspaceField.value, child(path, "workspace"));
+    const workspace = requiredAt(record.value, "workspace", path, workspaceNameAt);
     if (!workspace.ok) return workspace;
-    const providerField = fieldAt(record.value, "provider", path);
-    if (!providerField.ok) return providerField;
-    const provider = providerIdAt(providerField.value, child(path, "provider"));
+    const provider = requiredAt(record.value, "provider", path, providerIdAt);
     if (!provider.ok) return provider;
-    const stateField = fieldAt(record.value, "state", path);
-    if (!stateField.ok) return stateField;
-    const state = literalAt(
-      stateField.value,
-      ["unreachable"] as const,
-      child(path, "state"),
-    );
+    const state = requiredAt(record.value, "state", path, (item, at) => literalAt(item, ["unreachable"] as const, at));
     if (!state.ok) return state;
-    const whyField = fieldAt(record.value, "why", path);
-    if (!whyField.ok) return whyField;
-    const why = stringAt(whyField.value, child(path, "why"), true);
+    const why = requiredAt(record.value, "why", path, (item, at) => stringAt(item, at, true));
     if (!why.ok) return why;
     return ok({ kind: kind.value, workspace: workspace.value, provider: provider.value, state: state.value, why: why.value });
   }
@@ -834,13 +705,9 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
   if (kind.value === "provider-mismatch") {
     const unexpected = onlyFields(record.value, ["kind", "pinned", "requested"], path);
     if (unexpected) return unexpected;
-    const pinnedField = fieldAt(record.value, "pinned", path);
-    if (!pinnedField.ok) return pinnedField;
-    const pinned = providerIdAt(pinnedField.value, child(path, "pinned"));
+    const pinned = requiredAt(record.value, "pinned", path, providerIdAt);
     if (!pinned.ok) return pinned;
-    const requestedField = fieldAt(record.value, "requested", path);
-    if (!requestedField.ok) return requestedField;
-    const requested = providerIdAt(requestedField.value, child(path, "requested"));
+    const requested = requiredAt(record.value, "requested", path, providerIdAt);
     if (!requested.ok) return requested;
     if (pinned.value === requested.value) {
       return fail(child(path, "requested"), "invalid-value", "A provider mismatch needs two different providers.");
@@ -850,13 +717,9 @@ function parseRefusal(value: unknown, path: string): ParseResult<Refusal> {
 
   const unexpected = onlyFields(record.value, ["kind", "export", "why"], path);
   if (unexpected) return unexpected;
-  const exportField = fieldAt(record.value, "export", path);
-  if (!exportField.ok) return exportField;
-  const exportName = exportNameAt(exportField.value, child(path, "export"));
+  const exportName = requiredAt(record.value, "export", path, exportNameAt);
   if (!exportName.ok) return exportName;
-  const whyField = fieldAt(record.value, "why", path);
-  if (!whyField.ok) return whyField;
-  const why = stringAt(whyField.value, child(path, "why"), true);
+  const why = requiredAt(record.value, "why", path, (item, at) => stringAt(item, at, true));
   if (!why.ok) return why;
   return ok({ kind: kind.value, export: exportName.value, why: why.value });
 }
@@ -867,21 +730,15 @@ export function parseJobEvent(value: unknown): ParseResult<JobStatusEvent> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const typeField = fieldAt(record.value, "type", path);
-  if (!typeField.ok) return typeField;
-  const type = literalAt(typeField.value, ["accepted", "booted", "stopped"] as const, child(path, "type"));
+  const type = requiredAt(record.value, "type", path, (item, at) => literalAt(item, ["accepted", "booted", "stopped"] as const, at));
   if (!type.ok) return type;
 
   if (type.value === "accepted") {
     const unexpected = onlyFields(record.value, ["type", "job", "provider"], path);
     if (unexpected) return unexpected;
-    const jobField = fieldAt(record.value, "job", path);
-    if (!jobField.ok) return jobField;
-    const job = jobIdAt(jobField.value, child(path, "job"));
+    const job = requiredAt(record.value, "job", path, jobIdAt);
     if (!job.ok) return job;
-    const providerField = fieldAt(record.value, "provider", path);
-    if (!providerField.ok) return providerField;
-    const provider = providerIdAt(providerField.value, child(path, "provider"));
+    const provider = requiredAt(record.value, "provider", path, providerIdAt);
     if (!provider.ok) return provider;
     return ok({ type: type.value, job: job.value, provider: provider.value });
   }
@@ -889,9 +746,7 @@ export function parseJobEvent(value: unknown): ParseResult<JobStatusEvent> {
   if (type.value === "booted") {
     const unexpected = onlyFields(record.value, ["type", "backend"], path);
     if (unexpected) return unexpected;
-    const backendField = fieldAt(record.value, "backend", path);
-    if (!backendField.ok) return backendField;
-    const backend = parseBackendAt(backendField.value, child(path, "backend"));
+    const backend = requiredAt(record.value, "backend", path, parseBackendAt);
     if (!backend.ok) return backend;
     return ok({ type: type.value, backend: backend.value });
   }
@@ -945,32 +800,20 @@ export function captureOutput(): OutputCapture {
 }
 
 function parseOutput(record: Record<string, unknown>, path: string) {
-  const stdoutField = fieldAt(record, "stdout", path);
-  if (!stdoutField.ok) return stdoutField;
-  const stdout = stringAt(stdoutField.value, child(path, "stdout"), false, MAX_CAPTURED_OUTPUT_UNITS);
+  const stdout = requiredAt(record, "stdout", path, (item, at) => stringAt(item, at, false, MAX_CAPTURED_OUTPUT_UNITS));
   if (!stdout.ok) return stdout;
-  const stderrField = fieldAt(record, "stderr", path);
-  if (!stderrField.ok) return stderrField;
-  const stderr = stringAt(stderrField.value, child(path, "stderr"), false, MAX_CAPTURED_OUTPUT_UNITS);
+  const stderr = requiredAt(record, "stderr", path, (item, at) => stringAt(item, at, false, MAX_CAPTURED_OUTPUT_UNITS));
   if (!stderr.ok) return stderr;
-  const truncatedField = fieldAt(record, "truncated", path);
-  if (!truncatedField.ok) return truncatedField;
   const truncatedPath = child(path, "truncated");
-  const truncated = recordAt(truncatedField.value, truncatedPath);
+  const truncated = requiredAt(record, "truncated", path, recordAt);
   if (!truncated.ok) return truncated;
   const unexpectedTruncated = onlyFields(truncated.value, ["stdout", "stderr"], truncatedPath);
   if (unexpectedTruncated) return unexpectedTruncated;
-  const stdoutFlagField = fieldAt(truncated.value, "stdout", truncatedPath);
-  if (!stdoutFlagField.ok) return stdoutFlagField;
-  const stdoutFlag = booleanAt(stdoutFlagField.value, child(truncatedPath, "stdout"));
+  const stdoutFlag = requiredAt(truncated.value, "stdout", truncatedPath, booleanAt);
   if (!stdoutFlag.ok) return stdoutFlag;
-  const stderrFlagField = fieldAt(truncated.value, "stderr", truncatedPath);
-  if (!stderrFlagField.ok) return stderrFlagField;
-  const stderrFlag = booleanAt(stderrFlagField.value, child(truncatedPath, "stderr"));
+  const stderrFlag = requiredAt(truncated.value, "stderr", truncatedPath, booleanAt);
   if (!stderrFlag.ok) return stderrFlag;
-  const receiptField = fieldAt(record, "receipt", path);
-  if (!receiptField.ok) return receiptField;
-  const receipt = parseReceiptAt(receiptField.value, child(path, "receipt"));
+  const receipt = requiredAt(record, "receipt", path, parseReceiptData);
   if (!receipt.ok) return receipt;
   return ok({
     stdout: stdout.value,
@@ -980,23 +823,13 @@ function parseOutput(record: Record<string, unknown>, path: string) {
   });
 }
 
-function parseReceiptAt(value: unknown, path: string): ParseResult<Receipt> {
-  return parseReceiptData(value, path);
-}
-
 export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
   const path = "$";
   const data = checkJsonData(value);
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const statusField = fieldAt(record.value, "status", path);
-  if (!statusField.ok) return statusField;
-  const status = literalAt(
-    statusField.value,
-    ["done", "killed", "refused", "lost", "unknown"] as const,
-    child(path, "status"),
-  );
+  const status = requiredAt(record.value, "status", path, (item, at) => literalAt(item, ["done", "killed", "refused", "lost", "unknown"] as const, at));
   if (!status.ok) return status;
 
   if (status.value === "done" || status.value === "killed") {
@@ -1009,17 +842,13 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
     );
     if (unexpected) return unexpected;
     if (status.value === "done") {
-      const exitCodeField = fieldAt(record.value, "exitCode", path);
-      if (!exitCodeField.ok) return exitCodeField;
-      const exitCode = numberAt(exitCodeField.value, child(path, "exitCode"), { integer: true, minimum: 0, maximum: 255 });
+      const exitCode = requiredAt(record.value, "exitCode", path, (item, at) => numberAt(item, at, { integer: true, minimum: 0, maximum: 255 }));
       if (!exitCode.ok) return exitCode;
       const output = parseOutput(record.value, path);
       if (!output.ok) return output;
       return ok({ status: status.value, exitCode: exitCode.value, ...output.value });
     }
-    const signalField = fieldAt(record.value, "signal", path);
-    if (!signalField.ok) return signalField;
-    const signal = stringAt(signalField.value, child(path, "signal"), true);
+    const signal = requiredAt(record.value, "signal", path, (item, at) => stringAt(item, at, true));
     if (!signal.ok) return signal;
     const output = parseOutput(record.value, path);
     if (!output.ok) return output;
@@ -1029,10 +858,8 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
   if (status.value === "refused") {
     const unexpected = onlyFields(record.value, ["status", "reason"], path);
     if (unexpected) return unexpected;
-    const reasonField = fieldAt(record.value, "reason", path);
-    if (!reasonField.ok) return reasonField;
     const reasonPath = child(path, "reason");
-    const reason = parseRefusal(reasonField.value, reasonPath);
+    const reason = requiredAt(record.value, "reason", path, parseRefusal);
     if (!reason.ok) return reason;
     return ok({ status: status.value, reason: reason.value });
   }
@@ -1048,9 +875,7 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
   if (status.value === "lost" && provider === undefined) {
     return fail(child(path, "provider"), "missing-field", "Field is required.");
   }
-  const reasonField = fieldAt(record.value, "reason", path);
-  if (!reasonField.ok) return reasonField;
-  const reason = stringAt(reasonField.value, child(path, "reason"), true);
+  const reason = requiredAt(record.value, "reason", path, (item, at) => stringAt(item, at, true));
   if (!reason.ok) return reason;
   if (status.value === "lost") {
     return ok({ status: status.value, provider: provider!, reason: reason.value });

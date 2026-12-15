@@ -110,6 +110,7 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
         rspack(config) {
           // The Rsbuild Node preset disables DTS. Keep its Node defaults and enable DTS.
           const nodeRemote = remote({
+            "./control": "./packages/cli/src/exposes/control.ts",
             "./run": "./packages/guest/src/exposes/run.ts",
             "./sharedMemory": "./packages/guest/src/shared-memory.ts",
             "./span": "./packages/cli/src/exposes/span.ts",

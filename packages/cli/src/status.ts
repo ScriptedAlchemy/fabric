@@ -1,0 +1,92 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import type { ProviderView } from "@fabric/contract";
+import { MembershipHttpError } from "@fabric/contract/membership-tls";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { savedState } from "@fabric/provider/saved-state";
+import { discoverMembership } from "./enrollment.ts";
+import type { ServiceLayout } from "./service.ts";
+
+export function machineStatus(view: ProviderView) {
+  if (view.state !== "ready") return {
+    name: view.name, id: view.id, state: view.state, why: view.why,
+    fix: view.fix ?? "Check fabric service status on that machine and connectivity to its advertised address.",
+  };
+  const { capabilities: c, offer } = view;
+  return {
+    name: c.name, id: c.id, state: view.state, architecture: c.architecture, platform: c.platform,
+    backends: c.backends.map(backend => backend.kind), unavailable: c.unavailable, workspaces: c.workspaces,
+    hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
+    freeMemoryMiB: offer.freeMemoryMiB, maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, sampledAt: offer.at,
+  };
+}
+
+async function stoppedMessage(home: string, layout?: ServiceLayout) {
+  if (layout) {
+    const { existingService, serviceRecovery } = await import("./service.ts");
+    const record = await existingService(layout).catch(error => error instanceof Error ? error.message : String(error));
+    if (typeof record === "string") return record;
+    if (record) {
+      if (record.home !== home) return `The service uses FABRIC_HOME ${record.home}. Check your FABRIC_HOME and run fabric service status.`;
+      return serviceRecovery(layout);
+    }
+  }
+  const member = existsSync(join(home, savedState.enrollment.file));
+  const seed = existsSync(join(home, savedState.authority.file));
+  if (seed && member) return "This Fabric home contains both seed and member state. Check FABRIC_HOME before starting a provider.";
+  if (member) return "This machine has a saved membership. Run fabric join to resume it without an invite, or retry fabric add HOST from the seed.";
+  if (seed) return "This machine has a saved fabric. Run fabric init to start the seed again.";
+  return "Run fabric init for a new fabric or fabric add --available to join one.";
+}
+
+export async function status(home = fabricHome(), layout?: ServiceLayout) {
+  try {
+    const { registry, enrollment } = await discoverMembership(home);
+    return { name: enrollment.fabricName, machines: registry.list().map(machineStatus).sort((a, b) => a.name.localeCompare(b.name)) };
+  } catch (error) {
+    if (error instanceof MembershipHttpError && error.status === 503) {
+      return { name: null, machines: [], message: "The provider is starting or unavailable. Retry fabric status or check fabric service logs." };
+    }
+    if (!(error instanceof Error && error.message.startsWith("No running Fabric provider at ") && error.cause instanceof Error &&
+      "code" in error.cause && (error.cause.code === "ENOENT" || error.cause.code === "ECONNREFUSED"))) throw error;
+    return { name: null, machines: [], message: `No running provider. ${await stoppedMessage(home, layout)}` };
+  }
+}
+
+export async function statusCommand(args: string[]) {
+  const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
+  const layout = process.platform === "linux" || process.platform === "darwin" ? (await import("./service.ts")).serviceLayout() : undefined;
+  const result = await status(fabricHome(), layout);
+  if (values.json) console.log(JSON.stringify(result));
+  else if (!result.name) console.log(result.message);
+  else {
+    console.log(result.name + " · available guest capacity");
+    for (const m of result.machines) {
+      if (m.state !== "ready") console.log(m.name, m.state, m.why, m.fix ?? "");
+      else {
+        console.log(m.name, m.architecture, m.backends.join(", "), `${m.freeCores}/${m.cores} CPUs free`,
+          `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free` +
+          (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
+        for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");
+        if (m.workspaces.length) console.log("  Trusted host workspaces ·", m.workspaces.join(", "));
+      }
+    }
+  }
+  return 0;
+}
+
+export async function discoverCommand(args: string[], browse?: typeof import("@fabric/client/discovery-announcement").browseProviders) {
+  const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
+  const nearby = browse ?? (await import("./setup-discovery.ts")).browseNearby;
+  const addresses = await nearby();
+  const candidates = addresses.map(({ id, url }) => ({ id, origin: url })).sort((a, b) => a.id.localeCompare(b.id));
+  if (values.json) console.log(JSON.stringify(candidates));
+  else if (!candidates.length) console.log("No announcements received. Run fabric add --available on a new machine or use fabric add HOST.");
+  else {
+    console.log("Nearby announcements · verify the provider ID on the other machine before pairing");
+    for (const candidate of candidates) console.log(candidate.origin, candidate.id);
+    console.log("Use fabric add --nearby PROVIDER_ID for a waiting machine. See fabric status for enrolled capacity.");
+  }
+  return 0;
+}

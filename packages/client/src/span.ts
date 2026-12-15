@@ -426,6 +426,14 @@ export function startSpan(options: SpanOptions): Span {
     })();
   }
 
+  function endRunning(error: string, member?: Member) {
+    for (const [id, process] of [...processes]) {
+      if (process.state !== "running" || (member && process.target !== member)) continue;
+      end(id, process, { error });
+      retireProcess(id, process);
+    }
+  }
+
   function fail(member: Member | undefined, detail: string) {
     if (phase === "failed" || signal.aborted) return;
     phase = "failed";
@@ -448,12 +456,7 @@ export function startSpan(options: SpanOptions): Span {
         await untilAbort(() => Promise.all(notices), AbortSignal.any([signal, AbortSignal.timeout(1000)])).catch(() => {});
       }
       cancelled.abort(new Error(error));
-      for (const [id, process] of [...processes]) {
-        if (process.state === "running") {
-          end(id, process, { error });
-          retireProcess(id, process);
-        }
-      }
+      endRunning(error);
       return { error };
     })();
     failing.resolve(failure);
@@ -463,12 +466,7 @@ export function startSpan(options: SpanOptions): Span {
     if (phase !== "draining") return fail(member, detail);
     const error = `Span ${label(member)}: ${detail}`;
     member.warning = error;
-    for (const [id, process] of [...processes]) {
-      if (process.state === "running" && process.target === member) {
-        end(id, process, { error });
-        retireProcess(id, process);
-      }
-    }
+    endRunning(error, member);
   }
 
   /**
@@ -647,6 +645,7 @@ export function startSpan(options: SpanOptions): Span {
   });
 
   const ended = Promise.all(jobs).then(() => {});
+  const startup = (waiting = options.signal) => untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
 
   async function run(command: SpanCommand, io: SpanRunIo = {}): Promise<SpanRun> {
     if (closing) throw new Error("The span is closed");
@@ -683,7 +682,7 @@ export function startSpan(options: SpanOptions): Span {
       });
       const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
       await untilAbort(() => previous, waiting);
-      await untilAbort(() => Promise.race([ready.promise, failing.promise]), waiting);
+      await startup(waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
       active = root;
       const started = start(spawn, origin, root);
@@ -758,7 +757,7 @@ export function startSpan(options: SpanOptions): Span {
     closing = true;
     try {
       if (!pending.size) {
-        await untilAbort(() => Promise.race([ready.promise, failing.promise]), options.signal);
+        await startup();
         drain();
       }
       try {
@@ -792,7 +791,7 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   async function started() {
-    await untilAbort(() => Promise.race([ready.promise, failing.promise]), options.signal);
+    await startup();
     if (failure) {
       const failed = await failure;
       return { error: "error" in failed ? failed.error : "The span failed" };

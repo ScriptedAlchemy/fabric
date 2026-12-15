@@ -367,8 +367,10 @@ function parseSpanBoots(targetIds: readonly string[], agentDiagnostics: SpanMeas
   if (byProvider.size === targetIds.length) return targetIds.map(id => byProvider.get(id)!);
 }
 
+const isDistributed = (arm: Phase) => arm === "span" || arm === "persistent-span";
+
 function armAllocation(plan: SpanPlan, arm: Phase) {
-  const distributed = arm === "span" || arm === "persistent-span";
+  const distributed = isDistributed(arm);
   const wide = arm === "wide" || arm === "supervised-wide" || arm === "persistent-wide";
   return {
     targetIds: plan.providerIds.slice(0, distributed ? plan.providerIds.length : 1),
@@ -395,7 +397,7 @@ function missingRemoteJobs(plan: SpanPlan, records: SpanResult["records"]) {
 /** Failed attempts stay visible. A successful matched sample must carry its complete evidence shape. */
 function isResumableSpanRun(run: SpanMeasurement, plan: SpanPlan) {
   if (run.exitCode !== 0 || run.errors.length > 0) return true;
-  if (plan.remotePlacement && (run.arm === "span" || run.arm === "persistent-span")) {
+  if (plan.remotePlacement && isDistributed(run.arm)) {
     if (!Array.isArray(run.records) || missingRemoteJobs(plan, run.records).length) return false;
     if (run.arm === "persistent-span" && (!Array.isArray(run.reuse?.steady?.records) ||
         missingRemoteJobs(plan, run.reuse.steady.records).length)) return false;
@@ -567,7 +569,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     const guestDirectory = `${spanMount}/${runDirectory}`;
     const repeatDirectory = `${runDirectory}-steady`;
     const steady = join(root, repeatDirectory);
-    const distributed = arm === "span" || arm === "persistent-span";
+    const distributed = isDistributed(arm);
     const persistent = arm.startsWith("persistent-");
     const supervise = distributed || arm === "supervised" || arm === "supervised-wide" || persistent;
     const measured = mix && (solo ? mix.jobs.filter(job => job.id === solo) : mix.jobs);
@@ -591,24 +593,24 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
         ...(reservation && { memoryMiB, matched: true as const }),
         ...(persistent && { repeat: { env: environment(`${spanMount}/${repeatDirectory}`) } }),
       });
-      let attempts: PromiseSettledResult<SpanBenchAttempt>[];
-      if (arm === "batch" && options.workload === "mix") {
-        const requests = options.work.jobs.map(job => ({
-          command: mixJobCommand(job.id), ...batchSize(job), env,
-        }));
-        try {
-          const batch = await options.runBatch(requests);
-          if (batch.length !== requests.length) throw new Error("The batch did not return one outcome per job");
-          attempts = batch.map(value => ({ status: "fulfilled", value }));
-        } catch (reason) {
-          attempts = requests.map(() => ({ status: "rejected", reason }));
+      const dispatch = async (): Promise<PromiseSettledResult<SpanBenchAttempt>[]> => {
+        if (arm === "batch" && options.workload === "mix") {
+          const requests = options.work.jobs.map(job => ({
+            command: mixJobCommand(job.id), ...batchSize(job), env,
+          }));
+          try {
+            const batch = await options.runBatch(requests);
+            if (batch.length !== requests.length) throw new Error("The batch did not return one outcome per job");
+            return batch.map(value => ({ status: "fulfilled", value }));
+          } catch (reason) {
+            return requests.map(() => ({ status: "rejected", reason }));
+          }
         }
-      } else if (solo) {
-        attempts = await Promise.allSettled([run([origin], cpus, mixJobCommand(solo))]);
-      } else {
+        if (solo) return Promise.allSettled([run([origin], cpus, mixJobCommand(solo))]);
         const command = distributed && mix && plan.remotePlacement ? mixCommand(mix.jobs, plan.remotePlacement.jobs) : work.command;
-        attempts = await Promise.allSettled([run(targets, count, command)]);
-      }
+        return Promise.allSettled([run(targets, count, command)]);
+      };
+      const attempts = await dispatch();
       signal.throwIfAborted();
       const wallMs = performance.now() - start;
       const loadAfter = await options.sampleLoad();
@@ -783,7 +785,7 @@ export async function runSpanBenchmark(options: SpanBenchOptions & {
     function matchedTime(run: SpanMeasurement, phase: MatchedComparison["phase"]) {
       const { reuse } = run;
       if (run.job !== undefined || !verified(run) || !reuse || !provesOutput(run.hashes)) return null;
-      const distributed = run.arm === "span" || run.arm === "persistent-span";
+      const distributed = isDistributed(run.arm);
       if (distributed && !hasCrossHostWork(run.records)) return null;
       if (phase === "cold") return positiveTime(run.workMs) ? run.workMs : null;
       const { firstMs, steadyMs, steady } = reuse;

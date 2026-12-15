@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mainModule as bin } from "../src/build-dir.ts";
 import {
   groupsMissingFrom, groupsThatMatter,
@@ -35,6 +36,10 @@ function callsOf(linger = "Linger=no\n", bootout = 0): { calls: { file: string; 
   const run: CommandRunner = async (file, args) => {
     calls.push({ file, args: [...args] });
     if (file === "loginctl") return { code: 0, stdout: linger, stderr: "" };
+    if (file === "systemctl" && args.includes("--property=LoadState") && !calls.some(call => call.args.includes("enable"))) {
+      return { code: 0, stdout: "not-found\n", stderr: "" };
+    }
+    if (file === "launchctl" && args[0] === "print") return { code: 113, stdout: "", stderr: "Unknown service" };
     if (file === "systemctl" && args[1] === "show") return { code: 0, stdout: "loaded\n", stderr: "" };
     if (file === "launchctl" && args[0] === "bootout" && bootout !== 0) {
       return { code: bootout, stdout: "", stderr: "Boot-out failed: 3: No such process\n" };
@@ -147,6 +152,8 @@ test("install enables a systemd user service without calling the host service ma
   assert.match(message, /loginctl enable-linger/);
   assert.match(message, /FABRIC_HOME \/var\/fabric/);
   assert.deepEqual(calls.map(call => [call.file, call.args]), [
+    ["systemctl", ["--user", "show", "--property=Version", "--value"]],
+    ["systemctl", ["--user", "show", "fabric.service", "--property=LoadState", "--value"]],
     ["systemctl", ["--user", "daemon-reload"]],
     ["systemctl", ["--user", "enable", "--now", "fabric.service"]],
     ["systemctl", ["--user", "show", "fabric.service", "--property=LoadState", "--value"]],
@@ -178,7 +185,8 @@ test("install loads a launchd agent without calling the host service manager", a
   assert.match(message, /launchctl bootstrap gui\/501/);
   assert.equal(message.includes("enable-linger"), false);
   assert.deepEqual(installed.calls.map(call => [call.file, ...call.args]), [
-    ["launchctl", "bootout", "gui/501", paths.plistPath],
+    ["launchctl", "print-disabled", "gui/501"],
+    ["launchctl", "print", "gui/501/fabric"],
     ["launchctl", "bootstrap", "gui/501", paths.plistPath],
   ]);
   const plist = readFileSync(paths.plistPath, "utf8");
@@ -194,11 +202,92 @@ test("install loads a launchd agent without calling the host service manager", a
 test("install fails when systemd refuses the unit", async () => {
   const paths = linux("refused");
   const run: CommandRunner = async (file, args) => file === "systemctl" && args[1] === "show"
-    ? { code: 0, stdout: "bad-setting\n", stderr: "" }
+    ? { code: 0, stdout: args.includes("--property=LoadState") && existsSync(paths.unitPath) ? "bad-setting\n" : "not-found\n", stderr: "" }
     : { code: 0, stdout: file === "systemctl" && args.includes("status") ? "Loaded: bad-setting\n" : "", stderr: "" };
   await assert.rejects(installService(["up"], {
     run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [], startProblem: ready,
   }), /systemd did not load fabric.service[\s\S]*bad-setting/);
+});
+
+test("fresh setup refuses an uncertain service lookup before writing either service file", async () => {
+  for (const paths of [linux("uncertain"), darwin("uncertain")]) {
+    const calls: string[] = [];
+    const run: CommandRunner = async (file, args) => {
+      calls.push([file, ...args].join(" "));
+      return calls.length === 1 ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "lookup denied" };
+    };
+    await assert.rejects(installService(["up"], {
+      fresh: true, paths, run, startProblem: ready, fabricHome: paths.homeDirectory,
+    }), /Could not check.*lookup denied/);
+    assert.equal(calls.length, 2);
+    assert.throws(() => statSync(paths.recordPath), { code: "ENOENT" });
+    assert.throws(() => statSync(paths.platform === "darwin" ? paths.plistPath : paths.unitPath), { code: "ENOENT" });
+  }
+});
+
+test("explicit service commands leave unrelated definitions and a different Fabric home intact", async () => {
+  for (const paths of [linux("preserve"), darwin("preserve")]) {
+    const { calls, run } = callsOf();
+    const deps = { paths, run, startProblem: ready, fabricHome: paths.homeDirectory, missingGroups: async () => [] };
+    await installService(["up"], deps);
+    const file = paths.platform === "linux" ? paths.unitPath : paths.plistPath;
+    const saved = readFileSync(paths.recordPath);
+    calls.length = 0;
+    await assert.rejects(installService(["up"], { ...deps, fabricHome: join(paths.homeDirectory, "other") }), /installed service uses FABRIC_HOME/);
+    writeFileSync(file, "another service");
+    await assert.rejects(installService(["up"], deps), /differs from the recorded Fabric service/);
+    await assert.rejects(uninstallService(deps), /differs from the recorded Fabric service/);
+    assert.equal(readFileSync(file, "utf8"), "another service");
+    assert.deepEqual(readFileSync(paths.recordPath), saved);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("a matching explicit install restores a missing unit without rewriting its service record", async () => {
+  const paths = linux("repair");
+  const deps = { paths, startProblem: ready, fabricHome: paths.homeDirectory, missingGroups: async () => [] };
+  const args = ["up", "--name", "alpha"];
+  await installService(args, { ...deps, run: callsOf().run });
+  const original = readFileSync(paths.unitPath);
+  const saved = JSON.stringify(await readServiceRecord(paths.recordPath));
+  writeFileSync(paths.recordPath, saved);
+  rmSync(paths.unitPath);
+  const { run, calls } = callsOf();
+  await assert.rejects(installService(["up", "--name", "other"], { ...deps, run }), /same installation and settings/);
+  assert.equal(calls.length, 0);
+  await installService(args, { ...deps, run });
+  assert.deepEqual(readFileSync(paths.unitPath), original);
+  assert.equal(readFileSync(paths.recordPath, "utf8"), saved);
+  assert.equal(calls.some(call => call.args.includes("restart")), false);
+});
+
+test("a failed activation keeps the saved service intact and explains how to finish setup without replacing it", async () => {
+  for (const paths of [linux("activation"), darwin("activation")]) {
+    const calls: string[] = [];
+    const run: CommandRunner = async (file, args) => {
+      calls.push([file, ...args].join(" "));
+      if (args.includes("--property=LoadState")) return { code: 0, stdout: "not-found\n", stderr: "" };
+      if (args[0] === "print") return { code: 113, stdout: "", stderr: "unknown service" };
+      if (args.includes("enable") || args.includes("bootstrap")) return { code: 1, stdout: "", stderr: "activation failed" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const deps = { paths, run, fresh: true, startProblem: ready, fabricHome: paths.homeDirectory };
+    await assert.rejects(installService(["up", "--name", "first"], deps), paths.platform === "linux"
+      ? /activation failed[\s\S]*files were saved.*fabric service logs[\s\S]*systemctl --user enable/
+      : /activation failed[\s\S]*files were saved.*fabric service logs[\s\S]*launchctl bootstrap/);
+    const file = paths.platform === "linux" ? paths.unitPath : paths.plistPath;
+    const unit = readFileSync(file);
+    await assert.rejects(installService(["up", "--name", "second"], deps), { code: "EEXIST" });
+    assert.deepEqual((await readServiceRecord(paths.recordPath)).args, ["--name", "first"]);
+    assert.deepEqual(readFileSync(file), unit);
+    assert.equal(calls.some(call => /restart|bootout|disable --now/.test(call)), false);
+    rmSync(file);
+    await assert.rejects(serviceStatus(deps), /record.*is missing/);
+    rmSync(paths.recordPath);
+    writeFileSync(file, "user file");
+    await assert.rejects(serviceStatus(deps), /without a Fabric service record/);
+    assert.equal(readFileSync(file, "utf8"), "user file");
+  }
 });
 
 test("invalid provider options cannot replace a working service configuration", async () => {
@@ -318,6 +407,35 @@ test("service install rejects an unknown flag before any service manager", () =>
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, diagnostic, args.join(" "));
   }
+});
+
+test("an incomplete restore cannot start a service with a replacement identity", async () => {
+  const home = mkdtempSync(join(root, "restored-"));
+  const built = mkdtempSync(join(root, "built-"));
+  writeFileSync(join(built, "mf-manifest.json"), "{}");
+  const identity = await providerIdentity(home);
+  const file = join(home, "identity.pem");
+  const original = readFileSync(file);
+  const access = { id: identity.id, credential: "x".repeat(43) };
+  const membership = join(home, "membership.json");
+  const check = (command: "up" | "join", ...args: string[]) => startProblem(home, built, { command, args });
+  assert.match(await check("join") ?? "", /first join needs --invite-file/);
+  writeFileSync(membership, JSON.stringify({ schema: 1, access, fabricName: "lab",
+    seed: { id: `SHA256:${"a".repeat(64)}`, url: "https://192.0.2.34" } }), { mode: 0o600 });
+  assert.equal(await check("join"), undefined);
+  assert.match(await check("up") ?? "", /already a member/);
+  rmSync(file);
+  assert.match(await startProblem(home, built) ?? "", /restore the original owner-only identity/);
+  assert.throws(() => statSync(file), { code: "ENOENT" });
+  await providerIdentity(home);
+  assert.match(await startProblem(home, built) ?? "", /does not match the saved enrollment/);
+  writeFileSync(file, original);
+  writeFileSync(join(home, "authority.json"), JSON.stringify({ schema: 1, self: access, fabricName: "lab", accepted: [], invites: [] }), { mode: 0o600 });
+  assert.match(await startProblem(home, built) ?? "", /Both seed and member/);
+  rmSync(membership);
+  assert.match(await check("join") ?? "", /owns a fabric/);
+  assert.match(await check("up", "--fabric-name", "other") ?? "", /owns fabric lab/);
+  assert.equal(await check("up"), undefined);
 });
 
 test("install refuses a build that could not start, before it writes or restarts anything", async () => {

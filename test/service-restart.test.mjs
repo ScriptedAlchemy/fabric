@@ -87,7 +87,8 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
     paths,
     fabricHome: memberHome,
     cwd: root,
-    run: async (file, args) => ({ code: 0, stdout: args.includes("--property=LoadState") ? "loaded\n" : "Linger=yes\n", stderr: "" }),
+    run: async (file, args) => ({ code: 0, stdout: args.includes("--property=LoadState")
+      ? (existsSync(paths.unitPath) ? "loaded\n" : "not-found\n") : "Linger=yes\n", stderr: "" }),
     missingGroups: async () => [],
   });
   const recorded = await readServiceRecord(paths.recordPath);

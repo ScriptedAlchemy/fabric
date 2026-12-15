@@ -1,0 +1,216 @@
+import { expect, test, type TestContext } from "@rstest/core";
+import { dashboardPage } from "../../../packages/cli/src/dashboard-page.ts";
+import { skipReason } from "../capability-test.ts";
+
+declare const __FABRIC_RSTEST_BROWSER_SKIP__: string | false;
+const reason = __FABRIC_RSTEST_BROWSER_SKIP__;
+const browser = test.skipIf(Boolean(reason));
+
+const alpha = {
+  name: "alpha", id: "machine-a", state: "ready", platform: "linux", architecture: "arm64", backends: ["wasm"],
+  unavailable: [{ kind: "native-vm", why: "KVM unavailable", fix: "Check permissions" }], workspaces: ["source"],
+  cores: 4, freeCores: 5, hostCpuPercent: 37, slots: 3, freeSlots: 2, freeMemoryMiB: 512, maxGuestMemoryMiB: 2048, sampledAt: 1,
+};
+const fleet = { name: "studio", machines: [alpha, { name: "beta", id: "machine-b", state: "unreachable", why: "Offline", fix: "Check the service" }] };
+const build = { id: "a", program: "build", placement: alpha.id, mode: "fleet", started: 1, state: "running", reason: "Pinned" };
+const done = { id: "b", program: "test", placement: "beta", started: 2, finished: 9, state: "succeeded", reason: "Scheduled" };
+
+async function dashboard({ onTestFinished }: TestContext, replies: Record<string, unknown>) {
+  const { page } = await import("@rstest/browser");
+  const frame = document.createElement("iframe");
+  frame.title = "Fabric dashboard";
+  frame.width = "1200";
+  frame.height = "850";
+  onTestFinished(() => frame.remove());
+  const requests: string[] = [];
+  Object.assign(frame, {
+    async request(path: string) {
+      requests.push(path);
+      const value = await replies[path];
+      if (value instanceof Error) return Response.json({ error: value.message }, { status: 502 });
+      return Response.json(value);
+    },
+  });
+  frame.srcdoc = dashboardPage.replace("<script>", `<script>
+    document.getElementById("auto").checked = false
+    window.fetch = path => frameElement.request(path)
+  </script><script>`);
+  document.body.append(frame);
+  await expect.element(page.getByTitle("Fabric dashboard")).toBeVisible();
+  const find = (id: string) => frame.contentDocument!.getElementById(id)!;
+  const ready = () => expect.poll(() => (find("refresh") as HTMLButtonElement | null)?.disabled).toBe(false);
+  await ready();
+  async function refresh() {
+    find("refresh").click();
+    await ready();
+  }
+  function filter(query: string) {
+    (find("filter") as HTMLInputElement).value = query;
+    find("filter").dispatchEvent(new Event("input"));
+  }
+  return { find, frame, requests, refresh, filter };
+}
+
+browser("the dashboard guides a new home through a private guest run and distinguishes reservations from offers", skipReason(reason), async t => {
+  const replies: Record<string, unknown> = {
+    "/machines": { name: null, machines: [], message: "No running provider. Check fabric service status." },
+    "/jobs": [],
+  };
+  const { find, requests, refresh } = await dashboard(t, replies);
+  expect(find("setup").hidden).toBe(false);
+  expect(find("setup").textContent).toContain("fabric service status");
+  expect(find("setup").textContent).toContain("fabric init");
+  expect(find("setup").textContent).toContain("fabric add HOST");
+  expect(find("example").textContent).toBe("fabric run --no-project uname -sm");
+  expect(requests.sort()).toEqual(["/jobs", "/machines"]);
+
+  replies["/machines"] = fleet;
+  await refresh();
+  expect(find("setup").hidden).toBe(true);
+  expect(find("example").textContent).toBe("fabric run --preset fleet --no-project uname -sm");
+  expect(find("summary").textContent).toContain("1 of 2 ready");
+  expect(find("cores").textContent).toBe("5");
+  expect(find("memory").textContent).toBe("512 MiB");
+  find("add").click();
+  expect(find("guide").innerText).toContain("fabric discover");
+  find("add").click();
+  expect(find("guide").hidden).toBe(true);
+  expect(find("machines").textContent).toContain("1 / 3 slots reserved");
+  expect(find("machines").textContent).toContain("host 37% busy");
+  expect(find("machines").textContent).not.toContain("CPUs reserved");
+  expect(find("machines").textContent).toContain("512 MiB");
+  expect(find("machines").textContent).toContain("Check the service");
+  const summary = find("machines").querySelector("summary")!;
+  summary.focus();
+  summary.click();
+  expect(find("machines").innerText).toContain("Check permissions");
+  expect(find("machines").innerText).toContain("source");
+  expect(find("machines").innerText).toContain("Per-guest limits");
+  expect(find("machines").innerText).toContain("fabric run --on alpha --no-project uname -sm");
+  replies["/machines"] = { name: fleet.name, machines: [{ ...alpha, freeCores: 0, freeSlots: 0 }] };
+  await refresh();
+  expect(find("machines").querySelector("details")!.open).toBe(true);
+  expect(find("machines").querySelector("meter")!.value).toBe(3);
+  expect(find("cores").textContent).toBe("0");
+  expect(find("machines").textContent).not.toContain("CPUs reserved");
+  replies["/machines"] = { name: fleet.name, machines: [fleet.machines[1]] };
+  await refresh();
+  expect(find("cores").textContent).toBe("Unknown");
+  expect(find("memory").textContent).toBe("Unknown");
+  expect(find("reserved").textContent).toBe("Unknown");
+});
+
+browser("failed jobs show the exit, reason, resources and clipped output safely, with on-demand storage", skipReason(reason), async t => {
+  const replies = {
+    "/machines": fleet,
+    "/jobs": [{ ...build, state: "failed", finished: 5, exitCode: 7, problem: "missing file", clipped: true,
+      requested: { cpus: 2, memoryMiB: 256 }, resources: [{ provider: "alpha", cpus: 2, memoryMiB: 240 }],
+      receipt: { kind: "guest", backend: { kind: "wasm" }, fallback: { from: "native-vm", why: "No device" },
+        timings: { queuedMs: 4, bootMs: 20, execMs: 28, stopMs: 2 }, undelivered: { stdout: 0, stderr: 70 } } }, done],
+    "/logs/a": "<em>failure</em>",
+    "/logs/b": "ok",
+    "/storage": { home: "/tmp/fabric", total: 2048, available: 0, images: [{ pinned: true }], policy: { budgetMiB: 4096, days: 7 },
+      usage: [{ name: "roots", owner: "image cache", bytes: 2048 }] },
+  };
+  const { find, frame, refresh, requests, filter } = await dashboard(t, replies);
+  await expect.poll(() => find("output").textContent).toBe("<em>failure</em>");
+  expect(find("detail").querySelector("em")).toBeNull();
+  expect(find("problem").textContent).toContain("missing file");
+  expect(find("outcome").textContent).toContain("Exit 7");
+  expect(find("facts").textContent).toContain("alpha");
+  expect(find("facts").textContent).toContain("256 MiB");
+  expect(find("facts").textContent).toContain("240 MiB");
+  expect(find("facts").textContent).toContain("Run 28 ms");
+  expect(find("notice").textContent).toContain("No device");
+  expect(find("notice").textContent).toContain("stderr 70 B");
+  expect(find("clipped").hidden).toBe(false);
+  const output = find("output");
+  find("raw").querySelector("summary")!.click();
+  await refresh();
+  expect(find("output")).toBe(output);
+  expect((find("raw") as HTMLDetailsElement).open).toBe(true);
+  expect(requests.filter(path => path.startsWith("/logs/"))).toEqual(["/logs/a"]);
+  expect(requests).not.toContain("/storage");
+  find("usage").click();
+  await expect.poll(() => find("storage").textContent).toContain("image cache");
+  expect(find("storage").textContent).toContain("0 B free on disk");
+  expect(find("storage").textContent).toContain("1 leased or shared");
+  expect(find("storage").textContent).toContain("fabric clean --dry-run");
+  frame.width = "360";
+  const doc = frame.contentDocument!;
+  expect(doc.documentElement.scrollWidth).toBe(doc.documentElement.clientWidth);
+  filter("beta");
+  expect(find("jobs").querySelectorAll("button")).toHaveLength(1);
+  await expect.poll(() => find("output").textContent).toBe("ok");
+  expect(find("detail").textContent).toContain("Scheduled");
+  expect(find("clipped").hidden).toBe(true);
+  expect((find("raw") as HTMLDetailsElement).open).toBe(false);
+  filter("missing provider");
+  expect(find("detail").hidden).toBe(true);
+  expect(find("no-match").hidden).toBe(false);
+  find("reset").click();
+  expect(find("jobs").querySelectorAll("button")).toHaveLength(2);
+});
+
+browser("active logs advance through completion, stale reads are labelled and expired queues need attention", skipReason(reason), async t => {
+  const replies: Record<string, unknown> = { "/machines": fleet, "/jobs": [build, done], "/logs/a": "first", "/logs/b": "ok" };
+  const { find, refresh, filter } = await dashboard(t, replies);
+  filter("alpha");
+  expect(find("jobs").querySelectorAll("button")).toHaveLength(1);
+  expect(find("count").textContent).toContain("1 active");
+  replies["/machines"] = new Error("No connection");
+  replies["/logs/a"] = "second";
+  await refresh();
+  expect(find("machine-error").textContent).toContain("No connection");
+  expect(find("machine-error").textContent).toContain("snapshot");
+  await expect.poll(() => find("output").textContent).toBe("second");
+  replies["/machines"] = fleet;
+  replies["/jobs"] = [{ ...build, placement: "alpha", finished: 90, state: "queued", problem: "No capacity" }, done];
+  replies["/logs/a"] = "final";
+  await refresh();
+  expect(find("machine-error").textContent).toBe("");
+  expect(find("outcome").textContent).toBe("Queue expired");
+  expect(find("notice").textContent).toContain("--deadline");
+  expect(find("count").textContent).toContain("0 active");
+  await expect.poll(() => find("output").textContent).toBe("final");
+  filter("");
+  const state = find("state") as HTMLSelectElement;
+  state.value = "issues";
+  state.dispatchEvent(new Event("change"));
+  expect(find("jobs").querySelectorAll("button")).toHaveLength(1);
+  expect(find("jobs").textContent).toContain("Queue expired");
+});
+
+browser("a log read failure leaves the job visible and can recover on refresh", skipReason(reason), async t => {
+  const replies: Record<string, unknown> = {
+    "/machines": fleet, "/jobs": [{ ...build, state: "admitted" }], "/logs/a": new Error("History unavailable"),
+  };
+  const { find, refresh } = await dashboard(t, replies);
+  await expect.poll(() => find("log-error").textContent).toContain("History unavailable");
+  expect(find("facts").innerText).toContain("Waiting for the guest to boot");
+  replies["/logs/a"] = "recovered";
+  replies["/jobs"] = [build];
+  await refresh();
+  await expect.poll(() => find("output").textContent).toBe("recovered");
+  expect(find("log-error").textContent).toBe("");
+  expect(find("outcome").textContent).toBe("Running");
+});
+
+browser("a late log response cannot replace a selected Span's output or process counts", skipReason(reason), async t => {
+  const late = Promise.withResolvers<string>();
+  const replies = {
+    "/machines": fleet, "/logs/a": late.promise, "/logs/b": "span output",
+    "/jobs": [build, { ...done, mode: "span", placement: "alpha, beta", remoteProcesses: 0,
+      resources: [{ provider: "alpha", processes: 1, cpuMs: 34 }, { provider: "beta", processes: 0, cpuMs: 0 }],
+      receipt: { kind: "span", members: [{ provider: { name: "beta" }, processes: 0, warning: "No remote work" }] } }],
+  };
+  const { find, refresh } = await dashboard(t, replies);
+  find("jobs").querySelectorAll("button")[1]!.click();
+  await expect.poll(() => find("output").textContent).toBe("span output");
+  late.resolve("old output");
+  await refresh();
+  expect(find("output").textContent).toBe("span output");
+  expect(find("facts").textContent).toContain("34 ms CPU time");
+  expect(find("facts").textContent).toContain("0 processes");
+  expect(find("notice").textContent).toContain("No remote work");
+});

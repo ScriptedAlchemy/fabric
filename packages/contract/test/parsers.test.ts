@@ -140,6 +140,11 @@ test("parsers keep __proto__ keys as data instead of changing prototypes", () =>
 
 test("parseOffer requires live headroom and the declared guest budget", () => {
   assert.deepEqual(parseOffer(offer), { ok: true, value: offer });
+  for (const hostCpuPercent of [0, 100]) {
+    const measured = { ...offer, hostCpuPercent };
+    assert.deepEqual(parseOffer(measured), { ok: true, value: measured });
+  }
+  for (const hostCpuPercent of [-1, 101, "30", 0.5]) errorAt(parseOffer({ ...offer, hostCpuPercent }), "$.hostCpuPercent");
   const live = { ...offer, freeMemoryMiB: 256, freeGuestBudgetMiB: 4096 };
   assert.deepEqual(parseOffer(live), { ok: true, value: live });
   const { freeGuestBudgetMiB: _, ...withoutBudget } = offer;

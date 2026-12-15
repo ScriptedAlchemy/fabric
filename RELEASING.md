@@ -2,6 +2,43 @@
 
 `node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, and checks that they install and run. It does not publish.
 
+## Manual private GitHub prereleases
+
+### Install a prerelease
+
+Choose an experimental tag from the [private release list](https://github.com/ScriptedAlchemy/unkernel-runner-lab/releases) and set `TAG` to that value. In a new directory, with Node 24.20 or newer, npm and `gh` authenticated for this repository, run
+
+```sh
+gh release download "$TAG" -R ScriptedAlchemy/unkernel-runner-lab -D packages &&
+  (cd packages && shasum -a 256 -c SHA256SUMS) &&
+  npm install --ignore-scripts ./packages/fabric-cli-*.tgz &&
+  ./node_modules/.bin/fabric doctor
+```
+
+On systems with GNU coreutils you can use `sha256sum -c SHA256SUMS`. Only `gh` needs GitHub access. npm reads the other seven Fabric tarballs beside the CLI through relative `file:` dependencies and fetches third-party dependencies from the registry. Keep all eight tarballs in `packages/` for future installs and `npm ci`. Use a fresh directory for each release.
+
+For a per-user command with automatic Node setup, download and verify the assets as above, then run `sh packages/install.sh --release packages` in place of the npm install. The [setup guide](docs/setup.md) explains how the installer reuses these files when adding another machine.
+
+### Check or publish a build
+
+Use a checkout with the build prerequisites and a current kernel. The static Span shims can use Zig when a cross-compiler and Docker are unavailable. To check the build locally, run
+
+```sh
+npm run release:github
+```
+
+This builds eight private npm packages with one experimental version, stages `install.sh` and `SHA256SUMS`, and installs the CLI tarball in a temporary project with a fresh npm cache. It checks all eight versions and sibling references, runs `doctor`, boots Linux and reads the job output through the SDK. The local check removes the temporary files and needs no GitHub access.
+
+To create a new prerelease, authenticate `gh` and run `npm run release:github -- --publish`. A dirty checkout also requires `--notes "Describe uncommitted changes and known limitations"`. The assets can include local changes. The tag and GitHub source archives identify the base commit, which must already exist in the private repository.
+
+Publishing repeats the local check, confirms the repository is still private, and uploads the assets as a prerelease without changing the latest stable release. It then downloads the release, compares every asset's SHA-256 and repeats the installation and guest checks with another fresh cache. Neither command publishes to npm or pkg.pr.new.
+
+## Temporary install URL
+
+After `npm run build`, run `npm run test:preview` to serve the eight packages on an ephemeral loopback port. It checks that `npm exec` fetched every Fabric package from that origin, ran the expected CLI version and booted Linux. npm still needs registry access for third-party dependencies.
+
+To try other commands, run `npm run test:preview -- --serve`. Copy the printed `npm exec` command into an empty directory in another terminal on the same machine. Replace the final `doctor` with `run --preset portable --no-project -- uname -sm` to try a guest. Ctrl-C in the first terminal stops the server and removes its staging directory. Each invocation generates new URLs. Use the private release tarballs for a lasting installation.
+
 ## Commit previews
 
 After the smoke checks pass on `main`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
@@ -10,7 +47,7 @@ Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this 
 
 ## What a release contains
 
-The pack script produces a tarball for each of the eight Fabric packages below. The demo projects and root workspace stay private. All versions stay `0.0.0` until a release number is chosen.
+The pack script produces a tarball for each of the eight Fabric packages below. The demo projects and root workspace stay private. The ordinary pack keeps the workspace version `0.0.0`. Prereleases and previews set their versions only in the staged manifests.
 
 | Package | Packed | Contents | Packed / unpacked |
 | --- | --- | --- | --- |

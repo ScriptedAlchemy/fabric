@@ -1,0 +1,314 @@
+import { addAbortListener } from "node:events";
+import { resolve } from "node:path";
+import { untilAbort } from "@fabric/client/abort";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { manifestUrl } from "./build-dir.ts";
+import { environmentName, parseConfig } from "./environment-store.ts";
+import type { EnvironmentRecord } from "./environment-store.ts";
+import { openControl } from "./exposes/control.ts";
+import { history } from "./jobs.ts";
+import { openActor } from "./sdk-actor.ts";
+import type { ActorDefinition } from "./sdk-actor.ts";
+import { executeCli, successful } from "./sdk-process.ts";
+import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
+import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
+
+export { ActorOutcomeUnknown } from "./sdk-actor.ts";
+export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
+export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
+export type { OpenSpan } from "./exposes/span.ts";
+export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase">;
+
+export interface GuestCommandOptions extends CommandIO {
+  placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | { on: string };
+  network?: "isolated" | "direct";
+  project?: string | false;
+  image?: string;
+  root?: string;
+  cpus?: number;
+  memoryMiB?: number;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeout?: string;
+  deadline?: string;
+}
+
+type Cancellable = Pick<CommandIO, "signal">;
+
+export interface EnvironmentOptions extends Cancellable {
+  from?: string;
+  image?: string;
+  backend?: "wasm" | "native-vm";
+  on?: string;
+  cpus?: number;
+  memoryMiB?: number;
+}
+
+export interface EnvironmentInfo extends EnvironmentRecord {
+  state: "stopped" | "running" | "interrupted" | "snapshot";
+}
+
+export interface TaskMapOptions extends Cancellable {
+  concurrency?: number;
+}
+
+export type TaskOutcome =
+  | { status: "fulfilled"; value: CommandResult }
+  | { status: "rejected"; reason: unknown; id?: string };
+
+export interface Submission {
+  id: Promise<string>;
+  result: Promise<CommandResult>;
+  cancel(): void;
+}
+
+function flags(values: Record<string, string | number | undefined>) {
+  return Object.entries(values).flatMap(([key, value]) => value === undefined ? [] : [`--${key}`, String(value)]);
+}
+
+function command(file: string, args: readonly string[]) {
+  if (!Array.isArray(args)) throw new TypeError("Provide arguments as a string array.");
+  const argv = [file, ...args];
+  if (!file || argv.some(arg => typeof arg !== "string" || arg.includes("\0"))) {
+    throw new TypeError("Provide an executable and string arguments without NUL characters.");
+  }
+  return argv;
+}
+
+function environmentInfo(row: unknown): EnvironmentInfo {
+  if (row && typeof row === "object" && "id" in row && typeof row.id === "string" && "name" in row &&
+      "kind" in row && "state" in row && (row.kind === "snapshot" && row.state === "snapshot" ||
+        row.kind === "environment" && (row.state === "stopped" || row.state === "running" || row.state === "interrupted"))) {
+    return { id: row.id, name: environmentName(row.name), kind: row.kind, state: row.state, ...parseConfig(row) };
+  }
+  throw new Error("Invalid environment listing from the Fabric CLI.");
+}
+
+function runFlags(options: GuestCommandOptions, project: string) {
+  const { placement, env, stdin } = options;
+  const where = typeof placement === "object" ? ["--on", placement.on]
+    : placement === "fleet" || placement === "portable" ? ["--preset", placement]
+    : placement ? [`--${placement}`] : [];
+  const workspace = options.project === false || placement === "portable" && options.project === undefined ? ["--no-project"]
+    : ["--project", resolve(project, options.project ?? ".")];
+  return ["run", ...where, ...workspace, ...flags({ network: options.network, image: options.image, root: options.root, cpus: options.cpus,
+    "memory-mib": options.memoryMiB, cwd: options.cwd, timeout: options.timeout, deadline: options.deadline }),
+    ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+    ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
+}
+
+export function createFabric(options: { home?: string; project?: string; manifestUrl?: string | URL } = {}) {
+  const home = resolve(options.home ?? fabricHome()), project = resolve(options.project ?? ".");
+  const source = String(options.manifestUrl ?? manifestUrl());
+  const lifetime = new AbortController();
+  const active = new Set<Promise<unknown>>();
+  const sessions = new Set<OpenSpan>();
+  function retain<T>(promise: Promise<T>) {
+    active.add(promise);
+    const settled = () => active.delete(promise);
+    promise.then(settled, settled);
+    return promise;
+  }
+  function cli(args: readonly string[], io: CommandIO = {}, onId?: (id: string) => void) {
+    const signal = io.signal ? AbortSignal.any([lifetime.signal, io.signal]) : lifetime.signal;
+    return retain(executeCli(args, home, { ...io, signal }, onId));
+  }
+  function submission(plan: string[], options: CommandIO): Submission {
+    const stop = new AbortController();
+    const signal = options.signal ? AbortSignal.any([stop.signal, options.signal]) : stop.signal;
+    const id = Promise.withResolvers<string>();
+    id.promise.catch(() => {});
+    const result = cli(plan, { ...options, signal }, id.resolve);
+    result.then(done => {
+      if (!done.id) id.reject(new Error(done.stderr.toString() || done.diagnostics || "The run ended before creating a job."));
+    }, id.reject);
+    return { id: id.promise, result, cancel: () => stop.abort(new Error("Fabric submission cancelled.")) };
+  }
+  function submit(file: string, args: readonly string[] = [], options: GuestCommandOptions = {}) {
+    return submission([...runFlags(options, project), ...command(file, args)], options);
+  }
+  function run(file: string, args: readonly string[] = [], options: GuestCommandOptions = {}) {
+    return submit(file, args, options).result;
+  }
+  async function cancelJob(id: string) {
+    lifetime.signal.throwIfAborted();
+    using store = await history(home);
+    lifetime.signal.throwIfAborted();
+    return store.cancel(id);
+  }
+  async function manage(args: readonly string[], io: CommandIO = {}) {
+    return successful(await cli(["env", ...args], io));
+  }
+  function environment(name: string) {
+    environmentName(name);
+    const submit = (file: string, args: readonly string[] = [], io: CommandIO = {}) =>
+      submission(["env", "exec", name, "--report-fd", "3", ...(io.stdin !== undefined ? ["--stdin"] : []), "--", ...command(file, args)], io);
+    async function read(path: string, io: Cancellable = {}) {
+      const result = await manage(["read", name, path], io);
+      if (result.clipped.stdout) throw new Error("File exceeds 1 MiB. Use files.stream() to read all its bytes.");
+      return result.stdout;
+    }
+    return {
+      name, submit,
+      exec(file: string, args: readonly string[] = [], io: CommandIO = {}) {
+        return submit(file, args, io).result;
+      },
+      async start(io?: Cancellable) { await manage(["start", name], io); },
+      async stop(io?: Cancellable) { await manage(["stop", name], io); },
+      async remove(io?: Cancellable) { await manage(["remove", name], io); },
+      async snapshot(snapshot: string, io?: Cancellable) { await manage(["snapshot", name, environmentName(snapshot)], io); },
+      files: {
+        read,
+        async readText(path: string, io?: Cancellable) {
+          return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await read(path, io));
+        },
+        async stream(path: string, write: OutputSink, io?: Cancellable) { await manage(["read", name, path], { ...io, onStdout: write }); },
+        async write(path: string, bytes: string | Uint8Array, io?: Cancellable) {
+          if (typeof bytes !== "string" && !(bytes instanceof Uint8Array)) throw new TypeError("Write text or bytes.");
+          await manage(["write", name, path], { ...io, stdin: bytes });
+        },
+      },
+    };
+  }
+  async function shutdown() {
+    lifetime.abort(new Error("Fabric client closed."));
+    await Promise.allSettled([...active]);
+    const closed = await Promise.allSettled([...sessions].map(session => session.close()));
+    for (const result of closed) if (result.status === "rejected") throw result.reason;
+  }
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= shutdown();
+  return {
+    ...openControl({ home }),
+    run, submit, close,
+    async [Symbol.asyncDispose]() { await close(); },
+    session(options: SessionOptions = {}) {
+      const opening = new AbortController();
+      const signal = options.signal ? AbortSignal.any([opening.signal, options.signal]) : opening.signal;
+      const config = { ...options, home, signal,
+        ...(options.providers && { providers: [...options.providers] }),
+        ...(options.mounts && { mounts: options.mounts.map(mount => ({ ...mount })) }) };
+      return retain((async () => {
+        lifetime.signal.throwIfAborted();
+        signal.throwIfAborted();
+        using cancelOpen = addAbortListener(lifetime.signal, () => opening.abort(lifetime.signal.reason));
+        const remote = await untilAbort(async () => {
+          const { loadNodeRemote } = await import(/* webpackIgnore: true */ "@fabric/client/node");
+          return loadNodeRemote<typeof import("./exposes/span.ts")>(source, "span");
+        }, signal);
+        if (typeof remote?.openSpan !== "function") throw new Error("The selected Fabric remote does not expose span.openSpan().");
+        const span = await remote.openSpan(config);
+        let report: ReturnType<OpenSpan["close"]> | undefined;
+        const close = () => report ??= span.close().finally(() => { sessions.delete(handle); });
+        const handle: OpenSpan = { close, members: span.members, ended: () => span.ended(),
+          run(file, args, options = {}) {
+            const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+            return retain(span.run(file, args, { ...options, signal }));
+          },
+          async [Symbol.asyncDispose]() { await close(); } };
+        sessions.add(handle);
+        if (signal.aborted) { await close(); signal.throwIfAborted(); }
+        return handle;
+      })());
+    },
+    cancel(id: string) { return retain(cancelJob(id)); },
+    environments: {
+      get: environment,
+      async list(io?: Cancellable) {
+        const result = await manage(["list", "--json"], io);
+        if (result.clipped.stdout) throw new Error("Environment listing exceeds 1 MiB. Use fabric env list --json.");
+        const rows: unknown = JSON.parse(result.stdout.toString());
+        if (!Array.isArray(rows)) throw new Error("Invalid environment listing from the Fabric CLI.");
+        return rows.map(environmentInfo);
+      },
+      async create(name: string, options: EnvironmentOptions = {}) {
+        const env = environment(name);
+        await manage(["create", name, ...flags({ from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,
+          on: options.on, cpus: options.cpus, "memory-mib": options.memoryMiB })], options);
+        return env;
+      },
+      async fork(snapshot: string, name: string, io?: Cancellable) {
+        const env = environment(name);
+        await manage(["fork", environmentName(snapshot), name], io);
+        return env;
+      },
+      async removeSnapshot(snapshot: string, io?: Cancellable) { await manage(["remove-snapshot", environmentName(snapshot)], io); },
+    },
+    task(file: string, options: GuestCommandOptions = {}) {
+      const flags = runFlags({ ...options, placement: options.placement ?? "fleet" }, project);
+      const io: CommandIO = { ...options, ...(options.stdin instanceof Uint8Array && { stdin: Buffer.from(options.stdin) }) };
+      const taskSignal = (signal?: AbortSignal) =>
+        AbortSignal.any([lifetime.signal, io.signal, signal].filter(s => s !== undefined));
+      const execute = (args: readonly string[] = [], { signal }: Cancellable = {}) =>
+        submission([...flags, ...command(file, args)], { ...io, signal: taskSignal(signal) });
+      async function collect(inputs: readonly (readonly string[])[], { concurrency = 4, signal }: TaskMapOptions, settle: boolean) {
+        if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError("Task concurrency must be a positive integer.");
+        // Validate and snapshot every input before the first guest can start.
+        const commands = Array.from(inputs, args => command(file, args));
+        const stop = new AbortController();
+        const cancelled = AbortSignal.any([stop.signal, taskSignal(signal)]);
+        const outcomes = new Array<TaskOutcome>(commands.length);
+        let next = 0;
+        const worker = async () => {
+          while (!cancelled.aborted && next < commands.length) {
+            const i = next++;
+            const job = submission([...flags, ...commands[i]!], { ...io, signal: cancelled });
+            try {
+              outcomes[i] = { status: "fulfilled", value: await job.result };
+            } catch (reason) {
+              if (!settle) stop.abort(reason);
+              const id = await job.id.catch(() => undefined);
+              outcomes[i] = { status: "rejected", reason, ...(id && { id }) };
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(concurrency, commands.length) }, worker));
+        if (!settle) cancelled.throwIfAborted();
+        while (next < commands.length) outcomes[next++] = { status: "rejected", reason: cancelled.reason };
+        return outcomes;
+      }
+      return {
+        submit: execute,
+        run(args?: readonly string[], io?: Cancellable) { return execute(args, io).result; },
+        async map(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
+          const outcomes = await retain(collect(inputs, options, false));
+          return outcomes.map(outcome => {
+            if (outcome.status === "rejected") throw outcome.reason;
+            return outcome.value;
+          });
+        },
+        mapSettled(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
+          return retain(collect(inputs, options, true));
+        },
+      };
+    },
+    async actor(name: string, definition?: ActorDefinition) {
+      lifetime.signal.throwIfAborted();
+      const actor = await retain(openActor(home, name, definition, (env, [file, ...args], stdin, signal, onJob) => {
+        const job = environment(env).submit(file!, args, { stdin, ...(signal && { signal }) });
+        job.id.then(onJob, () => {});
+        return job.result;
+      }, lifetime.signal));
+      return {
+        ...actor,
+        async call(message: Parameters<typeof actor.call>[0], options?: Parameters<typeof actor.call>[1]) {
+          lifetime.signal.throwIfAborted();
+          const signal = options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
+          return retain(actor.call(message, { ...options, signal }));
+        },
+        async recover(...args: Parameters<typeof actor.recover>) {
+          lifetime.signal.throwIfAborted();
+          await retain(actor.recover(...args));
+        },
+        async remove() {
+          lifetime.signal.throwIfAborted();
+          await retain(actor.remove());
+        },
+      };
+    },
+  };
+}
+
+export type FabricClient = ReturnType<typeof createFabric>;
+
+export { adoptFrom, loadFrom, type LoadFromOptions } from "./remote-origin.ts";

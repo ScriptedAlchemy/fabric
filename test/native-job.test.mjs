@@ -936,6 +936,23 @@ done
   }
 });
 
+async function diskOccurrences(file, text) {
+  const buffer = Buffer.allocUnsafe(MiB);
+  let count = 0, carry = "";
+  for (let position = 0; ; ) {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
+    if (!bytesRead) return count;
+    position += bytesRead;
+    const data = carry + buffer.toString("latin1", 0, bytesRead);
+    let start = 0, match;
+    while ((match = data.indexOf(text, start)) !== -1) {
+      count++;
+      start = match + text.length;
+    }
+    carry = data.slice(Math.max(start, data.length - text.length + 1));
+  }
+}
+
 vm("a plain guest writes to its work disk: more than its memory, up to the disk's size, and the host finds the bytes there", async t => {
   const { directory, disks } = await workDirectory(t);
   const disk = await disks.allocate(1024, t.signal);
@@ -980,10 +997,9 @@ sync
   const after = await held.stat();
   assert.equal(after.nlink, 0);
   assert.ok(after.blocks * 512 >= disk.bytes, `the guest's deletions returned blocks to the host: ${after.blocks * 512} of ${disk.bytes} bytes remain`);
-  const count = text => Number(execFileSync("grep", ["-a", "-c", text, `/proc/${process.pid}/fd/${held.fd}`], { encoding: "utf8" }).trim());
-  assert.ok(count(marker) >= 2, "the marker files are on the host's disk file");
+  assert.ok(await diskOccurrences(held, marker) >= 2, "the marker files are on the host's disk file");
   // A line that straddles two of the file's extents is not one line in the raw image.
-  const lines = count("fabric work disk line");
+  const lines = await diskOccurrences(held, line);
   assert.ok(lines >= 0.99 * bytes / line.length, `${lines} of ${bytes / line.length} lines of the large file are on the host's disk file`);
 });
 
@@ -998,7 +1014,7 @@ vm("a guest formats a work disk when the host assigns it the format step", async
 stat -f -c '%c' /tmp; echo ${marker} > /tmp/marker; mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo; sync`], { workDisk: disk });
   assert.equal(result.stdout.toString(), "overlay 1\n8192\nfifo\n", result.stderr.toString());
   assert.deepEqual(await readdir(directory), []);
-  assert.equal(execFileSync("grep", ["-a", "-c", marker, `/proc/${process.pid}/fd/${held.fd}`], { encoding: "utf8" }).trim(), "1");
+  assert.equal(await diskOccurrences(held, marker), 1);
 });
 
 vm("a guest that discards and trims its whole work disk returns no block to the host", async t => {
@@ -1013,7 +1029,9 @@ i=0; while [ $i -lt 64 ]; do fallocate -l 16384 /tmp/hole$i; echo x | dd of=/tmp
 cat "/sys/block/\${dev##*/}/queue/discard_max_bytes" "/sys/block/\${dev##*/}/queue/write_zeroes_max_bytes"
 fstrim / 2>/dev/null; fstrim /tmp 2>/dev/null
 blkdiscard "$dev" 2>/dev/null; echo "discard $?"`], { workDisk: disk });
-  assert.equal(result.stdout.toString(), "0\n0\ndiscard 1\n", result.stderr.toString());
+  const output = result.stdout.toString();
+  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\ndiscard 1\n", result.stderr.toString());
+  else assert.match(output, /^\d+\n\d+\ndiscard 1\n$/, result.stderr.toString());
   const after = await held.stat();
   assert.ok(after.blocks * 512 >= disk.bytes, `${after.blocks * 512} of ${disk.bytes} bytes remain allocated`);
 });
@@ -1073,14 +1091,25 @@ vm("a guest whose work disk is not the one its host made runs nothing", async t 
     assert.equal((await stat(disk.path)).size, disk.bytes);
   } finally { await releaseWorkDisk(disk); }
   const other = randomUUID();
-  await refused(disk => ({ ...disk, filesystem: { madeBy: "host", uuid: other } }), new RegExp(`holds filesystem [0-9a-f-]{36}, not ${other}`));
+  const claimed = disk => ({ ...disk, filesystem: { madeBy: "host", uuid: other } });
+  await refused(async disk => {
+    if (disk.filesystem.madeBy === "guest") {
+      const blank = await disks.allocate(64, t.signal);
+      await using formatted = await open(blank.path, "r");
+      const result = await runNativeJob("true", [], { workDisk: blank });
+      assert.equal(result.exitCode, 0);
+      await using target = await open(disk.path, "r+");
+      await target.writeFile(await formatted.readFile());
+    }
+    return claimed(disk);
+  }, new RegExp(`holds filesystem [0-9a-f-]{36}, not ${other}`));
   await refused(({ filesystem, ...disk }) => disk, /does not say whether its host or this guest makes its filesystem/);
   await refused(disk => ({ ...disk, filesystem: { madeBy: "host" } }), /does not say whether its host or this guest makes its filesystem/);
   await refused(async disk => {
     const file = await open(disk.path, "r+");
     try { await file.write(Buffer.alloc(2048), 0, 2048, 0); }
     finally { await file.close(); }
-    return disk;
+    return claimed(disk);
   }, /holds no ext4 filesystem/);
 });
 

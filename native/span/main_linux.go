@@ -1,6 +1,4 @@
-// fabric-span is the in-guest agent of a Fabric span. One binary has three roles: a member that
-// speaks the hub protocol on stdin and stdout, the exec supervisor inside a member, and the stub that
-// stands in for a process another member runs. See README.md.
+// fabric-span is the in-guest agent of a Fabric span. See README.md.
 package main
 
 import (
@@ -25,6 +23,8 @@ func main() {
 	switch os.Args[1] {
 	case "member":
 		os.Exit(runMember(args))
+	case "terminal":
+		os.Exit(runTerminal(args))
 	case "__launch":
 		os.Exit(runLauncher())
 	case "__start":

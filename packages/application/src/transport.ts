@@ -19,10 +19,26 @@ export function parsed<T>(result: ParseResult<T>): T {
   return result.value;
 }
 
+/** A create that carries a creation identity, whose dispatch the caller must know about. */
+export function managedCreate(request: ApplicationHostRequest): boolean {
+  return request.operation === "create" && request.request.creation !== undefined;
+}
+
+export function hostDescription(host: ApplicationHost): ApplicationHostDescription {
+  return parsed(parseApplicationHostDescription({ id: host.id, kind: host.kind, resources: [...host.resources] }));
+}
+
 export function positiveLimit(value: number | undefined, fallback: number, name: string): number {
   const limit = value ?? fallback;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2 ** 31 - 1) throw new TypeError(`${name} must be a positive safe integer no larger than 2^31 - 1`);
   return limit;
+}
+
+export function messageLimits(options: { readonly maxMessageBytes?: number | undefined; readonly maxPending?: number | undefined }) {
+  return {
+    maxBytes: positiveLimit(options.maxMessageBytes, DEFAULT_MESSAGE_BYTES, "maxMessageBytes"),
+    maxPending: positiveLimit(options.maxPending, DEFAULT_MAX_PENDING, "maxPending"),
+  };
 }
 
 export function messageText(value: unknown, maxBytes: number): string {
@@ -62,13 +78,10 @@ export function errorResponse(id: string, cause: unknown): ApplicationHostRespon
 }
 
 export async function dispatchApplicationRequest(host: ApplicationHost, request: ApplicationHostRequest, signal: AbortSignal): Promise<ApplicationHostResponse> {
-  const managedCreate = request.operation === "create" && request.request.creation !== undefined;
-  createBeforeDispatch(managedCreate, () => signal.throwIfAborted());
+  createBeforeDispatch(managedCreate(request), () => signal.throwIfAborted());
   let result: unknown;
   switch (request.operation) {
-    case "describe":
-      result = parsed(parseApplicationHostDescription({ id: host.id, kind: host.kind, resources: [...host.resources] }));
-      break;
+    case "describe": result = hostDescription(host); break;
     case "create": result = parsed(parseApplicationServiceInfo(await host.create(request.request, { signal }))); break;
     case "cancel-create":
       if (host.cancelCreate === undefined) throw new Error("The host cannot reconcile an uncertain application create");
@@ -127,8 +140,8 @@ export function remoteApplicationHost(
     return info(await request({ operation: "inspect", name }, signal), name);
   }
 
-  async function empty(fields: Record<string, unknown>): Promise<void> {
-    if (await request(fields) !== null) throw new TypeError("Application operation returned an unexpected result");
+  async function empty(fields: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
+    if (await request(fields, signal) !== null) throw new TypeError(`Application ${String(fields.operation)} returned an unexpected result`);
   }
 
   return {
@@ -155,12 +168,8 @@ export function remoteApplicationHost(
       return parsed(validateAgainstSchema(contract.output, result));
     },
     close: name => empty({ operation: "close", name }),
-    async retain(name, owner, options = {}) {
-      if (await request({ operation: "retain", name, owner }, options.signal) !== null) throw new TypeError("Application retain returned an unexpected result");
-    },
-    async release(name, owner, options = {}) {
-      if (await request({ operation: "release", name, owner }, options.signal) !== null) throw new TypeError("Application release returned an unexpected result");
-    },
+    retain: (name, owner, options = {}) => empty({ operation: "retain", name, owner }, options.signal),
+    release: (name, owner, options = {}) => empty({ operation: "release", name, owner }, options.signal),
     dispose() {
       if (disposed === undefined) {
         closing = true;

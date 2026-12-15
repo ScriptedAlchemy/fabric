@@ -6,7 +6,7 @@ import {
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
-import { ApplicationCreateNotSent, ApplicationError, createBeforeDispatch } from "./errors.ts";
+import { ApplicationCreateNotSent, ApplicationError, applicationValue, createBeforeDispatch } from "./errors.ts";
 import type {
   ApplicationCallOptions,
   ApplicationHost,
@@ -41,26 +41,26 @@ interface Instance {
 }
 
 function reference(host: string, name: string): ApplicationServiceReference {
-  const parsed = parseApplicationServiceReference({ host, name });
-  if (!parsed.ok) throw new ApplicationError("invalid-reference", `${parsed.error.path}: ${parsed.error.message}`);
-  return parsed.value;
+  return applicationValue(parseApplicationServiceReference({ host, name }), "invalid-reference");
 }
 
 function key(ref: ApplicationServiceReference): string {
   return `${ref.host}/${ref.name}`;
 }
 
+function verbDescriptor(info: ApplicationServiceInfo, verb: string) {
+  const descriptor = info.descriptor.verbs.find(item => item.name === verb);
+  if (descriptor === undefined) throw new ApplicationError("unknown-verb", `${info.capability} has no ${verb} verb`);
+  return descriptor;
+}
+
 /** Remote bindings expose only schema-checked asynchronous calls, never copied objects. */
 export function applicationDependency(host: ApplicationHost, info: ApplicationServiceInfo): unknown {
   const invoke = async (verb: string, input: unknown, options?: ApplicationCallOptions): Promise<JsonValue> => {
-    const descriptor = info.descriptor.verbs.find(item => item.name === verb);
-    if (descriptor === undefined) throw new ApplicationError("unknown-verb", `${info.capability} has no ${verb} verb`);
-    const checked = validateAgainstSchema(descriptor.input, input);
-    if (!checked.ok) throw new ApplicationError("invalid-input", `${checked.error.path}: ${checked.error.message}`);
-    const output = await host.invoke(info.name, verb, checked.value, options);
-    const result = validateAgainstSchema(descriptor.output, output);
-    if (!result.ok) throw new ApplicationError("invalid-output", `${result.error.path}: ${result.error.message}`);
-    return result.value;
+    const descriptor = verbDescriptor(info, verb);
+    const checked = applicationValue(validateAgainstSchema(descriptor.input, input), "invalid-input");
+    const output = await host.invoke(info.name, verb, checked, options);
+    return applicationValue(validateAgainstSchema(descriptor.output, output), "invalid-output");
   };
   const methods: Record<string, unknown> = Object.create(null);
   Object.defineProperty(methods, "invoke", { value: invoke, enumerable: true });
@@ -97,6 +97,10 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       throw new ApplicationError(usedNames.has(name) ? "service-closed" : "service-missing", `${options.id}/${name} is not running`);
     }
     return instance;
+  }
+
+  function assertLive(instance: Instance, name: string): void {
+    if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
   }
 
   async function peer(id: string): Promise<ApplicationHost> {
@@ -223,32 +227,31 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       const pending = Promise.resolve().then(() => {
         instance.lifetime.signal.throwIfAborted();
         return options.load({
-        capability: request.capability,
-        ...(request.release === undefined ? {} : { release: request.release }),
-        ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
-      }, {
-        signal: instance.lifetime.signal,
-        resources: Object.freeze(boundResources),
-        dependencies: Object.freeze(boundDependencies),
-        ...(request.configuration === undefined ? {} : { configuration: request.configuration }),
+          capability: request.capability,
+          ...(request.release === undefined ? {} : { release: request.release }),
+          ...(request.contractVersion === undefined ? {} : { contractVersion: request.contractVersion }),
+        }, {
+          signal: instance.lifetime.signal,
+          resources: Object.freeze(boundResources),
+          dependencies: Object.freeze(boundDependencies),
+          ...(request.configuration === undefined ? {} : { configuration: request.configuration }),
         });
       });
       instance.loading = pending;
       void pending.then(loaded => { instance.loaded = loaded; }, () => undefined);
       instance.loaded = await untilAbort(() => pending, instance.lifetime.signal);
       instance.lifetime.signal.throwIfAborted();
-      const parsed = parseApplicationServiceInfo({
+      const info = applicationValue(parseApplicationServiceInfo({
         host: options.id, name: request.name, capability: request.capability,
         release: instance.loaded.release, contractVersion: instance.loaded.contractVersion,
         descriptor: instance.loaded.descriptor,
-      });
-      if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
-      if (parsed.value.descriptor.id !== request.capability ||
-          (request.release !== undefined && parsed.value.release !== request.release) ||
-          (request.contractVersion !== undefined && parsed.value.contractVersion !== request.contractVersion)) {
+      }), "invalid-service");
+      if (info.descriptor.id !== request.capability ||
+          (request.release !== undefined && info.release !== request.release) ||
+          (request.contractVersion !== undefined && info.contractVersion !== request.contractVersion)) {
         throw new ApplicationError("service-mismatch", `Loader returned an incompatible service for ${request.name}`);
       }
-      instance.info = Object.freeze(parsed.value);
+      instance.info = Object.freeze(info);
       usedNames.add(request.name);
       return instance.info;
     } catch (error) {
@@ -270,8 +273,9 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
     }
   }
 
-  function closeInstance(name: string, instance: Instance): Promise<void> {
+  function closeInstance(instance: Instance): Promise<void> {
     if (instance.closing !== undefined) return instance.closing;
+    const name = instance.request.name;
     if (instance.dependents.size > 0) {
       return Promise.reject(new ApplicationError("service-in-use", `${options.id}/${name} is required by ${[...instance.dependents].join(", ")}`));
     }
@@ -304,9 +308,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       return () => { connectors.delete(resolve); };
     },
     async create(value, callOptions = {}) {
-      const parsed = parseApplicationServiceRequest(value);
-      if (!parsed.ok) throw new ApplicationError("invalid-service", `${parsed.error.path}: ${parsed.error.message}`);
-      const request = parsed.value;
+      const request = applicationValue(parseApplicationServiceRequest(value), "invalid-service");
       createBeforeDispatch(request.creation !== undefined, () => {
         openHost();
         callOptions.signal?.throwIfAborted();
@@ -329,39 +331,33 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       reference(options.id, name);
       cancelledCreations.add(creationKey(name, creation));
       const instance = instances.get(name);
-      if (instance?.request.creation === creation) await closeInstance(name, instance);
+      if (instance?.request.creation === creation) await closeInstance(instance);
     },
     async inspect(name) {
       const instance = find(name);
-      if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
+      assertLive(instance, name);
       return instance.opening;
     },
     localInstance(name) {
       const instance = find(name);
       if (instance.info === undefined) throw new ApplicationError("service-starting", `${options.id}/${name} is still starting`);
-      if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
+      assertLive(instance, name);
       return instance.loaded?.instance;
     },
     async invoke(name, verb, input, callOptions = {}) {
       callOptions.signal?.throwIfAborted();
       const instance = find(name);
       const info = await untilAbort(() => instance.opening, callOptions.signal);
-      if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
-      const descriptor = info.descriptor.verbs.find(item => item.name === verb);
-      if (descriptor === undefined) throw new ApplicationError("unknown-verb", `${info.capability} has no ${verb} verb`);
-      const parsed = validateAgainstSchema(descriptor.input, input);
-      if (!parsed.ok) throw new ApplicationError("invalid-input", `${parsed.error.path}: ${parsed.error.message}`);
+      assertLive(instance, name);
+      const descriptor = verbDescriptor(info, verb);
+      const checked = applicationValue(validateAgainstSchema(descriptor.input, input), "invalid-input");
       const signal = callOptions.signal === undefined ? instance.lifetime.signal : AbortSignal.any([instance.lifetime.signal, callOptions.signal]);
       const loaded = instance.loaded;
       if (loaded === undefined) throw new ApplicationError("service-missing", `${options.id}/${name} has no capability instance`);
       const work = Promise.resolve().then(() => {
         signal.throwIfAborted();
-        return loaded.invoke(verb, parsed.value, { signal });
-      }).then(output => {
-        const checked = validateAgainstSchema(descriptor.output, output);
-        if (!checked.ok) throw new ApplicationError("invalid-output", `${checked.error.path}: ${checked.error.message}`);
-        return checked.value;
-      });
+        return loaded.invoke(verb, checked, { signal });
+      }).then(output => applicationValue(validateAgainstSchema(descriptor.output, output), "invalid-output"));
       instance.active.add(work);
       void work.finally(() => instance.active.delete(work)).catch(() => undefined);
       return untilAbort(() => work, signal);
@@ -373,7 +369,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       const instance = find(name);
       await untilAbort(() => instance.opening, callOptions.signal);
       callOptions.signal?.throwIfAborted();
-      if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
+      assertLive(instance, name);
       instance.dependents.add(key(owner));
     },
     async release(name, owner, callOptions = {}) {
@@ -392,7 +388,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
       reference(options.id, name);
       const instance = instances.get(name);
       if (instance === undefined) return;
-      return closeInstance(name, instance);
+      return closeInstance(instance);
     },
     dispose() {
       if (disposal !== undefined) return disposal;
@@ -407,14 +403,14 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
         const attempted = new Set<Instance>();
         // Do not tear down a dependency before a service whose cleanup can still use it.
         while (instances.size > 0) {
-          const leaves = [...instances].filter(([, instance]) => instance.dependents.size === 0 && !attempted.has(instance));
+          const leaves = [...instances.values()].filter(instance => instance.dependents.size === 0 && !attempted.has(instance));
           if (leaves.length === 0) {
             failures.push(new ApplicationError("host-in-use", `${options.id} still has services retained by other hosts`));
             break;
           }
-          for (const [name, instance] of leaves.reverse()) {
+          for (const instance of leaves.reverse()) {
             attempted.add(instance);
-            try { await closeInstance(name, instance); } catch (error) { failures.push(error); }
+            try { await closeInstance(instance); } catch (error) { failures.push(error); }
           }
         }
         connectors.clear();

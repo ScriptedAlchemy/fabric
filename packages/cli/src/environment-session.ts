@@ -1,0 +1,314 @@
+import { once } from "node:events";
+import { rm, unlink } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
+import { join } from "node:path";
+import type { Writable } from "node:stream";
+import { privateRead, privateWrite } from "@fabric/provider/provider-identity";
+import { withdrawExport } from "./share.ts";
+import { discoverMembership } from "./enrollment.ts";
+import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory } from "./environment-store.ts";
+import { frames } from "./environment-terminal.ts";
+import type { EnvironmentRecord } from "./environment-store.ts";
+import type { JobContext } from "./jobs.ts";
+import { writeOutput } from "./output.ts";
+import { projectExport } from "./project.ts";
+import { openSpan } from "./span-open.ts";
+import type { OpenSpan } from "./span-open.ts";
+
+const maxCommandBytes = 1024 * 1024;
+const maxOutputBytes = 65536;
+const errText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+export async function interruptedSession(path: string, record: EnvironmentRecord) {
+  try {
+    const contents = await privateRead(join(path, "owner"));
+    if (contents.toString() !== record.id) throw new Error("Invalid environment session owner.");
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function clearSocket(path: string) {
+  const socket = join(path, "session.sock");
+  const stale = await present(socket);
+  if (!stale) return;
+  if (!stale.isSocket()) throw new Error("The environment's control path is occupied.");
+  await unlink(socket);
+}
+
+async function withdrawWorkspace(home: string, path: string, record: EnvironmentRecord, withdraw: () => Promise<unknown>) {
+  try {
+    await withdraw();
+    await rm(join(path, "owner"));
+  } catch (error) {
+    throw new Error(`Could not confirm workspace withdrawal for ${record.name}. ${errText(error)} Check the provider at ${home} and retry fabric env stop ${record.name}.`, { cause: error });
+  }
+}
+
+function disconnected(error: unknown) {
+  return error instanceof Error && "code" in error &&
+    ["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE", "ERR_STREAM_PREMATURE_CLOSE"].includes(String(error.code));
+}
+
+export async function stopSession(home: string, path: string, record: EnvironmentRecord, signal: AbortSignal) {
+  if (active(path)) {
+    try {
+      await requestEnvironment(path, record.id, "stop", signal);
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      // The worker can exit between observing its lease and connecting to the socket.
+      if (!disconnected(error)) throw error;
+    }
+  }
+  await recoverSession(home, path, record);
+}
+
+export async function recoverSession(home: string, path: string, record: EnvironmentRecord) {
+  using lease = requireLock(join(path, "runtime.sqlite"), `The session for ${record.name} is still active. Retry fabric env stop ${record.name}.`);
+  if (await interruptedSession(path, record)) {
+    await withdrawWorkspace(home, path, record, () => withdrawExport(home, "env-" + record.id));
+  }
+  await clearSocket(path);
+}
+
+export async function guestSession(home: string, path: string, record: EnvironmentRecord, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const workspace = await workspaceDirectory(path);
+  const { registry, self } = await discoverMembership(home);
+  signal.throwIfAborted();
+  const target = record.provider ?? self.id;
+  const matches = registry.list().filter(view => view.state === "ready" && (view.capabilities.id === target || view.capabilities.name === target));
+  const chosen = matches[0];
+  if (chosen?.state !== "ready") throw new Error(`No ready provider named ${target}. Check fabric status before starting ${record.name}.`);
+  if (matches.length !== 1) throw new Error(`Multiple ready providers are named ${target}. Choose a provider by ID with --on when creating an environment.`);
+  const id = chosen.capabilities.id;
+  const resources = new AsyncDisposableStack();
+  try {
+    const name = "env-" + record.id;
+    const owner = join(path, "owner");
+    await privateWrite(owner, record.id, true);
+    const publication = await projectExport(home, workspace, [id], name).catch(error => {
+      throw new Error(`Could not publish the workspace for ${record.name}. ${errText(error)} Run fabric env stop ${record.name} before retrying.`, { cause: error });
+    });
+    resources.defer(() => withdrawWorkspace(home, path, record, () => publication[Symbol.asyncDispose]()));
+    signal.throwIfAborted();
+    const span = resources.use(await openSpan({ home, providers: [id], mounts: [publication.mount], signal,
+      ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }),
+      ...(record.backend && { backend: record.backend }), ...(record.image && { image: record.image, deadlineMs: 900_000 }) }));
+    return { run: span.run, ended: span.ended(), provider: chosen.capabilities.name, close: () => resources.disposeAsync() };
+  } catch (error) { await resources.disposeAsync(); throw error; }
+}
+
+type Session = { run: OpenSpan["run"]; ended?: Promise<void>; provider?: string; close(): Promise<void> };
+
+export class EnvironmentOutcomeUnknown extends Error {}
+
+function finishCommand(bytes: Buffer, job?: JobContext) {
+  const value: unknown = JSON.parse(bytes.toString());
+  if (!value || typeof value !== "object" || !("code" in value) || typeof value.code !== "number" ||
+    !Number.isInteger(value.code) || value.code < 0 || value.code > 255 ||
+    !("processes" in value) || !Number.isSafeInteger(value.processes) ||
+    !("cpuMs" in value) || (value.cpuMs !== null && typeof value.cpuMs !== "number") ||
+    !("maxRssKiB" in value) || (value.maxRssKiB !== null && typeof value.maxRssKiB !== "number")) {
+    throw new Error("Invalid environment command result.");
+  }
+  const error = "error" in value && typeof value.error === "string" ? value.error : undefined;
+  job?.update({ receipt: value, ...(error && { problem: error }) });
+  return value.code;
+}
+
+async function runRequest(req: IncomingMessage, res: ServerResponse, session: Session, signal: AbortSignal) {
+  const input = req.iterator({ destroyOnReturn: false });
+  const chunks: Buffer[] = [];
+  let rest: Buffer | undefined, total = 0;
+  while (rest === undefined) {
+    const result = await input.next();
+    if (result.done) throw new Error("Missing environment command.");
+    const bytes = Buffer.from(result.value);
+    const end = bytes.indexOf(10);
+    const part = end < 0 ? bytes : bytes.subarray(0, end);
+    total += part.length;
+    if (total > maxCommandBytes) throw new Error("Environment command exceeds 1 MiB.");
+    chunks.push(part);
+    if (end >= 0) rest = bytes.subarray(end + 1);
+  }
+  const argv: unknown = JSON.parse(Buffer.concat(chunks).toString());
+  if (!Array.isArray(argv) || !argv.length || !argv[0] || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) {
+    throw new Error("Expected a guest command and arguments.");
+  }
+  const stop = new AbortController();
+  const disconnect = () => stop.abort(new Error("Environment command disconnected."));
+  res.once("close", disconnect);
+  if (res.destroyed) disconnect();
+  const runSignal = AbortSignal.any([signal, stop.signal]);
+  runSignal.throwIfAborted();
+  async function* stdin() {
+    if (rest?.length) yield rest;
+    // An input error would fail the whole Span. A broken request cancels only its command.
+    try {
+      for await (const bytes of { [Symbol.asyncIterator]: () => input }) yield Buffer.from(bytes);
+    } catch { disconnect(); }
+  }
+  async function frame(kind: number, bytes: Uint8Array) {
+    for (const data of frames(kind, bytes)) await writeOutput(res, data, runSignal);
+  }
+  res.writeHead(200, { "Content-Type": "application/octet-stream", ...(session.provider && { "x-fabric-provider": encodeURIComponent(session.provider) }) });
+  res.flushHeaders();
+  try {
+    const result = await session.run(argv[0], argv.slice(1), { cwd: "/workspace", signal: runSignal,
+      ...(req.headers["x-fabric-stdin"] === "1" && { stdin: stdin() }), onStdout: b => frame(1, b), onStderr: b => frame(2, b) });
+    if (result.error) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
+    let cpuMs: number | null = null, maxRssKiB: number | null = null;
+    for (const process of result.processes) {
+      if (process.userMs !== null && process.systemMs !== null) cpuMs = (cpuMs ?? 0) + process.userMs + process.systemMs;
+      if (process.maxRssKiB !== null) maxRssKiB = Math.max(maxRssKiB ?? 0, process.maxRssKiB);
+    }
+    await frame(3, Buffer.from(JSON.stringify({
+      code: result.exitCode ?? (result.signal ? 128 + result.signal : 1), ...(result.error && { error: result.error.slice(0, 4096) }),
+      processes: result.processes.length, cpuMs, maxRssKiB, provider: session.provider, signal: result.signal,
+    })));
+    res.end();
+  } finally { await input.return?.(); }
+}
+
+export async function serveEnvironment(path: string, identity: string, signal: AbortSignal,
+  start: (signal: AbortSignal) => Promise<Session>, ready: () => void) {
+  const record = await readRecord(path);
+  if (record.id !== identity) throw new Error("This environment has been replaced.");
+  using lease = requireLock(join(path, "runtime.sqlite"), "This environment already owns a guest session.");
+  await clearSocket(path);
+  await using socket = await runtimeAddress(path);
+  const stop = new AbortController();
+  signal.throwIfAborted();
+  const session = await start(signal);
+  const ended = Promise.withResolvers<void>();
+  let stopping: ServerResponse | undefined;
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.headers["x-fabric-environment"] !== identity) { res.writeHead(403).end(); return; }
+      if (req.method === "POST" && req.url === "/stop" && !stopping) {
+        stopping = res;
+        ended.resolve();
+        return;
+      }
+      if (stopping || stop.signal.aborted) { res.writeHead(409).end(`Environment ${record.name} is stopping.`); return; }
+      if (req.method === "GET" && req.url === "/ready") { res.end("ready"); return; }
+      if (req.method !== "POST" || req.url !== "/exec") { res.writeHead(409).end(); return; }
+      await runRequest(req, res, session, stop.signal);
+    } catch (error) {
+      if (res.headersSent) res.destroy();
+      else res.writeHead(400).end(errText(error));
+    }
+  });
+  const connections = new Set<Socket>();
+  server.on("connection", socket => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  server.requestTimeout = 0;
+  // Keep the stop request open so it can learn the cleanup outcome.
+  const dropClients = () => { for (const client of connections) if (client !== stopping?.socket) client.destroy(); };
+  const aborted = () => ended.resolve();
+  signal.addEventListener("abort", aborted, { once: true });
+  try {
+    server.listen(socket.path);
+    await once(server, "listening");
+    signal.throwIfAborted();
+    ready();
+    await (session.ended ? Promise.race([ended.promise, session.ended]) : ended.promise);
+  } finally {
+    signal.removeEventListener("abort", aborted);
+    stop.abort(new Error("Environment stopped."));
+    dropClients();
+    // During provider loss, a concurrent stop can still join the cleanup and learn its outcome.
+    try {
+      await session.close();
+    } catch (error) { stopping?.writeHead(500).end(errText(error)); throw error; }
+    finally {
+      const closed = new Promise<void>(accept => server.close(() => accept()));
+      dropClients();
+      lease[Symbol.dispose]();
+      if (stopping && !stopping.writableEnded) stopping.end("stopped");
+      await closed;
+    }
+  }
+}
+
+export async function requestEnvironment(path: string, identity: string, action: "ready" | "stop" | "exec", signal: AbortSignal,
+  argv: readonly string[] = [], input?: NodeJS.ReadableStream, stdout: Writable = process.stdout, stderr: Writable = process.stderr, job?: JobContext) {
+  signal.throwIfAborted();
+  const command = action === "exec" ? Buffer.from(JSON.stringify(argv) + "\n") : undefined;
+  if (command && command.length > maxCommandBytes) throw new Error("Environment command exceeds 1 MiB.");
+  await using address = await runtimeAddress(path);
+  const req = request({ method: action === "ready" ? "GET" : "POST", socketPath: address.path, path: "/" + action, agent: false,
+    headers: { "x-fabric-environment": identity, ...(input && { "x-fabric-stdin": "1" }) }, signal });
+  const response = new Promise<IncomingMessage>((resolve, reject) => {
+    req.once("response", resolve);
+    req.on("error", reject);
+  });
+  let sent = false, accepted = false;
+  req.once("socket", socket => socket.once("connect", () => { sent = true; }));
+  const inputFailed = (error: Error) => { req.destroy(error); };
+  try {
+    if (command) req.write(command);
+    input?.once("error", inputFailed);
+    if (input) input.pipe(req); else req.end();
+    const res = await response;
+    if (res.statusCode !== 200 || action !== "exec") {
+      const chunks: Buffer[] = [];
+      for await (const bytes of res) chunks.push(bytes);
+      const message = Buffer.concat(chunks).toString();
+      if (res.statusCode !== 200 || message !== (action === "stop" ? "stopped" : "ready")) {
+        throw new Error(message || `Environment request failed (HTTP ${res.statusCode}).`);
+      }
+      return 0;
+    }
+    accepted = true;
+    const provider = res.headers["x-fabric-provider"];
+    job?.update({ state: "running", ...(typeof provider === "string" && { placement: decodeURIComponent(provider) }) });
+    let pending: Buffer = Buffer.alloc(0);
+    let code: number | undefined;
+    for await (const bytes of res) {
+      pending = pending.length ? Buffer.concat([pending, bytes]) : bytes;
+      while (pending.length >= 5) {
+        const kind = pending[0];
+        const size = pending.readUInt32BE(1);
+        if (code !== undefined || !size || size > maxOutputBytes || ![1, 2, 3].includes(kind!)) throw new Error("Invalid environment output frame.");
+        if (pending.length < 5 + size) break;
+        const data = pending.subarray(5, 5 + size);
+        if (kind === 3) {
+          code = finishCommand(data, job);
+        } else {
+          job?.output(data);
+          await writeOutput(kind === 1 ? stdout : stderr, data, signal);
+        }
+        pending = pending.subarray(5 + size);
+      }
+    }
+    if (code === undefined || pending.length) throw new Error("Incomplete environment response.");
+    return code;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (accepted || (action === "exec" && sent && disconnected(error))) {
+      throw new EnvironmentOutcomeUnknown(`The environment disconnected before confirming exit (${errText(error)}). Check for side effects before retrying.`, { cause: error });
+    }
+    if (action !== "stop" && disconnected(error)) {
+      throw new Error("The guest session is unavailable. Check fabric env list and stop any interrupted session before restarting.", { cause: error });
+    }
+    throw error;
+  } finally {
+    if (input) { input.off("error", inputFailed); input.unpipe(req); input.pause(); }
+    req.destroy();
+    await response.catch(() => {});
+  }
+}
+
+export function active(path: string) {
+  using idle = lock(join(path, "runtime.sqlite"));
+  return !idle;
+}

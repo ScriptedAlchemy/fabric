@@ -16,11 +16,15 @@ async function withCredit<T>(call: () => T, signal: AbortSignal): Promise<T> {
   }
 }
 
-async function cancellable<T>(work: Promise<T>, signal: AbortSignal) {
+/** Stops waiting for `work` when `signal` aborts, without cancelling the work itself. */
+export async function cancellable<T>(work: Promise<T>, signal: AbortSignal) {
+  if (signal.aborted) {
+    work.catch(() => {});
+    throw signal.reason;
+  }
   const stopped = Promise.withResolvers<never>();
   const abort = () => stopped.reject(signal.reason);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
+  signal.addEventListener("abort", abort, { once: true });
   try { return await Promise.race([work, stopped.promise]); }
   finally { signal.removeEventListener("abort", abort); }
 }
