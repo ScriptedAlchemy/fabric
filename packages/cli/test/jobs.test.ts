@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
-import { history } from "../src/jobs.ts";
+import { history, readHistory } from "../src/jobs.ts";
 import { parseRunArgs } from "../src/run.ts";
 import { projectDirectory } from "../src/project.ts";
 
@@ -80,6 +80,38 @@ test("failed jobs retain their code and announce clipped logs without changing t
   assert.equal(job!.state, "failed");
   assert.equal(job!.clipped, true);
   assert.equal(db.logs(job!.id).length, 1024 * 1024);
+});
+
+test("a live log follower sees the full retained prefix as soon as clipping is reported", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-clipped-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using writer = await history(home);
+  using reader = await readHistory(home);
+  assert.ok(reader);
+  const limit = 1024 * 1024;
+  await writer.track(spec, t.signal, async job => {
+    job.output(Buffer.alloc(limit - 3, 65));
+    job.output(Buffer.of(0, 255, 42, 67));
+    assert.equal(reader.find(job.id).clipped, true);
+    assert.deepEqual(reader.logs(job.id, limit - 3), Buffer.of(0, 255, 42));
+    return 0;
+  });
+});
+
+test("a nonzero CLI status cannot supply a missing guest exit code", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-unknown-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  for (const state of ["unknown", "lost", "queued", "refused", "killed"]) {
+    const status = await store.track(spec, t.signal, async job => {
+      job.update({ state });
+      return 1;
+    });
+    assert.equal(status, 1);
+    const [job] = store.list();
+    assert.equal(job!.state, state);
+    assert.equal(job!.exitCode, undefined);
+  }
 });
 
 test("automatic placement uses matching successful observations, useful remote work and explicit failure history", async () => {

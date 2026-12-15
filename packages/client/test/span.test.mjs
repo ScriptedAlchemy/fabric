@@ -774,6 +774,24 @@ test("span fails when a member sends a malformed frame or exits before the root"
   }
 });
 
+test("a supervised command distinguishes a confirmed launch refusal from loss after dispatch", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  await alpha.hello();
+  await alpha.next();
+  const refused = runOnSpan(span, "/missing");
+  const root = await alpha.next();
+  await alpha.emit({ t: "exit", id: root.id, error: "not found", neverStarted: true });
+  assert.equal((await refused).neverStarted, true);
+  const lost = runOnSpan(span, "/bin/true");
+  await alpha.next();
+  alpha.finish({ error: "connection reset" });
+  const result = await lost;
+  assert.match(result.error, /connection reset/);
+  assert.equal(result.neverStarted, undefined);
+  await span.close();
+});
+
 test("a command the agent would refuse is rejected by its own run, and the span runs the next one", async t => {
   const { members, span } = scripted(t, { alpha: 1 }, { session: true });
   const alpha = members.get("alpha");

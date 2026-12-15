@@ -51,7 +51,7 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const processId = (value: unknown): value is string =>
   typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
-export type SpanStatus = { status: number } | { signal: number } | { error: string };
+export type SpanStatus = { status: number } | { signal: number } | { error: string; neverStarted?: true };
 
 export interface SpanJobMember {
   readonly provider: ProviderId;

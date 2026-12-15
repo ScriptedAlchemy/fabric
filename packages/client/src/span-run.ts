@@ -30,6 +30,8 @@ export interface SpanCommandResult {
   signal: number | null;
   /** Set when the span failed or the command could not start. */
   error?: string;
+  /** The guest confirmed that this command did not start. */
+  neverStarted?: true;
   stdout: string;
   stderr: string;
   /** Whether collected output reached the cap and was cut. */
@@ -93,6 +95,6 @@ export async function runOnSpan(span: Span, command: string, args: readonly stri
   signal?.throwIfAborted();
   const stdout = collected[1].finish(), stderr = collected[2].finish();
   return { exitCode: "status" in exit ? exit.status : null, signal: "signal" in exit ? exit.signal : null,
-    ...("error" in exit && { error: exit.error }), stdout: stdout.text, stderr: stderr.text,
+    ...("error" in exit && exit), stdout: stdout.text, stderr: stderr.text,
     truncated: { stdout: stdout.truncated, stderr: stderr.truncated }, processes: records };
 }

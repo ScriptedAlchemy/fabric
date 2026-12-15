@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { sampleFleetHost } from "@fabric/bench/fleet";
 import { bytesPerMiB, minimumFreeMiB, minimumMemoryMiB } from "@fabric/bench/speed";
 import type { SpeedHost, SpeedRow } from "@fabric/bench/speed";
-import { readHostAvailableMemoryMiB } from "@fabric/provider/host-memory";
+import { parseVmStat, readHostAvailableMemoryMiB } from "@fabric/provider/host-memory";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { DiskBackingError, requireDisk } from "@fabric/guest/disk-backing";
 import { detectRdma } from "@fabric/guest/rdma";
@@ -39,7 +39,10 @@ export async function hostResources(directory = fabricHome()) {
     throw new Error(`FABRIC_HOME must be on a disk filesystem: ${kind === "memory" ? why : `nothing shows that it would reach a disk: ${why}`}`, { cause: error });
   }
   const disk = await statfs(path, { bigint: true });
-  const availableMiB = readHostAvailableMemoryMiB();
+  // Preflight can await vm_stat with the same budget as sysctl. Admission samples have a short synchronous deadline.
+  const availableMiB = process.platform === "darwin"
+    ? parseVmStat((await exec("/usr/bin/vm_stat", { timeout: 3000 })).stdout)
+    : readHostAvailableMemoryMiB();
   if (availableMiB === undefined) throw new Error("Could not read host available memory");
   return { availableMiB, freeMiB: Number(disk.bsize * disk.bavail / BigInt(bytesPerMiB)) };
 }

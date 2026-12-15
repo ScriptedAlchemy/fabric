@@ -574,7 +574,8 @@ export function startSpan(options: SpanOptions): Span {
       else if (root) writeRootOutput(root, process, frame.fd, frame.data, size);
       return;
     }
-    const exit = "status" in frame ? { status: frame.status } : "signal" in frame ? { signal: frame.signal } : { error: frame.error };
+    const exit: SpanStatus = "status" in frame ? { status: frame.status } : "signal" in frame ? { signal: frame.signal }
+      : { error: frame.error, ...(frame.neverStarted && { neverStarted: true }) };
     if (!("error" in exit || "signal" in exit && exit.signal === 9) && !process.usage) throw new Error(`missing stats for process ${frame.id}`);
     end(frame.id, process, exit);
     if (process.supervised) {

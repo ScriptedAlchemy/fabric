@@ -6,6 +6,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { attachImage, openFleet } from "./fleet.ts";
 import { resolveGuestRequest } from "./run.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
+import type { SpanScratchOwner } from "./span.ts";
 
 export interface OpenSpanOptions {
   /** Provider names or IDs, one member each. Every ready provider when absent. */
@@ -54,7 +55,7 @@ export interface OpenSpan {
 }
 
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
-export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan> {
+export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
     deadlineMs = 60_000, onDiagnostic, agent, assetBase } = options;
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
@@ -91,7 +92,7 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
     const size = { ...request.size, memoryMiB: request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB)) };
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size },
       { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
-      { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) });
+      { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {
       const members = await span.ready();
       if ("error" in members) {
@@ -115,5 +116,7 @@ export async function openSpan(options: OpenSpanOptions = {}): Promise<OpenSpan>
   };
   const lifetime: Promise<void> = start();
   lifetime.catch(error => opened.reject(error));
+  // A named session owns the scratch. It can withdraw it after startup fails and the members have stopped.
+  if (scratchOwner) return opened.promise.catch(async error => { await lifetime.catch(() => {}); throw error; });
   return opened.promise;
 }

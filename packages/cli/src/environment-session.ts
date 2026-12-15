@@ -1,11 +1,14 @@
 import { once } from "node:events";
-import { rm, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, unlink } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
-import { privateRead, privateWrite } from "@fabric/provider/provider-identity";
+import { decodeJsonText } from "@fabric/contract";
+import { field } from "@fabric/contract/wire";
+import { privateWrite } from "@fabric/provider/provider-identity";
 import { withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
 import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory } from "./environment-store.ts";
@@ -14,6 +17,7 @@ import type { EnvironmentRecord } from "./environment-store.ts";
 import type { JobContext } from "./jobs.ts";
 import { writeOutput } from "./output.ts";
 import { projectExport } from "./project.ts";
+import { parseSpanScratch, releaseSpanScratch } from "./span.ts";
 import { openSpan } from "./span-open.ts";
 import type { OpenSpan } from "./span-open.ts";
 
@@ -21,15 +25,25 @@ const maxCommandBytes = 1024 * 1024;
 const maxOutputBytes = 65536;
 const errText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+async function sessionOwner(path: string, record: EnvironmentRecord) {
+  const file = join(path, "owner");
+  const entry = await present(file);
+  if (!entry) return;
+  const invalid = () => new Error("Invalid environment session owner.");
+  if (!entry.isFile() || entry.uid !== process.getuid?.() || entry.mode & 0o077) throw invalid();
+  await using handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const info = await handle.stat({ bigint: true });
+  if (!info.isFile() || Number(info.uid) !== process.getuid?.() || info.mode & 0o077n || info.size > 16384n) throw invalid();
+  const contents = await handle.readFile("utf8");
+  if (contents === record.id) return { info };
+  const decoded = decodeJsonText(contents);
+  const scratch = decoded.ok && parseSpanScratch(field(decoded.value, "scratch"), record.id);
+  if (!decoded.ok || field(decoded.value, "id") !== record.id || !scratch) throw invalid();
+  return { info, scratch };
+}
+
 export async function interruptedSession(path: string, record: EnvironmentRecord) {
-  try {
-    const contents = await privateRead(join(path, "owner"));
-    if (contents.toString() !== record.id) throw new Error("Invalid environment session owner.");
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
-    throw error;
-  }
+  return !!await sessionOwner(path, record);
 }
 
 async function clearSocket(path: string) {
@@ -42,10 +56,18 @@ async function clearSocket(path: string) {
 
 async function withdrawWorkspace(home: string, path: string, record: EnvironmentRecord, withdraw: () => Promise<unknown>) {
   try {
+    const owner = await sessionOwner(path, record);
+    if (!owner) throw new Error("The environment session owner is missing.");
     await withdraw();
-    await rm(join(path, "owner"));
+    if (owner.scratch) await releaseSpanScratch(home, owner.scratch);
+    const file = join(path, "owner");
+    const current = await lstat(file, { bigint: true });
+    if (current.dev !== owner.info.dev || current.ino !== owner.info.ino || current.ctimeNs !== owner.info.ctimeNs) {
+      throw new Error("The environment session owner changed during cleanup.");
+    }
+    await unlink(file);
   } catch (error) {
-    throw new Error(`Could not confirm workspace withdrawal for ${record.name}. ${errText(error)} Check the provider at ${home} and retry fabric env stop ${record.name}.`, { cause: error });
+    throw new Error(`Could not finish session cleanup for ${record.name}. ${errText(error)} Check the provider at ${home} and retry fabric env stop ${record.name}.`, { cause: error });
   }
 }
 
@@ -99,7 +121,9 @@ export async function guestSession(home: string, path: string, record: Environme
     signal.throwIfAborted();
     const span = resources.use(await openSpan({ home, providers: [id], mounts: [publication.mount], signal,
       ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }),
-      ...(record.backend && { backend: record.backend }), ...(record.image && { image: record.image, deadlineMs: 900_000 }) }));
+      ...(record.backend && { backend: record.backend }), ...(record.image && { image: record.image, deadlineMs: 900_000 }) }, {
+      id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ id: record.id, scratch })),
+    }));
     return { run: span.run, ended: span.ended(), provider: chosen.capabilities.name, close: () => resources.disposeAsync() };
   } catch (error) { await resources.disposeAsync(); throw error; }
 }
@@ -109,15 +133,25 @@ type Session = { run: OpenSpan["run"]; ended?: Promise<void>; provider?: string;
 export class EnvironmentOutcomeUnknown extends Error {}
 
 function finishCommand(bytes: Buffer, job?: JobContext) {
-  const value: unknown = JSON.parse(bytes.toString());
-  if (!value || typeof value !== "object" || !("code" in value) || typeof value.code !== "number" ||
-    !Number.isInteger(value.code) || value.code < 0 || value.code > 255 ||
+  const decoded = decodeJsonText(bytes.toString());
+  const value = decoded.ok && decoded.value;
+  if (!value || typeof value !== "object" || !("code" in value) ||
+    (value.code !== null && (typeof value.code !== "number" || !Number.isInteger(value.code) || value.code < 0 || value.code > 255)) ||
     !("processes" in value) || !Number.isSafeInteger(value.processes) ||
     !("cpuMs" in value) || (value.cpuMs !== null && typeof value.cpuMs !== "number") ||
     !("maxRssKiB" in value) || (value.maxRssKiB !== null && typeof value.maxRssKiB !== "number")) {
     throw new Error("Invalid environment command result.");
   }
   const error = "error" in value && typeof value.error === "string" ? value.error : undefined;
+  if (value.code === null) {
+    if (!error) throw new Error("Missing environment command outcome.");
+    if ("neverStarted" in value && value.neverStarted === true) {
+      job?.update({ state: "refused", receipt: value, problem: error });
+      return 1;
+    }
+    job?.update({ receipt: value });
+    throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${error}). Check for side effects before retrying.`);
+  }
   job?.update({ receipt: value, ...(error && { problem: error }) });
   return value.code;
 }
@@ -137,7 +171,8 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
     chunks.push(part);
     if (end >= 0) rest = bytes.subarray(end + 1);
   }
-  const argv: unknown = JSON.parse(Buffer.concat(chunks).toString());
+  const decoded = decodeJsonText(Buffer.concat(chunks).toString(), { maxBytes: maxCommandBytes, maxNodes: maxCommandBytes });
+  const argv = decoded.ok && decoded.value;
   if (!Array.isArray(argv) || !argv.length || !argv[0] || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) {
     throw new Error("Expected a guest command and arguments.");
   }
@@ -162,14 +197,16 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
   try {
     const result = await session.run(argv[0], argv.slice(1), { cwd: "/workspace", signal: runSignal,
       ...(req.headers["x-fabric-stdin"] === "1" && { stdin: stdin() }), onStdout: b => frame(1, b), onStderr: b => frame(2, b) });
-    if (result.error) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
+    if (result.error && result.neverStarted) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
     let cpuMs: number | null = null, maxRssKiB: number | null = null;
     for (const process of result.processes) {
       if (process.userMs !== null && process.systemMs !== null) cpuMs = (cpuMs ?? 0) + process.userMs + process.systemMs;
       if (process.maxRssKiB !== null) maxRssKiB = Math.max(maxRssKiB ?? 0, process.maxRssKiB);
     }
     await frame(3, Buffer.from(JSON.stringify({
-      code: result.exitCode ?? (result.signal ? 128 + result.signal : 1), ...(result.error && { error: result.error.slice(0, 4096) }),
+      code: result.exitCode ?? (result.signal ? 128 + result.signal : null),
+      ...(result.neverStarted && { neverStarted: true }),
+      ...(result.error && { error: result.error.slice(0, 4096) }),
       processes: result.processes.length, cpuMs, maxRssKiB, provider: session.provider, signal: result.signal,
     })));
     res.end();
@@ -294,6 +331,7 @@ export async function requestEnvironment(path: string, identity: string, action:
     return code;
   } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof EnvironmentOutcomeUnknown) throw error;
     if (accepted || (action === "exec" && sent && disconnected(error))) {
       throw new EnvironmentOutcomeUnknown(`The environment disconnected before confirming exit (${errText(error)}). Check for side effects before retrying.`, { cause: error });
     }

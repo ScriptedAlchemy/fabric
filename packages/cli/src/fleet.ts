@@ -1,4 +1,5 @@
 import { addAbortSignal } from "node:stream";
+import type { SpanResult } from "@fabric/client/span";
 import { spanExitCode } from "@fabric/contract/span";
 import type { JobContext } from "./jobs.ts";
 import { projectExport } from "./project.ts";
@@ -291,6 +292,12 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
   return { request, image: image!, snapshot };
 }
 
+export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "records">) {
+  if (!("error" in exit)) return;
+  if (exit.neverStarted || !records.length) return { state: "refused", problem: exit.error };
+  return { state: "unknown", problem: `${exit.error} Check for side effects before retrying.` };
+}
+
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
   { signal, stdout, stderr, report, onStdin }: GuestIo, { mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
     mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
@@ -328,13 +335,14 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
         diagnostic: async (provider, bytes) => { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
       });
     const receipt = { kind: "span", members: result.members, exit: result.exit };
+    const failure = spanFailure(result);
     const remoteProcesses = result.members.filter(member => member.provider.id !== providers[0]!.id).reduce((n, member) => n + member.processes, 0);
     tracking?.update({ receipt, remoteProcesses, resources: result.members.map(member => ({
       provider: member.provider.name, processes: member.processes,
       ...(member.backend && { backend: member.backend.kind }), ...(member.onlineCpus && { cpus: member.onlineCpus }),
       ...(member.cpuMs !== null && { cpuMs: member.cpuMs }),
-    })), ...("error" in result.exit && { problem: result.exit.error }) });
-    if ("error" in result.exit) report(`fabric: ${result.exit.error}`);
+    })), ...failure });
+    if (failure) report(`fabric: ${failure.problem}`);
     if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
     report(`fabric: receipt ${JSON.stringify(receipt)}`);
     return spanExitCode(result.exit);

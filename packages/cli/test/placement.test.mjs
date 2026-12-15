@@ -3,6 +3,18 @@ import test from "node:test";
 import { offer, providerCapabilities } from "../../contract/test/fixtures.ts";
 import { eligibleMembers } from "../src/placement.ts";
 import { hostCpuSampler } from "../src/host-cpu.ts";
+import { spanFailure } from "../src/fleet.ts";
+
+test("only a distributed failure after dispatch with no confirmed refusal warns about side effects", () => {
+  const exit = { error: "member lost" };
+  assert.equal(spanFailure({ exit, records: [] }).state, "refused");
+  const records = [{ exit }];
+  assert.equal(spanFailure({ exit: { ...exit, neverStarted: true }, records }).state, "refused");
+  const lost = spanFailure({ exit, records });
+  assert.equal(lost.state, "unknown");
+  assert.match(lost.problem, /member lost.*side effects before retrying/);
+  assert.equal(spanFailure({ exit: { status: 7 }, records }), undefined);
+});
 
 test("automatic placement selects only providers that can admit the guest", () => {
   const ready = (name, changes = {}) => {

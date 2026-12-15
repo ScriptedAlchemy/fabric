@@ -72,6 +72,41 @@ test("environment control streams bytes, interrupts a disconnected command, and 
   }
 });
 
+test("a returned Span error without a confirmed exit or launch refusal is an unknown outcome", {
+  skip: unixSocketUnavailable,
+}, async t => {
+  const home = await mkdtemp("/tmp/fabric-env-result-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = entryPath(home, "build");
+  const { id } = await createEntry(path, "environment", {}, t.signal);
+  const ready = Promise.withResolvers();
+  const stop = new AbortController();
+  const serving = serveEnvironment(path, id, stop.signal, async () => ({
+    async run(command) {
+      return { exitCode: null, signal: null, processes: [], ...(command === "missing"
+        ? { error: "command unavailable", neverStarted: true } : { error: "provider disappeared" }) };
+    },
+    async close() {},
+  }), ready.resolve);
+  try {
+    await Promise.race([ready.promise, serving]);
+    const errors = new PassThrough();
+    const job = { update(fields) { Object.assign(this, fields); }, output() {} };
+    const run = command => requestEnvironment(path, id, "exec", t.signal, [command], undefined, undefined, errors, job);
+    assert.equal(await run("missing"), 1);
+    assert.equal(job.state, "refused");
+    assert.equal(job.receipt.code, null);
+    assert.equal(job.receipt.neverStarted, true);
+    await assert.rejects(run("lost"), error =>
+      error instanceof EnvironmentOutcomeUnknown && /provider disappeared.*side effects/.test(error.message));
+    assert.equal(job.receipt.code, null);
+    assert.equal(job.receipt.neverStarted, undefined);
+  } finally {
+    stop.abort();
+    await serving;
+  }
+});
+
 test("a command losing its provider reports an unknown outcome and stop joins the outstanding cleanup", {
   skip: unixSocketUnavailable,
 }, async t => {

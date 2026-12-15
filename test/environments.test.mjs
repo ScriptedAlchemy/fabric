@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -19,6 +20,131 @@ async function run(home, args, input, signal) {
   const [stdout, stderr, [code, reason]] = await Promise.all([buffer(child.stdout), buffer(child.stderr), closed]);
   if (code !== 0) throw new Error(stderr.toString() || `Environment command exited ${reason ?? code}`);
   return stdout;
+}
+
+async function runEnvironmentLossRegression(t, loss) {
+  const { needsFederationBuild } = await import("./built-checkout.mjs");
+  if (needsFederationBuild) { t.skip(needsFederationBuild); return; }
+
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-loss-")));
+  const home = join(root, "home");
+  const env = { ...process.env, FABRIC_HOME: home };
+  const children = [];
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+    await Promise.allSettled(children.map(child => child.closed));
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const spawnCli = (args, ipc = false) => {
+    const stdio = ["ignore", "pipe", "pipe"];
+    if (ipc) stdio.push("ipc");
+    const child = spawn(process.execPath, [mainModule, ...args], { env, stdio });
+    child.closed = once(child, ipc ? "exit" : "close").then(([code, signal]) => ({ code, signal }));
+    children.push(child);
+    return child;
+  };
+  const startProvider = async () => {
+    const child = spawnCli([
+      "up", "--fabric-name", "env-loss", "--name", "loss",
+      "--listen", "127.0.0.1:0", "--no-announce",
+    ]);
+    let output = "";
+    const ready = Promise.withResolvers();
+    const onOutput = chunk => {
+      output += chunk;
+      if (/Fabric .* at https:\/\/127\.0\.0\.1:\d+/.test(output)) ready.resolve();
+    };
+    child.stdout.setEncoding("utf8").on("data", onOutput);
+    child.stderr.setEncoding("utf8").on("data", onOutput);
+    child.once("close", (code, signal) => ready.reject(new Error(`provider closed early (${signal ?? code}): ${output}`)));
+    await ready.promise;
+    return child;
+  };
+
+  const name = loss === "provider" ? "provider-loss" : "worker-crash";
+  const token = randomUUID();
+  const expectedWitness = `${token}\n`;
+  const provider = await startProvider();
+  await run(home, [
+    "create", name, "--backend", "wasm", "--cpus", "1",
+    "--memory-mib", "256", "--on", "loss",
+  ]);
+  const path = join(home, "environments", `environment-${name}`);
+  const record = JSON.parse(await readFile(join(path, "environment.json"), "utf8"));
+
+  // Adopt the worker exactly as env start does so the fixture owns the process it kills.
+  const worker = spawnCli(["env", "_serve", name, record.id], true);
+  let workerLogs = "";
+  worker.stderr.setEncoding("utf8").on("data", chunk => { workerLogs += chunk; });
+  const workerReady = Promise.withResolvers();
+  worker.once("message", message => message === "ready"
+    ? workerReady.resolve()
+    : workerReady.reject(new Error(`worker rejected startup: ${String(message)}`)));
+  worker.once("exit", (code, signal) => workerReady.reject(new Error(`worker closed early (${signal ?? code}): ${workerLogs}`)));
+  await workerReady.promise;
+  await Promise.race([
+    new Promise((resolve, reject) => worker.send("adopt", error => error ? reject(error) : resolve())),
+    worker.closed.then(closed => { throw new Error(`worker closed before adoption: ${JSON.stringify(closed)} ${workerLogs}`); }),
+  ]);
+
+  worker.disconnect();
+  const staging = join(home, "staging", "span");
+  assert.equal((await readdir(staging)).length, 1);
+  const script = `echo '${token}' >> witness; echo BARRIER; exec sleep 9999`;
+  const exec = spawnCli(["env", "exec", name, "--", "sh", "-ec", script]);
+  let stdout = "", stderr = "";
+  const barrier = Promise.withResolvers();
+  exec.stdout.setEncoding("utf8").on("data", chunk => {
+    stdout += chunk;
+    if (stdout.includes("BARRIER")) barrier.resolve();
+  });
+  exec.stderr.setEncoding("utf8").on("data", chunk => {
+    stderr += chunk;
+  });
+  exec.once("close", (code, signal) =>
+    barrier.reject(new Error(`witness closed before BARRIER (${signal ?? code}): ${stderr}`)));
+  await barrier.promise;
+
+  const workspace = join(path, "workspace");
+  assert.equal(await readFile(join(workspace, "witness"), "utf8"), expectedWitness);
+
+  if (loss === "provider") {
+    provider.kill("SIGKILL");
+    await provider.closed;
+    await worker.closed;
+  } else {
+    worker.kill("SIGKILL");
+    assert.deepEqual(await worker.closed, { code: null, signal: "SIGKILL" });
+  }
+
+  const outcome = await exec.closed;
+  assert.equal(outcome.code, 1, stderr);
+  assert.match(stderr, /could not confirm exit|disconnected before confirming exit/);
+  assert.match(stderr, /Check for side effects before retrying/);
+
+  const jobId = stderr.match(/fabric: job ([0-9a-f-]{36})/)?.[1];
+  assert.ok(jobId, stderr);
+  const inspected = await promisify(execFile)(process.execPath, [mainModule, "inspect", jobId, "--json"], { env, signal: t.signal });
+  const job = JSON.parse(inspected.stdout);
+  assert.equal(job.state, "unknown");
+  assert.equal(job.exitCode, undefined);
+  assert.match(job.problem, /could not confirm exit|disconnected before confirming exit/);
+  assert.match(job.problem, /Check for side effects before retrying/);
+
+  const recoveryProvider = loss === "provider" ? await startProvider() : provider;
+  await run(home, ["stop", name]);
+
+  assert.equal(await readFile(join(workspace, "witness"), "utf8"), expectedWitness);
+  await assert.rejects(readFile(join(path, "owner")), { code: "ENOENT" });
+  assert.deepEqual(await readdir(staging), []);
+  const listed = JSON.parse((await run(home, ["list", "--json"])).toString());
+  assert.deepEqual(listed.map(entry => [entry.name, entry.state]), [[name, "stopped"]]);
+
+  recoveryProvider.kill("SIGTERM");
+  await recoveryProvider.closed;
 }
 
 test("environment snapshots, forks and scoped files preserve independent contents and reject links", async t => {
@@ -114,6 +240,7 @@ test("a persistent Wasm guest keeps its boot and shell files, then resumes from 
     await assert.rejects(env("read", "dev", "state"), /Stop dev first/);
     await assert.rejects(env("remove", "dev"), /Stop dev first/);
     await env("stop", "dev");
+    assert.deepEqual(await readdir(join(fleet.home, "staging", "span")), []);
     await env("stop", "dev");
     await env("snapshot", "dev", "checkpoint");
     await env("fork", "checkpoint", "variant");
@@ -126,3 +253,9 @@ test("a persistent Wasm guest keeps its boot and shell files, then resumes from 
     for (const name of ["variant", "dev"]) await env("stop", name).catch(() => {});
   }
 });
+
+for (const loss of ["provider", "worker"]) {
+  test(`environment ${loss} loss leaves the outcome unknown and recovery preserves the write exactly once`, {
+    skip: unixSocketUnavailable, timeout: 120_000,
+  }, t => runEnvironmentLossRegression(t, loss));
+}

@@ -26,7 +26,9 @@ fabric env exec dev -- cat greeting
 fabric env stop dev
 ```
 
-The first `exec` or `shell` also starts a stopped guest. Both `start` and `resume` reuse a running guest. After a stop they boot a fresh guest with the saved configuration and workspace. Stopping ends its processes, releases CPU and memory, and withdraws the export. Files in `/workspace` survive. In-memory state and temporary files elsewhere in the guest are lost.
+The first `exec` or `shell` also starts a stopped guest. Both `start` and `resume` reuse a running guest. After a stop they boot a fresh guest with the saved configuration and workspace. Stopping ends its processes, releases CPU and memory, and withdraws the export.
+
+Write files you want to keep in `/workspace`. The guest root is read-only. The command user's home, `/tmp` and `/var/tmp` are writable for the session. Their contents and running processes are lost on stop. For private IPC, native guests also have `/span-local`.
 
 ## Choose a workspace and provider
 
@@ -71,8 +73,8 @@ Removal permanently deletes the named workspace or snapshot. The source project 
 
 ## Recover an interrupted environment
 
-If a provider disappears or a command loses its connection, the command may already have written files. Fabric does not replay it. Check its job record and run `fabric env list`.
+If a provider disappears or a command loses its connection before confirming exit, `fabric inspect JOB` reports `unknown`. The command may already have written files. Fabric does not replay it. Run `fabric env list`.
 
 1. If the environment is `interrupted`, check `fabric status` and restore the submitting machine's provider with the same `FABRIC_HOME`.
-2. Run `fabric env stop NAME` to reconcile the workspace export. If withdrawal cannot be confirmed, Fabric keeps the workspace locked. Retry `stop` after restoring the provider.
+2. Run `fabric env stop NAME` to withdraw the workspace and scratch exports and remove the recorded session scratch. If withdrawal cannot be confirmed, Fabric keeps the workspace locked. Retry `stop` after restoring the provider. Scratch from older sessions without an ownership record is left in place.
 3. When the state is `stopped`, use `fabric env read NAME PATH` to check the result. Run `fabric env resume NAME` when ready. Confirm the effects of the earlier command before running it again.

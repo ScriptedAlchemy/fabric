@@ -143,7 +143,7 @@ export async function history(home = fabricHome()) {
       timer.unref();
       try {
         signal.throwIfAborted();
-        job.exitCode = await execute({
+        const code = await execute({
           id: job.id, signal,
           output(bytes) {
             const take = Math.min(remaining, bytes.length);
@@ -154,12 +154,20 @@ export async function history(home = fabricHome()) {
               pending += take;
             }
             remaining -= take;
-            if (take < bytes.length && !job.clipped) { job.clipped = true; update(); }
+            if (take < bytes.length && !job.clipped) {
+              // Followers stop at the clipped flag, so publish the retained tail first.
+              flush();
+              job.clipped = true;
+              update();
+            }
           },
           update(fields) { Object.assign(job, fields); update(); },
         });
-        if (!["unknown", "lost", "refused", "queued"].includes(job.state)) job.state = job.exitCode ? "failed" : "succeeded";
-        return job.exitCode;
+        if (!["unknown", "lost", "refused", "queued", "killed"].includes(job.state)) {
+          job.exitCode = code;
+          job.state = code ? "failed" : "succeeded";
+        }
+        return code;
       } catch (error) {
         job.problem = error instanceof Error ? error.message : String(error);
         job.state = "failed";
