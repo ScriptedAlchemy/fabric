@@ -50,6 +50,18 @@ test("a failed publication releases its name for a later attempt", async t => {
   assert.equal((await files.publish(publication)).name, publication.name);
 });
 
+test("conditional withdrawal cannot report an initializing publication absent", async t => {
+  const { files, publication } = await exportsFixture(t);
+  const publicationId = randomUUID();
+  const pending = files.publish(publication, undefined, publicationId);
+  assert.equal(files.unpublish(publication.name, randomUUID()), false);
+  assert.throws(() => files.unpublish(publication.name, publicationId), { status: 409 });
+  const published = await pending;
+  assert.equal(Object.hasOwn(published, "publicationId"), false);
+  assert.equal(Object.hasOwn(files.list()[0]!, "publicationId"), false);
+  assert.equal(files.unpublish(publication.name, publicationId), true);
+});
+
 test("closing exports waits for initialization and prevents an export from reappearing", async t => {
   const { files, publication } = await exportsFixture(t);
   const pending = files.publish(publication);

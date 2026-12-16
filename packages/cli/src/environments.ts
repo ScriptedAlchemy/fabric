@@ -14,6 +14,7 @@ import { shellTerminal } from "./environment-terminal.ts";
 import { writeOutput } from "./output.ts";
 import { projectDirectory } from "./project.ts";
 import { history } from "./jobs.ts";
+import { claimActorDispatch, environmentExecEnded, environmentExecPreflight } from "./sdk-actor.ts";
 import { environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
 
 function count(args: string[], n: number) {
@@ -172,7 +173,7 @@ export async function environmentCommand(args: string[], signal: AbortSignal): P
     await manage(action, rest, directory, signal);
     return 0;
   }
-  let command: string[], stdin: boolean, reportFd = 2;
+  let command: string[], stdin: boolean, reportFd = 2, ticket: string | undefined;
   const name = rest[0] ?? "";
   const path = entryPath(directory, name);
   if (action === "shell") {
@@ -183,30 +184,40 @@ export async function environmentCommand(args: string[], signal: AbortSignal): P
     const at = rest.indexOf("--");
     const opts = at >= 0 ? rest.slice(1, at) : [];
     if (at < 1 || !rest[at + 1]) throw new UsageError(environmentUsage);
-    const { values } = parseArgs({ args: opts, options: { stdin: { type: "boolean" }, "report-fd": { type: "string" } } });
+    const { values } = parseArgs({ args: opts, options: {
+      stdin: { type: "boolean" }, "report-fd": { type: "string" }, "actor-dispatch": { type: "string" },
+    } });
     reportFd = reportDescriptor(values["report-fd"]) ?? 2;
+    ticket = values["actor-dispatch"];
     command = rest.slice(at + 1);
     stdin = !!values.stdin;
   }
-  const record = await readRecord(path);
+  function notDispatched(error: unknown): never {
+    if (ticket !== undefined) writeSync(reportFd, environmentExecPreflight + "\n");
+    throw error;
+  }
+  if (ticket !== undefined) await claimActorDispatch(fabricHome(), ticket);
+  const record = await readRecord(path).catch(notDispatched);
   const workload = createHash("sha256").update(JSON.stringify([record.id, command])).digest("hex");
-  using store = await history();
+  using store = await history().catch(notDispatched);
   return await store.track({
     program: basename(command[0]!), placement: record.provider ?? "local provider", workload, network: "isolated",
     reason: `The command runs in named environment ${name} on its selected provider.`,
     requested: { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) },
   }, signal, async job => {
     writeSync(reportFd, `fabric: job ${job.id} · environment ${name}\n`);
-    {
+    try {
       using held = await operationLock(directory, path, job.signal);
       if ((await readRecord(path)).id !== record.id) throw new Error("This environment has been replaced.");
       await startSession(path, record, job.signal);
-    }
+    } catch (error) { notDispatched(error); }
     using terminal = action === "shell" && process.stdin.isTTY && process.stdout.isTTY
       ? shellTerminal(process.stdin, process.stdout, process.env.TERM || "xterm") : undefined;
     try {
-      return await requestEnvironment(path, record.id, "exec", job.signal, terminal?.command ?? command,
+      const code = await requestEnvironment(path, record.id, "exec", job.signal, terminal?.command ?? command,
         terminal?.bytes ?? (stdin ? process.stdin : undefined), process.stdout, process.stderr, job);
+      if (ticket !== undefined) writeSync(reportFd, environmentExecEnded + "\n");
+      return code;
     } catch (error) {
       if (!(error instanceof EnvironmentOutcomeUnknown)) throw error;
       job.update({ state: "unknown", problem: error.message });

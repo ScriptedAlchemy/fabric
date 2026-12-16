@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -8,7 +9,8 @@ import test from "node:test";
 import { decodeJsonText } from "@fabric/contract";
 import { interruptedSession, stopSession } from "../src/environment-session.ts";
 import { createEntry, entryPath, requireLock } from "../src/environment-store.ts";
-import { openFleetSpan, releaseSpanScratch } from "../src/span.ts";
+import { openFleetSpan } from "../src/span.ts";
+import { cleanSpanScratch, releaseSpanScratch } from "../src/span-scratch.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const fixture = async t => {
@@ -140,6 +142,50 @@ test("a refused scratch publication is already recorded and can be reconciled", 
     /publication refused/);
   assert.ok((await lstat(scratch.directory)).isDirectory());
   await releaseSpanScratch(home, scratch);
-  assert.deepEqual(withdrawal, ["DELETE", "/exports/" + published.name]);
+  assert.deepEqual(withdrawal, ["DELETE", "/publications/" + published.name]);
   await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
+});
+
+test("clean waits for a dead Span owner, an intact directory and a confirmed withdrawal", { skip: unixSocketUnavailable }, async t => {
+  const f = await fixture(t);
+  const module = new URL("../src/span-scratch.ts", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { createSpanScratch } from ${JSON.stringify(module)};
+    process.send((await createSpanScratch(process.argv[1])).scratch);
+    process.stdin.resume();
+  `, f.home], { stdio: ["pipe", "ignore", "inherit", "ipc"] });
+  const exited = once(child, "exit");
+  let scratch;
+  try {
+    [scratch] = await Promise.race([once(child, "message"), exited.then(() => { throw new Error("No scratch created"); })]);
+    assert.deepEqual(await cleanSpanScratch(f.home, false), []);
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+  }
+  const { directory: path, publicationId } = scratch;
+  const moved = join(f.staging, "moved");
+  await rename(path, moved);
+  await mkdir(path, { mode: 0o700 });
+  await writeFile(join(path, "owner"), await readFile(join(moved, "owner")), { mode: 0o600 });
+  assert.deepEqual(await cleanSpanScratch(f.home, true), []);
+  await rm(path, { recursive: true });
+  await rename(moved, path);
+  const calls = [];
+  let status = 503;
+  await using provider = createServer((req, res) => {
+    calls.push([req.method, req.headers["fabric-publication-id"]]);
+    res.writeHead(status).end(JSON.stringify({ removed: false }));
+  });
+  provider.listen(join(f.home, "control.sock"));
+  await once(provider, "listening");
+  assert.deepEqual(await cleanSpanScratch(f.home, true), [{ path, action: "would remove" }]);
+  assert.deepEqual(calls, []);
+  assert.equal((await cleanSpanScratch(f.home, false))[0].action, "skipped");
+  assert.ok((await lstat(path)).isDirectory());
+  status = 404;
+  assert.deepEqual(await cleanSpanScratch(f.home, false), [{ path, action: "removed" }]);
+  assert.deepEqual(calls, [["DELETE", publicationId], ["DELETE", publicationId]]);
+  assert.ok((await lstat(f.directory)).isDirectory(), "named sessions recover separately");
+  await assert.rejects(lstat(path), { code: "ENOENT" });
 });

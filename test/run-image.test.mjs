@@ -29,7 +29,7 @@ async function fixture(t) {
   const log = join(directory, "docker.log"), revision = join(directory, "revision");
   await writeFile(revision, "a");
   await writeFile(join(directory, "docker"), `#!${process.execPath}
-import { appendFileSync, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2);
 const directory = ${JSON.stringify(directory)};
@@ -59,11 +59,10 @@ switch (args[0]) {
   case "create": writeFileSync(join(directory, args[args.indexOf("--name") + 1]), args.at(-1)); break;
   case "cp": writeFileSync(args.at(-1), "team:x:2002:\\n"); break;
   case "export": {
-    const archive = args[args.indexOf("--output") + 1];
     if (process.env.FABRIC_TEST_DOCKER === "fail" || process.env.FABRIC_TEST_DOCKER === "interrupt") {
-      writeFileSync(archive, "partial");
+      writeFileSync(1, "partial");
       if (process.env.FABRIC_TEST_DOCKER === "interrupt") {
-        console.error("export waiting");
+        writeFileSync(join(directory, "export-waiting"), "");
         setInterval(() => {}, 1_000);
       } else {
         console.error("export failed");
@@ -71,7 +70,7 @@ switch (args[0]) {
       }
     } else {
       const version = readFileSync(join(directory, args.at(-1)), "utf8").at(-1);
-      copyFileSync(join(directory, version + ".tar"), archive);
+      writeFileSync(1, readFileSync(join(directory, version + ".tar")));
     }
     break;
   }
@@ -96,7 +95,7 @@ switch (args[0]) {
     if (!interrupt) return completed;
     return (async () => {
       // Wait for the simulated export to have created its partial file.
-      while (!(await readdir(join(home, "roots"))).some(name => existsSync(join(home, "roots", name, "root.tar")))) {
+      while (!existsSync(join(directory, "export-waiting"))) {
         t.signal.throwIfAborted();
         if (child.exitCode !== null) return completed;
         await new Promise(resolve => setTimeout(resolve, 10));

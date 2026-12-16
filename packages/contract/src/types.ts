@@ -278,6 +278,8 @@ export interface ProviderCapabilities {
     readonly artifactManifest: Sha256;
   };
   readonly backends: readonly Backend[];
+  /** A detected native backend can still refuse jobs when it cannot allocate work disks. */
+  readonly nativeAdmissionRefusal?: string;
   readonly unavailable: readonly {
     readonly kind: BackendKind;
     readonly why: string;

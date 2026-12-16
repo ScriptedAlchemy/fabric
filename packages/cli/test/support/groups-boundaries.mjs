@@ -14,14 +14,17 @@ export async function attachImage(fleet, request, reference, _platform, signal, 
     image: { reference, identity: "sha256:" + "2".repeat(64), platform: "linux/arm64" } };
 }
 
-export async function publishExport(_home, publication) {
-  const { name } = publication;
-  exports.set(name, publication);
-  return { response: { destroy() { exports.delete(name); } } };
+export async function publishExport(_home, publication, publicationId) {
+  const entry = { ...publication, publicationId };
+  exports.set(entry.name, entry);
+  return { response: { destroy() {
+    if (exports.get(entry.name) === entry) exports.delete(entry.name);
+  } } };
 }
 
-export async function withdrawExport(_home, name) {
+export async function withdrawExport(_home, name, publicationId) {
   calls.withdrawals.push(name);
   await calls.onWithdraw?.(exports.get(name));
+  if (publicationId !== undefined && exports.get(name)?.publicationId !== publicationId) return false;
   return exports.delete(name);
 }

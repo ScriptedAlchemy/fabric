@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import fs, { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -22,7 +22,7 @@ hooks.deregister();
 const all = { budgetMiB: 0, days: 7 };
 
 async function fixture(t) {
-  const home = await mkdtemp(join(tmpdir(), "fabric-storage-"));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-storage-")));
   t.after(() => rm(home, { recursive: true, force: true }));
   const cacheDir = join(home, "image-archives");
   const bytes = tar([{ path: "test", data: "fixture" }]);
@@ -325,4 +325,111 @@ test("cleanup during an export and disposal after an interruption preserve forei
   assert.equal((await manageCache(home, all, false)).actions[0].action, "removed");
   assert.equal(await readFile(note, "utf8"), "separate user file");
   assert.equal(await readFile(join(directory, "notes"), "utf8"), "foreign");
+});
+
+test("unreadable manifests and subtrees leave other images reclaimable", async t => {
+  const { home, publish } = await fixture(t);
+  const good = await realpath(await publish("a"));
+  const bad = await realpath(await publish("b"));
+  const metadata = join(bad, "archive.json");
+  const blocked = join(await realpath(home), "protected-subtree");
+  await mkdir(blocked);
+  await writeFile(join(blocked, "secret"), "keep me");
+  // Exercise the same failure when CI runs as root.
+  for (const [method, denied] of [["open", metadata], ["readdir", blocked]]) {
+    const original = fs[method];
+    const hook = t.mock.method(fs, method, async (path, ...args) => {
+      if (path === denied) throw Object.assign(new Error("permission denied"), { code: "EACCES", path });
+      return original(path, ...args);
+    });
+    t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  }
+  syncBuiltinESMExports();
+  const overview = await storageOverview(home);
+  assert.equal(overview.incomplete, true);
+  assert.deepEqual(overview.unreadablePaths, [metadata, blocked].sort());
+  assert.ok(overview.usage.some(row => row.name === "protected-subtree" && row.incomplete));
+  const cleaned = await manageCache(home, all, false);
+  assert.deepEqual(cleaned.unreadablePaths, [metadata]);
+  assert.deepEqual(cleaned.actions.map(row => [row.path, row.action]), [[good, "removed"]]);
+  assert.deepEqual((await readdir(bad)).sort(), ["archive.json", "root.tar"]);
+  assert.equal(await readFile(join(blocked, "secret"), "utf8"), "keep me");
+});
+
+test("an alias FABRIC_HOME is resolved once and flags override invalid environment values independently", async t => {
+  const { home: real, publish } = await fixture(t);
+  const alias = real + "-alias";
+  await symlink(real, alias);
+  t.after(() => rm(alias, { force: true }));
+  await publish("a");
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: alias });
+  const log = t.mock.method(console, "log", () => {});
+  const run = async (command, ...args) => {
+    log.mock.resetCalls();
+    assert.equal(await storageCommand(command, args), 0);
+    return JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  };
+  const overview = await run("storage", "--json");
+  assert.equal(overview.home, await realpath(real));
+  assert.equal(overview.images.length, 1);
+  process.env.FABRIC_CACHE_MIB = "bad";
+  process.env.FABRIC_CACHE_DAYS = "also-bad";
+  const clean = await run("clean", "--budget-mib", "0", "--older-than-days", "0", "--dry-run", "--json");
+  assert.equal(clean.home, await realpath(real));
+  assert.equal(clean.policy.budgetMiB, 0);
+  assert.equal(clean.policy.days, 0);
+  assert.equal(clean.actions[0].action, "would remove");
+  await assert.rejects(storageCommand("storage", []), /FABRIC_CACHE_MIB/);
+  await assert.rejects(storageCommand("clean", ["--budget-mib", "0"]), /FABRIC_CACHE_DAYS/);
+  delete process.env.FABRIC_CACHE_MIB;
+  delete process.env.FABRIC_CACHE_DAYS;
+  await assert.rejects(storageCommand("clean", ["--budget-mib", "nope"]), /--budget-mib/);
+  await assert.rejects(storageCommand("clean", ["--older-than-days", "nope"]), /--older-than-days/);
+});
+
+test("storage labels function-specific disks and attributes shared inodes to verified images first", async t => {
+  const { home, publish } = await fixture(t);
+  const workDisks = join(home, "work-disks");
+  await mkdir(workDisks);
+  await writeFile(join(workDisks, "guest-root"), Buffer.alloc(64 * 1024));
+  const environment = join(home, "environments");
+  await mkdir(environment);
+  const local = join(environment, "workspace");
+  await writeFile(local, "keep");
+  await link(join(await publish(), "root.tar"), join(environment, "linked-archive"));
+  const overview = await storageOverview(home);
+  const work = overview.usage.find(row => row.name === "work-disks");
+  assert.equal(work.owner, "guest work disks");
+  const env = overview.usage.find(row => row.name === "environments");
+  assert.equal(env.owner, "environments and snapshots");
+  assert.equal(env.bytes, await allocated(environment, local), "the linked image inode is attributed to image-archives first");
+  const archiveRow = overview.usage.find(row => row.name === "image-archives");
+  assert.ok(archiveRow.bytes >= overview.cacheBytes);
+  assert.equal(overview.images.length, 1);
+  assert.equal(overview.cacheBytes, overview.images[0].bytes);
+  assert.equal(overview.total, overview.usage.reduce((sum, row) => sum + row.bytes, 0));
+});
+
+test("explicit clean includes dead Span scratch actions and text reasons without manageCache side effects", async t => {
+  const { home } = await fixture(t);
+  const staging = join(home, "staging", "span");
+  const publicationId = "00000000-0000-4000-8000-000000000000";
+  const scratch = join(staging, `span-run-${publicationId}`);
+  await mkdir(scratch, { recursive: true, mode: 0o700 });
+  const scratchInfo = await lstat(scratch, { bigint: true });
+  await writeFile(join(scratch, "owner"), JSON.stringify({
+    identity: `${scratchInfo.dev}:${scratchInfo.ino}:${scratchInfo.birthtimeNs}`, publicationId, pid: 2_147_483_647,
+  }), { mode: 0o600 });
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  await manageCache(home, all, false);
+  const log = t.mock.method(console, "log", () => {});
+  assert.equal(await storageCommand("clean", ["--dry-run", "--json"]), 0);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.deepEqual(result.scratch, [{ path: await realpath(scratch), action: "would remove" }]);
+  assert.ok(await lstat(scratch));
+  log.mock.resetCalls();
+  assert.equal(await storageCommand("clean", ["--dry-run"]), 0);
+  const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  assert.match(text, /would remove.*span-run-/);
+  assert.match(text, /span scratch/);
 });

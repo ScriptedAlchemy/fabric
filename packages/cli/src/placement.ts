@@ -1,5 +1,7 @@
 import { placeFleetJob } from "@fabric/client/provider-pool";
-import type { ProviderView, ReadyProviderView } from "@fabric/contract";
+import { guestPlatform } from "@fabric/contract";
+import type { GuestArchitecture, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { GuestSize } from "./local.ts";
 import type { Job } from "./jobs.ts";
 
@@ -10,10 +12,16 @@ function median(values: number[]) {
 }
 
 export function preferSpan(jobs: readonly Job[], workload: string) {
-  const matching = jobs.filter(job => job.workload === workload && job.finished !== undefined);
+  // History is ordered by start time. Overlapping jobs can finish in a different order.
+  const matching = jobs.filter(job => job.workload === workload && job.finished !== undefined)
+    .sort((a, b) => b.finished! - a.finished!);
+  const here = (reason: string) => ({ distributed: false, reason });
+  const latest = matching[0];
+  if (latest?.state === "unknown" || latest?.state === "lost") {
+    return here(`The last matching job ended with status ${latest.state}. Check for side effects before retrying. Running locally.`);
+  }
   const local = matching.filter(job => job.mode === "local" && job.state === "succeeded").slice(0, 5);
   const spans = matching.filter(job => job.mode === "span").slice(0, 5);
-  const here = (reason: string) => ({ distributed: false, reason });
   if (!local.length) return here("No successful local history yet. Establishing a local baseline.");
   if (spans.length && spans[0]!.state !== "succeeded") return here("The last distributed run did not succeed. Use --distributed to try again.");
   if (!spans.length) return { distributed: true, reason: "A local result is available. Trying eligible child processes on the fleet for this invocation." };
@@ -30,16 +38,24 @@ export function eligibleMembers(views: readonly ProviderView[], size: GuestSize,
     if (view.state !== "ready") return false;
     const { architecture, backends } = view.capabilities;
     const canBootNative = architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
-    if (native && (!canBootNative || !view.offer.roots || (size.memoryMiB ?? 2048) < 128)) return false;
+    const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
+    if (native && (!canBootNative || !view.offer.roots || memory < nativeVmMinimumMiB)) return false;
+    // An unpinned ARM64 member uses native admission unless the guest is too small.
+    if (canBootNative && memory >= nativeVmMinimumMiB && view.capabilities.nativeAdmissionRefusal) return false;
     const backend = native ? "native-vm" : canBootNative ? undefined : "wasm";
     return !!placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],
       ...size, ...(backend && { backend }) }, [view]);
   }).sort((a, b) => a.capabilities.name.localeCompare(b.capabilities.name) || a.capabilities.id.localeCompare(b.capabilities.id));
 }
 
-export async function automaticPlacement(jobs: readonly Job[], workload: string, size: GuestSize, native: boolean) {
+export async function automaticPlacement(
+  jobs: readonly Job[], workload: string, size: GuestSize, native: boolean, architecture?: GuestArchitecture,
+) {
   const choice = preferSpan(jobs, workload);
   if (!choice.distributed) return { reason: choice.reason };
+  if (native && architecture !== undefined && architecture !== "arm64") {
+    return { reason: `Running locally for ${guestPlatform(architecture)}. Native Span agents require an ARM64 guest.` };
+  }
   const { discoverMembership } = await import("./enrollment.ts");
   const membership = await discoverMembership().catch(error => {
     if (error.cause?.code !== "ENOENT" && error.cause?.code !== "ECONNREFUSED") throw error;

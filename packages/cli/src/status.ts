@@ -17,6 +17,7 @@ export function machineStatus(view: ProviderView) {
   return {
     name: c.name, id: c.id, state: view.state, architecture: c.architecture, platform: c.platform,
     backends: c.backends.map(backend => backend.kind), unavailable: c.unavailable, workspaces: c.workspaces,
+    ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
     hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
     freeMemoryMiB: offer.freeMemoryMiB, maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, sampledAt: offer.at,
   };
@@ -54,21 +55,26 @@ export async function status(home = fabricHome(), layout?: ServiceLayout) {
   }
 }
 
-export async function statusCommand(args: string[]) {
+export function capacitySummary(m: { freeCores: number; cores: number }) {
+  return `${m.freeCores} CPUs free · up to ${m.cores} vCPUs per guest`;
+}
+
+export async function statusCommand(args: string[], activeJobs = false) {
   const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
   const layout = process.platform === "linux" || process.platform === "darwin" ? (await import("./service.ts")).serviceLayout() : undefined;
   const result = await status(fabricHome(), layout);
   if (values.json) console.log(JSON.stringify(result));
-  else if (!result.name) console.log(result.message);
+  else if (!result.name) console.log(activeJobs ? "Fleet capacity unavailable · showing active jobs from this machine" : result.message);
   else {
     console.log(result.name + " · available guest capacity");
     for (const m of result.machines) {
       if (m.state !== "ready") console.log(m.name, m.state, m.why, m.fix ?? "");
       else {
-        console.log(m.name, m.architecture, m.backends.join(", "), `${m.freeCores}/${m.cores} CPUs free`,
+        console.log(m.name, m.architecture, m.backends.join(", "), capacitySummary(m),
           `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free` +
           (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
         for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");
+        if (m.nativeAdmissionRefusal) console.log("  Native jobs blocked ·", m.nativeAdmissionRefusal);
         if (m.workspaces.length) console.log("  Trusted host workspaces ·", m.workspaces.join(", "));
       }
     }
@@ -85,8 +91,8 @@ export async function discoverCommand(args: string[], browse?: typeof import("@f
   else if (!candidates.length) console.log("No announcements received. Run fabric add --available on a new machine or use fabric add HOST.");
   else {
     console.log("Nearby announcements · verify the provider ID on the other machine before pairing");
-    for (const candidate of candidates) console.log(candidate.origin, candidate.id);
-    console.log("Use fabric add --nearby PROVIDER_ID for a waiting machine. See fabric status for enrolled capacity.");
+    for (const candidate of candidates) console.log(candidate.origin, "· fabric add --nearby", candidate.id);
+    console.log("Run the matching command for a waiting machine. See fabric status for enrolled capacity.");
   }
   return 0;
 }

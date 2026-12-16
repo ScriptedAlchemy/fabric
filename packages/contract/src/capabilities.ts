@@ -89,7 +89,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
-    ["schema", "id", "name", "platform", "architecture", "release", "backends", "unavailable", "limits", "workspaces"],
+    ["schema", "id", "name", "platform", "architecture", "release", "backends", "unavailable", "nativeAdmissionRefusal", "limits", "workspaces"],
     path,
   );
   if (unexpected) return unexpected;
@@ -153,6 +153,11 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     }
   }
 
+  const refusal = optionalStringField(record.value, "nativeAdmissionRefusal", path);
+  if (!refusal.ok) return refusal;
+  if (refusal.value && !availableKinds.has("native-vm")) {
+    return fail(child(path, "nativeAdmissionRefusal"), "invalid-value", "Native admission requires a native backend.");
+  }
   const limitsPath = child(path, "limits");
   const limitsRecord = requiredAt(record.value, "limits", path, recordAt);
   if (!limitsRecord.ok) return limitsRecord;
@@ -198,6 +203,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     },
     backends,
     unavailable: unavailable.value,
+    ...(refusal.value && { nativeAdmissionRefusal: refusal.value }),
     limits: {
       cores: limits.cores!,
       capacitySlots: limits.capacitySlots!,

@@ -35,8 +35,11 @@ export async function serveDashboard(control: Control) {
       if (path === "/jobs") res.end(JSON.stringify(await control.jobs()));
       else if (path === "/machines") res.end(JSON.stringify(await control.status()));
       else if (path === "/storage") res.end(JSON.stringify(await control.storage()));
-      else if (id) res.end(JSON.stringify((await control.logs(id)).toString()));
-      else res.writeHead(404).end();
+      else if (id) {
+        const output = await control.logs(id);
+        res.setHeader("content-type", "application/octet-stream");
+        res.end(output);
+      } else res.writeHead(404).end();
     } catch (error) {
       res.writeHead(502).end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
     }

@@ -104,6 +104,15 @@ function isMissing(error: unknown) {
   return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function recordedInstallCommand(record: ServiceRecord): string {
+  const command = [record.command, ...record.args].map(shellQuote).join(" ");
+  return `cd ${shellQuote(record.cwd)} && FABRIC_HOME=${shellQuote(record.home)} fabric service install ${command}`;
+}
+
 function groupWarning(missing: readonly string[], uid: number): string | undefined {
   if (missing.length === 0) return undefined;
   const which = missing.join(", ");
@@ -477,6 +486,35 @@ export function serviceFile(layout: ServiceLayout) {
   return layout.platform === "linux" ? layout.unitPath : layout.plistPath;
 }
 
+/** A saved record without its unit can outlive both the provider and the manager's cached definition. */
+async function missingServiceRecovery(layout: ServiceLayout, record: ServiceRecord, run: CommandRunner) {
+  const file = serviceFile(layout);
+  const linux = layout.platform === "linux";
+  const agent = `gui/${layout.uid}/fabric`;
+  const headline = `The service record at ${layout.recordPath} is intact, but ${file} is missing.`;
+  const inspect = linux ? "systemctl --user show fabric.service --property=LoadState --property=FragmentPath"
+    : `launchctl print ${agent}`;
+  const check = `Verify ownership and compare the recorded command and path with the manager's entry.\n  ${inspect}`;
+  const restore = `Once the manager no longer lists the service, restore it from the same installation.\n  ${recordedInstallCommand(record)}`;
+
+  const result = await (linux
+    ? run("systemctl", ["--user", "show", "fabric.service", "--property=LoadState", "--property=FragmentPath"])
+    : run("launchctl", ["print", agent])).catch(() => undefined);
+  const state = linux && result?.code === 0 ? /^(?:LoadState=)?(loaded|not-found)$/m.exec(result.stdout)?.[1] : undefined;
+  if (linux ? state === "not-found" : result?.code === 113) return;
+  if (!result || result.code !== 0 || linux && state !== "loaded") {
+    return `${headline} Could not check the ${linux ? "systemd user manager" : "launchd GUI session"}.\n${check}`;
+  }
+  const path = (linux ? /^FragmentPath=(.+)$/m : /^\s*path\s*=\s*(.+)$/m).exec(result.stdout)?.[1]?.trim().replace(/ \(deleted\)$/, "");
+  if (!path) return `${headline} The service is loaded but its path is unknown.\n${check}`;
+  if (path !== file) return `${headline} The manager points to a different file at ${path}. Inspect that service before changing anything.`;
+  const clear = linux
+    ? "Reload the manager with systemctl --user daemon-reload. If the unit remains loaded, stopping it interrupts active jobs. " +
+      "When ready, run systemctl --user stop fabric.service and repeat the reload."
+    : `Unloading the cached agent interrupts active jobs. When ready, run launchctl bootout ${agent}.`;
+  return `${headline} The manager still has it loaded.\n${check}\nOnly if both match, proceed with recovery. ${clear}\n${restore}`;
+}
+
 function serviceDefinition(layout: ServiceLayout, record: ServiceRecord) {
   return layout.platform === "linux" ? systemdUnit(record, layout.recordPath) : launchdPlist(record, layout.recordPath);
 }
@@ -506,11 +544,11 @@ async function serviceFiles(layout: ServiceLayout) {
   return { record, complete: Boolean(definition) };
 }
 
-export async function existingService(layout: ServiceLayout) {
+export async function existingService(layout: ServiceLayout, run: CommandRunner = defaultRun): Promise<ServiceRecord | undefined> {
   const files = await serviceFiles(layout);
   if (files && !files.complete) {
-    throw new Error(`The service record for ${files.record.home} exists, but ${serviceFile(layout)} is missing. ` +
-      `Inspect ${layout.recordPath} and repeat fabric service install with the recorded command, options and working directory.`);
+    throw new Error(await missingServiceRecovery(layout, files.record, run) ??
+      `The service record at ${layout.recordPath} is intact, but ${serviceFile(layout)} is missing. Restore it with the same installation.\n  ${recordedInstallCommand(files.record)}`);
   }
   return files?.record;
 }
@@ -555,6 +593,10 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
   if (previous && !previous.complete && !isDeepStrictEqual(previous.record, record)) {
     throw new Error(`The service definition is missing. Restore it with the same installation and settings recorded in ${layout.recordPath}.`);
   }
+  if (previous && !previous.complete) {
+    const recovery = await missingServiceRecovery(layout, previous.record, run);
+    if (recovery) throw new Error(recovery);
+  }
   if (!previous?.complete) await checkFreshService(layout, run);
   await mkdir(dirname(layout.logPath), { recursive: true });
   const saved = { path: layout.recordPath, data: `${JSON.stringify(record, null, 2)}\n`, mode: 0o600 };
@@ -584,7 +626,7 @@ async function activateService(layout: ServiceLayout, record: ServiceRecord, run
 
 async function installedLayout(deps: ServiceDeps) {
   const layout = layoutOf(deps);
-  if (!await existingService(layout)) throw new Error("No Fabric service is installed for this user.");
+  if (!await existingService(layout, runnerOf(deps))) throw new Error("No Fabric service is installed for this user.");
   return layout;
 }
 

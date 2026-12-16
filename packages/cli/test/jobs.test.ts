@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,6 +28,49 @@ test("project shorthand forwards command flags, infers a runtime and preserves t
   assert.deepEqual(explicit.localMounts, []);
   assert.throws(() => parseRunArgs(["--distributed", "--on", "peer", "echo"]), /Choose one/);
   assert.throws(() => parseRunArgs(["--project", ".", "--mount", "./foo:/workspace", "echo"]), /already occupies/);
+  for (const flags of [["--local"], ["--preset", "local"]]) {
+    assert.throws(() => parseRunArgs([...flags, "--network", "direct", "true"]), /only in a portable guest/);
+  }
+  assert.throws(() => parseRunArgs(["--network", "direct", "npm", "test"]), /without the inferred node:24-bookworm/);
+  const portable = parseRunArgs(["--preset", "portable", "--network", "direct", "--project", ".", "./tools/node"]);
+  assert.ok(!portable.help);
+  assert.equal(portable.image, undefined);
+  assert.equal(portable.network, "direct");
+});
+
+test("a symlink to home or the parent of future state cannot turn either into a project", async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-alias-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const user = join(root, "user"), alias = join(root, "alias"), project = join(user, "project");
+  await mkdir(project, { recursive: true });
+  await symlink(user, alias);
+  const preview = (cwd: string, state: string) => spawnSync(process.execPath, [mainModule, "run", "--dry-run", "true"],
+    { cwd, encoding: "utf8", env: { ...process.env, HOME: alias, FABRIC_HOME: state } });
+  assert.match(preview(user, join(root, "state")).stderr, /contain your home/);
+  assert.match(preview(project, join(alias, "project", "new", "state")).stderr, /separate from Fabric state/);
+  assert.equal(preview(project, join(root, "state")).status, 0);
+  assert.deepEqual(await readdir(project), []);
+});
+
+test("readers recognize an abandoned job even when another process holds its PID", async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-reused-pid-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "home"), alias = join(root, "alias");
+  using store = await history(home);
+  await symlink(home, alias);
+  using db = new DatabaseSync(join(home, "jobs.sqlite"));
+  await store.track(spec, t.signal, async job => {
+    const row = db.prepare("SELECT json_extract(details, '$.ownerStart') AS start FROM jobs").get();
+    if (!row?.start) { t.skip("requires a readable process start time"); return 0; }
+    using reader = await readHistory(alias);
+    assert.ok(reader);
+    assert.equal(reader.find(job.id).state, "starting");
+    db.exec("UPDATE jobs SET details=json_set(details, '$.ownerStart', 'earlier process')");
+    assert.equal(reader.find(job.id).state, "unknown");
+    assert.throws(() => store.cancel(job.id), /already ended/);
+    assert.match(store.find(job.id).problem!, /side effects/);
+    return 0;
+  });
 });
 
 test("a second CLI can inspect, read binary output and cancel only its selected live job", async t => {
@@ -46,6 +90,10 @@ test("a second CLI can inspect, read binary output and cancel only its selected 
     job.output(bytes);
     job.update({ state: "running" });
     assert.deepEqual(cli("logs", prefix), bytes);
+    const log = JSON.parse(cli("logs", prefix, "--json").toString());
+    assert.equal(log.encoding, "base64");
+    assert.deepEqual(Buffer.from(log.output, log.encoding), bytes);
+    assert.match(cli("top").toString(), /showing active jobs/);
     assert.equal(JSON.parse(cli("top", "--json").toString())[0].state, "running");
     assert.match(cli("explain", prefix).toString(), /pinned/);
     assert.deepEqual(db.prune(Date.now(), 0), []);
@@ -114,6 +162,55 @@ test("a nonzero CLI status cannot supply a missing guest exit code", async t => 
   }
 });
 
+test("pruning clears expired log contents and compacts large idle histories", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-history-prune-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using db = await history(home);
+  const file = join(home, "jobs.sqlite");
+  const log = Buffer.alloc(1024 * 1024, "private expired output");
+  const write = () => db.track(spec, t.signal, async job => { job.output(log); return 0; });
+  await write();
+  const marker = log.subarray(0, 64);
+  assert.ok((await readFile(file)).includes(marker));
+  db.prune(Date.now(), 0);
+  assert.ok(!(await readFile(file)).includes(marker));
+  for (let i = 0; i < 6; i++) await write();
+  const before = await stat(file);
+  await db.track(spec, t.signal, async job => {
+    job.output(Buffer.from("live"));
+    assert.equal(db.prune(Date.now(), 0, true).length, 6);
+    assert.equal(db.list().length, 7);
+    assert.equal(db.prune(Date.now(), 0).length, 6);
+    assert.equal(db.logs(job.id).toString(), "live");
+    assert.ok((await stat(file)).size >= before.size);
+    return 0;
+  });
+  db.prune(0, 99);
+  assert.ok((await stat(file)).size < before.size);
+  assert.equal(db.logs(db.list()[0]!.id).toString(), "live");
+});
+
+test("a follower can finish at exactly 1 MiB while the job is still running", { timeout: 30_000 }, async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-log-limit-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using db = await history(home);
+  await db.track(spec, t.signal, async job => {
+    const expected = Buffer.alloc(1024 * 1024, 42);
+    job.output(expected);
+    const child = spawn(process.execPath, [mainModule, "logs", job.id, "--follow"],
+      { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
+    const seen: Buffer[] = [], errors: Buffer[] = [];
+    child.stdout.on("data", bytes => seen.push(bytes));
+    child.stderr.on("data", bytes => errors.push(bytes));
+    const [code] = await once(child, "close");
+    assert.equal(code, 0, Buffer.concat(errors).toString());
+    assert.deepEqual(Buffer.concat(seen), expected);
+    assert.equal(Buffer.concat(errors).length, 0);
+    assert.equal(db.find(job.id).finished, undefined);
+    return 0;
+  });
+});
+
 test("automatic placement uses matching successful observations, useful remote work and explicit failure history", async () => {
   const { preferSpan } = await import("../src/placement.ts");
   const local = { ...spec, id: "first", mode: "local" as const, state: "succeeded", started: 0, finished: 1000 };
@@ -122,6 +219,13 @@ test("automatic placement uses matching successful observations, useful remote w
   assert.equal(preferSpan([local], "abc").distributed, true);
   assert.equal(preferSpan([local], "other").distributed, false);
   assert.equal(preferSpan([span, local], "abc").distributed, true);
+  for (const state of ["unknown", "lost"]) {
+    const uncertain = { ...local, id: "third", state, started: 1001, finished: 1100 };
+    assert.equal(preferSpan([uncertain, local], "abc").distributed, false);
+    assert.equal(preferSpan([uncertain, span, local], "abc").distributed, false);
+    assert.equal(preferSpan([{ ...uncertain, workload: "other" }, span, local], "abc").distributed, true);
+    assert.equal(preferSpan([{ ...local, started: 1200, finished: 2200 }, uncertain, span], "abc").distributed, true);
+  }
   assert.equal(preferSpan([{ ...span, remoteProcesses: 0 }, local], "abc").distributed, false);
   assert.equal(preferSpan([{ ...span, finished: 1020 }, local], "abc").distributed, false);
   assert.equal(preferSpan([{ ...span, state: "unknown" }, span, local], "abc").distributed, false);
@@ -134,8 +238,9 @@ test("the dashboard serves only its own authenticated page and reads job output 
   const home = await mkdtemp(join(tmpdir(), "fabric-ui-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   using db = await history(home);
+  const output = Buffer.concat([Buffer.from("sensitive output"), Buffer.of(0, 255, 42)]);
   await db.track(spec, t.signal, async job => {
-    job.output(Buffer.from("sensitive output"));
+    job.output(output);
     return 7;
   });
   await using server = await serveDashboard(openControl({ home }));
@@ -149,7 +254,9 @@ test("the dashboard serves only its own authenticated page and reads job output 
   const read = (path: string) => fetch(origin + path, { method: "POST", headers }).then(reply => reply.json());
   const [job] = await read("/jobs");
   assert.equal(job.exitCode, 7);
-  assert.equal(await read("/logs/" + job.id), "sensitive output");
+  const log = await fetch(origin + "/logs/" + job.id, { method: "POST", headers });
+  assert.equal(log.headers.get("content-type"), "application/octet-stream");
+  assert.deepEqual(Buffer.from(await log.arrayBuffer()), output);
   assert.equal((await read("/machines")).name, null);
   assert.equal((await read("/storage")).usage[0].owner, "history");
 });

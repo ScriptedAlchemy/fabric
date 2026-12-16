@@ -28,6 +28,11 @@ async function dashboard({ onTestFinished }: TestContext, replies: Record<string
       requests.push(path);
       const value = await replies[path];
       if (value instanceof Error) return Response.json({ error: value.message }, { status: 502 });
+      if (path.startsWith("/logs/") && (typeof value === "string" || value instanceof Uint8Array)) {
+        return new Response(typeof value === "string" ? value : Uint8Array.from(value), {
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
       return Response.json(value);
     },
   });
@@ -153,26 +158,27 @@ browser("failed jobs show the exit, reason, resources and clipped output safely,
 });
 
 browser("active logs advance through completion, stale reads are labelled and expired queues need attention", skipReason(reason), async t => {
-  const replies: Record<string, unknown> = { "/machines": fleet, "/jobs": [build, done], "/logs/a": "first", "/logs/b": "ok" };
+  const replies: Record<string, unknown> = { "/machines": fleet, "/jobs": [build, done], "/logs/a": "", "/logs/b": "ok" };
   const { find, refresh, filter } = await dashboard(t, replies);
+  await expect.poll(() => find("output").textContent).toBe("Waiting for output…");
   filter("alpha");
   expect(find("jobs").querySelectorAll("button")).toHaveLength(1);
   expect(find("count").textContent).toContain("1 active");
   replies["/machines"] = new Error("No connection");
-  replies["/logs/a"] = "second";
+  replies["/logs/a"] = Uint8Array.of(0x41, 0, 0xff, 0xe2, 0x82);
   await refresh();
   expect(find("machine-error").textContent).toContain("No connection");
   expect(find("machine-error").textContent).toContain("snapshot");
-  await expect.poll(() => find("output").textContent).toBe("second");
+  await expect.poll(() => find("output").textContent).toBe("Binary output (base64)\nQQD/4oI=");
   replies["/machines"] = fleet;
   replies["/jobs"] = [{ ...build, placement: "alpha", finished: 90, state: "queued", problem: "No capacity" }, done];
-  replies["/logs/a"] = "final";
+  replies["/logs/a"] = "\uFEFFfinal ✓";
   await refresh();
   expect(find("machine-error").textContent).toBe("");
   expect(find("outcome").textContent).toBe("Queue expired");
   expect(find("notice").textContent).toContain("--deadline");
   expect(find("count").textContent).toContain("0 active");
-  await expect.poll(() => find("output").textContent).toBe("final");
+  await expect.poll(() => find("output").textContent).toBe("\uFEFFfinal ✓");
   filter("");
   const state = find("state") as HTMLSelectElement;
   state.value = "issues";

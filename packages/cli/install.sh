@@ -59,22 +59,50 @@ mkdir -p "$prefix/lib" "$prefix/bin"
 [ ! -e "$bin" ] && [ ! -L "$bin" ] || fail "$bin already exists. Check the existing command or set FABRIC_INSTALL_PREFIX to another directory."
 mkdir "$install_dir" || fail "Cannot create $install_dir. Check for an earlier installation or set FABRIC_INSTALL_PREFIX to another directory."
 scratch=
-published=
 cleanup() {
   [ -z "$scratch" ] || rm -rf -- "$scratch"
-  [ -n "$published" ] || rm -rf -- "$install_dir"
+  # The executable link is the commit point, including when a signal arrives
+  # before the shell returns from creating it.
+  if [ -L "$bin" ] || [ ! "$bin" -ef "$install_dir/fabric" ]; then
+    rm -rf -- "$install_dir"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 scratch=$(mktemp -d "$install_dir/.setup.XXXXXXXX")
 TMPDIR="$scratch"
 export TMPDIR
-if command -v node >/dev/null && command -v npm >/dev/null && node -e '
+runtime="$install_dir/runtime/bin/node"
+check_node() { "$1" -e '
   const [major, minor] = process.versions.node.split(".").map(Number)
   process.exit((major > 24 || major === 24 && minor >= 20) && typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function" ? 0 : 1)
-'; then
-  runtime=$(node -p 'process.execPath')
-else
+'; }
+stage_host_node() {
+  node -e '
+    const fs = require("node:fs")
+    const path = require("node:path")
+    const { execFileSync } = require("node:child_process")
+    const target = process.argv[1]
+    const executable = fs.realpathSync(process.execPath)
+    const sourceLib = path.resolve(path.dirname(executable), "../lib") + path.sep
+    const targetLib = path.resolve(path.dirname(target), "../lib")
+    function copy(source, destination) {
+      fs.mkdirSync(path.dirname(destination), { recursive: true })
+      fs.copyFileSync(source, destination, fs.constants.COPYFILE_FICLONE)
+    }
+    copy(executable, target)
+    // Shared Node builds can load libnode beside their executable at runtime.
+    if (!["/usr/lib/", "/usr/local/lib/", "/lib/"].includes(sourceLib)) {
+      for (const library of process.report.getReport().sharedObjects) {
+        if (library.startsWith(sourceLib)) copy(library, path.join(targetLib, library.slice(sourceLib.length)))
+      }
+      const loaded = JSON.parse(execFileSync(target, ["-p", "JSON.stringify(process.report.getReport().sharedObjects)"], { encoding: "utf8" }))
+      if (loaded.some(library => library.startsWith(sourceLib))) process.exit(1)
+    }
+  ' "$runtime"
+}
+if ! { command -v node >/dev/null && command -v npm >/dev/null && check_node node &&
+       stage_host_node && check_node "$runtime"; } 2>"$scratch/runtime-check"; then
   version=v26.12.1
   case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) fail "A private Node runtime is available on Linux and macOS." ;; esac
   case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=x64 ;; *) fail "Install Node 24.20 or later for this processor." ;; esac
@@ -88,9 +116,9 @@ else
   if command -v sha256sum >/dev/null; then actual=$(sha256sum < "$scratch/$archive")
   else actual=$(shasum -a 256 < "$scratch/$archive"); fi
   [ "${actual%% *}" = "$expected" ] || fail "Node archive SHA-256 mismatch."
+  rm -rf -- "$install_dir/runtime"
   mkdir "$install_dir/runtime"
   tar -xzf "$scratch/$archive" --strip-components=1 -C "$install_dir/runtime"
-  runtime="$install_dir/runtime/bin/node"
   PATH="$install_dir/runtime/bin:$PATH"
   export PATH
 fi
@@ -105,13 +133,14 @@ npm_config_cache="$scratch/npm-cache" npm install --prefix "$install_dir/app" --
     process.exit(1)
   }
 ' "$install_dir/app/node_modules"
-ln -s "$runtime" "$install_dir/node"
+ln -s runtime/bin/node "$install_dir/node"
 if [ -n "${release:-}" ] && [ "${FABRIC_TRANSIENT_RELEASE:-}" != 1 ]; then
   ln -s "$release" "$install_dir/release"
 fi
 if [ -n "$native_source" ]; then
-  case "$(uname -s):$(uname -m)" in
-    Darwin:arm64) variant=arm64; "$runtime" "$native_source/scripts/build-native.mjs" "$install_dir/app/node_modules/@fabric/cli/remote" ;;
+  os=$(uname -s)
+  case "$os:$(uname -m)" in
+    Darwin:arm64) variant=arm64 ;;
     Linux:aarch64|Linux:arm64)
       variant=arm64
       if [ "$(getconf PAGESIZE)" = 65536 ]; then variant=arm64-64k; fi ;;
@@ -119,10 +148,14 @@ if [ -n "$native_source" ]; then
     *) fail "Native guests need ARM64 macOS or Linux on ARM64 or x86-64." ;;
   esac
   image="$native_source/build/native-vm/$variant"
-  if [ -f "$image/manifest.json" ]; then
+  if [ -e "$image/manifest.json" ] || [ -L "$image/manifest.json" ]; then
+    "$runtime" "$native_source/scripts/native-image-check.mjs" "$image" "$variant"
     ln -s "$image" "$install_dir/native-vm"
   else
     NATIVE_VM_IMAGE_DIR="$install_dir/native-vm" "$native_source/scripts/build-native-vm-image.sh" "$variant"
+  fi
+  if [ "$os" = Darwin ]; then
+    "$runtime" "$native_source/scripts/build-native.mjs" --vz-only "$install_dir/app/node_modules/@fabric/cli/remote"
   fi
   FABRIC_NATIVE_IMAGE_DIR="$install_dir/native-vm"
   export FABRIC_NATIVE_IMAGE_DIR
@@ -138,7 +171,7 @@ if [ -d "$base/native-vm" ]; then
   FABRIC_NATIVE_IMAGE_DIR=${FABRIC_NATIVE_IMAGE_DIR:-"$base/native-vm"}
   export FABRIC_NATIVE_IMAGE_DIR
 fi
-exec "$base/node" "$base/app/node_modules/@fabric/cli/dist/cli/main.mjs" "$@"
+exec "$base/runtime/bin/node" "$base/app/node_modules/@fabric/cli/dist/cli/main.mjs" "$@"
 LAUNCH
 chmod 755 "$install_dir/fabric"
 if ! "$runtime" "$install_dir/app/node_modules/@fabric/cli/dist/cli/main.mjs" doctor > "$scratch/doctor"; then
@@ -150,7 +183,6 @@ if [ -n "$native_source" ]; then
   grep -q '^native-vm (native) ready' "$scratch/doctor" || fail "The native guest runtime is unavailable on this machine."
 fi
 "$runtime" -e 'require("node:fs").linkSync(process.argv[1], process.argv[2])' "$install_dir/fabric" "$bin"
-published=yes
 echo "Installed $bin."
 if [ "${FABRIC_TRANSIENT_RELEASE:-}" != 1 ]; then
   echo "Add $prefix/bin to PATH, then run fabric init on the first machine."

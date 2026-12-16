@@ -284,11 +284,9 @@ export function createFabric(options: { home?: string; project?: string; manifes
     },
     async actor(name: string, definition?: ActorDefinition) {
       lifetime.signal.throwIfAborted();
-      const actor = await retain(openActor(home, name, definition, (env, [file, ...args], stdin, signal, onJob) => {
-        const job = environment(env).submit(file!, args, { stdin, ...(signal && { signal }) });
-        job.id.then(onJob, () => {});
-        return job.result;
-      }, lifetime.signal));
+      const actor = await retain(openActor(home, name, definition, (env, argv, stdin, signal, onJob, ticket) =>
+        cli(["env", "exec", env, "--report-fd", "3", "--actor-dispatch", ticket, "--stdin", "--", ...argv],
+          { stdin, ...(signal && { signal }) }, onJob), lifetime.signal));
       return {
         ...actor,
         async call(message: Parameters<typeof actor.call>[0], options?: Parameters<typeof actor.call>[1]) {

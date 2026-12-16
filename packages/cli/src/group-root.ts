@@ -320,7 +320,7 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
           const workspace = join(scratch, "workspace.tar");
           const { digest, baseline, observed } = await snapshotWorkspace(directory, root, workspace, owner, signal);
           prepared = await prepareContainerArchive(identity(digest), image.platform, reference,
-            archive => composeWorkspaceArchive(base.archive, workspace, archive, signal), { cacheDir, signal });
+            (_archive, file) => composeWorkspaceArchive(base.archive, workspace, file, signal), { cacheDir, signal });
           if (incremental) await saveIndex(path, { digest, rootMode: Number(root.mode & 0o1777n), entries: [...baseline],
             stamps: Array.from(observed, ([name, info]) => [name, stamp(info)]) });
           snapshot = { baseline, digest: incremental ? snapshotDigest(root, owner, baseline) : digest };

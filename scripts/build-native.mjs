@@ -1,22 +1,25 @@
 // Build native artifacts after Rsbuild and record their digests for this platform.
 // The local macOS backend uses unkernel-vz.
-//   node scripts/build-native.mjs [dist directory] [--when-built]
+//   node scripts/build-native.mjs [dist directory] [--when-built | --vz-only]
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { federationDirectory } from "./federation-inputs.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dist = resolve(process.argv.slice(2).find(argument => !argument.startsWith("--")) ?? federationDirectory);
+const directory = process.argv.slice(2).find(argument => !argument.startsWith("--"));
+const dist = resolve(directory ?? (await import("./federation-inputs.mjs")).federationDirectory);
 const key = `${process.platform}-${process.arch}`;
 const nodeHeaders = resolve(dirname(process.execPath), "../include/node");
 const out = join(dist, "node/native", key);
 const manifestPath = join(dist, "node/native/manifest.json");
 // `npm test` passes --when-built, so a clone with no federation build still runs its source tests.
 const whenBuilt = process.argv.includes("--when-built");
-const peerSanitizer = process.env.FABRIC_PEER_SANITIZER;
+// A packed release already ships the published Linux Span assets.
+const vzOnly = process.argv.includes("--vz-only");
+if (vzOnly && key !== "darwin-arm64") throw new Error("--vz-only needs ARM64 macOS");
+const peerSanitizer = vzOnly ? undefined : process.env.FABRIC_PEER_SANITIZER;
 if (peerSanitizer !== undefined && !["address,undefined", "thread"].includes(peerSanitizer)) {
   throw new Error("FABRIC_PEER_SANITIZER must be address,undefined or thread");
 }
@@ -24,7 +27,7 @@ if (!existsSync(join(dist, "node/mf-manifest.json"))) {
   if (whenBuilt) process.exit(0);
   throw new Error(`Build the federation remote into ${dist} first`);
 }
-execFileSync(process.execPath, [join(root, "scripts/build-span.mjs"), dist], { stdio: "inherit" });
+if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-span.mjs"), dist], { stdio: "inherit" });
 mkdirSync(out, { recursive: true });
 
 // The helper needs the verbs and connection-manager development files. For OpenSSL it needs only the runtime
@@ -60,7 +63,7 @@ if (peerSanitizer && !targets.some(target => target.name === "fabric-peer-link")
 }
 
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
-manifest[key] = {};
+manifest[key] = vzOnly ? (manifest[key] ?? {}) : {};
 for (const target of targets) {
   const path = join(out, target.file);
   const [compiler, ...args] = target.command;

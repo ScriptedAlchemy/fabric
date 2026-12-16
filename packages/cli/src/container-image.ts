@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeJsonText } from "@fabric/contract";
@@ -9,14 +10,14 @@ import type { ContainerPlatform } from "@fabric/guest/root-image";
 import { isRecord } from "@fabric/contract/wire";
 import type { Command } from "./local.ts";
 
-function docker(args: string[], signal?: AbortSignal): Promise<string> {
+function docker(args: string[], signal?: AbortSignal, output?: FileHandle): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn("docker", args, { detached: true, signal, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("docker", args, { detached: true, signal, stdio: ["ignore", output?.fd ?? "pipe", "pipe"] });
     let stdout = "", stderr = "";
     let failure: Error | undefined;
-    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
-    child.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-32_768); });
+    child.stdout?.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr!.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-32_768); });
     child.on("error", error => { failure = error; });
     child.once("close", code => {
       if (signal?.aborted) reject(signal.reason);
@@ -106,12 +107,13 @@ async function withContainer<T>(image: ContainerImageReceipt, signal: AbortSigna
   }
 }
 
-export async function exportContainerImage(image: ContainerImage, archive: string, signal: AbortSignal) {
-  await withContainer(image, signal, async name => {
-    await docker(["export", "--output", archive, name], signal);
-  });
-  const { normalizeContainerArchive } = await import("@fabric/guest/root-image");
-  await normalizeContainerArchive(archive, image.cwd, signal);
+export function containerExporter(image: ContainerImage, signal: AbortSignal) {
+  return async (archive: string, file: FileHandle) => {
+    // Export directly into the inode recorded for crash recovery. Docker never reopens or replaces the path.
+    await withContainer(image, signal, name => docker(["export", name], signal, file));
+    const { normalizeContainerArchive } = await import("@fabric/guest/root-image");
+    await normalizeContainerArchive(archive, image.cwd, signal, file);
+  };
 }
 
 /**
@@ -120,7 +122,7 @@ export async function exportContainerImage(image: ContainerImage, archive: strin
  */
 export async function prepareImageArchive(image: ContainerImage, signal: AbortSignal, home: string) {
   const { prepareContainerArchive } = await import("@fabric/guest/root-image");
-  return prepareContainerArchive(image.identity, image.platform, image.reference, archive => exportContainerImage(image, archive, signal),
+  return prepareContainerArchive(image.identity, image.platform, image.reference, containerExporter(image, signal),
     { cacheDir: join(home, "image-archives"), signal });
 }
 

@@ -11,6 +11,10 @@ import { requestControl } from "./control-socket.ts";
 import { shareUsage, UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
+export const publicationIdHeader = "fabric-publication-id";
+
+export const validPublicationId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
 function grantTtl(value: string) {
   const match = /^(\d+)(ms|s|m|h)$/.exec(value);
@@ -62,11 +66,15 @@ function describedExport(value: unknown) {
     ...(snapshot && { snapshot: snapshot.value }) };
 }
 
-async function control(home: string, method: string, path: string, body?: unknown) {
+async function control(home: string, method: string, path: string, body?: unknown, publicationId?: string) {
   try {
     return await requestControl(home, {
       method, path,
-      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      headers: {
+        ...(body !== undefined && { "content-type": "application/json" }),
+        ...(publicationId !== undefined && { [publicationIdHeader]: publicationId }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
     });
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
@@ -113,8 +121,8 @@ function parseShareCommand(args: readonly string[]) {
 
 export async function publishExport(home: string, options: {
   name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number; snapshot?: true;
-}) {
-  const response = await control(home, "POST", "/exports", options);
+}, publicationId?: string) {
+  const response = await control(home, "POST", "/exports", options, publicationId);
   if (response.statusCode !== 200) {
     const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
     const message = body !== null && typeof body === "object" && "error" in body ? String(body.error) : `The provider refused the export (HTTP ${response.statusCode}).`;
@@ -163,12 +171,15 @@ export async function shareCommand(args: readonly string[], log = console.log, s
   return 0;
 }
 
-/** Withdraw an export this provider publishes. Resolves once the provider has removed it, or false when it had none. */
-export async function withdrawExport(home: string, name: string) {
-  const response = await control(home, "DELETE", `/exports/${encodeURIComponent(name)}`);
+/** Withdraw a local export, optionally only the identified publication. Returns false when none matches. */
+export async function withdrawExport(home: string, name: string, publicationId?: string) {
+  // Older providers ignore unknown headers. Keep conditional cleanup away from their name-only route.
+  const route = publicationId === undefined ? "exports" : "publications";
+  const response = await control(home, "DELETE", `/${route}/${encodeURIComponent(name)}`, undefined, publicationId);
   const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
-  if (response.statusCode === 404) return false;
-  if (response.statusCode !== 200 || body === null || typeof body !== "object" || !("removed" in body) || body.removed !== true) {
+  const removed = body !== null && typeof body === "object" && "removed" in body ? body.removed : undefined;
+  if (response.statusCode === 404 && (removed === false || publicationId === undefined)) return false;
+  if (response.statusCode !== 200 || removed !== true) {
     throw new UsageError(`The provider refused to remove ${JSON.stringify(name)}.`);
   }
   return true;

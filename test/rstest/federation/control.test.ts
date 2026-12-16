@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -60,7 +60,7 @@ test.skipIf(Boolean(kernelMissing))("the HTTP control expose reads one submitter
   assert.deepEqual(await control.inspect(prefix), writer.find(prefix));
   assert.deepEqual(await control.logs(prefix), output);
   const disk = await control.storage();
-  assert.equal(disk.home, home);
+  assert.equal(disk.home, await realpath(home));
   assert.ok(disk.usage.some(row => row.name === "jobs.sqlite" && row.owner === "history" && row.bytes > 0));
 
   // Simulate a submitter that disappeared. Reading may diagnose the loss, but must not persist a repair.

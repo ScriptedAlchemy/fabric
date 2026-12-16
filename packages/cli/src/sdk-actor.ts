@@ -5,7 +5,8 @@ import { untilAbort } from "@fabric/client/abort";
 import { decodeJsonText } from "@fabric/contract";
 import type { JsonValue } from "@fabric/contract";
 import { privateDirectory } from "@fabric/provider/provider-identity";
-import { environmentName } from "./environment-store.ts";
+import { interruptedSession } from "./environment-session.ts";
+import { catalogLock, entryPath, environmentName, present, readRecord, registry, requireLock } from "./environment-store.ts";
 import type { CommandResult } from "./sdk-process.ts";
 
 export type ActorValue = JsonValue;
@@ -33,7 +34,10 @@ export class ActorOutcomeUnknown extends Error {
 }
 
 type Execute = (environment: string, command: readonly string[], input: string,
-  signal: AbortSignal | undefined, onJob: (id: string) => void) => Promise<CommandResult>;
+  signal: AbortSignal | undefined, onJob: (id: string) => void, ticket: string) => Promise<CommandResult>;
+
+export const environmentExecPreflight = "fabric: environment command not dispatched";
+export const environmentExecEnded = "fabric: environment command ended";
 
 function decode(text: string) {
   const result = decodeJsonText(text, { maxBytes: 1 << 20, maxNodes: 1 << 20 });
@@ -62,6 +66,9 @@ async function ledger(home: string) {
     CREATE TABLE IF NOT EXISTS actor_calls (
       name TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, owner INTEGER NOT NULL,
       status TEXT NOT NULL, reply TEXT, PRIMARY KEY(name,id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS actor_dispatches (
+      name TEXT PRIMARY KEY, ticket TEXT NOT NULL UNIQUE, owner INTEGER
     ) STRICT`);
   } catch (error) { db.close(); throw error; }
   return db;
@@ -79,6 +86,14 @@ function transaction<T>(db: DatabaseSync, action: () => T): T {
 function alive(pid: number) {
   try { process.kill(pid, 0); return true; }
   catch (error) { return !(error instanceof Error && "code" in error && error.code === "ESRCH"); }
+}
+
+export async function claimActorDispatch(home: string, ticket: string) {
+  // An orphaned CLI must claim its ticket before it can start a guest. Recovery retires that ticket in the ledger transaction.
+  using db = await ledger(home);
+  if (!db.prepare("UPDATE actor_dispatches SET owner=? WHERE ticket=? AND owner IS NULL").run(process.pid, ticket).changes) {
+    throw new Error("The actor no longer owns this command.");
+  }
 }
 
 function actorName(name: string) {
@@ -116,12 +131,14 @@ export async function openActor(home: string, name: string, definition: ActorDef
       throw new Error("The actor no longer owns this call.");
     }
     db.prepare("UPDATE actor_calls SET status='done',reply=? WHERE name=? AND id=?").run(reply, name, id);
+    db.prepare("DELETE FROM actor_dispatches WHERE name=?").run(name);
   }
   async function invoke(id: string, message: string, signal?: AbortSignal): Promise<ActorValue> {
     signal?.throwIfAborted();
     const digest = createHash("sha256").update(message).digest("hex");
     using db = await ledger(home);
     signal?.throwIfAborted();
+    const ticket = randomUUID();
     const prepared = transaction(db, () => {
       const { state, pending } = read(db);
       const call = db.prepare("SELECT digest,status,reply FROM actor_calls WHERE name=? AND id=?").get(name, id);
@@ -129,14 +146,16 @@ export async function openActor(home: string, name: string, definition: ActorDef
       if (call?.status === "done") return { reply: String(call.reply) };
       if (pending !== null) throw new Error(`Actor has an unresolved call ${pending}. Inspect its status before continuing.`);
       db.prepare("INSERT INTO actor_calls VALUES(?,?,?,?,'running',NULL)").run(name, id, digest, process.pid);
+      db.prepare("INSERT INTO actor_dispatches VALUES(?,?,NULL)").run(name, ticket);
       db.prepare("UPDATE actors SET pending=? WHERE name=?").run(id, name);
       return { state: String(state) };
     });
     if (prepared.reply !== undefined) return decode(prepared.reply);
     let jobId: string | undefined;
+    let result: CommandResult | undefined;
     try {
       const input = `{"id":${JSON.stringify(id)},"state":${prepared.state},"message":${message}}\n`;
-      const result = await execute(environment, command, input, signal, id => { jobId = id; });
+      result = await execute(environment, command, input, signal, id => { jobId = id; }, ticket);
       if (result.exitCode !== 0 || result.clipped.stdout) throw new Error(result.stderr.toString() || result.diagnostics || "The actor worker returned an incomplete response.");
       const response = decode(new TextDecoder("utf8", { fatal: true }).decode(result.stdout));
       if (!response || typeof response !== "object" || !("state" in response) || response.state === undefined || !("reply" in response) || response.reply === undefined) {
@@ -146,7 +165,21 @@ export async function openActor(home: string, name: string, definition: ActorDef
       transaction(db, () => commit(db, id, state, reply));
       return response.reply;
     } catch (error) {
-      db.prepare("UPDATE actor_calls SET status='unknown' WHERE name=? AND id=? AND status='running'").run(name, id);
+      const preflight = environmentExecPreflight + "\n";
+      const jobLine = `fabric: job ${jobId} · environment ${environment}\n`;
+      if (result?.exitCode && (result.diagnostics === preflight || jobId && result.diagnostics === jobLine + preflight)) {
+        transaction(db, () => {
+          if (!db.prepare("UPDATE actors SET pending=NULL WHERE name=? AND generation=? AND pending=?").run(name, generation, id).changes) {
+            throw new Error("The actor no longer owns this call.");
+          }
+          db.prepare("DELETE FROM actor_calls WHERE name=? AND id=?").run(name, id);
+          db.prepare("DELETE FROM actor_dispatches WHERE name=?").run(name);
+        });
+        throw error;
+      }
+      // A nonzero exit or an invalid reply leaves the result uncertain even when the worker has ended.
+      const ended = jobId && result?.diagnostics === jobLine + environmentExecEnded + "\n";
+      db.prepare("UPDATE actor_calls SET status=? WHERE name=? AND id=? AND status='running'").run(ended ? "ended" : "unknown", name, id);
       throw new ActorOutcomeUnknown(name, id, jobId, error);
     }
   }
@@ -178,11 +211,34 @@ export async function openActor(home: string, name: string, definition: ActorDef
     async recover(id: string, state: ActorValue, reply: ActorValue) {
       const committedState = encode(state), committedReply = encode(reply);
       using db = await ledger(home);
-      lifetime?.throwIfAborted();
-      transaction(db, () => {
+      const signal = lifetime ?? new AbortController().signal;
+      function checkCall() {
         if (read(db).pending !== id) throw new Error("This is not the pending call.");
         const call = db.prepare("SELECT status,owner FROM actor_calls WHERE name=? AND id=?").get(name, id)!;
-        if (call.status === "running" && alive(Number(call.owner))) throw new Error("The call is still running.");
+        const dispatch = db.prepare("SELECT owner FROM actor_dispatches WHERE name=?").get(name);
+        if (call.status === "running" && alive(Number(call.owner)) || dispatch?.owner != null && alive(Number(dispatch.owner))) {
+          throw new Error("The call is still running.");
+        }
+        return call.status;
+      }
+      signal.throwIfAborted();
+      if (transaction(db, () => {
+        if (checkCall() !== "ended") return false;
+        commit(db, id, committedState, committedReply);
+        return true;
+      })) return;
+      const directory = await registry(home);
+      using catalog = await catalogLock(directory, signal);
+      const path = entryPath(directory, environment);
+      const record = (await present(path)) && await readRecord(path);
+      const stopFirst = `Stop the environment with fabric env stop ${environment} before recovering this call.`;
+      // Keep the catalog, operation and runtime locks through commit. A concurrent start cannot invalidate the stopped check.
+      using operation = record ? requireLock(join(path, "operation.sqlite"), `An operation is in progress for ${environment}.`) : undefined;
+      using stopped = record ? requireLock(join(path, "runtime.sqlite"), stopFirst) : undefined;
+      if (record && await interruptedSession(path, record)) throw new Error(stopFirst);
+      signal.throwIfAborted();
+      transaction(db, () => {
+        checkCall();
         commit(db, id, committedState, committedReply);
       });
     },

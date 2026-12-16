@@ -292,14 +292,14 @@ function duration(ms) {
   const minutes = Math.floor(ms/60000)
   return (minutes >= 60 ? Math.floor(minutes/60)+"h " : "")+minutes%60+"m "+Math.floor(ms/1000)%60+"s"
 }
-async function read(path) {
+async function request(path) {
   const reply = await fetch("/"+path, {method:"POST", headers:{Authorization:"Bearer "+token}})
   if (reply.status === 401) {
     el("auto").checked = false
     throw Error("Open the full private URL printed by fabric dashboard.")
   }
   if (!reply.ok) throw Error((await reply.json()).error || "Request failed ("+reply.status+").")
-  return reply.json()
+  return reply
 }
 
 document.addEventListener("click", async event => {
@@ -382,6 +382,7 @@ function showMachines(data) {
           m.unavailable.length ? "runtimes" : "runtimes backends"))
       content.append(text("p", "Per-guest limits · "+count(m.cores,"CPU")+" · "+memory(m.maxGuestMemoryMiB)+" memory"),
         text("p", "Trusted host workspaces · "+(m.workspaces.join(", ") || "None")))
+      if (m.nativeAdmissionRefusal) content.append(text("p", "Native jobs blocked · "+m.nativeAdmissionRefusal, "note"))
       for (const issue of m.unavailable) {
         content.append(text("p", [issue.kind+" unavailable", issue.why, issue.fix].filter(Boolean).join(" · "), "note"))
       }
@@ -511,13 +512,27 @@ function details(job) {
 }
 
 let revision = 0, complete = false
+const logDecoder = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true})
+function logText(data) {
+  try {
+    return logDecoder.decode(data)
+  } catch {
+    const chunkSize = 32768
+    let binary = ""
+    for (let offset = 0; offset < data.length; offset += chunkSize) {
+      binary += String.fromCharCode(...data.subarray(offset, offset+chunkSize))
+    }
+    return "Binary output (base64)\n"+btoa(binary)
+  }
+}
 async function logs(job) {
   const current = ++revision
   const output = el("output")
   try {
-    const value = await read("logs/"+job.id)
+    const reply = await request("logs/"+job.id)
+    const data = new Uint8Array(await reply.arrayBuffer())
     if (current !== revision) return
-    const content = value || (active(job) ? "Waiting for output…" : "No output recorded.")
+    const content = data.length ? logText(data) : (active(job) ? "Waiting for output…" : "No output recorded.")
     if (content !== output.textContent) {
       const follow = output.scrollTop+output.clientHeight >= output.scrollHeight-2
       output.textContent = content
@@ -542,7 +557,8 @@ function showJobs(data) {
 }
 async function update(path, render, error) {
   try {
-    render(await read(path))
+    const reply = await request(path)
+    render(await reply.json())
     error.textContent = ""
     error.dataset.updated = clock(Date.now())
   } catch (e) {

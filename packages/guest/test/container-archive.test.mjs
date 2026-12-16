@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
-import { appendFile, chmod, copyFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fsPromises, { appendFile, chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
-import { prepareContainerArchive } from "@fabric/guest/root-image";
+import { cachedImages, prepareContainerArchive, removeCachedImage } from "@fabric/guest/root-image";
 import { tar } from "../../../test/root-tar.mjs";
 
 const arm = "linux/arm64", amd = "linux/amd64";
@@ -140,4 +142,159 @@ test("a cancelled or failed export leaves nothing a later run takes for an archi
   assert.equal(prepared.cache, "miss");
   assert.deepEqual(await readFile(prepared.archive), await readFile(source));
   assert.equal(exported.length, 1);
+});
+
+async function archiveOwner(t, cacheDir, source, revision, mode) {
+  const module = new URL("../src/root-image.ts", import.meta.url);
+  const actor = `
+    import { prepareContainerArchive } from ${JSON.stringify(module.href)};
+    import { readFile, writeFile } from "node:fs/promises";
+    const [cacheDir, source, identity, mode] = process.argv.slice(1);
+    const hold = path => { process.send(path); return new Promise(() => process.on("message", () => {})); };
+    const lease = await prepareContainerArchive(identity, "linux/arm64", identity, async path => {
+      await writeFile(path, await readFile(source));
+      if (mode === "partial") await hold(path);
+    }, { cacheDir });
+    await hold(lease.archive);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", actor, cacheDir, source, identity(revision), mode],
+    { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+  const ended = once(child, "exit");
+  t.after(async () => { child.kill("SIGKILL"); await ended; });
+  const [path] = await Promise.race([once(child, "message"), ended.then(status => { throw new Error(`archive owner exited (${status})`); })]);
+  return { path, async kill() {
+    child.kill("SIGKILL");
+    assert.deepEqual(await ended, [null, "SIGKILL"]);
+  } };
+}
+
+test("cache hits and concurrent clean recover killed lease holders while preserving other hard links", async t => {
+  const { cacheDir, source, exportArchive } = await fixture(t);
+  const home = dirname(cacheDir);
+  const dead = await archiveOwner(t, cacheDir, source, "a", "pin");
+  assert.equal((await cachedImages(home))[0].pinned, true);
+  await dead.kill();
+  const [preview] = await cachedImages(home);
+  assert.equal(preview.pinned, false);
+  await lstat(dead.path);
+  {
+    await using hit = await prepareContainerArchive(identity("a"), arm, "a", () => assert.fail("hit exported twice"), { cacheDir });
+    assert.equal(hit.cache, "hit");
+    await assert.rejects(lstat(dead.path), { code: "ENOENT" });
+    assert.equal(await removeCachedImage(home, preview), false);
+  }
+
+  const cleaning = await archiveOwner(t, cacheDir, source, "a", "pin");
+  await cleaning.kill();
+  const shared = join(home, "private.tar");
+  await link(cleaning.path, shared);
+  const [protectedEntry] = await cachedImages(home);
+  assert.equal(protectedEntry.pinned, true);
+  assert.equal(await removeCachedImage(home, protectedEntry), false);
+  {
+    await using hit = await prepareContainerArchive(identity("a"), arm, "a", exportArchive, { cacheDir });
+    assert.equal(hit.cache, "hit");
+    await assert.rejects(lstat(cleaning.path), { code: "ENOENT" });
+    assert.deepEqual(await readFile(shared), await readFile(source));
+  }
+  await rm(shared);
+
+  const last = await archiveOwner(t, cacheDir, source, "a", "pin");
+  await last.kill();
+  const [idle] = await cachedImages(home);
+  assert.equal(idle.pinned, false);
+  const attempts = await Promise.all([removeCachedImage(home, idle), removeCachedImage(home, idle)]);
+  assert.deepEqual(attempts.sort(), [false, true]);
+  await assert.rejects(lstat(last.path), { code: "ENOENT" });
+  await assert.rejects(lstat(idle.path), { code: "ENOENT" });
+});
+
+test("clean inventories an interrupted export only after its owner dies", async t => {
+  const { cacheDir, source, exportArchive } = await fixture(t);
+  const home = dirname(cacheDir);
+  const writing = await archiveOwner(t, cacheDir, source, "a", "partial");
+  assert.deepEqual(await cachedImages(home), []);
+  await writing.kill();
+  const snapshot = await readdir(cacheDir);
+  const [abandoned] = await cachedImages(home);
+  assert.equal(abandoned.artifact, "partial");
+  assert.equal(abandoned.path, dirname(writing.path));
+  assert.ok(abandoned.bytes > 0);
+  assert.deepEqual(await readFile(writing.path), await readFile(source));
+  assert.deepEqual(await readdir(cacheDir), snapshot);
+  const shared = join(home, "shared-partial.tar");
+  await link(writing.path, shared);
+  assert.equal(await removeCachedImage(home, abandoned), false);
+  assert.equal((await cachedImages(home))[0].pinned, true);
+  assert.deepEqual(await readFile(shared), await readFile(source));
+  await rm(shared);
+  const [fresh] = await cachedImages(home);
+  const attempts = await Promise.all([removeCachedImage(home, fresh), removeCachedImage(home, fresh)]);
+  assert.deepEqual(attempts.sort(), [false, true]);
+  await assert.rejects(lstat(writing.path), { code: "ENOENT" });
+
+  const second = await archiveOwner(t, cacheDir, source, "b", "partial");
+  await second.kill();
+  await using built = await prepareContainerArchive(identity("b"), arm, "b", exportArchive, { cacheDir });
+  assert.equal(built.cache, "miss");
+  await assert.rejects(lstat(second.path), { code: "ENOENT" });
+});
+
+test("an unreadable manifest or an unverified staging identity leaves other entries reclaimable", async t => {
+  const { cacheDir, source, exportArchive } = await fixture(t);
+  const home = dirname(cacheDir);
+  for (const revision of ["a", "b", "c"]) {
+    await using lease = await prepareContainerArchive(identity(revision), arm, revision, exportArchive, { cacheDir });
+  }
+  const entries = await cachedImages(home);
+  const [unreadable, damaged, replaced] = entries;
+  const metadata = join(unreadable.path, "archive.json");
+  const original = fsPromises.open;
+  t.mock.method(fsPromises, "open", async (path, ...args) => {
+    if (path === metadata) throw Object.assign(new Error("unreadable fixture"), { code: "EACCES", path });
+    return original(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const paths = [];
+  assert.deepEqual((await cachedImages(home, path => paths.push(path))).map(entry => entry.path), [damaged.path, replaced.path]);
+  assert.deepEqual(paths, [metadata]);
+  assert.equal(await removeCachedImage(home, unreadable), false);
+
+  const rebuild = async entry => {
+    const { reference } = JSON.parse(await readFile(join(entry.path, "archive.json"), "utf8"));
+    await using lease = await prepareContainerArchive(identity(reference), arm, reference, exportArchive, { cacheDir });
+    assert.equal(lease.cache, "miss");
+  };
+  const stale = join(damaged.path, "root.tar");
+  await chmod(stale, 0o600);
+  await appendFile(stale, "damage on the original inode");
+  await rebuild(damaged);
+  const foreign = join(replaced.path, "root.tar");
+  await rename(foreign, join(home, "old.tar"));
+  await writeFile(foreign, await readFile(source));
+  await rebuild(replaced);
+  const oldPartial = join(cacheDir, `${basename(damaged.path)}.2147483647.${randomUUID()}.partial`);
+  await mkdir(oldPartial);
+  await writeFile(join(oldPartial, "root.tar"), "unproved partial");
+  const writing = await archiveOwner(t, cacheDir, source, "d", "partial");
+  await writing.kill();
+  await rename(writing.path, join(home, "old-partial.tar"));
+  await writeFile(writing.path, "foreign partial replacement");
+
+  paths.length = 0;
+  const after = await cachedImages(home, path => paths.push(path));
+  const artifacts = after.filter(entry => entry.artifact);
+  assert.equal(artifacts.length, 1);
+  assert.equal(artifacts[0].artifact, "unverified");
+  assert.ok(artifacts[0].path.startsWith(damaged.path + "."));
+  assert.ok(paths.some(path => path.startsWith(replaced.path + ".") && path.endsWith(".unverified")));
+  assert.ok(paths.includes(oldPartial));
+  assert.ok(paths.includes(dirname(writing.path)));
+  assert.equal(await removeCachedImage(home, artifacts[0]), true);
+  await assert.rejects(lstat(artifacts[0].path), { code: "ENOENT" });
+  assert.equal(await readFile(writing.path, "utf8"), "foreign partial replacement");
+  const abandoned = paths.find(path => path.startsWith(replaced.path + ".") && path.endsWith(".unverified"));
+  assert.deepEqual(await readFile(join(abandoned, "root.tar")), await readFile(source));
+  await lstat(metadata);
 });

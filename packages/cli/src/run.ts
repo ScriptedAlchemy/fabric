@@ -61,7 +61,7 @@ export function parseRunArgs(args: string[]) {
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
   const network = flags.network ?? "isolated";
   if (network !== "isolated" && network !== "direct") throw new UsageError("--network needs isolated or direct.");
-  if (network === "direct" && (flags.on || flags.distributed || flags.preset && flags.preset !== "portable")) {
+  if (network === "direct" && (flags.on || flags.local || flags.distributed || flags.preset && flags.preset !== "portable")) {
     throw new UsageError("Direct networking is available only in a portable guest on this machine.");
   }
   const preset = flags.preset ?? (flags.on || flags.distributed ? "fleet" : network === "direct" ? "portable" : "local");
@@ -77,10 +77,14 @@ export function parseRunArgs(args: string[]) {
     }
     parsed.request.cwd ??= "/workspace";
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
-    if (preset !== "portable" && !parsed.image && !parsed.request.root) {
+    if (!parsed.image && !parsed.request.root && flags.preset !== "portable") {
       const program = basename(command[0] ?? "");
-      if (["npm", "npx", "node", "corepack"].includes(program)) parsed.image = "node:24-bookworm";
-      if (["python", "python3", "pip"].includes(program)) parsed.image = "python:3.13-bookworm";
+      const image = ["npm", "npx", "node", "corepack"].includes(program) ? "node:24-bookworm"
+        : ["python", "python3", "pip"].includes(program) ? "python:3.13-bookworm" : undefined;
+      if (image && network === "direct") {
+        throw new UsageError(`Direct networking uses stock Wasm without the inferred ${image} image. Omit --network direct for the image, or choose --preset portable with your own tools.`);
+      }
+      if (image) parsed.image = image;
     }
     if (parsed.image && !flags.deadline) parsed.deadlineMs = 900_000;
   }
@@ -202,7 +206,8 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
   if (options.auto) {
     const { automaticPlacement } = await import("./placement.ts");
     using previous = await readHistory(fabricHome());
-    const choice = await automaticPlacement(previous?.list() ?? [], workload, options.request.size, !!(options.image || options.request.root));
+    const choice = await automaticPlacement(previous?.list() ?? [], workload, options.request.size,
+      !!(options.image || options.request.root), options.architecture);
     reason = choice.reason;
     if (choice.members) {
       members = choice.members.map(member => member.id);
@@ -305,6 +310,7 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
       try {
         native = await localNative(request, io, localMounts, image);
       } catch (error) {
+        signal.throwIfAborted();
         if ((error instanceof WorkDiskRefused || error instanceof WorkDiskUnsupported) && request.root === undefined && !image && !localMounts.length) {
           throw new Error(`${error.message} Pass --preset portable to run in the Wasm guest instead.`, { cause: error });
         }
@@ -315,6 +321,7 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
       }
     }
     const result = native ?? await localWasm(request, io, { direct: options.network === "direct", project: options.project });
+    signal.throwIfAborted();
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");
@@ -333,18 +340,21 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
     const detail = receipt.value;
     if (detail.kind !== "guest") throw new Error("Expected a local guest receipt.");
     job?.update({ receipt: detail, resources: [{ provider: detail.provider.name, backend: detail.backend.kind,
-      cpus: detail.placement.onlineCpus, memoryMiB: detail.placement.memoryMiB, execMs: detail.timings.execMs }] });
+      cpus: detail.placement.onlineCpus, memoryMiB: detail.placement.memoryMiB, execMs: detail.timings.execMs, ...native?.usage }] });
     report(`fabric: receipt ${JSON.stringify(receipt.value)}`);
     return exitCode;
   } catch (error) {
     cancelled.throwIfAborted();
     error = stdioError.signal.reason ?? error;
-    job?.update({ problem: error instanceof Error ? error.message : String(error) });
-    if (error instanceof Error && error.name === "TimeoutError" && requested.timeoutMs !== undefined) {
-      report(`fabric: The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`);
-    } else if (error instanceof Error && error.name === "TimeoutError") {
-      report("fabric: The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.");
-    } else report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
+    const timedOut = error instanceof Error && error.name === "TimeoutError";
+    let problem = error instanceof Error ? error.message : String(error);
+    if (timedOut) {
+      problem = requested.timeoutMs !== undefined
+        ? `The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`
+        : "The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.";
+    }
+    job?.update({ problem, ...(timedOut && preset !== "fleet" && { state: "killed" }) });
+    report(`fabric: ${problem}`);
     return error instanceof RootArchiveError || error instanceof UsageError ? 2 : 1;
   } finally {
     if (reading) process.stdin.destroy();

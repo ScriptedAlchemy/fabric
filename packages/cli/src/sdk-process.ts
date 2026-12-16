@@ -25,17 +25,18 @@ export interface CommandResult {
 
 const limit = 1 << 20;
 
-async function consume(stream: Readable, sink: OutputSink | undefined, signal: AbortSignal) {
+async function consume(stream: Readable, sink: OutputSink | undefined, signal?: AbortSignal) {
   let size = 0, clipped = false;
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     const bytes = Buffer.from(chunk);
     const used = Math.min(bytes.length, limit - size);
     if (used) chunks.push(Buffer.from(bytes.subarray(0, used)));
     size += used;
     if (used < bytes.length) clipped = true;
-    if (sink) {
+    if (sink && !signal) await sink(bytes);
+    else if (sink && signal) {
       const stopped = Promise.withResolvers<never>();
       using listener = addAbortListener(signal, () => stopped.reject(signal.reason));
       await Promise.race([Promise.resolve().then(() => sink(bytes)), stopped.promise]);
@@ -76,7 +77,8 @@ export async function executeCli(args: readonly string[], home: string, io: Comm
   const streams = [
     consume(child.stdout, io.onStdout, signal),
     consume(child.stderr, io.onStderr, signal),
-    consume(reports, identify, signal),
+    // Drain job IDs through child exit even when a caller cancels its output sinks.
+    consume(reports, identify),
   ] as const;
   try {
     const [exit, out, err, details] = await Promise.all([closed, ...streams]);

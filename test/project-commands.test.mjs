@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -111,4 +111,30 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.equal(JSON.parse((await fleet.run(["inspect", live.id])).stdout).state, "cancelled");
   await withdrawn(live.id);
   assert.equal(await readFile(join(project, "input"), "utf8"), "hello");
+
+  // Abrupt submitter death cannot run normal disposal. Only its own scratch becomes reclaimable.
+  const staging = await realpath(join(fleet.home, "staging", "span"));
+  const clean = async (...args) => JSON.parse((await fleet.run(["clean", "--json", ...args])).stdout).scratch;
+  const pending = run("--distributed", "sh", "-ec", "echo saved > durable; echo scratch > /tmp/session; echo ready; exec sleep 9999");
+  const ended = assert.rejects(pending, { signal: "SIGKILL" });
+  let path;
+  try {
+    await new Promise((resolve, reject) => {
+      pending.child.stdout.once("data", resolve);
+      pending.then(() => reject(new Error("command ended before interruption")), reject);
+    });
+    const entries = await readdir(staging);
+    assert.equal(entries.length, 1);
+    path = join(staging, entries[0]);
+    assert.deepEqual(await clean(), []);
+    assert.deepEqual(await readdir(staging), entries);
+  } finally {
+    pending.child.kill("SIGKILL");
+    await ended;
+  }
+  assert.deepEqual(await clean("--dry-run"), [{ path, action: "would remove" }]);
+  assert.equal((await readdir(staging)).length, 1);
+  assert.deepEqual(await clean(), [{ path, action: "removed" }]);
+  assert.deepEqual(await readdir(staging), []);
+  assert.equal(await readFile(join(project, "durable"), "utf8"), "saved\n");
 });

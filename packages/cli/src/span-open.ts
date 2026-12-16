@@ -6,7 +6,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { attachImage, openFleet } from "./fleet.ts";
 import { resolveGuestRequest } from "./run.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
-import type { SpanScratchOwner } from "./span.ts";
+import type { SpanScratchOwner } from "./span-scratch.ts";
 
 export interface OpenSpanOptions {
   /** Provider names or IDs, one member each. Every ready provider when absent. */

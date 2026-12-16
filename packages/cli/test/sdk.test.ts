@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import { serveAgent } from "../src/agent-tools.ts";
+import { serveEnvironment } from "../src/environment-session.ts";
 import { requireLock } from "../src/environment-store.ts";
 import { ActorOutcomeUnknown, createFabric } from "../src/sdk.ts";
-import { openActor } from "../src/sdk-actor.ts";
+import { claimActorDispatch, openActor } from "../src/sdk-actor.ts";
 import type { ActorDefinition } from "../src/sdk-actor.ts";
+import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 async function scratch(t: TestContext) {
   const path = await mkdtemp(join(tmpdir(), "fabric-sdk-"));
@@ -95,6 +98,140 @@ test("actors reject invalid definitions and IDs before reserving a call, and kee
   await actor.recover("a", 1, "done");
   assert.equal(await actor.call(1, { id: "a" }), "done");
   assert.equal(attempts, 1);
+});
+
+test("actor recovery waits for workspace effects and reconciled session cleanup", async t => {
+  const home = await scratch(t);
+  await using fabric = createFabric({ home });
+  await fabric.environments.create("worker");
+  const [record] = await fabric.environments.list();
+  assert.ok(record);
+  const path = join(home, "environments", "environment-worker");
+  const owner = join(path, "owner");
+  await writeFile(owner, record.id, { mode: 0o600 });
+  using runtime = requireLock(join(path, "runtime.sqlite"), "test session runtime lock");
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const effect = finish.promise.then(() => writeFile(join(path, "workspace", "effect"), "written after cancellation"));
+  t.after(async () => { finish.resolve(); await effect; });
+  const actor = await openActor(home, "worker", { environment: "worker", command: ["worker"], initialState: 0 },
+    (_env, _argv, _input, signal) => {
+      started.resolve();
+      return new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+    });
+  const other = await fabric.actor("worker");
+  const stop = new AbortController();
+  const call = actor.call(1, { id: "pending", signal: stop.signal });
+  await started.promise;
+  stop.abort();
+  await assert.rejects(call, ActorOutcomeUnknown);
+  assert.deepEqual(await other.status(), { state: 0, pending: { id: "pending", status: "unknown" } });
+  await assert.rejects(other.recover("pending", 1, "done"), /Stop the environment/);
+  assert.deepEqual(await readdir(join(path, "workspace")), []);
+  finish.resolve();
+  await effect;
+  runtime[Symbol.dispose]();
+  await assert.rejects(other.recover("pending", 1, "done"), /Stop the environment/);
+  await unlink(owner);
+  {
+    using operation = requireLock(join(path, "operation.sqlite"), "test environment startup lock");
+    await assert.rejects(other.recover("pending", 1, "done"), /operation is in progress/);
+  }
+  await other.recover("pending", 1, "done");
+  assert.equal(await actor.call(1, { id: "pending" }), "done");
+});
+
+test("a surviving CLI blocks actor recovery and late dispatch tickets expire on recovery", async t => {
+  const home = await scratch(t);
+  const tickets: string[] = [];
+  const actor = await openActor(home, "worker", { environment: "worker", command: ["worker"], initialState: 0 },
+    async (_env, _argv, _input, _signal, _onJob, ticket) => {
+      tickets.push(ticket);
+      if (tickets.length === 2) await claimActorDispatch(home, ticket);
+      throw new Error("Submission response lost");
+    });
+  await assert.rejects(actor.call(1, { id: "late" }), ActorOutcomeUnknown);
+  await actor.recover("late", 1, "reconciled");
+  await assert.rejects(claimActorDispatch(home, tickets[0]!), /no longer owns/);
+  await assert.rejects(actor.call(2, { id: "survivor" }), ActorOutcomeUnknown);
+  await assert.rejects(actor.recover("survivor", 2, "reconciled"), /still running/);
+});
+
+test("SDK actor recovery cannot race a disconnected guest command's last effect", { skip: unixSocketUnavailable }, async t => {
+  const home = await scratch(t);
+  await using submitter = createFabric({ home });
+  await using reconciler = createFabric({ home });
+  const env = await submitter.environments.create("worker");
+  const [record] = await submitter.environments.list();
+  assert.ok(record);
+  const path = join(home, "environments", "environment-worker");
+  const ready = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const disconnected = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const session = new AbortController();
+  const stop = new AbortController();
+  let running = false;
+  const serving = serveEnvironment(path, record.id, session.signal, async () => ({
+    async run(_file, _argv, io) {
+      assert.ok(io?.signal);
+      const cancelled = once(io.signal, "abort");
+      running = true;
+      started.resolve();
+      try {
+        await cancelled;
+        disconnected.resolve();
+        await finish.promise;
+        await writeFile(join(path, "workspace", "effect"), "complete");
+        throw io.signal.reason;
+      } finally { finished.resolve(); }
+    },
+    async close() { if (running) await finished.promise; },
+  }), ready.resolve);
+  try {
+    await Promise.race([ready.promise, serving]);
+    const actor = await submitter.actor("worker", { environment: "worker", command: ["worker"], initialState: 0 });
+    const other = await reconciler.actor("worker");
+    const call = actor.call(1, { id: "pending", signal: stop.signal });
+    const entered = await Promise.race([started.promise, call]);
+    assert.equal(entered, undefined);
+    stop.abort();
+    await assert.rejects(call, ActorOutcomeUnknown);
+    await disconnected.promise;
+    await assert.rejects(other.recover("pending", 1, "done"), /Stop the environment/);
+    assert.deepEqual(await readdir(join(path, "workspace")), []);
+    finish.resolve();
+    await env.stop();
+    assert.equal(await env.files.readText("effect"), "complete");
+    await other.recover("pending", 1, "done");
+    assert.equal(await actor.call(1, { id: "pending" }), "done");
+  } finally {
+    stop.abort();
+    finish.resolve();
+    session.abort();
+    await serving;
+  }
+});
+
+test("a confirmed missing environment releases an actor call and its digest", async t => {
+  const home = await scratch(t);
+  await using fabric = createFabric({ home });
+  const actor = await fabric.actor("worker", { environment: "worker", command: ["worker"], initialState: 0 });
+  for (const message of [1, 2]) {
+    await assert.rejects(actor.call(message, { id: "same" }), error =>
+      error instanceof Error && !(error instanceof ActorOutcomeUnknown) && /No environment named worker/.test(error.message));
+    assert.deepEqual(await actor.status(), { state: 0, pending: null });
+  }
+  assert.deepEqual(await fabric.jobs(), []);
+  await fabric.environments.create("worker");
+  const [record] = await fabric.environments.list();
+  assert.ok(record);
+  await writeFile(join(home, "environments", "environment-worker", "owner"), record.id, { mode: 0o600 });
+  await assert.rejects(actor.call(3, { id: "same" }), error =>
+    error instanceof Error && !(error instanceof ActorOutcomeUnknown) && /previous session was interrupted/.test(error.message));
+  assert.deepEqual(await actor.status(), { state: 0, pending: null });
+  assert.equal((await fabric.jobs()).length, 1);
 });
 
 test("reading SDK history leaves an absent home untouched and invalid or cancelled maps dispatch nothing", async t => {

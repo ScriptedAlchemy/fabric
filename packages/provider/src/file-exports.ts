@@ -183,20 +183,21 @@ export async function createFileExports(options: {
   const tables = createExportFileTables(options.nativeLocks);
   type LiveExport = PublishedExport & {
     readonly url: string;
+    readonly hold: ServerResponse | undefined;
+    readonly publicationId: string | undefined;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
     closeScope: Awaited<ReturnType<typeof createFilesystemOperations>>["closeScope"];
     openRoot: Awaited<ReturnType<typeof createFilesystemOperations>>["openRoot"];
     close(): Promise<void>;
   };
   const published = new Map<ExportName, LiveExport>();
-  const publishing = new Map<ExportName, Promise<PublishedExport>>();
+  const publishing = new Map<ExportName, { result: Promise<PublishedExport>; publicationId: string | undefined }>();
   const retiring = new Set<Promise<void>>();
   const contains = (parent: string, path: string) => {
     const suffix = relative(parent, path);
     return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
   };
   const grants = new FileGrantStore<Issued>();
-  const holders = new Map<ExportName, ServerResponse>();
   const tlsIdentities = new WeakMap<TLSSocket, ProviderId>();
   const leases = new MembershipLeases(options.liveMembers);
   type MountScope = {
@@ -529,7 +530,7 @@ export async function createFileExports(options: {
       }));
     },
 
-    async publish(value: unknown, hold?: ServerResponse): Promise<PublishedExport> {
+    async publish(value: unknown, hold?: ServerResponse, publicationId?: string): Promise<PublishedExport> {
       if (closing) throw new MembershipError(503, "The file exports are shutting down");
       const parsed = parseFilePublication(value);
       const publication: FilePublication = parsed.allow.kind === "enrolled" ? parsed
@@ -563,33 +564,39 @@ export async function createFileExports(options: {
           }
           const entry: LiveExport = {
             ...description, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
+            hold, publicationId,
             async close() {
               try { await server.close(); }
               finally { await copy?.close(); }
             },
           };
           published.set(requested.name, entry);
-          if (hold) holders.set(requested.name, hold);
           return description;
         } catch (error) {
           await copy?.close();
           throw error;
         }
       });
-      publishing.set(publication.name, pending);
+      publishing.set(publication.name, { result: pending, publicationId });
       try { return await pending; }
       finally { publishing.delete(publication.name); }
     },
 
-    unpublish(name: string, hold?: ServerResponse) {
+    unpublish(name: string, expected?: ServerResponse | string) {
       const parsed = parseExportName(name);
-      if (!parsed.ok || !published.has(parsed.value) || (hold && holders.get(parsed.value) !== hold)) return false;
-      const entry = published.get(parsed.value)!;
+      if (!parsed.ok) return false;
+      const entry = published.get(parsed.value);
+      if (!entry) {
+        if (typeof expected === "string" && publishing.get(parsed.value)?.publicationId === expected) {
+          throw new MembershipError(409, `Export ${name} is still being published`);
+        }
+        return false;
+      }
+      const owner = typeof expected === "string" ? entry.publicationId : entry.hold;
+      if (expected !== undefined && owner !== expected) return false;
       published.delete(parsed.value);
       for (const [scope, grant] of grants) if (grant.export === parsed.value) grants.delete(scope);
-      const held = holders.get(parsed.value);
-      holders.delete(parsed.value);
-      held?.end();
+      entry.hold?.end();
       const removed = [...bindings].filter(binding => binding.export === entry);
       for (const binding of removed) binding.lease?.close(new Error("The mount export was withdrawn"));
       const closed = Promise.allSettled(removed.map(binding => release(binding)))
@@ -606,7 +613,7 @@ export async function createFileExports(options: {
       leases.close();
       const names = [...published.keys()];
       for (const name of names) this.unpublish(name);
-      await Promise.allSettled(publishing.values());
+      await Promise.allSettled([...publishing.values()].map(({ result }) => result));
       await Promise.all(retiring);
       await Promise.all([...bindings].map(binding => release(binding)));
     },

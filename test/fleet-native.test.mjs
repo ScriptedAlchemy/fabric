@@ -213,6 +213,8 @@ for (const [failure, start, refusal] of [
     const { fabric, pool, capabilities } = await start(t);
     assert.deepEqual(capabilities.backends.map(backend => backend.kind), ["wasm", "native-vm"]);
     assert.deepEqual(capabilities.unavailable, []);
+    assert.match(capabilities.nativeAdmissionRefusal, refusal);
+    assert.match((await fabric.run(["status"])).stdout, refusal);
     await assert.rejects(fabric.run(["run", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
       assert.equal(error.code, 1);
       assert.match(error.stderr, refusal);

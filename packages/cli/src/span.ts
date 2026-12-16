@@ -1,24 +1,23 @@
-import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
-import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { startSpan } from "@fabric/client/span";
 import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanReport, SpanResult, SpanRunIo } from "@fabric/client/span";
-import { guestPlatform, parseExportName } from "@fabric/contract";
+import { guestPlatform } from "@fabric/contract";
 import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { spanExitCode } from "@fabric/contract/span";
-import { field } from "@fabric/contract/wire";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { attachImage, describe, openFleet } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
-import { publishExport, withdrawExport } from "./share.ts";
+import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
-import { stagingDirectory, stagingPath } from "./staging.ts";
+import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
+import type { SpanScratchOwner } from "./span-scratch.ts";
 import { UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -116,53 +115,9 @@ export async function prepareSpanMembers(selected: readonly ReadyProviderView[],
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
 type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic" | "processLabel"> & SpanRunIo;
-export type SpanScratch = { directory: string; identity: string };
-export type SpanScratchOwner = { id: string; record(scratch: SpanScratch): Promise<void> };
 type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined };
 /** A span's report, with why its scratch directory could not be removed when that failed. */
 type FleetSpanReport = SpanReport & { cleanup?: string };
-
-const scratchPrefix = (ownerId: string) => `span-${ownerId.replaceAll("-", "")}-`;
-const scratchExport = (directory: string) => `span-tmp-${basename(directory).slice(5)}`;
-
-export function parseSpanScratch(value: unknown, ownerId: string): SpanScratch | undefined {
-  const directory = field(value, "directory"), identity = field(value, "identity");
-  if (typeof directory !== "string" || !isAbsolute(directory) || directory !== normalize(directory)) return;
-  const name = basename(directory), prefix = scratchPrefix(ownerId);
-  if (name.startsWith(prefix) && /^[a-f0-9]{16}$/.test(name.slice(prefix.length)) &&
-      typeof identity === "string" && /^\d+:\d+:-?\d+$/.test(identity)) return { directory, identity };
-}
-
-async function ifPresent<T>(operation: Promise<T>) {
-  try { return await operation; }
-  catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
-}
-
-async function scratchIdentity(directory: string) {
-  const info = await ifPresent(lstat(directory, { bigint: true }));
-  if (!info) return;
-  if (!info.isDirectory() || Number(info.uid) !== process.getuid?.() || info.mode & 0o077n) {
-    throw new Error(`Span scratch is no longer a private directory at ${directory}.`);
-  }
-  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
-}
-
-/** Withdraw the recorded publication and remove only its original, private scratch directory. */
-export async function releaseSpanScratch(home: string, scratch: SpanScratch) {
-  const { directory, identity } = scratch;
-  const stillOwned = async () => {
-    const staging = await ifPresent(realpath(stagingPath(home, "span")));
-    const current = await scratchIdentity(directory);
-    if (staging === undefined && current === undefined) return false;
-    if (staging !== dirname(directory)) throw new Error(`Span scratch staging changed for ${directory}.`);
-    if (current === undefined) return false;
-    if (current !== identity) throw new Error(`Span scratch was replaced at ${directory}.`);
-    return true;
-  };
-  await stillOwned();
-  await withdrawExport(home, scratchExport(directory));
-  if (await stillOwned()) await removeScratch(directory);
-}
 
 /** The root command of a span: the request's own command, with its environment and directory applied over the member's. */
 export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env">): SpanCommand {
@@ -181,41 +136,25 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const shared = ["/tmp", "/var/tmp", "/run/fabric-span"].find(dir => at === dir || at.startsWith(`${dir}/`));
     if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
   }
-  const staging = await stagingDirectory(home, "span");
-  const tmp = scratchOwner ? join(staging, scratchPrefix(scratchOwner.id) + randomBytes(8).toString("hex"))
-    : await mkdtemp(join(staging, "span-"));
-  if (scratchOwner) await mkdir(tmp, { mode: 0o700 });
-  const shared = join(tmp, "shared");
-  const name = parseExportName(scratchOwner ? scratchExport(tmp) : `span-tmp-${randomBytes(6).toString("hex")}`);
+  const { scratch, name } = await createSpanScratch(home, scratchOwner);
+  const tmp = scratch.directory, shared = join(tmp, "shared");
   let response: { destroy(): void } | undefined;
-  let recorded = false;
   const release = async () => {
-    if (response) {
-      if (!recorded && name.ok) await withdrawExport(home, name.value).catch(() => {});
-      response.destroy();
-    }
-    if (recorded) return;
     try {
-      await removeScratch(tmp);
+      // Named sessions release both exports under their runtime lock.
+      if (!scratchOwner) await releaseSpanScratch(home, scratch);
     } catch (error) {
       return `could not remove the span's scratch directory ${tmp}: ${error instanceof Error ? error.message : String(error)}`;
-    }
+    } finally { response?.destroy(); }
   };
   try {
-    if (scratchOwner) {
-      const identity = await scratchIdentity(tmp);
-      if (identity === undefined) throw new Error(`Span scratch disappeared at ${tmp}.`);
-      // From this point the session that owns the runtime lease can also recover the scratch.
-      await scratchOwner.record({ directory: tmp, identity });
-      recorded = true;
-    }
     await mkdir(shared, { mode: 0o700 });
-    if (!name.ok) throw new Error("The span's /tmp export name is invalid.");
-    ({ response } = await publishExport(home, { name: name.value, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs }));
+    ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs },
+      scratch.publicationId));
     const stopSpan = new AbortController();
     const stopSeed = new AbortController();
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name.value, at: sharedDir, mode: "rw" }], deadlineMs, backend },
+      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend },
       { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) });
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
@@ -241,18 +180,6 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     await release();
     throw error;
   }
-}
-
-async function removeScratch(dir: string) {
-  if (await rm(dir, { recursive: true, force: true }).then(() => true, () => false)) return;
-  // A command can leave a directory without write or search permission, which blocks removal. Give it back first.
-  const permit = async (path: string): Promise<void> => {
-    if (!(await ifPresent(lstat(path)))?.isDirectory()) return;
-    await chmod(path, 0o700);
-    for (const entry of await readdir(path, { withFileTypes: true })) if (entry.isDirectory()) await permit(join(path, entry.name));
-  };
-  await permit(dir).catch(() => {});
-  await rm(dir, { recursive: true, force: true });
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,

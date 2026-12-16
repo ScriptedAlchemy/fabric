@@ -4,6 +4,7 @@ import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Server } from "node:net";
 import { availableParallelism, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -51,6 +52,7 @@ import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { discoverMembership, localControl, locator } from "./enrollment.ts";
+import { publicationIdHeader, validPublicationId } from "./share.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 type OpenJobMount = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => ReturnType<typeof openPeerMount>;
@@ -157,6 +159,43 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
   }
 }
 
+type FileExports = Awaited<ReturnType<typeof createFileExports>>;
+
+export async function localExportControl(request: IncomingMessage, response: ServerResponse, files: FileExports | undefined) {
+  const path = request.url ?? "";
+  const publish = request.method === "POST" && path === "/exports";
+  const conditional = path.startsWith("/publications/");
+  const withdraw = request.method === "DELETE" && (conditional || path.startsWith("/exports/"));
+  if (!publish && !withdraw) return false;
+  try {
+    if (!files) throw new MembershipError(503, "The provider is not serving exports yet");
+    const publicationId = request.headers[publicationIdHeader];
+    if (publicationId !== undefined && !validPublicationId(publicationId) || conditional && publicationId === undefined) {
+      throw new MembershipError(400, "Invalid export publication ID");
+    }
+    if (publish) {
+      const document = membershipWire.document(await readMembershipBody(request, membershipBodyLimit));
+      const published = await files.publish(document, response, publicationId);
+      response.on("close", () => { files.unpublish(published.name, response); });
+      if (response.destroyed) files.unpublish(published.name, response);
+      else {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        response.write(`${JSON.stringify(published)}\n`);
+      }
+    } else {
+      const name = decodeURIComponent(path.slice(conditional ? "/publications/".length : "/exports/".length));
+      const removed = files.unpublish(name, publicationId);
+      membershipResponse(response, removed ? 200 : 404, { removed });
+    }
+  } catch (error) {
+    if (!response.headersSent && !response.destroyed) {
+      const status = error instanceof MembershipError ? error.status : 400;
+      membershipResponse(response, status, { error: error instanceof Error ? error.message : "Invalid export" });
+    }
+  }
+  return true;
+}
+
 async function launch({ command, args, home }: Launch) {
   const { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces } = parseProviderOptions(command, args);
   const cpus = availableParallelism();
@@ -191,7 +230,7 @@ async function launch({ command, args, home }: Launch) {
   async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
     return new Set((await providers(signal)).map(provider => provider.id));
   }
-  let fileOwner: Awaited<ReturnType<typeof createFileExports>> | undefined;
+  let fileOwner: FileExports | undefined;
   let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
   let peers: PeerSessions | undefined;
   let applicationHost: ApplicationHost | undefined;
@@ -215,21 +254,6 @@ async function launch({ command, args, home }: Launch) {
       } else if (authority && request.method === "DELETE" && request.url?.startsWith("/members/")) {
         const revoked = await authority.revoke(membershipProviderId(request.url.slice("/members/".length)));
         membershipResponse(response, 200, { revoked });
-      } else if (request.method === "POST" && request.url === "/exports") {
-        if (!fileOwner) throw new MembershipError(503, "The provider is not serving exports yet");
-        const files = fileOwner;
-        try {
-          const document = membershipWire.document(await readMembershipBody(request, membershipBodyLimit));
-          const published = await files.publish(document, response);
-          response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          response.write(`${JSON.stringify(published)}\n`);
-          response.on("close", () => { files.unpublish(published.name, response); });
-          if (response.destroyed) files.unpublish(published.name, response);
-        } catch (error) {
-          if (response.headersSent || response.destroyed) return;
-          const status = error instanceof MembershipError ? error.status : 400;
-          membershipResponse(response, status, { error: error instanceof Error ? error.message : "Invalid export" });
-        }
       } else if (request.method === "DELETE" && request.url?.startsWith("/roots/")) {
         const [, , digest, jobText, owner] = request.url.split("/");
         const sha256 = parseSha256(digest);
@@ -237,10 +261,7 @@ async function launch({ command, args, home }: Launch) {
         if (!sha256.ok || !job.ok) throw new MembershipError(400, "Invalid root cleanup identity");
         const removed = await roots?.discard(sha256.value, job.value, membershipProviderId(owner));
         membershipResponse(response, 200, { removed: removed ?? false });
-      } else if (request.method === "DELETE" && request.url?.startsWith("/exports/")) {
-        const removed = fileOwner?.unpublish(decodeURIComponent(request.url.slice("/exports/".length)));
-        membershipResponse(response, removed ? 200 : 404, { removed });
-      } else {
+      } else if (!await localExportControl(request, response, fileOwner)) {
         membershipResponse(response, 404, {});
       }
     } catch (error) {
@@ -352,6 +373,7 @@ async function launch({ command, args, home }: Launch) {
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),
         ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
       unavailable: native.available ? [] : [{ kind: "native-vm", why: native.reason }],
+      ...(workDisks && !workDisks.supported && { nativeAdmissionRefusal: workDisks.refusal.message }),
       limits: { cores: maxJobCpus, capacitySlots: concurrency, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
       workspaces: Object.keys(workspaces),
     });

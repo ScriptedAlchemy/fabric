@@ -19,6 +19,7 @@ import {
   doneOutcome,
   guestJob,
   guestReceipt,
+  nativeBackend,
   offer,
   processJob,
   processReceipt,
@@ -85,6 +86,16 @@ test("parseProviderCapabilities accepts schema 1", () => {
     assert.equal(result.value.schema, 1);
     assert.equal(result.value.unavailable[0]?.fix, "Run fabric image build.");
   }
+});
+
+test("a detected native backend can report a separate admission refusal", () => {
+  const blocked = { ...providerCapabilities, backends: [...providerCapabilities.backends, nativeBackend],
+    unavailable: [], nativeAdmissionRefusal: "Install mkfs.ext4" };
+  assert.deepEqual(parseProviderCapabilities(blocked), { ok: true, value: blocked });
+  for (const reason of ["", 2, null]) {
+    errorAt(parseProviderCapabilities({ ...blocked, nativeAdmissionRefusal: reason }), "$.nativeAdmissionRefusal");
+  }
+  errorAt(parseProviderCapabilities({ ...providerCapabilities, nativeAdmissionRefusal: "no disk" }), "$.nativeAdmissionRefusal");
 });
 
 test("parseProviderCapabilities rejects contradictory and mismatched data", () => {

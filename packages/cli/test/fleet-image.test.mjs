@@ -39,7 +39,7 @@ async function fixture(t) {
   for (const name of ["a", "b"]) await writeFile(join(directory, `${name}.tar`), tar([{ path: "generation", data: `${name}\n` }]));
   // Docker describes every platform it is asked for, as its containerd store does for a multi-platform image.
   await writeFile(join(bin, "docker"), `#!${process.execPath}
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2), directory = ${JSON.stringify(directory)};
 const record = join(directory, "docker-log", String(process.pid));
@@ -55,12 +55,12 @@ switch (args[0]) {
   case "create": writeFileSync(join(directory, args[args.indexOf("--name") + 1]), args.at(-1)); break;
   case "export": {
     if (process.env.FABRIC_TEST_DOCKER === "interrupt") {
-      writeFileSync(args[args.indexOf("--output") + 1], "partial");
+      writeFileSync(1, "partial");
       mkdirSync(join(directory, "export-waiting"));
       setInterval(() => {}, 1000);
       break;
     }
-    copyFileSync(join(directory, readFileSync(join(directory, args.at(-1)), "utf8").at(-1) + ".tar"), args[args.indexOf("--output") + 1]);
+    writeFileSync(1, readFileSync(join(directory, readFileSync(join(directory, args.at(-1)), "utf8").at(-1) + ".tar")));
     break;
   }
   case "rm": rmSync(join(directory, args.at(-1))); break;

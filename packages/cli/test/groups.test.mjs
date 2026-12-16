@@ -1,6 +1,6 @@
 import { UsageError } from "../src/usage.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -230,6 +230,25 @@ test("groups refuses publication when the export is already gone at withdrawal",
   assert.equal(code, 1);
   assert.equal(result.published, false);
   assert.match(result.groups[0].error, /withdrawal was not confirmed/);
+  await assert.rejects(readdir(out), { code: "ENOENT" });
+});
+
+test("groups refuses to publish results when another publication holds its export name", async t => {
+  const { out, run, parent } = await fixture(t);
+  let replacement;
+  control.schedule = async ([job]) => {
+    const name = job.mounts[0].export;
+    const original = exports.get(name);
+    assert.match(original.publicationId, /^[a-f0-9-]{36}$/);
+    replacement = { ...original, directory: parent, publicationId: randomUUID() };
+    exports.set(name, replacement);
+    return [done(0, alpha)];
+  };
+  const { code, result } = await run([group("replaced", { outputs: [] })]);
+  assert.equal(code, 1);
+  assert.equal(result.published, false);
+  assert.match(result.groups[0].error, /withdrawal was not confirmed/);
+  assert.equal(exports.get(replacement.name), replacement);
   await assert.rejects(readdir(out), { code: "ENOENT" });
 });
 

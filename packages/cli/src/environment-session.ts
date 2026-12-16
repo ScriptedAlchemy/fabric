@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { lstat, open, unlink } from "node:fs/promises";
@@ -9,7 +10,7 @@ import type { Writable } from "node:stream";
 import { decodeJsonText } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
 import { privateWrite } from "@fabric/provider/provider-identity";
-import { withdrawExport } from "./share.ts";
+import { validPublicationId, withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
 import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory } from "./environment-store.ts";
 import { frames } from "./environment-terminal.ts";
@@ -17,7 +18,7 @@ import type { EnvironmentRecord } from "./environment-store.ts";
 import type { JobContext } from "./jobs.ts";
 import { writeOutput } from "./output.ts";
 import { projectExport } from "./project.ts";
-import { parseSpanScratch, releaseSpanScratch } from "./span.ts";
+import { parseSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import { openSpan } from "./span-open.ts";
 import type { OpenSpan } from "./span-open.ts";
 
@@ -37,9 +38,13 @@ async function sessionOwner(path: string, record: EnvironmentRecord) {
   const contents = await handle.readFile("utf8");
   if (contents === record.id) return { info };
   const decoded = decodeJsonText(contents);
-  const scratch = decoded.ok && parseSpanScratch(field(decoded.value, "scratch"), record.id);
-  if (!decoded.ok || field(decoded.value, "id") !== record.id || !scratch) throw invalid();
-  return { info, scratch };
+  if (!decoded.ok || field(decoded.value, "id") !== record.id) throw invalid();
+  const publicationId = field(decoded.value, "publicationId");
+  if (publicationId !== undefined && !validPublicationId(publicationId)) throw invalid();
+  const raw = field(decoded.value, "scratch");
+  const scratch = parseSpanScratch(raw, record.id);
+  if (!scratch && (raw !== undefined || !publicationId)) throw invalid();
+  return { info, scratch, publicationId };
 }
 
 export async function interruptedSession(path: string, record: EnvironmentRecord) {
@@ -54,11 +59,11 @@ async function clearSocket(path: string) {
   await unlink(socket);
 }
 
-async function withdrawWorkspace(home: string, path: string, record: EnvironmentRecord, withdraw: () => Promise<unknown>) {
+async function withdrawWorkspace(home: string, path: string, record: EnvironmentRecord, withdraw: (publicationId?: string) => Promise<unknown>) {
   try {
     const owner = await sessionOwner(path, record);
     if (!owner) throw new Error("The environment session owner is missing.");
-    await withdraw();
+    await withdraw(owner.publicationId);
     if (owner.scratch) await releaseSpanScratch(home, owner.scratch);
     const file = join(path, "owner");
     const current = await lstat(file, { bigint: true });
@@ -93,7 +98,7 @@ export async function stopSession(home: string, path: string, record: Environmen
 export async function recoverSession(home: string, path: string, record: EnvironmentRecord) {
   using lease = requireLock(join(path, "runtime.sqlite"), `The session for ${record.name} is still active. Retry fabric env stop ${record.name}.`);
   if (await interruptedSession(path, record)) {
-    await withdrawWorkspace(home, path, record, () => withdrawExport(home, "env-" + record.id));
+    await withdrawWorkspace(home, path, record, publicationId => withdrawExport(home, "env-" + record.id, publicationId));
   }
   await clearSocket(path);
 }
@@ -113,8 +118,9 @@ export async function guestSession(home: string, path: string, record: Environme
   try {
     const name = "env-" + record.id;
     const owner = join(path, "owner");
-    await privateWrite(owner, record.id, true);
-    const publication = await projectExport(home, workspace, [id], name).catch(error => {
+    const session = { id: record.id, publicationId: randomUUID() };
+    await privateWrite(owner, JSON.stringify(session), true);
+    const publication = await projectExport(home, workspace, [id], name, session.publicationId).catch(error => {
       throw new Error(`Could not publish the workspace for ${record.name}. ${errText(error)} Run fabric env stop ${record.name} before retrying.`, { cause: error });
     });
     resources.defer(() => withdrawWorkspace(home, path, record, () => publication[Symbol.asyncDispose]()));
@@ -122,7 +128,7 @@ export async function guestSession(home: string, path: string, record: Environme
     const span = resources.use(await openSpan({ home, providers: [id], mounts: [publication.mount], signal,
       ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }),
       ...(record.backend && { backend: record.backend }), ...(record.image && { image: record.image, deadlineMs: 900_000 }) }, {
-      id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ id: record.id, scratch })),
+      id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
     return { run: span.run, ended: span.ended(), provider: chosen.capabilities.name, close: () => resources.disposeAsync() };
   } catch (error) { await resources.disposeAsync(); throw error; }

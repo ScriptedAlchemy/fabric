@@ -299,12 +299,12 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
     elapsedMs: performance.now() - started, ...(error !== undefined && { error }) });
   const guestWritable = 0o777, ownerOnly = 0o700;
   const stage = await mkdtemp(join(parent, ".fabric-groups-"));
-  const exports = new Map<number, { name: Mount["export"]; response: { destroy(): void } }>();
+  const exports = new Map<number, { name: Mount["export"]; publicationId: string; response: { destroy(): void } }>();
   const checks = new Map<number, Promise<GroupResult>>();
   async function withdraw(index: number) {
     const entry = exports.get(index)!;
     exports.delete(index);
-    try { if (!await withdrawExport(fleet.home, entry.name)) throw new Error("Export withdrawal was not confirmed."); }
+    try { if (!await withdrawExport(fleet.home, entry.name, entry.publicationId)) throw new Error("Export withdrawal was not confirmed."); }
     finally { entry.response.destroy(); }
   }
   async function verify(scheduled: ScheduledJob): Promise<GroupResult> {
@@ -346,9 +346,10 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
       const directory = join(stage, group.id);
       await mkdir(directory);
       await chmod(directory, guestWritable);
+      const publicationId = randomUUID();
       const { response } = await publishExport(fleet.home, { name: name.value, directory, mode: "rw",
-        allow: provider ? [provider] : audience, ttlMs: 86_400_000 });
-      exports.set(index, { name: name.value, response });
+        allow: provider ? [provider] : audience, ttlMs: 86_400_000 }, publicationId);
+      exports.set(index, { name: name.value, publicationId, response });
       requests.push({ ...attached.request, command: group.command, size: { cpus: group.cpus, memoryMiB: group.memoryMiB },
         ...(attached.snapshot?.edits && { workspaceEdits: attached.snapshot.edits }),
         ...(workspace && { cwd: "/workspace", workspaceChanges: group.changes ?? [] }),

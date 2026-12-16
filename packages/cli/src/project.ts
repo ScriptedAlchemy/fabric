@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseExportName } from "@fabric/contract";
 import type { Mount } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
@@ -13,25 +13,35 @@ function contains(parent: string, child: string) {
   return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
 }
 
+// A dry run can precede creation of the Fabric home. Resolve its existing parents too.
+async function canonicalPath(path: string): Promise<string> {
+  try { return await realpath(path); }
+  catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT") || dirname(path) === path) throw error;
+    return join(await canonicalPath(dirname(path)), basename(path));
+  }
+}
+
 export async function projectDirectory(path: string, home = fabricHome()) {
   const directory = await realpath(path);
   if (!(await stat(directory)).isDirectory()) throw new UsageError("The project must be a directory.");
-  const state = await realpath(home).catch(() => resolve(home));
-  if (contains(directory, homedir()) || contains(directory, state) || contains(state, directory)) {
-    throw new UsageError("Choose a project directory separate from your home and Fabric state, or pass --no-project.");
+  const [user, state] = await Promise.all([canonicalPath(homedir()), canonicalPath(resolve(home))]);
+  if (contains(directory, user) || contains(directory, state) || contains(state, directory)) {
+    throw new UsageError("Choose a project that does not contain your home directory and is separate from Fabric state, or pass --no-project.");
   }
   return directory;
 }
 
-export async function projectExport(home: string, directory: string, providers: readonly string[], exportName = "project-" + randomUUID()) {
+export async function projectExport(home: string, directory: string, providers: readonly string[],
+  exportName = "project-" + randomUUID(), publicationId: string = randomUUID()) {
   const name = parseExportName(exportName);
   if (!name.ok) throw new Error(name.error.message);
   const mount: Mount = { export: name.value, at: "/workspace", mode: "rw" };
-  const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3600_000 });
+  const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3600_000 }, publicationId);
   return {
     mount,
     async [Symbol.asyncDispose]() {
-      try { await withdrawExport(home, mount.export); }
+      try { await withdrawExport(home, name.value, publicationId); }
       finally { response.destroy(); }
     },
   };

@@ -84,18 +84,19 @@ const guides: Record<string, string> = {
   agent: "Serve coding tools over MCP on stdin and stdout. Use --environment NAME for scoped guest files or --project DIR for a live writable project.",
   ps: "List recent and active jobs submitted from this Fabric home. A unique job ID prefix works with inspect, explain, cancel and logs.",
   top: "Show provider reservations and active jobs. Use --watch for live updates or --json for an active job list.",
-  logs: "Read the first 1 MiB of combined stdout and stderr. Use --follow or -f to stream new bytes until the job ends or its log fills.",
+  logs: "Read the first 1 MiB of combined stdout and stderr. Use --follow or -f to stream new bytes until the job ends or its log fills. With --json, encoding is utf8 or base64.",
   cancel: "Request cancellation from the submitting process. Use fabric inspect JOB to confirm the outcome. Writes may already have occurred.",
   inspect: "Show the complete retained job, including placement, exit status, resources and any receipt.",
   explain: "Show why this job ran where it did, what it used and why it failed.",
   storage: "Count disk blocks used in this Fabric home. Run fabric clean --dry-run to review eligible cache entries.",
-  clean: "Remove expired and over-budget idle images. Use --dry-run first. A zero budget selects every eligible image. Leased images, environments and projects are protected.",
+  clean: "Remove expired and over-budget idle images, abandoned image builds and abandoned Span scratch. Use --dry-run first. A zero budget selects every eligible image. Leased images, environments and projects are protected.",
 };
 
 const notes = `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.
 Use --dry-run to see placement, networking and writable mounts without starting a guest or pulling an image.
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
-Networking defaults to isolated. --network direct uses this host's outbound network in a portable guest.
+Networking defaults to isolated. --network direct uses this host's outbound network in a stock portable guest.
+Omit --local, --auto and image options for direct networking.
 --auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
 --local stays here. --on pins one provider. --distributed runs a span across ready providers.
 fabric run -- COMMAND keeps the explicit mount syntax. Only fabric shell uses a trusted host workspace.

@@ -11,7 +11,7 @@ import { execPiped } from "@fabric/guest/run";
 import { prepareContainerRoot, prepareRoot } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { installed, manifestUrl, nativeOptions, nodeAssetBase as assetBase } from "./build-dir.ts";
-import { exportContainerImage } from "./container-image.ts";
+import { containerExporter } from "./container-image.ts";
 import type { ContainerImage } from "./container-image.ts";
 
 const resources = { cpus: availableParallelism(), memoryMiB: 2048 };
@@ -124,10 +124,12 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
     const args = ["-c", execCommand, "fabric", ...command];
     result = await execPiped(vm, shell, args, { ...options, onStdin,
       onOutput: (stream, bytes) => (stream === "stdout" ? stdout : stderr)(bytes) });
+    signal.throwIfAborted();
     execMs = performance.now() - begin;
   } catch (error) {
-    // Guest boot and exec can report a generic abort when the CLI deadline ends them.
-    throw timeout?.aborted && !cancelled.aborted ? timeout.reason : error;
+    // Guest boot and exec can report a generic abort when their signal carries the cause.
+    signal.throwIfAborted();
+    throw error;
   } finally {
     if (vm) {
       const begin = performance.now();
@@ -162,6 +164,7 @@ export async function nativeGuest([file, ...args]: Command, options: NativeGuest
     backend: { kind: result.backend, cost: "native", hypervisor: result.hypervisor, nativeLinuxImage: result.imageDigest },
     timings: { queuedMs: 0, bootMs, execMs, stopMs },
     observed: result.observed,
+    usage: result.receipt,
   } as const;
 }
 
@@ -176,18 +179,25 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
     const options = { ...nativeOptions, cacheDir: join(fabricHome(), "roots"), workDiskDir: workDiskDirectory(), signal,
       onBuild: () => report(`fabric: building a root image from ${image?.reference ?? root}. Later runs reuse it.`) };
     prepared = roots.use(image
-      ? await prepareContainerRoot(image.identity, image.platform, image.reference, archive => exportContainerImage(image, archive, signal), options)
+      ? await prepareContainerRoot(image.identity, image.platform, image.reference, containerExporter(image, signal), options)
       : await prepareRoot(root!, options));
     if (prepared.cache === "miss") report(`fabric: built the root image in ${(prepared.buildMs / 1000).toFixed(1)} s.`);
   }
   let startupMs: number | undefined;
-  const guest = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
-    onEvent: event => { if (event.type === "started") startupMs = process.uptime() * 1000; },
+  let commandStarted = false;
+  const { usage, ...guest } = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
+    onEvent: event => {
+      if (event.type !== "started") return;
+      startupMs = process.uptime() * 1000;
+      commandStarted = typeof event.pid === "number";
+    },
     ...(onStdin && { onStdin }),
     ...(mounts?.length && { mounts }),
     ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }),
     ...(prepared && { root: prepared }) });
-  const result = { ...guest, timings: { ...guest.timings, ...(startupMs !== undefined && { startupMs }) } };
+  const { userMs, systemMs, maxRssKiB } = usage;
+  const result = { ...guest, timings: { ...guest.timings, ...(startupMs !== undefined && { startupMs }) },
+    usage: commandStarted ? { cpuMs: userMs + systemMs, ...(maxRssKiB !== undefined && { maxRssKiB }) } : undefined };
   if (!prepared) return result;
   const { sha256, cache } = prepared;
   return { ...result, root: prepared.cache === "miss" ? { sha256, cache, buildMs: prepared.buildMs } : { sha256, cache } };

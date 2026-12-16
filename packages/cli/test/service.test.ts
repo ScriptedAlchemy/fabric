@@ -10,7 +10,7 @@ import {
   groupsMissingFrom, groupsThatMatter,
   installService, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
   serviceLogText, serviceStatus, systemdUnit, uninstallService,
-  servicePath, startProblem,
+  serviceFile, servicePath, startProblem,
 } from "../src/service.ts";
 import type { CommandResult, CommandRunner, ServiceRecord } from "../src/service.ts";
 
@@ -259,6 +259,56 @@ test("a matching explicit install restores a missing unit without rewriting its 
   assert.deepEqual(readFileSync(paths.unitPath), original);
   assert.equal(readFileSync(paths.recordPath, "utf8"), saved);
   assert.equal(calls.some(call => call.args.includes("restart")), false);
+});
+
+test("missing service definitions give recovery steps only for the matching cached path", async () => {
+  for (const paths of [linux("cached linux"), darwin("cached mac")]) {
+    const file = serviceFile(paths);
+    const args = ["up", "--name", "alpha"];
+    const deps = { paths, startProblem: ready, cwd: "/work/owner's project",
+      fabricHome: paths.homeDirectory, missingGroups: async () => [] };
+    await installService(args, { ...deps, run: callsOf().run });
+    const original = readFileSync(file);
+    const saved = readFileSync(paths.recordPath);
+    rmSync(file);
+
+    const systemd = paths.platform === "linux";
+    const lookup = systemd ? ["systemctl", "--user", "show", "fabric.service", "--property=LoadState", "--property=FragmentPath"]
+      : ["launchctl", "print", "gui/501/fabric"];
+    const observed: string[][] = [];
+    let fragment = file;
+    const run: CommandRunner = async (manager, argv) => {
+      observed.push([manager, ...argv]);
+      const stdout = systemd ? `LoadState=loaded\nFragmentPath=${fragment} (deleted)\n` : `state = running\n  path = ${fragment}\n`;
+      return { code: 0, stdout, stderr: "" };
+    };
+    for (const operation of [() => serviceStatus({ ...deps, run }), () => installService(args, { ...deps, run })]) {
+      fragment = file;
+      await assert.rejects(operation(), (error: Error) => {
+        assert.match(error.message, /Verify ownership/);
+        assert.match(error.message, systemd ? /daemon-reload.*systemctl --user stop fabric.service/ : /launchctl bootout gui\/501\/fabric/);
+        assert.ok(error.message.includes("cd '/work/owner'\\''s project'"));
+        assert.match(error.message, /fabric service install 'up' '--name' 'alpha'/);
+        return true;
+      });
+      fragment = file + ".other";
+      await assert.rejects(operation(), (error: Error) => {
+        assert.match(error.message, /different file/);
+        assert.doesNotMatch(error.message, /bootout|systemctl --user stop|service install/);
+        return true;
+      });
+    }
+    assert.deepEqual(observed, Array(4).fill(lookup));
+    const uncertain: CommandRunner = async () => ({ code: 1, stdout: "", stderr: "manager denied" });
+    await assert.rejects(serviceStatus({ ...deps, run: uncertain }), /Could not check/);
+    await assert.rejects(installService(args, { ...deps, run: uncertain }), /Could not check/);
+    assert.deepEqual(readFileSync(paths.recordPath), saved);
+    assert.equal(existsSync(file), false);
+
+    await installService(args, { ...deps, run: callsOf().run });
+    assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(readFileSync(paths.recordPath), saved);
+  }
 });
 
 test("a failed activation keeps the saved service intact and explains how to finish setup without replacing it", async () => {

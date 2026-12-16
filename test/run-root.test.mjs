@@ -23,6 +23,14 @@ function fabric(home, ...args) {
   });
 }
 
+async function inspectJob(home, { stderr }) {
+  const id = /^fabric: job ([\w-]+) · guest/m.exec(stderr)?.[1];
+  assert.ok(id, stderr);
+  const { stdout } = await promisify(execFile)(process.execPath, [bin, "inspect", id, "--json"],
+    { env: { ...process.env, FABRIC_HOME: home } });
+  return JSON.parse(stdout);
+}
+
 test("fabric run --root runs a command in a root built from a tar and caches the image", {
   skip: probe.available ? false : probe.reason, timeout: 300_000,
 }, async t => {
@@ -34,7 +42,7 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   const sha256 = createHash("sha256").update(await readFile(archive)).digest("hex");
 
   // The root's /bin/sh rejects `exec --` as dash does, so this fails if the CLI wraps the command in a shell.
-  const first = await fabric(home, "--root", archive, "--cpus", "2", "--memory-mib", "512", "--user", "dev", "--cwd", "/work",
+  const first = await fabric(home, "--no-project", "--root", archive, "--cpus", "2", "--memory-mib", "512", "--user", "dev", "--cwd", "/work",
     "--env", "GREETING=hello", "--env", "FLAGS=a=b", "--timeout", "2m", "--",
     "sh", "-c", 'echo "$GREETING $FLAGS $(id -u):$(id -g) $PWD $HOME"; nproc; cat /etc/os-release; echo to-stderr >&2; exit 5');
   assert.equal(first.status, 5, first.stderr);
@@ -48,6 +56,10 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   assert.deepEqual(Object.keys(first.receipt.root), ["sha256", "cache", "buildMs"]);
   assert.deepEqual([first.receipt.root.sha256, first.receipt.root.cache], [sha256, "miss"]);
   assert.ok(first.receipt.root.buildMs > 0);
+  const { resources: [used] } = await inspectJob(home, first);
+  assert.equal(used.backend, "native-vm");
+  assert.ok(Number.isFinite(used.cpuMs) && used.cpuMs > 0, JSON.stringify(used));
+  assert.ok(Number.isSafeInteger(used.maxRssKiB) && used.maxRssKiB >= 0, JSON.stringify(used));
 
   const second = await fabric(home, "--root", archive, "--", "tool");
   assert.equal(second.status, 0, second.stderr);
@@ -56,15 +68,22 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   assert.deepEqual(second.receipt.root, { sha256, cache: "hit" });
   assert.equal((await readdir(join(home, "roots"))).filter(name => !name.endsWith(".build.lock")).length, 1);
 
-  const missingCommand = await fabric(home, "--root", archive, "--", "pnpm", "-r", "test");
+  const missingCommand = await fabric(home, "--no-project", "--root", archive, "--", "pnpm", "-r", "test");
   assert.equal(missingCommand.status, 127);
   assert.match(missingCommand.stderr, /^fabric: pnpm: command not found$/m);
   assert.deepEqual(missingCommand.receipt.root, { sha256, cache: "hit" });
+  const { resources: [unused] } = await inspectJob(home, missingCommand);
+  assert.equal("cpuMs" in unused, false);
+  assert.equal("maxRssKiB" in unused, false);
 
-  const slow = await fabric(home, "--root", archive, "--timeout", "1s", "--", "sleep", "30");
+  const slow = await fabric(home, "--no-project", "--root", archive, "--timeout", "1s", "--", "sleep", "30");
   assert.equal(slow.status, 1);
   assert.match(slow.stderr, /^fabric: The command exceeded its 1s timeout\. Pass --timeout to allow longer\.$/m);
   assert.equal(slow.receipt, null);
+  const timedOut = await inspectJob(home, slow);
+  assert.equal(timedOut.state, "killed");
+  assert.equal(timedOut.exitCode, undefined);
+  assert.equal(timedOut.problem, "The command exceeded its 1s timeout. Pass --timeout to allow longer.");
 
   const noUser = await fabric(home, "--root", archive, "--user", "ghost", "--", "true");
   assert.equal(noUser.status, 1);
@@ -129,9 +148,13 @@ test("--cwd, --env, --user and --timeout reach a wasm guest", {
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(ran.stdout, "hello a=b /tmp 0\n");
   assert.equal(ran.receipt.backend.kind, "wasm");
-  const slow = await fabric(home, "--preset", "portable", "--timeout", "1s", "--", "sleep", "30");
+  const slow = await fabric(home, "--no-project", "--preset", "portable", "--timeout", "1s", "--", "sleep", "30");
   assert.equal(slow.status, 1);
   assert.match(slow.stderr, /^fabric: The command exceeded its 1s timeout\. Pass --timeout to allow longer\.$/m);
+  const timedOut = await inspectJob(home, slow);
+  assert.equal(timedOut.state, "killed");
+  assert.equal(timedOut.exitCode, undefined);
+  assert.equal(timedOut.problem, "The command exceeded its 1s timeout. Pass --timeout to allow longer.");
 });
 
 test("a portable run sends stdin EOF and prints output beyond the capture limit without --stdin", {
