@@ -165,12 +165,13 @@ test("remote add provisions a missing CLI before issuing a guest invitation and 
   assert.equal(events.length, 6);
 });
 
-async function localRelease(root) {
+async function localRelease(root, options = {}) {
   const release = join(root, "release kit"), directory = join(root, "package");
+  const version = options.version ?? "0.0.0";
   await mkdir(release);
   await mkdir(directory);
   for (const name of ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"]) {
-    await writeFile(join(directory, "package.json"), JSON.stringify({ name: "@fabric/" + name, version: "0.0.0" }));
+    await writeFile(join(directory, "package.json"), JSON.stringify({ name: "@fabric/" + name, version }));
     if (name === "cli") {
       await mkdir(join(directory, "dist", "cli"), { recursive: true });
       await mkdir(join(directory, "remote", "node"), { recursive: true });
@@ -195,8 +196,25 @@ if (args[0] === "install-service") {
 }
 console.log(JSON.stringify(args));
 if (args[0] === "doctor" && process.env.FABRIC_NATIVE_IMAGE_DIR) console.log("native-vm (native) ready via fixture");`);
+      if (options.setup) {
+        const setup = join(directory, "setup");
+        await mkdir(join(setup, "scripts"), { recursive: true });
+        await writeFile(join(setup, "scripts", "build-native-vm-image.sh"), options.setupFails
+          ? `#!/bin/sh\necho "docker: command not found" >&2\nexit 4\n`
+          : `#!/bin/sh
+set -eu
+if [ -n "\${FABRIC_NATIVE_TEST_LOG:-}" ]; then printf '%s\\n' "$0" >> "$FABRIC_NATIVE_TEST_LOG"; fi
+mkdir -p "$NATIVE_VM_IMAGE_DIR"
+printf '{"variant":"%s"}\\n' "$1" > "$NATIVE_VM_IMAGE_DIR/manifest.json"
+`, { mode: 0o755 });
+        await writeFile(join(setup, "scripts", "native-image-check.mjs"), "process.exit(0);\n");
+        await writeFile(join(setup, "scripts", "build-native.mjs"), `import { appendFileSync } from "node:fs";
+if (process.env.FABRIC_NATIVE_TEST_LOG) appendFileSync(process.env.FABRIC_NATIVE_TEST_LOG, process.argv[1] + "\\n");
+`, { mode: 0o755 });
+      }
     }
-    execFileSync("tar", ["-czf", join(release, `fabric-${name}-0.0.0.tgz`), "-C", root, "package"]);
+    execFileSync("tar", ["-czf", join(release, `fabric-${name}-${version}.tgz`), "-C", root, "package"]);
+    if (name === "cli" && options.setup) await rm(join(directory, "setup"), { recursive: true, force: true });
   }
   return release;
 }
@@ -482,6 +500,45 @@ test("native installation verifies the image, builds the host helper and preserv
   await assert.rejects(stat(join(stalePrefix, "bin/fabric")), { code: "ENOENT" });
   await assert.rejects(stat(join(stalePrefix, "lib/fabric-cli")), { code: "ENOENT" });
   assert.equal(await readFile(join(recipe, patch), "utf8"), "changed patch");
+});
+
+test("native installation builds from the installed package setup tree without a source checkout", async t => {
+  const root = await fixture(t), release = await localRelease(root, { setup: true }), prefix = join(root, "native package tools");
+  const log = join(root, "native.log");
+  const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix, FABRIC_NATIVE_TEST_LOG: log };
+  delete env.FABRIC_NATIVE_IMAGE_DIR;
+  const install = spawnSync("sh", [installer, "--native", "--release", release], { encoding: "utf8", env });
+  assert.equal(install.status, 0, install.stderr);
+  assert.match(install.stdout, /native-vm \(native\) ready via fixture/);
+  let variant = process.arch === "x64" ? "x86_64" : "arm64";
+  if (process.platform === "linux" && process.arch === "arm64" && execFileSync("getconf", ["PAGESIZE"], { encoding: "utf8" }).trim() === "65536") variant = "arm64-64k";
+  const installDir = join(prefix, "lib/fabric-cli");
+  assert.equal(JSON.parse(await readFile(join(installDir, "native-vm", "manifest.json"), "utf8")).variant, variant);
+  const setup = join(installDir, "app/node_modules/@fabric/cli/setup");
+  const calls = await readFile(log, "utf8");
+  assert.ok(calls.includes(join(setup, "scripts", "build-native-vm-image.sh")), calls);
+  if (process.platform === "darwin") assert.ok(calls.includes(join(setup, "scripts", "build-native.mjs")), calls);
+  assert.match(execFileSync(join(prefix, "bin/fabric"), ["doctor"], { env, encoding: "utf8" }), /native-vm \(native\) ready via fixture/);
+});
+
+test("explicit native installation fails clearly without a setup tree or host prerequisites", async t => {
+  const root = await fixture(t), release = await localRelease(root), prefix = join(root, "missing tools");
+  const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix };
+  delete env.FABRIC_NATIVE_IMAGE_DIR;
+  const missing = spawnSync("sh", [installer, "--native", "--release", release], { encoding: "utf8", env });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no native setup tree/);
+  await assert.rejects(stat(join(prefix, "bin/fabric")), { code: "ENOENT" });
+  await assert.rejects(stat(join(prefix, "lib/fabric-cli")), { code: "ENOENT" });
+
+  const root2 = await fixture(t), failingRelease = await localRelease(root2, { setup: true, setupFails: true }), failingPrefix = join(root2, "failing tools");
+  const failing = spawnSync("sh", [installer, "--native", "--release", failingRelease], {
+    encoding: "utf8", env: { ...env, FABRIC_INSTALL_PREFIX: failingPrefix },
+  });
+  assert.equal(failing.status, 1);
+  assert.match(failing.stderr, /native VM image could not be built[\s\S]*host prerequisites/);
+  await assert.rejects(stat(join(failingPrefix, "bin/fabric")), { code: "ENOENT" });
+  await assert.rejects(stat(join(failingPrefix, "lib/fabric-cli")), { code: "ENOENT" });
 });
 
 test("a fresh installation refuses a loaded service and preserves a service file created concurrently", async t => {

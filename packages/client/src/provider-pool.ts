@@ -100,6 +100,9 @@ function holdsRoot(job: GuestJob, offer: Offer) {
 
 function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const { capabilities } = view;
+  if (job.network === "direct" && capabilities.directNetworking !== true) {
+    return { why: "Direct guest networking is disabled on this provider. Start it with --allow-guest-network to enable it" };
+  }
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");

@@ -2,10 +2,12 @@
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "./kernel-info.ts";
 import { abortable } from "./abort.ts";
 import { captureOutput } from "@fabric/contract";
+import type { GuestNetwork } from "@fabric/contract";
 import { jobInputError, jobInputWriter, jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 
 import type { ExecOptions, ExecResult, KernelSource, PipeOptions, Subprocess } from "unkernel";
+import { guestNetworkOptions } from "./boot-options.ts";
 import type { BootOptions } from "./boot-options.ts";
 
 export interface GuestRunOptions {
@@ -13,6 +15,7 @@ export interface GuestRunOptions {
   onlineCpus?: number | undefined;
   memoryMiB?: number | undefined;
   kernel?: KernelSource | undefined;
+  network?: GuestNetwork;
   input?: string | Uint8Array | undefined;
   onStdin?: (writer: PeerJobWriter) => void;
   env?: Record<string, string> | undefined;
@@ -199,17 +202,18 @@ export async function runCommand(boot: (options: BootOptions) => Promise<RunGues
   args: readonly string[] = [], options: GuestRunOptions = {}): Promise<GuestRunOutcome> {
   if (typeof command !== "string" || !command) throw new TypeError("run() needs a command");
   if (!Array.isArray(args) || !args.every(arg => typeof arg === "string")) throw new TypeError("run() arguments must be strings");
-  const { cpus, onlineCpus, memoryMiB, kernel, input, onStdin, env, cwd, user, signal, onEvent = () => {} } = options;
+  const { cpus, onlineCpus, memoryMiB, kernel, input, onStdin, env, cwd, user, signal, network, onEvent = () => {} } = options;
   if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   signal?.throwIfAborted();
   if (Array.isArray(env)) throw new TypeError("run() needs environment variables as a record of strings");
+  const networkOptions = guestNetworkOptions(network);
   const emit = (type: string, value: Record<string, unknown> = {}) => {
     try { void Promise.resolve(onEvent({ type, ...value })).catch(() => {}); } catch {}
   };
   const started = performance.now();
   const ms = (from: number) => Math.round(performance.now() - from);
   emit("boot", { cpus, memoryMiB });
-  const vm = await boot({ kernel, cpus, memoryMiB, signal, ...(onlineCpus !== undefined && { onlineCpus }) });
+  const vm = await boot({ kernel, cpus, memoryMiB, signal, ...networkOptions, ...(onlineCpus !== undefined && { onlineCpus }) });
   const bootMs = ms(started);
   let stopping: Promise<number> | undefined;
   const stop = () => stopping ??= (async () => {

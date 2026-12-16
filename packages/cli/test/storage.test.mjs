@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { tar } from "../../../test/root-tar.mjs";
 import { tryRootBuildLock } from "../../guest/src/root-build-lock.ts";
+import { createEntry, entryPath } from "../src/environment-store.ts";
 
 // Substitute only the native VM. Use the real sparse image, archive, manifests,
 // build locks, pin links, filesystem accounting and cleanup paths.
@@ -432,4 +433,366 @@ test("explicit clean includes dead Span scratch actions and text reasons without
   const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
   assert.match(text, /would remove.*span-run-/);
   assert.match(text, /span scratch/);
+});
+
+async function walkBlocks(root, deduplicate) {
+  const seen = new Set();
+  async function walk(path) {
+    const info = await lstat(path, { bigint: true });
+    const key = `${info.dev}:${info.ino}`;
+    if (deduplicate && seen.has(key)) return 0;
+    seen.add(key);
+    let bytes = Number(info.blocks) * 512;
+    if (info.isDirectory()) {
+      for (const name of await readdir(path)) bytes += await walk(join(path, name));
+    }
+    return bytes;
+  }
+  return walk(root);
+}
+
+test("storage lists named environment rows once, including hard links and protected non-record entries", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-rows-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const alpha = entryPath(registry, "alpha");
+  const golden = entryPath(registry, "golden", "snapshot");
+  await createEntry(alpha, "environment", {}, t.signal);
+  await createEntry(golden, "snapshot", {}, t.signal);
+  const alphaData = join(alpha, "workspace", "alpha.bin");
+  const shared = join(alpha, "workspace", "shared.bin");
+  const goldenData = join(golden, "workspace", "golden.bin");
+  await writeFile(alphaData, Buffer.alloc(64 * 1024));
+  await writeFile(shared, Buffer.alloc(128 * 1024));
+  await writeFile(goldenData, Buffer.alloc(32 * 1024));
+  await mkdir(join(alpha, "workspace", "nested"));
+  await writeFile(join(alpha, "workspace", "nested", "snapshot-golden"), Buffer.alloc(8 * 1024));
+  await link(shared, join(golden, "workspace", "shared-link.bin"));
+
+  const staging = join(registry, ".creating-00000000-0000-4000-8000-000000000000");
+  await mkdir(staging, { mode: 0o700 });
+  await writeFile(join(staging, "partial.bin"), Buffer.alloc(32 * 1024));
+  await symlink(alpha, join(registry, "environment-linked"));
+  const linkedManifest = join(registry, "environment-linked-manifest");
+  await mkdir(linkedManifest, { mode: 0o700 });
+  await symlink(join(alpha, "environment.json"), join(linkedManifest, "environment.json"));
+  await writeFile(join(registry, "unknown.txt"), Buffer.alloc(16 * 1024));
+  await mkdir(join(registry, "foreign-dir"));
+  await writeFile(join(registry, "foreign-dir", "data.bin"), Buffer.alloc(16 * 1024));
+  const broken = entryPath(registry, "broken");
+  await mkdir(broken, { mode: 0o700 });
+  await writeFile(join(broken, "environment.json"), "{", { mode: 0o600 });
+
+  const homeBefore = await readdir(home);
+  const first = await storageOverview(home);
+  const second = await storageOverview(home);
+  assert.deepEqual(second.environments, first.environments);
+  assert.equal(second.total, first.total);
+  assert.deepEqual(await readdir(home), homeBefore, "read-only inventory creates no home entries");
+
+  assert.deepEqual(first.environments.map(row => [row.kind, row.name]), [
+    ["environment", "alpha"], ["snapshot", "golden"],
+  ]);
+  const rows = new Map(first.environments.map(row => [`${row.kind}:${row.name}`, row]));
+  assert.ok(rows.get("environment:alpha").bytes > 0);
+  assert.ok(rows.get("snapshot:golden").bytes > 0);
+  assert.equal(rows.get("environment:alpha").incomplete, false);
+  assert.equal(rows.get("snapshot:golden").incomplete, false);
+
+  const unique = await walkBlocks(registry, true);
+  const apparent = await walkBlocks(registry, false);
+  const sharedBlocks = Number((await lstat(shared, { bigint: true })).blocks) * 512;
+  const environmentRow = first.usage.find(row => row.name === "environments");
+  assert.equal(environmentRow.bytes, unique);
+  assert.equal(apparent - unique, sharedBlocks, "the paired hard link is counted once");
+  const alphaStandalone = await walkBlocks(alpha, true);
+  const goldenStandalone = await walkBlocks(golden, true);
+  assert.equal(
+    rows.get("environment:alpha").bytes + rows.get("snapshot:golden").bytes,
+    alphaStandalone + goldenStandalone - sharedBlocks,
+    "the hard-linked inode is attributed to exactly one named row",
+  );
+  assert.equal(first.total, first.usage.reduce((sum, row) => sum + row.bytes, 0));
+  assert.ok(first.environments.every(row => row.bytes <= environmentRow.bytes));
+
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  const log = t.mock.method(console, "log", () => {});
+  assert.equal(await storageCommand("storage", []), 0);
+  const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  assert.match(text, /Named environments and snapshots/);
+  assert.match(text, /environment\s+alpha/);
+  assert.match(text, /snapshot\s+golden/);
+  assert.match(text, /Stop keeps \/workspace/);
+  assert.match(text, /fabric env stop NAME/);
+  assert.match(text, /fabric env remove NAME/);
+  assert.match(text, /Snapshots remain until/);
+  assert.match(text, /fabric env remove-snapshot NAME/);
+  assert.match(text, /fabric env list/);
+});
+
+test("storage does not follow a top-level environments symlink to foreign contents", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-link-home-")));
+  const foreign = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-link-target-")));
+  t.after(() => Promise.all([rm(home, { recursive: true, force: true }), rm(foreign, { recursive: true, force: true })]));
+  await writeFile(join(foreign, "large.bin"), Buffer.alloc(1024 * 1024));
+  await symlink(foreign, join(home, "environments"));
+
+  const first = await storageOverview(home);
+  const second = await storageOverview(home);
+  assert.deepEqual(first.environments, []);
+  assert.equal(first.total, second.total);
+  assert.ok(first.total < 1024 * 1024, "foreign target bytes are not traversed");
+  const linkInfo = await lstat(join(home, "environments"), { bigint: true });
+  const row = first.usage.find(item => item.name === "environments");
+  if (Number(linkInfo.blocks) > 0) assert.equal(row?.bytes, Number(linkInfo.blocks) * 512);
+});
+
+test("storage marks environment rows incomplete and retains unreadable paths", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-unreadable-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const env = entryPath(registry, "alpha");
+  await createEntry(env, "environment", {}, t.signal);
+  const blocked = join(env, "workspace", "secret");
+  await mkdir(blocked);
+  await writeFile(join(blocked, "keep"), "secret");
+
+  const originalReadDir = fs.readdir;
+  const hook = t.mock.method(fs, "readdir", async (path, ...args) => {
+    if (path === blocked) throw Object.assign(new Error("permission denied"), { code: "EACCES", path: blocked });
+    return originalReadDir(path, ...args);
+  });
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+
+  const overview = await storageOverview(home);
+  assert.equal(overview.incomplete, true);
+  assert.ok(overview.unreadablePaths.includes(blocked));
+  const row = overview.environments.find(item => item.name === "alpha");
+  assert.equal(row?.incomplete, true);
+  assert.equal(overview.usage.find(item => item.name === "environments")?.incomplete, true);
+
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  const log = t.mock.method(console, "log", () => {});
+  assert.equal(await storageCommand("storage", []), 0);
+  const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  assert.match(text, /restore its provider/);
+  assert.match(text, /retry fabric env stop NAME/);
+});
+
+test("storage keeps the previous environment list guidance without recognized rows", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-unknown-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  await writeFile(join(registry, "unknown.txt"), "untracked");
+  await mkdir(join(registry, ".creating-00000000-0000-4000-8000-000000000000"));
+
+  const overview = await storageOverview(home);
+  assert.deepEqual(overview.environments, []);
+  assert.ok(overview.usage.some(row => row.name === "environments"));
+
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  const log = t.mock.method(console, "log", () => {});
+  assert.equal(await storageCommand("storage", []), 0);
+  const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  assert.match(text, /Review environments and snapshots with fabric env list/);
+});
+
+test("storage lists unreadable environment manifests as incomplete named rows", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-manifest-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const alpha = entryPath(registry, "alpha");
+  const beta = entryPath(registry, "beta");
+  const golden = entryPath(registry, "golden", "snapshot");
+  await createEntry(alpha, "environment", {}, t.signal);
+  await createEntry(beta, "environment", {}, t.signal);
+  await createEntry(golden, "snapshot", {}, t.signal);
+  await writeFile(join(alpha, "workspace", "alpha.bin"), Buffer.alloc(64 * 1024));
+  await writeFile(join(beta, "workspace", "beta.bin"), Buffer.alloc(32 * 1024));
+  await writeFile(join(golden, "workspace", "golden.bin"), Buffer.alloc(16 * 1024));
+  const deniedAlpha = join(alpha, "environment.json");
+  const deniedBeta = join(beta, "environment.json");
+  const deniedGolden = join(golden, "environment.json");
+  const originalReadFile = fs.readFile;
+  const originalLstat = fs.lstat;
+  const readHook = t.mock.method(fs, "readFile", async (path, ...args) => {
+    if (path === deniedAlpha) throw Object.assign(new Error("permission denied"), { code: "EACCES", path });
+    if (path === deniedGolden) throw Object.assign(new Error("operation not permitted"), { code: "EPERM", path });
+    return originalReadFile(path, ...args);
+  });
+  const statHook = t.mock.method(fs, "lstat", async (path, ...args) => {
+    if (path === deniedBeta) throw Object.assign(new Error("operation not permitted"), { code: "EPERM", path });
+    return originalLstat(path, ...args);
+  });
+  t.after(() => {
+    readHook.mock.restore();
+    statHook.mock.restore();
+    syncBuiltinESMExports();
+  });
+  syncBuiltinESMExports();
+
+  const overview = await storageOverview(home);
+  assert.equal(overview.incomplete, true);
+  assert.deepEqual(overview.unreadablePaths, [deniedAlpha, deniedBeta, deniedGolden].sort());
+  assert.deepEqual(overview.environments.map(row => [row.kind, row.name, row.incomplete]), [
+    ["environment", "alpha", true],
+    ["environment", "beta", true],
+    ["snapshot", "golden", true],
+  ]);
+  const rows = new Map(overview.environments.map(row => [`${row.kind}:${row.name}`, row]));
+  assert.equal(rows.get("environment:alpha").bytes, await walkBlocks(alpha, true));
+  assert.ok(rows.get("environment:beta").bytes > 0);
+  assert.equal(rows.get("snapshot:golden").bytes, await walkBlocks(golden, true));
+  assert.equal(overview.usage.find(row => row.name === "environments")?.incomplete, true);
+});
+
+test("storage propagates unexpected environment manifest read errors", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-eio-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const env = entryPath(registry, "alpha");
+  await createEntry(env, "environment", {}, t.signal);
+  await writeFile(join(env, "workspace", "data.bin"), Buffer.alloc(8 * 1024));
+  const manifest = join(env, "environment.json");
+  const originalReadFile = fs.readFile;
+  const hook = t.mock.method(fs, "readFile", async (path, ...args) => {
+    if (path === manifest) throw Object.assign(new Error("input/output error"), { code: "EIO", path });
+    return originalReadFile(path, ...args);
+  });
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+  await assert.rejects(storageOverview(home), error => error?.code === "EIO");
+});
+
+test("storage gives snapshot guidance without interrupted environment stop instructions", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-snapshot-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const golden = entryPath(registry, "golden", "snapshot");
+  await createEntry(golden, "snapshot", {}, t.signal);
+  await writeFile(join(golden, "workspace", "golden.bin"), Buffer.alloc(32 * 1024));
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  const log = t.mock.method(console, "log", () => {});
+  const run = async () => {
+    log.mock.resetCalls();
+    assert.equal(await storageCommand("storage", []), 0);
+    return log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  };
+  const complete = await run();
+  assert.match(complete, /snapshot\s+golden/);
+  assert.match(complete, /Snapshots remain until/);
+  assert.match(complete, /fabric env remove-snapshot NAME/);
+  assert.match(complete, /Review state with fabric env list/);
+  assert.doesNotMatch(complete, /fabric env stop|Stop keeps|restore its provider|interrupted/i);
+
+  const blocked = join(golden, "workspace", "secret");
+  await mkdir(blocked);
+  await writeFile(join(blocked, "keep"), "secret");
+  const originalReadDir = fs.readdir;
+  const hook = t.mock.method(fs, "readdir", async (path, ...args) => {
+    if (path === blocked) throw Object.assign(new Error("permission denied"), { code: "EACCES", path: blocked });
+    return originalReadDir(path, ...args);
+  });
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+  const overview = await storageOverview(home);
+  assert.equal(overview.environments.find(row => row.name === "golden")?.incomplete, true);
+  const incomplete = await run();
+  assert.match(incomplete, /snapshot\s+golden · incomplete/);
+  assert.match(incomplete, /Review incomplete snapshots with fabric env list/);
+  assert.match(incomplete, /fabric env remove-snapshot NAME/);
+  assert.doesNotMatch(incomplete, /fabric env stop|Stop keeps|restore its provider|interrupted/i);
+});
+
+test("unattributed unreadable environment paths do not suggest interrupted environment stops", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-unattributed-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const env = entryPath(registry, "alpha");
+  await createEntry(env, "environment", {}, t.signal);
+  await writeFile(join(env, "workspace", "data.bin"), Buffer.alloc(8 * 1024));
+  const blocked = join(registry, "unknown-subtree");
+  await mkdir(blocked);
+  await writeFile(join(blocked, "keep"), "secret");
+  const originalReadDir = fs.readdir;
+  const hook = t.mock.method(fs, "readdir", async (path, ...args) => {
+    if (path === blocked) throw Object.assign(new Error("permission denied"), { code: "EACCES", path: blocked });
+    return originalReadDir(path, ...args);
+  });
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+
+  const overview = await storageOverview(home);
+  assert.equal(overview.incomplete, true);
+  assert.ok(overview.unreadablePaths.includes(blocked));
+  assert.equal(overview.environments.find(row => row.name === "alpha")?.incomplete, false);
+  assert.equal(overview.usage.find(row => row.name === "environments")?.incomplete, true);
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  const log = t.mock.method(console, "log", () => {});
+  assert.equal(await storageCommand("storage", []), 0);
+  const text = log.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  assert.match(text, /fabric env list/);
+  assert.doesNotMatch(text, /restore its provider|retry fabric env stop|interrupted/i);
+});
+
+test("storage --json exposes named environment rows", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-json-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const env = entryPath(registry, "alpha");
+  const golden = entryPath(registry, "golden", "snapshot");
+  await createEntry(env, "environment", {}, t.signal);
+  await createEntry(golden, "snapshot", {}, t.signal);
+  await writeFile(join(env, "workspace", "alpha.bin"), Buffer.alloc(16 * 1024));
+  await writeFile(join(golden, "workspace", "golden.bin"), Buffer.alloc(8 * 1024));
+  t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+  const log = t.mock.method(console, "log", () => {});
+  assert.equal(await storageCommand("storage", ["--json"]), 0);
+  const overview = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.deepEqual(overview.environments.map(row => [row.kind, row.name, row.incomplete]), [
+    ["environment", "alpha", false],
+    ["snapshot", "golden", false],
+  ]);
+  for (const row of overview.environments) {
+    assert.equal(typeof row.bytes, "number");
+    assert.ok(row.bytes > 0);
+  }
+  assert.ok(overview.usage.some(row => row.name === "environments"));
+});
+
+test("storage attributes nested entries named like environments to their parent row", async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-env-nested-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const registry = join(home, "environments");
+  await mkdir(registry, { mode: 0o700 });
+  const alpha = entryPath(registry, "alpha");
+  const beta = entryPath(registry, "beta");
+  await createEntry(alpha, "environment", {}, t.signal);
+  await createEntry(beta, "environment", {}, t.signal);
+  await writeFile(join(alpha, "workspace", "alpha.bin"), Buffer.alloc(64 * 1024));
+  await writeFile(join(beta, "workspace", "beta.bin"), Buffer.alloc(32 * 1024));
+  const nestedBeta = join(alpha, "workspace", "environment-beta");
+  await createEntry(nestedBeta, "environment", {}, t.signal);
+  await writeFile(join(nestedBeta, "workspace", "nested.bin"), Buffer.alloc(4 * 1024));
+  const nestedAlpha = join(beta, "workspace", "environment-alpha");
+  await createEntry(nestedAlpha, "environment", {}, t.signal);
+  await writeFile(join(nestedAlpha, "workspace", "nested.bin"), Buffer.alloc(4 * 1024));
+
+  const overview = await storageOverview(home);
+  assert.deepEqual(overview.environments.map(row => [row.kind, row.name]), [
+    ["environment", "alpha"], ["environment", "beta"],
+  ]);
+  const rows = new Map(overview.environments.map(row => [`${row.kind}:${row.name}`, row]));
+  assert.equal(rows.get("environment:alpha").bytes, await walkBlocks(alpha, true));
+  assert.equal(rows.get("environment:beta").bytes, await walkBlocks(beta, true));
+  assert.equal(overview.usage.find(row => row.name === "environments")?.bytes, await walkBlocks(registry, true));
 });

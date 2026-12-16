@@ -66,10 +66,11 @@ function describedExport(value: unknown) {
     ...(snapshot && { snapshot: snapshot.value }) };
 }
 
-async function control(home: string, method: string, path: string, body?: unknown, publicationId?: string) {
+async function control(home: string, method: string, path: string, body?: unknown, publicationId?: string, signal?: AbortSignal) {
   try {
     return await requestControl(home, {
       method, path,
+      ...(signal && { signal }),
       headers: {
         ...(body !== undefined && { "content-type": "application/json" }),
         ...(publicationId !== undefined && { [publicationIdHeader]: publicationId }),
@@ -172,10 +173,10 @@ export async function shareCommand(args: readonly string[], log = console.log, s
 }
 
 /** Withdraw a local export, optionally only the identified publication. Returns false when none matches. */
-export async function withdrawExport(home: string, name: string, publicationId?: string) {
+export async function withdrawExport(home: string, name: string, publicationId?: string, signal?: AbortSignal) {
   // Older providers ignore unknown headers. Keep conditional cleanup away from their name-only route.
   const route = publicationId === undefined ? "exports" : "publications";
-  const response = await control(home, "DELETE", `/${route}/${encodeURIComponent(name)}`, undefined, publicationId);
+  const response = await control(home, "DELETE", `/${route}/${encodeURIComponent(name)}`, undefined, publicationId, signal);
   const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
   const removed = body !== null && typeof body === "object" && "removed" in body ? body.removed : undefined;
   if (response.statusCode === 404 && (removed === false || publicationId === undefined)) return false;

@@ -42,6 +42,7 @@ On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span 
 | `--image REF`, `--root FILE.tar` | Boots every guest from your Docker image or root archive |
 | `--mount NAME:/path` | Mounts a `fabric share` export in every guest |
 | `--cwd PATH`, `--env KEY=VALUE` | Sets the command's directory and environment |
+| `--network isolated\|direct` | Sets networking for every member. Defaults to `isolated`. |
 | `--stdin` | Forwards your terminal's input to the command |
 | `--record FILE` | Writes one JSON line for the root and one for each process placed on another member |
 
@@ -160,7 +161,7 @@ The two IDs differ because the third line ran in the other guest.
 - It does not share memory between guests. `/dev/shm` is private to each guest.
 - It does not let two guests map one file shared and writable at once. While one guest holds such a mapping, `mmap` in another fails with `EAGAIN`. A bound job retains the claim after its grant expires, until the file closes or the binding ends. Coordinate ordinary writes with mapped writes in the application. Native SQLite in WAL mode maps its index this way. A connection from another guest reports `disk I/O error` until the holder closes it. Keep connections together with `FABRIC_SPAN=local` or use `journal_mode=DELETE`.
 - Shared mounts, including `/tmp`, `/var/tmp` and home, refuse FIFOs and Unix sockets. For a native program such as Chromium, set `TMPDIR` just for that program to a directory you create in `/span-local`.
-- It does not connect guest networks. Each guest has only loopback, so a server and its client must share a guest. Start both under `FABRIC_SPAN=local`.
+- It gives each guest only loopback unless the span requests direct networking. `--network direct` (or `fabric run --distributed --network direct`) asks every member to use direct networking. Every selected provider must opt in with `--allow-guest-network` and advertise it; if any does not, the span refuses before reserving a member, allocating a work disk or booting a guest. A direct native member gets a NAT interface, default route and resolver; a Wasm direct member uses host sockets; each member can reach networks accessible to its host. Host loopback forwarding is disabled, and guests cannot reach one another directly, so keep a server and its client in one guest with `FABRIC_SPAN=local`.
 - It does not make short tasks faster. Starting a process in another guest can take longer than running it on the origin.
 - Losing a machine fails the command and stops the other guests.
 

@@ -9,7 +9,7 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
-import { kvmUnavailable, parentBound, qemuArguments } from "./linux-image.ts";
+import { bootAppend, kvmUnavailable, parentBound, qemuArguments } from "./linux-image.ts";
 import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import { defaultWorkDiskDirectory, defaultWorkDiskMiB, openWorkDisks, pinWorkDisk, releaseWorkDisk, workDiskBytesPerInode, workDiskSerial } from "./work-disk.ts";
@@ -60,7 +60,10 @@ export interface NativeJobOutcome {
 
 export type NativeProbe =
   | { available: false; reason: string }
-  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string; pageSize: number };
+  | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string; pageSize: number;
+      /** Whether this launcher can attach the NAT NIC a direct-network job requests. */
+      directNetwork: boolean;
+      directNetworkReason?: string };
 
 interface ProbeOptions {
   imageDir?: string;
@@ -84,6 +87,12 @@ interface PayloadOptions {
    * entry, in place of the native image's BusyBox userland. Its writes go to the VM's work disk.
    */
   root?: { image: string };
+  /**
+   * "direct" gives the guest a NIC behind the hypervisor's NAT (QEMU user networking or VZ NAT), an IPv4 address,
+   * default route and resolver from DHCP, before the command starts. The job fails if the guest gets no lease.
+   * "isolated", the default, leaves the guest only its loopback interface.
+   */
+  network?: "isolated" | "direct";
 }
 
 interface Mount {
@@ -160,12 +169,14 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 10;
+export const nativeJobProtocol = 11;
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
  */
 const vzHelperLayout = 3;
+/** The guest path a direct job's agent writes before attaching mounts. */
+export const directNetworkResolverPath = "/etc/resolv.conf";
 const maxFrame = 1 << 20;
 const defaultOutputLimit = 8 << 20;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
@@ -202,10 +213,57 @@ function startedFrame(data: Buffer) {
   return { pid, rootMs, observed: guestObservation(observed.online, observed.present, observed.memTotalKiB) };
 }
 
+export function vzProbeCapabilities(support: Record<string, unknown>): { directNetwork: boolean; directNetworkReason?: string } {
+  if (support.nativeJobProtocol !== vzHelperLayout) throw new Error("Unsupported native job helper protocol");
+  if (support.directNetwork !== undefined && typeof support.directNetwork !== "boolean") {
+    throw new Error("Invalid native job helper probe");
+  }
+  return support.directNetwork === true ? { directNetwork: true } : {
+    directNetwork: false,
+    directNetworkReason: "The installed unkernel-vz helper does not support direct networking. Run node scripts/build-native.mjs to rebuild it",
+  };
+}
+
+export function qemuProbeArguments(arch: string, directNetwork = false) {
+  return ["-no-user-config", "-nodefaults", "-display", "none",
+    "-nic", directNetwork ? "user,model=virtio-net-pci" : "none",
+    "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
+    "-cpu", "host", "-m", "128", "-S", "-qmp", "stdio"];
+}
+
+/**
+ * Check that QEMU can attach a user-mode NIC without booting a guest. A host whose QEMU lacks
+ * slirp/user networking still supports isolated jobs, so the base probe is retried and only
+ * direct networking is refused.
+ */
+export async function probeQemuNetworkSupport(executable: string, arch: string,
+  { signal, timeoutMs = 5000 }: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<{ supported: boolean; reason?: string }> {
+  const run = async (directNetwork: boolean) => {
+    const check = execute(executable, qemuProbeArguments(arch, directNetwork), { ...(signal ? { signal } : {}), timeout: timeoutMs });
+    check.child.stdin?.on("error", () => {});
+    check.child.stdin?.end('{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n');
+    await check;
+  };
+  try {
+    await run(true);
+    return { supported: true };
+  } catch (error) {
+    signal?.throwIfAborted();
+    try {
+      await run(false);
+    } catch (baseError) {
+      signal?.throwIfAborted();
+      throw baseError;
+    }
+    return { supported: false, reason: `${executable} cannot attach a user-mode NIC: ${String(field(error, "message") ?? error)}` };
+  }
+}
+
 export async function probeNativeJob({
   imageDir, assetBase, signal, checkoutHints = true,
 }: ProbeOptions = {}): Promise<NativeProbe> {
   let executable: string, hypervisor: Hypervisor, action: string | undefined = "Check local virtualization support";
+  let directNetwork = false, directNetworkReason: string | undefined;
   const unavailable = (reason: string): NativeProbe => ({ available: false, reason: action ? `${reason}. ${action}` : reason });
   const abortOptions = signal ? { signal } : {};
   try {
@@ -224,7 +282,9 @@ export async function probeNativeJob({
       if (!support.supported) {
         return { available: false, reason: "Apple Virtualization is unavailable on this host" };
       }
-      if (support.nativeJobProtocol !== vzHelperLayout) throw new Error("Unsupported native job helper protocol");
+      const capabilities = vzProbeCapabilities(support);
+      directNetwork = capabilities.directNetwork;
+      directNetworkReason = capabilities.directNetworkReason;
     } else if (process.platform === "linux" && ["arm64", "amd64"].includes(architecture)) {
       hypervisor = "kvm";
       executable = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
@@ -232,16 +292,14 @@ export async function probeNativeJob({
       if (kvm) return { available: false, reason: kvm };
       action = "Install QEMU and util-linux";
       await execute("setpriv", ["--version"], { ...abortOptions, timeout: 5000 });
-      const check = execute(executable, ["-no-user-config", "-nodefaults", "-display", "none",
-        "-accel", "kvm", "-machine", architecture === "arm64" ? "virt,gic-version=host" : "q35",
-        "-cpu", "host", "-m", "128", "-S", "-qmp", "stdio"], { ...abortOptions, timeout: 5000 });
-      check.child.stdin?.on("error", () => {});
-      check.child.stdin?.end('{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n');
-      await check;
+      const network = await probeQemuNetworkSupport(executable, architecture, { ...(signal ? { signal } : {}) });
+      directNetwork = network.supported;
+      directNetworkReason = network.reason;
     } else return { available: false, reason: `Unsupported native job host ${process.platform}-${process.arch}` };
     action = checkoutHints ? `Run scripts/build-native-vm-image.sh ${imageArch}` : undefined;
     imageDir = nativeImageDirectory(process.cwd(), imageDir);
-    return { available: true, hypervisor, executable, imageDir, ...await checkNativeImage(imageDir, signal) };
+    return { available: true, hypervisor, executable, imageDir, directNetwork,
+      ...(directNetworkReason !== undefined && { directNetworkReason }), ...await checkNativeImage(imageDir, signal) };
   } catch (error) {
     signal?.throwIfAborted();
     return unavailable(String(field(error, "message")));
@@ -295,10 +353,11 @@ function bytes(value: JobBytes, label: string) {
 
 const rootSerial = "fabric-root";
 
-export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits }: PayloadOptions = {}, mounts: readonly JobMount[] = [],
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits, network }: PayloadOptions = {}, mounts: readonly JobMount[] = [],
   work?: Pick<WorkDisk, "bytes" | "filesystem">) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
+  if (network !== undefined && network !== "isolated" && network !== "direct") throw new TypeError("network must be \"isolated\" or \"direct\"");
   const path = root ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/bin";
   const environment = Object.entries({ PATH: path, ...env }).map(([key, value]) => {
     if (!key || key.includes("=")) throw new TypeError("Invalid environment variable name");
@@ -311,7 +370,34 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
     ...(work && { work: { serial: workDiskSerial, bytes: work.bytes, bytesPerInode: workDiskBytesPerInode, ...work.filesystem } }),
     ...(workspaceEdits && { workspaceEdits }),
     ...(workspaceChanges && { workspaceChanges }),
+    ...(network === "direct" && { network }),
   }));
+}
+
+export type DirectNetworkMountPath = string | { readonly guest: string } | { readonly at: string };
+
+/**
+ * The guest mount path that would cover /etc/resolv.conf in a direct-network job, or undefined.
+ * A mount at /etc/resolv.conf or at a parent directory such as /etc or / hides the resolver
+ * that the guest agent writes before attaching mounts.
+ */
+export function directNetworkMountConflict(mounts: readonly DirectNetworkMountPath[]): string | undefined {
+  for (const mount of mounts) {
+    const guest = typeof mount === "string" ? mount : "guest" in mount ? mount.guest : "at" in mount ? mount.at : undefined;
+    if (typeof guest !== "string") continue;
+    if (guest === "/" || guest === directNetworkResolverPath || directNetworkResolverPath.startsWith(guest + "/")) return guest;
+  }
+  return undefined;
+}
+
+/** Refuse a direct-network job whose guest mounts would hide its resolver. */
+export function validateDirectNetworkMounts(network: "isolated" | "direct" | undefined,
+  mounts: readonly DirectNetworkMountPath[]): void {
+  if (network !== "direct") return;
+  const conflict = directNetworkMountConflict(mounts);
+  if (conflict !== undefined) {
+    throw new TypeError(`Direct networking cannot mount ${conflict}: it would cover ${directNetworkResolverPath}`);
+  }
 }
 
 function mountPaths(paths = new Set<string>()) {
@@ -365,6 +451,12 @@ export function qemuJobArguments(arch: string, image: LocalImage, mounts: readon
       "-device", `virtserialport,bus=exports.0,chardev=${name},name=${name},nr=${index + 1}`);
   }
   return args;
+}
+
+export function vzJobArguments(image: LocalImage, mounts: readonly TransportMount[] = [], ports: readonly string[] = []) {
+  return ["boot", "--job", "1", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), "--append", bootAppend(image),
+    "--cpus", String(image.cpus), "--memory-mib", String(image.memoryMiB), "--shares", JSON.stringify(mounts),
+    "--disks", JSON.stringify(image.disks ?? []), "--exports", JSON.stringify(ports), ...(image.network === "direct" ? ["--network", "nat"] : [])];
 }
 
 export function frame(kind: string, payload: Buffer = Buffer.alloc(0)) {
@@ -469,6 +561,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   if (input !== undefined && typeof input !== "string" && !(input instanceof Uint8Array)) throw new TypeError("input must be a string or bytes");
   if (input !== undefined && onStdin) throw new TypeError("Choose one-shot or streaming stdin");
   signal?.throwIfAborted();
+  validateDirectNetworkMounts(options.network, [...(options.mounts ?? []), ...(options.exportMounts ?? [])]);
   const mounts = await validateMounts(options.mounts ?? []);
   const checkMountPath = mountPaths(new Set(mounts.map(({ path }) => path)));
   const exports = (options.exportMounts ?? []).map(({ fs, guest, readOnly = false, immutable }, index) => {
@@ -482,6 +575,10 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   jobPayload(command, args, options);
   const probe = await probeForJob(options);
   if (!probe.available) throw new FabricUnavailableError("native-vm", probe.reason);
+  if (options.network === "direct" && !probe.directNetwork) {
+    throw new FabricUnavailableError("native-vm",
+      probe.directNetworkReason ?? `The ${probe.hypervisor} launcher does not support direct networking`);
+  }
   const { executable, hypervisor, imageDir, kernel, imageDigest } = probe;
   const vz = hypervisor === "vz";
   if (attached.some(({ serial }) => serial === workDiskSerial)) throw new TypeError(`Invalid or duplicated disk serial ${workDiskSerial}`);
@@ -492,7 +589,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   const image = { kernel: join(imageDir, kernel), initrd: join(imageDir, "initramfs.cpio.gz"),
     // On x86-64, skipping the PS/2 controller probe and PCI buses past 0 saves about 250 ms of KVM boot.
     append: process.arch === "x64" ? "console=hvc0 panic=1 i8042.noaux i8042.nokbd pci=lastbus=0" : "console=hvc0 panic=1",
-    cpus, memoryMiB, disks };
+    cpus, memoryMiB, disks, ...(options.network === "direct" && { network: "direct" as const }) };
   const payload = jobPayload(command, args, options, [
     ...mounts.map(({ tag, path, readOnly }) => ({ tag, path, readOnly, type: vz ? "virtiofs" as const : "9p" as const })),
     ...exports.map(({ tag, path, readOnly, immutable }) => ({
@@ -502,9 +599,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
   const stdio: ("pipe" | number)[] = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
   const vmArgs = vz
-    ? ["boot", "--job", "1", "--kernel", image.kernel, "--initrd", image.initrd, "--append", image.append,
-      "--cpus", String(cpus), "--memory-mib", String(memoryMiB), "--shares", JSON.stringify(mounts),
-      "--disks", JSON.stringify(disks), "--exports", JSON.stringify(ports)]
+    ? vzJobArguments(image, mounts, ports)
     : parentBound("fabric-kvm", executable, ["-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports)]);
   if (!vz) stdio.push(file.fd);
   signal?.throwIfAborted();

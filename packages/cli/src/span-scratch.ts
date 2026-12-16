@@ -6,9 +6,31 @@ import { decodeJsonText, parseExportName } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
 import { validPublicationId, withdrawExport } from "./share.ts";
 import { stagingDirectory, stagingPath } from "./staging.ts";
+import { UsageError } from "./usage.ts";
 
 export type SpanScratch = { directory: string; identity: string; publicationId?: string };
 export type SpanScratchOwner = { id: string; record(scratch: SpanScratch): Promise<void> };
+export type SpanScratchCleanAction = { path: string; action: "would remove" | "removed" | "skipped"; reason?: string };
+export type SpanScratchAutomaticOptions = { days: number; now?: number; timeoutMs?: number };
+export type CleanSpanScratchOptions = { automatic?: SpanScratchAutomaticOptions };
+type VerifiedSpanScratch = SpanScratch & { ownerMtimeMs: number };
+type SpanRunEntry = { path: string; publicationId: string };
+type SpanRunEntries = SpanRunEntry[] | { error: unknown };
+
+const dayMs = 86_400_000;
+const defaultScratchDays = 7;
+const maxScratchDays = 1_000_000_000;
+const automaticSweepTimeoutMs = 5_000;
+
+export function parseSpanScratchDays(value: string | undefined = process.env.FABRIC_SCRATCH_DAYS) {
+  if (value === undefined) return defaultScratchDays;
+  if (!/^\d+$/.test(value)) throw new UsageError("FABRIC_SCRATCH_DAYS needs a nonnegative whole number of days.");
+  const days = Number(value);
+  if (!Number.isSafeInteger(days) || days > maxScratchDays) {
+    throw new UsageError("FABRIC_SCRATCH_DAYS needs a nonnegative whole number of days.");
+  }
+  return days;
+}
 const scratchPrefix = (ownerId: string) => `span-${ownerId.replaceAll("-", "")}-`;
 const scratchExport = (directory: string) => `span-tmp-${basename(directory).slice(5)}`;
 
@@ -36,9 +58,30 @@ async function scratchIdentity(directory: string) {
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
+async function readSpanRunEntries(home: string): Promise<SpanRunEntries> {
+  const staging = stagingPath(home, "span");
+  try {
+    if (!(await ifPresent(lstat(dirname(staging))))?.isDirectory() || !(await ifPresent(lstat(staging)))?.isDirectory()) return [];
+    const entries = await readdir(staging, { withFileTypes: true });
+    return entries.flatMap(entry => {
+      if (!entry.isDirectory() || !entry.name.startsWith("span-run-")) return [];
+      const publicationId = entry.name.slice("span-run-".length);
+      return validPublicationId(publicationId) ? [{ path: join(staging, entry.name), publicationId }] : [];
+    });
+  } catch (error) {
+    return { error };
+  }
+}
+
+function expiredByOwnerMtime(scratch: VerifiedSpanScratch, options: SpanScratchAutomaticOptions, now: number) {
+  const { days } = options;
+  return days === 0 || now - scratch.ownerMtimeMs >= days * dayMs;
+}
+
 /** Withdraw the recorded publication and remove only its original, private scratch directory. */
-export async function releaseSpanScratch(home: string, scratch: SpanScratch) {
+export async function releaseSpanScratch(home: string, scratch: SpanScratch, signal?: AbortSignal) {
   const { directory, identity } = scratch;
+  signal?.throwIfAborted();
   const stillOwned = async () => {
     const staging = await ifPresent(realpath(stagingPath(home, "span")));
     const current = await scratchIdentity(directory);
@@ -49,8 +92,9 @@ export async function releaseSpanScratch(home: string, scratch: SpanScratch) {
     return true;
   };
   await stillOwned();
-  await withdrawExport(home, scratchExport(directory), scratch.publicationId);
-  if (await stillOwned()) await removeScratch(directory);
+  await withdrawExport(home, scratchExport(directory), scratch.publicationId, signal);
+  signal?.throwIfAborted();
+  if (!signal?.aborted && await stillOwned()) await removeScratch(directory);
 }
 
 async function removeScratch(dir: string) {
@@ -66,6 +110,10 @@ async function removeScratch(dir: string) {
 }
 
 export async function createSpanScratch(home: string, owner?: SpanScratchOwner) {
+  if (!owner) {
+    const automatic = { days: parseSpanScratchDays() };
+    await cleanSpanScratch(home, false, { automatic }).catch(() => {});
+  }
   const publicationId = randomUUID();
   const leaf = owner ? scratchPrefix(owner.id) + randomBytes(8).toString("hex") : "span-run-" + publicationId;
   const directory = join(await stagingDirectory(home, "span"), leaf);
@@ -89,7 +137,7 @@ export async function createSpanScratch(home: string, owner?: SpanScratchOwner) 
   }
 }
 
-async function abandoned(directory: string, publicationId: string) {
+async function abandoned(directory: string, publicationId: string): Promise<VerifiedSpanScratch | undefined> {
   const identity = await scratchIdentity(directory);
   if (!identity) return;
   await using handle = await open(join(directory, "owner"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -101,30 +149,30 @@ async function abandoned(directory: string, publicationId: string) {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return;
   // Permission failures and reused PIDs deliberately keep the directory protected.
   try { process.kill(pid, 0); }
-  catch (error) { if (field(error, "code") === "ESRCH") return { directory, identity, publicationId }; }
+  catch (error) {
+    if (field(error, "code") === "ESRCH") return { directory, identity, publicationId, ownerMtimeMs: info.mtimeMs };
+  }
 }
 
 /** Only independently owned spans use span-run-*. Environments recover through env stop. */
-export async function cleanSpanScratch(home: string, dryRun: boolean) {
-  const actions: { path: string; action: "would remove" | "removed" | "skipped"; reason?: string }[] = [];
+export async function cleanSpanScratch(home: string, dryRun: boolean, options: CleanSpanScratchOptions = {}) {
+  const automatic = options.automatic;
+  const signal = automatic ? AbortSignal.timeout(automatic.timeoutMs ?? automaticSweepTimeoutMs) : undefined;
+  const actions: SpanScratchCleanAction[] = [];
   const staging = stagingPath(home, "span");
-  let entries;
-  try {
-    if (!(await ifPresent(lstat(dirname(staging))))?.isDirectory() || !(await ifPresent(lstat(staging)))?.isDirectory()) return actions;
-    entries = await readdir(staging, { withFileTypes: true });
-  } catch (error) {
-    actions.push({ path: staging, action: "skipped", reason: error instanceof Error ? error.message : String(error) });
+  const listed = await readSpanRunEntries(home);
+  if ("error" in listed) {
+    const reason = listed.error instanceof Error ? listed.error.message : String(listed.error);
+    actions.push({ path: staging, action: "skipped", reason });
     return actions;
   }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith("span-run-")) continue;
-    const publicationId = entry.name.slice("span-run-".length);
-    if (!validPublicationId(publicationId)) continue;
-    const path = join(staging, entry.name);
+  for (const { path, publicationId } of listed) {
+    if (signal?.aborted) break;
     const scratch = await abandoned(path, publicationId).catch(() => undefined);
     if (!scratch) continue;
+    if (automatic && !expiredByOwnerMtime(scratch, automatic, automatic.now ?? Date.now())) continue;
     try {
-      if (!dryRun) await releaseSpanScratch(home, scratch);
+      if (!dryRun) await releaseSpanScratch(home, scratch, signal);
       actions.push({ path, action: dryRun ? "would remove" : "removed" });
     } catch (error) {
       actions.push({ path, action: "skipped", reason: error instanceof Error ? error.message : String(error) });

@@ -9,8 +9,9 @@ import test from "node:test";
 const source = fileURLToPath(new URL("../native/span/shim/", import.meta.url));
 const fixtures = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const cc = process.env.CC ?? "cc";
-const unavailable = process.platform !== "linux" || spawnSync(cc, ["--version"]).status !== 0 ||
-  spawnSync("python3", ["--version"]).status !== 0;
+const unavailable = process.platform !== "linux" ? "needs Linux"
+  : spawnSync(cc, ["--version"]).status !== 0 ? "needs a C compiler"
+  : spawnSync("python3", ["--version"]).status !== 0 ? "needs python3" : false;
 const sanitize = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-no-pie"];
 
 for (const sanitized of [false, true]) {

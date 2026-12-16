@@ -72,7 +72,9 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   assert.equal(missingCommand.status, 127);
   assert.match(missingCommand.stderr, /^fabric: pnpm: command not found$/m);
   assert.deepEqual(missingCommand.receipt.root, { sha256, cache: "hit" });
-  const { resources: [unused] } = await inspectJob(home, missingCommand);
+  const { state, exitCode, resources: [unused] } = await inspectJob(home, missingCommand);
+  assert.equal(state, "refused");
+  assert.equal(exitCode, undefined);
   assert.equal("cpuMs" in unused, false);
   assert.equal("maxRssKiB" in unused, false);
 
@@ -155,6 +157,33 @@ test("--cwd, --env, --user and --timeout reach a wasm guest", {
   assert.equal(timedOut.state, "killed");
   assert.equal(timedOut.exitCode, undefined);
   assert.equal(timedOut.problem, "The command exceeded its 1s timeout. Pass --timeout to allow longer.");
+});
+
+test("a tracked portable run records a confirmed guest exit 1", {
+  skip: needsFederationBuild, timeout: 120_000,
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), "run-portable-exit-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const result = await fabric(home, "--no-project", "--preset", "portable", "--cpus", "1", "--memory-mib", "256", "--", "sh", "-c", "exit 1");
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.receipt.backend.kind, "wasm");
+  const job = await inspectJob(home, result);
+  assert.equal(job.state, "failed");
+  assert.equal(job.exitCode, 1);
+});
+
+test("a portable guest's confirmed launch refusal has no guest exit code", {
+  skip: needsFederationBuild, timeout: 120_000,
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), "run-portable-refusal-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const result = await fabric(home, "--no-project", "--preset", "portable", "--cpus", "1", "--memory-mib", "256",
+    "--user", "fabric-test-missing-user", "--", "true");
+  assert.equal(result.status, 1, result.stderr);
+  const job = await inspectJob(home, result);
+  assert.equal(job.state, "refused");
+  assert.equal(job.exitCode, undefined);
+  assert.match(job.problem, /no user fabric-test-missing-user/);
 });
 
 test("a portable run sends stdin EOF and prints output beyond the capture limit without --stdin", {

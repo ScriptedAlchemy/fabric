@@ -21,6 +21,7 @@ export const providerFlagOptions = {
   "memory-floor-mib": { type: "string" },
   "max-jobs": { type: "string" },
   "work-disk-mib": { type: "string" },
+  "allow-guest-network": { type: "boolean" },
 } satisfies ParseArgsOptionsConfig;
 
 /** Validate the endpoint without probing interfaces or opening a listener. */

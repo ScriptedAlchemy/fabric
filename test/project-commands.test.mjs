@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { createFabric } from "@fabric/cli/sdk";
 import { mainModule } from "../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
@@ -45,9 +46,49 @@ test("project jobs capture receipts, actual files, binary logs and network selec
   assert.equal(JSON.parse((await cli("ps", "--json")).stdout).length, 1);
   const direct = await cli("run", "--network", "direct", ...size, "cat", "/proc/net/dev");
   assert.match(direct.stdout, /eth0:/);
-  await assert.rejects(cli("run", "--on", "other", "--network", "direct", "true"), /only in a portable guest/);
+  const [networked] = JSON.parse((await cli("ps", "--json")).stdout);
+  assert.equal(networked.receipt.network, "direct");
+  assert.equal(networked.receipt.backend.kind, "wasm");
+  await assert.rejects(cli("run", "--on", "other", "--network", "direct", "true"), /No running Fabric provider/);
   await assert.rejects(cli("run", "--preset", "portable", ...size, "sh", "-c", "exit 7"), { code: 7 });
   assert.equal(JSON.parse((await cli("ps", "--json")).stdout)[0].exitCode, 7);
+});
+
+test("opted-in fleet, Span and named commands see only the network they requested", {
+  skip: unixSocketUnavailable || needsFederationBuild,
+}, async t => {
+  await using fleet = await startLoopbackFleet(t.signal, ["--allow-guest-network"]);
+  await fleet.join("fleet-2");
+  const flags = ["--no-project", ...size, "--network", "direct"];
+  const probe = "ls /sys/class/net";
+  const optedIn = output => assert.match(output, /^(?!lo$)[a-z][a-z0-9]+$/m);
+  const status = JSON.parse((await fleet.run(["status", "--json"])).stdout);
+  assert.ok(status.machines.every(machine => machine.directNetworking === true));
+  const named = await fleet.run(["run", "--on", "fleet-2", ...flags, "sh", "-ec", probe]);
+  optedIn(named.stdout);
+  const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  assert.equal(job.receipt.network, "direct");
+  const distributed = await fleet.run(["run", "--distributed", ...flags, "sh", "-ec",
+    `${probe}; echo split; FABRIC_SPAN=remote /bin/ls /sys/class/net </dev/null`]);
+  const parts = distributed.stdout.split("split\n");
+  assert.equal(parts.length, 2);
+  parts.forEach(optedIn);
+  const [span] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  assert.equal(span.distribution.successfulRemoteProcesses, 1);
+  assert.ok(span.receipt.members.length >= 2);
+  assert.ok(span.receipt.members.every(member => member.network === "direct"));
+  await using client = createFabric({ home: fleet.home });
+  const env = await client.environments.create("online", { network: "direct", on: "fleet-2", cpus: 1, memoryMiB: 256 });
+  try {
+    const result = await env.exec("sh", ["-ec", probe]);
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    optedIn(result.stdout.toString());
+    assert.equal((await client.inspect(result.id)).network, "direct");
+  } finally {
+    await env.stop();
+  }
+  const isolated = await fleet.run(["run", "--on", "fleet-2", "--no-project", ...size, "sh", "-ec", probe]);
+  assert.equal(isolated.stdout.trim(), "lo");
 });
 
 test("project exports reach the requested provider and span, then retire", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {
@@ -61,6 +102,7 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.ok(status.machines.every(m => m.backends.includes("wasm")));
   assert.doesNotMatch(JSON.stringify(status), /access|token|invite/);
   const run = (...args) => fleet.run(["run", "--project", project, ...size, ...args]);
+  await assert.rejects(run("--on", "fleet-2", "--network", "direct", "touch", "unexpected"), /--allow-guest-network/);
   await assert.rejects(run("--on", "missing", "touch", "unexpected"), /No ready provider named missing/);
   await assert.rejects(readFile(join(project, "unexpected")), { code: "ENOENT" });
   const automatic = () => run("--auto", "sh", "-ec", "echo invocation >> count; FABRIC_SPAN=remote /bin/cat input </dev/null");
@@ -74,7 +116,15 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.equal(trial.resources.length, 2);
   assert.ok(trial.resources.every(host => host.processes >= 1));
   assert.ok(trial.remoteProcesses > 0);
-  assert.match((await fleet.run(["explain", trial.id])).stdout, /local result/);
+  const explanation = (await fleet.run(["explain", trial.id])).stdout;
+  assert.match(explanation, /local result/);
+  assert.match(explanation, /2 of 2 providers.*2 online vCPUs/);
+  assert.match(explanation, /1 on origin.*1 remote/);
+  assert.match(explanation, /Direct output: 5 bytes/);
+  assert.match(explanation, new RegExp(`Local median: ${baseline.finished - baseline.started} ms`));
+  assert.equal(trial.distribution.directOutputBytes, Buffer.byteLength("hello"));
+  assert.equal(trial.distribution.successfulRemoteProcesses, 1);
+  assert.equal(trial.distribution.localMedianMs, baseline.finished - baseline.started);
   assert.equal(await readFile(join(project, "count"), "utf8"), "invocation\ninvocation\n");
   const example = await run("--distributed", "sh", "-ec", "pwd; FABRIC_SPAN=remote /bin/ls -a </dev/null");
   assert.match(example.stdout, /^\/workspace\n/);

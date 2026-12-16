@@ -25,6 +25,7 @@ import {
 import type {
   Backend,
   BinaryInput,
+  GuestFilesystemPayload,
   GuestJob,
   GuestJobInit,
   GuestReceipt,
@@ -42,12 +43,14 @@ import type {
 } from "./types.ts";
 
 const backendKinds = ["native-vm", "wasm", "process"] as const;
+const guestNetworks = ["isolated", "direct"] as const;
 const commonJobFields = ["command", "args", "env", "input", "cpus", "timeoutMs"] as const;
 const guestJobFields = [
   ...commonJobFields,
   "isolation",
   "where",
   "backend",
+  "network",
   "memoryMiB",
   "cwd",
   "user",
@@ -188,6 +191,20 @@ function mountsAt(value: unknown, path: string): ParseResult<Mount[]> {
   return ok(parsed);
 }
 
+function filesystemAt(value: unknown, path: string): ParseResult<GuestFilesystemPayload> {
+  const record = recordAt(value, path);
+  if (!record.ok) return record;
+  const unexpected = onlyFields(record.value, ["readBytes", "writeBytes"], path);
+  if (unexpected) return unexpected;
+  const readBytes = requiredAt(record.value, "readBytes", path, (item, at) =>
+    numberAt(item, at, { integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+  if (!readBytes.ok) return readBytes;
+  const writeBytes = requiredAt(record.value, "writeBytes", path, (item, at) =>
+    numberAt(item, at, { integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+  if (!writeBytes.ok) return writeBytes;
+  return ok({ readBytes: readBytes.value, writeBytes: writeBytes.value });
+}
+
 function binaryInputAt(value: unknown, path: string): ParseResult<BinaryInput> {
   const binary = recordAt(value, path);
   if (!binary.ok) return binary;
@@ -304,6 +321,11 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     const backend = literalAt(record.backend, ["native-vm", "wasm"] as const, child(path, "backend"));
     if (!backend.ok) return backend;
     job.backend = backend.value;
+  }
+  if (Object.hasOwn(record, "network")) {
+    const network = literalAt(record.network, guestNetworks, child(path, "network"));
+    if (!network.ok) return network;
+    job.network = network.value;
   }
   if (Object.hasOwn(record, "memoryMiB")) {
     const memoryMiB = numberAt(record.memoryMiB, child(path, "memoryMiB"), { integer: true, minimum: 1 });
@@ -500,7 +522,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers", "undelivered"] as const;
   const unexpected = onlyFields(
     record.value,
-    kind.value === "guest" ? [...commonFields, "placement", "fallback", "root", "mounts"] : [...commonFields, "cwd"],
+    kind.value === "guest" ? [...commonFields, "network", "placement", "fallback", "root", "mounts", "filesystem"] : [...commonFields, "cwd"],
     path,
   );
   if (unexpected) return unexpected;
@@ -515,6 +537,9 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
     if (backend.value.kind === "process") {
       return fail(child(path, "backend.kind"), "invalid-value", "A guest receipt requires a guest backend.");
     }
+    const network = Object.hasOwn(record.value, "network")
+      ? literalAt(record.value.network, guestNetworks, child(path, "network")) : ok(undefined);
+    if (!network.ok) return network;
     const placementPath = child(path, "placement");
     const placementRecord = requiredAt(record.value, "placement", path, recordAt);
     if (!placementRecord.ok) return placementRecord;
@@ -582,15 +607,20 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
     }
     const mounts = Object.hasOwn(record.value, "mounts") ? mountsAt(record.value.mounts, child(path, "mounts")) : ok(undefined);
     if (!mounts.ok) return mounts;
+    const filesystem = Object.hasOwn(record.value, "filesystem")
+      ? filesystemAt(record.value.filesystem, child(path, "filesystem")) : ok(undefined);
+    if (!filesystem.ok) return filesystem;
     const receipt: GuestReceipt = {
       ...common.value,
       transfers: transfers.value,
       kind: "guest",
       backend: backend.value,
+      ...(network.value !== undefined && { network: network.value }),
       placement: { onlineCpus: onlineCpus.value, cpuList: cpuList.value, memoryMiB: memoryMiB.value },
       ...(fallback && { fallback }),
       ...(root && { root }),
       ...(mounts.value && { mounts: mounts.value }),
+      ...(filesystem.value && { filesystem: filesystem.value }),
     };
     return ok(receipt);
   }

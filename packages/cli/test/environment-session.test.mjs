@@ -9,6 +9,7 @@ import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { active, EnvironmentOutcomeUnknown, guestSession, interruptedSession, recoverSession, requestEnvironment, serveEnvironment, stopSession } from "../src/environment-session.ts";
 import { createEntry, entries, entryPath, reclaimStaging, removeTree, writeWorkspaceFile } from "../src/environment-store.ts";
+import { history } from "../src/jobs.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 test("environment control streams bytes, interrupts a disconnected command, and releases the workspace before stop returns", {
@@ -46,9 +47,13 @@ test("environment control streams bytes, interrupts a disconnected command, and 
     const source = Buffer.alloc(180000, 0xfe);
     const output = [], errors = [];
     const sink = chunks => new Writable({ write(chunk, _, callback) { chunks.push(Buffer.from(chunk)); callback(); } });
-    const code = await requestEnvironment(path, id, "exec", t.signal, ["bytes", "--", "two words"],
-      Readable.from([source]), sink(output), sink(errors));
+    using store = await history(root);
+    const code = await store.track({ program: "bytes", placement: "local", reason: "environment", workload: "fixture" }, t.signal,
+      job => requestEnvironment(path, id, "exec", job.signal, ["bytes", "--", "two words"], Readable.from([source]), sink(output), sink(errors), job));
     assert.equal(code, 23);
+    const [job] = store.list();
+    assert.equal(job.state, "failed");
+    assert.equal(job.exitCode, 23);
     assert.deepEqual(Buffer.concat(output), source);
     assert.deepEqual(Buffer.concat(errors), Buffer.from([255]));
     const caller = new AbortController();
@@ -181,7 +186,7 @@ test("a broken input stream cancels only its command and an early exit releases 
   try {
     await Promise.race([ready.promise, serving]);
     const input = new PassThrough();
-    const command = assert.rejects(requestEnvironment(path, id, "exec", t.signal, ["read"], input), /input failed|before confirming exit/);
+    const command = assert.rejects(requestEnvironment(path, id, "exec", t.signal, ["read"], input), /input failed/);
     await reading.promise;
     input.destroy(new Error("input failed"));
     await command;

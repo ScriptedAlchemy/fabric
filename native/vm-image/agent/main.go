@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 10
+	protocol    = 11
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -87,6 +87,8 @@ type job struct {
 	Mounts           []mount         `json:"mounts"`
 	Root             *rootSpec       `json:"root"`
 	Work             *workSpec       `json:"work"`
+	// "direct" when the host attached a NAT NIC and booted with ip=dhcp. Absent, the guest has only lo.
+	Network string `json:"network"`
 }
 
 // observation is the guest's own view of its size, read before the command starts.
@@ -739,6 +741,10 @@ func run(control *port, work job) {
 			return
 		}
 	}
+	if work.Network != "" && work.Network != "direct" {
+		fail("job", fmt.Errorf("unknown network %q", work.Network))
+		return
+	}
 	if work.Work == nil {
 		fail("job", errors.New("the job names no work disk"))
 		return
@@ -756,6 +762,12 @@ func run(control *port, work job) {
 	if work.Root != nil {
 		elapsed := float64(time.Since(entering).Microseconds()) / 1000
 		rootMs = &elapsed
+	}
+	if work.Network == "direct" {
+		if err := configureResolver(); err != nil {
+			fail("network", err)
+			return
+		}
 	}
 	attached, err := attach(work.Mounts)
 	var output *os.File

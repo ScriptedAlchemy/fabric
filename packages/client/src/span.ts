@@ -6,6 +6,7 @@ import type { GuestReceipt, ProviderId } from "@fabric/contract";
 import { jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { untilAbort } from "./abort.ts";
+import { guestReceiptMismatch } from "./peer-jobs.ts";
 
 export interface SpanProvider {
   id: ProviderId;
@@ -31,6 +32,9 @@ export interface SpanMemberReceipt {
   member?: string;
   onlineCpus?: number;
   backend?: GuestReceipt["backend"];
+  network?: GuestReceipt["network"];
+  /** Bytes the member's guest read and wrote through mounted filesystems, when its receipt reported them. */
+  filesystem?: GuestReceipt["filesystem"];
   processes: number;
   cpuMs: number | null;
   transfers: GuestReceipt["transfers"];
@@ -154,7 +158,7 @@ export type SpanSubmit = (provider: SpanProvider, io: {
   onStdin(writer: PeerJobWriter): void;
   stdout(bytes: Buffer): Promise<void>;
   stderr(bytes: Buffer): Promise<void>;
-}) => Promise<{ receipt: GuestReceipt } | { error: string }>;
+}) => Promise<{ receipt: GuestReceipt } | { error: string; outcome?: "lost" | "unknown" }>;
 
 export interface SpanOptions {
   providers: readonly SpanProvider[];
@@ -462,8 +466,8 @@ export function startSpan(options: SpanOptions): Span {
     failing.resolve(failure);
   }
 
-  function memberEndedWithError(member: Member, detail: string) {
-    if (phase !== "draining") return fail(member, detail);
+  function memberEndedWithError(member: Member, detail: string, lost = false) {
+    if (phase !== "draining" || lost) return fail(member, detail);
     const error = `Span ${label(member)}: ${detail}`;
     member.warning = error;
     endRunning(error, member);
@@ -632,7 +636,8 @@ export function startSpan(options: SpanOptions): Span {
       });
       member.ended = true;
       if ("receipt" in result) member.receipt = result.receipt;
-      if ("error" in result) memberEndedWithError(member, result.error);
+      if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown" ||
+        result.error.includes(guestReceiptMismatch));
       else {
         try { member.frames.finish(); }
         catch (error) { return fail(member, message(error)); }
@@ -774,9 +779,12 @@ export function startSpan(options: SpanOptions): Span {
       const failed = failure && await failure;
       return { ...(failed && "error" in failed && { error: failed.error }), records, members: [...members.values()].map(member => {
         const used = records.filter(record => record.provider.id === member.provider.id);
+        const receipt = member.receipt;
         const backend = member.receipt?.backend ?? member.backend;
         return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
-          ...(backend && { backend }), ...(member.warning && { warning: member.warning }), processes: used.length,
+          ...(backend && { backend }), ...(receipt?.network !== undefined && { network: receipt.network }),
+          ...(receipt?.filesystem !== undefined && { filesystem: receipt.filesystem }),
+          ...(member.warning && { warning: member.warning }), processes: used.length,
           cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),
           transfers: member.receipt?.transfers ?? [], ...(member.receipt?.mounts && { mounts: member.receipt.mounts }), timings: {
             ...(member.admissionMs !== undefined && { admissionMs: member.admissionMs }),

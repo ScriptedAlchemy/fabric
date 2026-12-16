@@ -129,13 +129,14 @@ test("an installed service finds the Node that runs it on PATH", () => {
 test("a saved join drops the invite and keeps the other flags", () => {
   const args = [
     "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "256",
-    "--memory-budget-mib", "512", "--no-announce", "--workspace", "beta=/work", "--invite-file", "lab.invite",
+    "--memory-budget-mib", "512", "--no-announce", "--allow-guest-network", "--workspace", "beta=/work", "--invite-file", "lab.invite",
   ];
   assert.deepEqual(providerArgs({ command: "join", args }, false), args);
   assert.deepEqual(providerArgs({ command: "join", args }, true), args.slice(0, -2));
   assert.deepEqual(providerArgs({ command: "join", args: ["--invite-file=/tmp/lab.invite", "--name", "beta"] }, true), ["--name", "beta"]);
   assert.deepEqual(providerArgs({ command: "up", args: ["--fabric-name", "lab", "--invite-file", "nope"] }, true), ["--fabric-name", "lab", "--invite-file", "nope"]);
-  assert.deepEqual(parseServiceInstall(["join", "--name", "beta"]).args, ["--name", "beta"]);
+  assert.deepEqual(parseServiceInstall(["join", ...args]).args, args);
+  assert.deepEqual(parseServiceInstall(["up", "--allow-guest-network"]).args, ["--allow-guest-network"]);
   assert.throws(() => parseServiceInstall(["up", "--invite-file", "lab.invite"]), /invite/);
   assert.throws(() => parseServiceInstall(["join", "--fabric-name", "lab"]), /invite/);
   assert.throws(() => parseServiceInstall(["up", "--not-a-flag"]), /Unknown option|--not-a-flag/);
@@ -145,7 +146,9 @@ test("a saved join drops the invite and keeps the other flags", () => {
 test("install enables a systemd user service without calling the host service manager", async () => {
   const paths = linux("install");
   const { calls, run } = callsOf();
-  const message = await installService(["join", "--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "128"], {
+  const providerFlags = ["--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2",
+    "--memory-floor-mib", "128", "--allow-guest-network"];
+  const message = await installService(["join", ...providerFlags], {
     run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [], startProblem: ready,
   });
   assert.match(message, /systemctl --user enable --now/);
@@ -166,7 +169,7 @@ test("install enables a systemd user service without calling the host service ma
   assert.equal(saved.home, "/var/fabric");
   assert.equal(saved.cli, bin);
   assert.ok(unit.includes(JSON.stringify(bin)), unit);
-  assert.deepEqual(saved.args, ["--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2", "--memory-floor-mib", "128"]);
+  assert.deepEqual(saved.args, providerFlags);
   assert.equal(statSync(paths.recordPath).mode & 0o777, 0o600);
   const again = callsOf("Linger=yes\n");
   const quiet = await installService(["up", "--fabric-name", "lab"], {

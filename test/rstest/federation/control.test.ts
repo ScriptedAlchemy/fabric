@@ -51,6 +51,7 @@ test.skipIf(Boolean(kernelMissing))("the HTTP control expose reads one submitter
       job.update({ state: "running" });
       job.output(output);
       assert.equal((await control.inspect(job.id)).state, "running");
+      job.exited(7);
       return 7;
     });
   const [job] = await control.jobs();

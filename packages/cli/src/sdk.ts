@@ -1,6 +1,8 @@
 import { addAbortListener } from "node:events";
 import { resolve } from "node:path";
 import { untilAbort } from "@fabric/client/abort";
+import { decodeJsonText } from "@fabric/contract";
+import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { manifestUrl } from "./build-dir.ts";
 import { environmentName, parseConfig } from "./environment-store.ts";
@@ -9,6 +11,8 @@ import { openControl } from "./exposes/control.ts";
 import { history } from "./jobs.ts";
 import { openActor } from "./sdk-actor.ts";
 import type { ActorDefinition } from "./sdk-actor.ts";
+import { discoverCapabilities } from "./sdk-capabilities.ts";
+import type { CapabilityLoadOptions, FabricReleaseOptions } from "./sdk-capabilities.ts";
 import { executeCli, successful } from "./sdk-process.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
@@ -17,11 +21,12 @@ export { ActorOutcomeUnknown } from "./sdk-actor.ts";
 export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 export type { OpenSpan } from "./exposes/span.ts";
+export type { CapabilityAdvertisement, CapabilityLoadOptions, CapabilityOrigin, FabricReleaseOptions, LoadedCapability } from "./sdk-capabilities.ts";
 export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase">;
 
 export interface GuestCommandOptions extends CommandIO {
   placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | { on: string };
-  network?: "isolated" | "direct";
+  network?: GuestNetwork;
   project?: string | false;
   image?: string;
   root?: string;
@@ -42,6 +47,8 @@ export interface EnvironmentOptions extends Cancellable {
   on?: string;
   cpus?: number;
   memoryMiB?: number;
+  idleTimeout?: string;
+  network?: GuestNetwork;
 }
 
 export interface EnvironmentInfo extends EnvironmentRecord {
@@ -97,9 +104,10 @@ function runFlags(options: GuestCommandOptions, project: string) {
     ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
 }
 
-export function createFabric(options: { home?: string; project?: string; manifestUrl?: string | URL } = {}) {
+export function createFabric(options: { home?: string; project?: string; manifestUrl?: string | URL; releases?: FabricReleaseOptions } = {}) {
   const home = resolve(options.home ?? fabricHome()), project = resolve(options.project ?? ".");
   const source = String(options.manifestUrl ?? manifestUrl());
+  const capabilities = discoverCapabilities(home, options.releases);
   const lifetime = new AbortController();
   const active = new Set<Promise<unknown>>();
   const sessions = new Set<OpenSpan>();
@@ -181,6 +189,14 @@ export function createFabric(options: { home?: string; project?: string; manifes
   return {
     ...openControl({ home }),
     run, submit, close,
+    capabilities: {
+      list({ signal }: Cancellable = {}) {
+        return retain(capabilities.list(signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
+      },
+      load<T = unknown>(name: string, contractVersion: number, { from, signal }: CapabilityLoadOptions = {}) {
+        return retain(capabilities.load<T>(name, contractVersion, from, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
+      },
+    },
     async [Symbol.asyncDispose]() { await close(); },
     session(options: SessionOptions = {}) {
       const opening = new AbortController();
@@ -217,14 +233,14 @@ export function createFabric(options: { home?: string; project?: string; manifes
       async list(io?: Cancellable) {
         const result = await manage(["list", "--json"], io);
         if (result.clipped.stdout) throw new Error("Environment listing exceeds 1 MiB. Use fabric env list --json.");
-        const rows: unknown = JSON.parse(result.stdout.toString());
-        if (!Array.isArray(rows)) throw new Error("Invalid environment listing from the Fabric CLI.");
-        return rows.map(environmentInfo);
+        const decoded = decodeJsonText(result.stdout.toString());
+        if (!decoded.ok || !Array.isArray(decoded.value)) throw new Error("Invalid environment listing from the Fabric CLI.");
+        return decoded.value.map(environmentInfo);
       },
       async create(name: string, options: EnvironmentOptions = {}) {
         const env = environment(name);
         await manage(["create", name, ...flags({ from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,
-          on: options.on, cpus: options.cpus, "memory-mib": options.memoryMiB })], options);
+          on: options.on, network: options.network, cpus: options.cpus, "memory-mib": options.memoryMiB, "idle-timeout": options.idleTimeout })], options);
         return env;
       },
       async fork(snapshot: string, name: string, io?: Cancellable) {

@@ -534,7 +534,7 @@ On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64
 `runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt. [Run a native VM job from Node](operators/node-and-federation.md#run-a-native-vm-job) has a program you can run.
 
 - The native image uses Linux 6.12 from a pinned kernel.org tarball and BusyBox.
-- Loopback is its only network interface. Processes in one guest can reach each other but not the internet, so build dependencies into the image before you submit a job.
+- Guests are isolated by default, with loopback as their only network interface, so processes cannot reach the internet and dependencies belong in the image. Explicit placement with `--network direct` and a provider started with `--allow-guest-network` gives a guest host network access, with a NAT interface and resolver on native guests.
 - The guest mounts cgroup v2 at `/sys/fs/cgroup`, its init reaps orphaned processes, and a missing command exits 127.
 
 <details>

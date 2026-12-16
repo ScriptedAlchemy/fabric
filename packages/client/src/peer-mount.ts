@@ -11,6 +11,7 @@ import { PeerReplyError } from "@fabric/peer/frames";
 import { peerTimingBytes } from "@fabric/peer/native";
 import { untilAbort } from "./abort.ts";
 import { filesystemFromOperations } from "./filesystem-client.ts";
+import type { FilesystemPayloadAccumulator } from "./filesystem-client.ts";
 
 const mountTeardownMs = 30_000;
 
@@ -33,7 +34,8 @@ function fileOffset(value: unknown, length: number) {
 }
 
 export async function openPeerMount(sessions: PeerSessions, target: ProviderAddress, value: unknown,
-  expected: Pick<MountGrant, "export" | "job" | "mode" | "snapshot">, signal: AbortSignal) {
+  expected: Pick<MountGrant, "export" | "job" | "mode" | "snapshot">, signal: AbortSignal,
+  payloads?: FilesystemPayloadAccumulator) {
   const parsed = parseMountGrant(value);
   if (!parsed.ok) throw fault("EINVAL", parsed.error.message);
   const grant = parsed.value;
@@ -115,6 +117,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
         if (native) {
           dispatched = true;
           const count = await runNative(() => native.invoke(operation, stream, handle, offset, length, 25, data, sample), deadline);
+          // The native writer completes the whole request or fails; its reply frame carries no write count.
           return read ? data.subarray(0, count) : length;
         }
         const bytes = await session.frames.exchange({ operation, stream, handle, offset, requested: length, ...(!read && { body: data }) }, deadline);
@@ -145,7 +148,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
       if (typeof errno === "number" && errno > 0) throw fault(getSystemErrorName(-errno), String(field(error, "message")), error);
       throw error;
     }
-  }, signal);
+  }, signal, payloads ? { payloads } : {});
 
   function close() {
     return closed ??= (async () => {

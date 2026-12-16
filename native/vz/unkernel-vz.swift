@@ -11,6 +11,7 @@ struct Probe: Encodable {
     let supported = VZVirtualMachine.isSupported
     let architecture = "arm64"
     let nativeJobProtocol = 3
+    let directNetwork = true
     let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
     let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
     let minMemoryBytes = VZVirtualMachineConfiguration.minimumAllowedMemorySize
@@ -18,7 +19,7 @@ struct Probe: Encodable {
 }
 
 func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineConfiguration {
-    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares", "--exports"]
+    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares", "--exports", "--network"]
     var options: [String: String] = [:]
     var pairs = args.makeIterator()
     while let option = pairs.next() {
@@ -86,6 +87,12 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
                 return device
             }
         }
+    }
+    if let network = options["--network"] {
+        guard network == "nat" else { fail("--network must be nat", 2) }
+        let nic = VZVirtioNetworkDeviceConfiguration()
+        nic.attachment = VZNATNetworkDeviceAttachment()
+        config.networkDevices = [nic]
     }
     config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
     try config.validate()

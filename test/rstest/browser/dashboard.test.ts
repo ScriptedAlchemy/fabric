@@ -111,7 +111,8 @@ browser("failed jobs show the exit, reason, resources and clipped output safely,
     "/jobs": [{ ...build, state: "failed", finished: 5, exitCode: 7, problem: "missing file", clipped: true,
       requested: { cpus: 2, memoryMiB: 256 }, resources: [{ provider: "alpha", cpus: 2, memoryMiB: 240 }],
       receipt: { kind: "guest", backend: { kind: "wasm" }, fallback: { from: "native-vm", why: "No device" },
-        timings: { queuedMs: 4, bootMs: 20, execMs: 28, stopMs: 2 }, undelivered: { stdout: 0, stderr: 70 } } }, done],
+        timings: { queuedMs: 4, bootMs: 20, execMs: 28, stopMs: 2 }, undelivered: { stdout: 0, stderr: 70 },
+        filesystem: { readBytes: 2048, writeBytes: 512 } } }, done],
     "/logs/a": "<em>failure</em>",
     "/logs/b": "ok",
     "/storage": { home: "/tmp/fabric", total: 2048, available: 0, images: [{ pinned: true }], policy: { budgetMiB: 4096, days: 7 },
@@ -126,6 +127,8 @@ browser("failed jobs show the exit, reason, resources and clipped output safely,
   expect(find("facts").textContent).toContain("256 MiB");
   expect(find("facts").textContent).toContain("240 MiB");
   expect(find("facts").textContent).toContain("Run 28 ms");
+  expect(find("facts").textContent).toContain("Filesystem");
+  expect(find("facts").textContent).toContain("Read 2 KiB · Write 512 B");
   expect(find("notice").textContent).toContain("No device");
   expect(find("notice").textContent).toContain("stderr 70 B");
   expect(find("clipped").hidden).toBe(false);
@@ -155,6 +158,30 @@ browser("failed jobs show the exit, reason, resources and clipped output safely,
   expect(find("no-match").hidden).toBe(false);
   find("reset").click();
   expect(find("jobs").querySelectorAll("button")).toHaveLength(2);
+});
+
+browser("storage marks undercounts, names unreadable paths and clears the warning after recovery", skipReason(reason), async t => {
+  const path = "/tmp/fabric/environments/<private>";
+  const storage = {
+    home: "/tmp/fabric", total: 2048, images: [], policy: { budgetMiB: 4096, days: 7 },
+    usage: [{ name: "environments", owner: "environments", bytes: 2048, incomplete: true }],
+    incomplete: true, unreadablePaths: [path],
+  };
+  const { find } = await dashboard(t, { "/machines": fleet, "/jobs": [done], "/logs/b": "", "/storage": storage });
+  const panel = find("storage");
+  const usage = find("usage") as HTMLButtonElement;
+  usage.click();
+  await expect.poll(() => usage.disabled).toBe(false);
+  expect(panel.textContent).toMatch(/incomplete/i);
+  expect(panel.textContent).toContain(path);
+  expect(panel.querySelector("private")).toBeNull();
+  storage.incomplete = storage.usage[0]!.incomplete = false;
+  storage.unreadablePaths = [];
+  usage.click();
+  await expect.poll(() => usage.disabled).toBe(false);
+  expect(panel.textContent).not.toMatch(/incomplete/i);
+  expect(panel.textContent).not.toContain(path);
+  expect(panel.textContent).toContain("environments");
 });
 
 browser("active logs advance through completion, stale reads are labelled and expired queues need attention", skipReason(reason), async t => {
@@ -207,7 +234,8 @@ browser("a late log response cannot replace a selected Span's output or process 
   const replies = {
     "/machines": fleet, "/logs/a": late.promise, "/logs/b": "span output",
     "/jobs": [build, { ...done, mode: "span", placement: "alpha, beta", remoteProcesses: 0,
-      resources: [{ provider: "alpha", processes: 1, cpuMs: 34 }, { provider: "beta", processes: 0, cpuMs: 0 }],
+      highlights: ["Used 1 of 2 providers · 2 online vCPUs", "Direct output: 0 bytes"],
+      resources: [{ provider: "alpha", processes: 1, cpuMs: 34, maxRssKiB: 2048 }, { provider: "beta", processes: 0, cpuMs: 0 }],
       receipt: { kind: "span", members: [{ provider: { name: "beta" }, processes: 0, warning: "No remote work" }] } }],
   };
   const { find, refresh } = await dashboard(t, replies);
@@ -218,5 +246,47 @@ browser("a late log response cannot replace a selected Span's output or process 
   expect(find("output").textContent).toBe("span output");
   expect(find("facts").textContent).toContain("34 ms CPU time");
   expect(find("facts").textContent).toContain("0 processes");
+  expect(find("facts").textContent).toContain("2 MiB peak RSS");
+  expect(find("facts").innerText).toContain("2 online vCPUs\nDirect output: 0 bytes");
   expect(find("notice").textContent).toContain("No remote work");
+});
+
+browser("storage distinguishes partial rows at 360px and withdraws figures when recalculation fails", skipReason(reason), async t => {
+  const path = "/tmp/fabric/environments/" + "long-directory-name".repeat(24);
+  const storage = {
+    home: "/tmp/fabric", total: 4096, available: 8192, images: [], policy: { budgetMiB: 4096, days: 7 },
+    incomplete: true, unreadablePaths: [path], reclaimable: 0, protectedBytes: 4096,
+    usage: [{ name: "environments", owner: "environments and snapshots", bytes: 3072, incomplete: true },
+      { name: "jobs.sqlite", owner: "history", bytes: 1024, incomplete: false }],
+  };
+  const replies: Record<string, unknown> = { "/machines": fleet, "/jobs": [], "/storage": storage };
+  const { find, frame } = await dashboard(t, replies);
+  frame.width = "360";
+  const panel = find("storage");
+  async function calculate() {
+    const button = find("usage") as HTMLButtonElement;
+    button.click();
+    await expect.poll(() => button.disabled).toBe(false);
+  }
+  await calculate();
+  expect(panel.innerText).toContain("4 KiB counted in this home");
+  expect(panel.innerText).toContain("environments and snapshots · incomplete");
+  expect(panel.innerText).toContain("3 KiB counted");
+  expect(panel.innerText).toContain("history");
+  expect(panel.innerText).not.toContain("1 KiB counted");
+  expect(panel.innerText).toContain("0 B reclaimable under the cache policy");
+  expect(panel.innerText).toContain("4 KiB protected from cache cleanup");
+  expect(panel.textContent).toContain(path);
+  const doc = frame.contentDocument!;
+  expect(doc.documentElement.scrollWidth).toBe(doc.documentElement.clientWidth);
+
+  replies["/storage"] = new Error("Inventory unavailable");
+  await calculate();
+  expect(find("disk-error").innerText).toContain("Inventory unavailable");
+  expect(panel.innerText).toBe("");
+
+  replies["/storage"] = { ...storage, total: 0, usage: [], incomplete: false, unreadablePaths: [], protectedBytes: 0 };
+  await calculate();
+  expect(find("disk-error").innerText).toBe("");
+  expect(panel.innerText).toContain("0 B in this home");
 });

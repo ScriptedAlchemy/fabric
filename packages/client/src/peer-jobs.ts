@@ -17,6 +17,9 @@ import { untilAbort } from "./abort.ts";
 
 export type { PeerJobWriter } from "@fabric/contract/peer";
 
+/** A validated receipt that does not describe the submitted job cannot confirm its outcome. */
+export const guestReceiptMismatch = "Guest receipt does not match the submission";
+
 interface ErrorDetails {
   name?: string;
   message?: string;
@@ -218,6 +221,7 @@ export class PeerJobClient {
     { id, grants, onStdin, span }: { readonly id: JobId; readonly grants: readonly MountGrant[]; span?: SpanJob;
       onStdin?: (writer: PeerJobWriter) => void }): Promise<JobOutcome> {
     const provider = target.id;
+    const network = job.network ?? "isolated";
     const mounts = (job.mounts ?? []).map(parseMount);
     let result: PeerJobResult;
     try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants,
@@ -236,8 +240,9 @@ export class PeerJobClient {
         outcome.receipt.kind !== "guest" || outcome.receipt.provider.id !== provider ||
         ((job.root || job.backend === "native-vm") && outcome.receipt.backend.kind !== "native-vm") ||
         (job.backend === "wasm" && outcome.receipt.backend.kind !== "wasm") ||
+        (outcome.receipt.network ?? "isolated") !== network ||
         outcome.receipt.root?.sha256 !== job.root?.sha256 || !sameMounts(mounts, outcome.receipt.mounts ?? [])) {
-      return { status: "lost", provider, reason: "Guest receipt does not match the submission" };
+      return { status: "lost", provider, reason: guestReceiptMismatch };
     }
     return outcome;
   }

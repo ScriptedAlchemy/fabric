@@ -2,8 +2,9 @@ import type { SpanMember, SpanProvider, SpanReport } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
 import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run";
 import { parseGuestPlatform, parseMount } from "@fabric/contract";
+import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { attachImage, openFleet } from "./fleet.ts";
+import { attachImage, openFleet, selectDirectNetworkingProviders } from "./fleet.ts";
 import { resolveGuestRequest } from "./run.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
@@ -18,6 +19,7 @@ export interface OpenSpanOptions {
   /** Guest RAM of each member. At most 2048 MiB, or the smallest provider limit, when absent. */
   memoryMiB?: number;
   backend?: "wasm" | "native-vm";
+  network?: GuestNetwork;
   /** A local Docker image reference to boot every member from. Native VM members only. */
   image?: string;
   /** An uncompressed root filesystem tar to boot every member from. Native VM members only. */
@@ -57,7 +59,8 @@ export interface OpenSpan {
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
 export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
-    deadlineMs = 60_000, onDiagnostic, agent, assetBase } = options;
+    deadlineMs = 60_000, onDiagnostic, agent, assetBase, network } = options;
+  if (network !== undefined && network !== "direct" && network !== "isolated") throw new TypeError("network must be isolated or direct.");
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
   const native = image !== undefined || root !== undefined;
@@ -75,11 +78,14 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   });
   const signal = options.signal ?? new AbortController().signal;
   const requested = { command: ["/bin/sh"] as const, size: { ...(cpus !== undefined && { cpus }), ...(memoryMiB !== undefined && { memoryMiB }) },
-    ...(root !== undefined && { root }) };
+    ...(root !== undefined && { root }), ...(network !== undefined && { network }) };
   const opened = Promise.withResolvers<OpenSpan>();
   const start = async () => {
     await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native });
-    const selected = await selectSpanProviders(fleet, names, explicit);
+    const initial = await selectSpanProviders(fleet, names, explicit);
+    // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
+    const selected = selectDirectNetworkingProviders(initial, network, true,
+      names?.length ? `span provider ${names.join(", ")}` : "the selected Span members");
     const { request } = image !== undefined
       ? await attachImage(fleet, requested, image, explicit, signal, selected)
       : await resolveGuestRequest(requested, undefined, signal);

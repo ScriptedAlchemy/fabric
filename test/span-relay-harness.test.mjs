@@ -22,7 +22,7 @@ const producer = { provider: { name: "peer" }, argv0: "/work/producer.sh", exit:
 const result = { exitCode: 0, signal: null, stdout: `1 ${digest}\n2 ${digest}\n3 ${originDigest}\n`, stderr: "",
   truncated: { stdout: false, stderr: false }, processes: [root, producer, producer] };
 
-test("archive data and digest commands read distinct sources without a prepared copy", { skip: process.platform !== "linux" }, t => {
+test("archive data and digest commands read distinct sources without a prepared copy", { skip: process.platform !== "linux" && "needs Linux" }, t => {
   const directory = mkdtempSync(join(tmpdir(), "span-relay-"));
   t.after(() => {
     chmodSync(directory, 0o700);
@@ -83,7 +83,7 @@ test("archive preparation refuses malformed sizes, duplicate IDs and a failed re
     /placed producers/);
 });
 
-test("archive preflight inspects the real export directory and both source paths", { skip: process.platform !== "linux" }, t => {
+test("archive preflight inspects the real export directory and both source paths", { skip: process.platform !== "linux" && "needs Linux" }, t => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "span-relay-backing-")));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const memory = join(directory, "memory");
@@ -191,7 +191,7 @@ test("new Span stream samples verify provider endpoints and matching payload and
 });
 
 test("the relay wrapper waits for its publication before dispatch and retains it until measurement exits", {
-  skip: process.platform !== "linux",
+  skip: process.platform !== "linux" && "needs Linux",
 }, t => {
   const directory = mkdtempSync(join(tmpdir(), "span-relay-launch-"));
   const memory = mkdtempSync("/dev/shm/span-relay-launch-");

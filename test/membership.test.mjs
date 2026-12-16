@@ -41,7 +41,7 @@ async function directory(t) {
 }
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
-  readAvailableMemoryMiB = () => 8192, staleGuestOffer = false, roots, cpus = roots ? 8 : 1,
+  readAvailableMemoryMiB = () => 8192, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
 } = {}) {
   const { id } = key;
   let address;
@@ -63,10 +63,11 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
       backends: [...guestBackends, { kind: "process", cost: "host-user", user: "fixture" }],
+      ...(allowGuestNetwork && { directNetworking: true }),
       unavailable: [], limits: { cores: cpus, capacitySlots: cpus, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds: 10 },
     }),
   });
-  server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus, concurrency: cpus, guestBackends, roots,
+  server = await createWorkspaceServer({ membership, providerId: id, name, workspaces, cpus, concurrency: cpus, guestBackends, roots, allowGuestNetwork,
     memoryFloorMiB: 1024, readAvailableMemoryMiB,
     tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
     async startGuest({ command, args, backend }, { signal, onEvent }) {
@@ -692,6 +693,26 @@ test("fleet placement uses slots, cores, aggregate memory, per-guest limits and 
   assert.equal(placeFleetJob(big, [pressured, roomier])?.view, roomier);
 });
 
+test("fleet sends direct guests only to an opted-in provider and explains a disabled pin", async t => {
+  const { seed, reader, member } = await enrollment(t, { cpus: 2 });
+  const beta = await member("beta", ["guest-jobs"], {}, { allowGuestNetwork: true });
+  const fleet = pool(reader);
+  let seedSubmissions = 0;
+  seed.starts.on("start", () => { seedSubmissions++; });
+  const network = { network: "direct" };
+  const [enabled] = await fleet.schedule([guest("fixture", undefined, network)], { signal: t.signal });
+  assert.equal(enabled.provider.id, beta.key.id);
+  assert.equal(enabled.outcome.status, "done", JSON.stringify(enabled.outcome));
+  assert.equal(enabled.outcome.receipt.network, "direct");
+  assert.equal(seedSubmissions, 0);
+  assert.deepEqual(beta.peer.runs, ["fixture"]);
+
+  const [disabled] = await fleet.schedule([guest("fixture", seed.address.id, network)], { deadlineMs: 500, signal: t.signal });
+  assert.equal(disabled.outcome.status, "queued", JSON.stringify(disabled.outcome));
+  assert.match(disabled.outcome.reason.find(item => item.provider === seed.address.id).why, /--allow-guest-network/);
+  assert.equal(seedSubmissions, 0);
+});
+
 test("fleet notifies a job that completes after a retry while an earlier job still runs", { timeout: 10_000 }, async t => {
   const { seed, reader, member } = await enrollment(t);
   const [occupied, refused, completed] = Array.from({ length: 3 }, () => Promise.withResolvers());
@@ -837,6 +858,33 @@ for (const accepted of [false, true]) {
     assert.equal(results[0].outcome.provider, target);
     assert.equal(attempts, 1);
     assert.deepEqual(seed.runs, ["fixture", "fixture"]);
+    assert.deepEqual(beta.peer.runs, accepted ? ["hold"] : []);
+  });
+}
+
+for (const accepted of [false, true]) {
+  test(`fleet does not replay a direct guest after ${accepted ? "a lost run" : "an uncertain submission"}`, { timeout: 10_000 }, async t => {
+    const { seed, reader, member } = await enrollment(t, { allowGuestNetwork: true });
+    const beta = await member("beta", ["guest-jobs"], {}, { allowGuestNetwork: true, cpus: 2 });
+    const departing = Promise.withResolvers();
+    let session;
+    beta.peer.starts.on("start", started => {
+      session = started;
+      if (!accepted) departing.resolve();
+    });
+    const fleet = pool(reader);
+    await fleet.registry.refresh();
+    const batch = fleet.schedule([guest("hold", undefined, { network: "direct" })], {
+      signal: t.signal,
+      onEvent(_index, event) { if (accepted && event.type === "accepted") departing.resolve(); },
+    });
+    await departing.promise;
+    session.frames.close();
+    await beta.peer.close();
+    const [run] = await batch;
+    assert.equal(run.outcome.status, accepted ? "lost" : "unknown");
+    assert.equal(run.outcome.provider, beta.key.id);
+    assert.deepEqual(seed.runs, []);
     assert.deepEqual(beta.peer.runs, accepted ? ["hold"] : []);
   });
 }

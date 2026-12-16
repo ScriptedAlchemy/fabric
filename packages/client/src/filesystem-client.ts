@@ -1,4 +1,5 @@
 import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
+import type { GuestReceipt } from "@fabric/contract";
 import { newUnboundMountName } from "@fabric/contract/peer";
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 
@@ -13,6 +14,37 @@ export interface FilesystemClientOptions {
 }
 
 export type FilesystemFetch = typeof globalThis.fetch;
+
+export interface FilesystemPayloadAccumulator {
+  addRead(bytes: number): void;
+  addWrite(bytes: number): void;
+  snapshot(): NonNullable<GuestReceipt["filesystem"]> | undefined;
+}
+
+export function createFilesystemPayloadAccumulator(): FilesystemPayloadAccumulator {
+  let readBytes = 0n;
+  let writeBytes = 0n;
+  let available = true;
+  const maximum = BigInt(Number.MAX_SAFE_INTEGER);
+  function add(total: bigint, bytes: number): bigint {
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      available = false;
+      return total;
+    }
+    const next = total + BigInt(bytes);
+    if (next > maximum) available = false;
+    return next;
+  }
+  return {
+    addRead(bytes) { readBytes = add(readBytes, bytes); },
+    addWrite(bytes) { writeBytes = add(writeBytes, bytes); },
+    snapshot() {
+      return available && readBytes <= maximum && writeBytes <= maximum
+        ? { readBytes: Number(readBytes), writeBytes: Number(writeBytes) }
+        : undefined;
+    },
+  };
+}
 
 function filesystemError(code: string, message: string, cause?: unknown) {
   return Object.assign(new Error(message, { cause }), { code });
@@ -76,7 +108,9 @@ export interface CompoundFs extends Fs {
   openAttr(path: string, flags: FsOpenFlags): Promise<{ file: FsFile; attr: FsAttr }>;
 }
 
-function isNumber(value: unknown): value is number { return typeof value === "number"; }
+function isWriteCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 function isLockResult(value: unknown): value is { status: 0 | 1 } {
   return isRecord(value) && (value.status === 0 || value.status === 1);
@@ -170,9 +204,12 @@ export interface FilesystemOperationsOptions {
    * its mounts by their grants requires.
    */
   readonly mountName?: (mount: object) => string;
+  /** Counts completed payloads for one job across all of its mounts. */
+  readonly payloads?: FilesystemPayloadAccumulator;
 }
 
-export function filesystemFromOperations(request: FilesystemOperation, lifetime?: AbortSignal, { mountName }: FilesystemOperationsOptions = {}) {
+export function filesystemFromOperations(request: FilesystemOperation, lifetime?: AbortSignal,
+  { mountName, payloads }: FilesystemOperationsOptions = {}) {
   const handles = new Set<() => Promise<void>>();
   const opening = new Set<Promise<unknown>>();
   let closed = false;
@@ -212,12 +249,23 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
       handles.add(close);
       const file = {
         read: async (offset: number, length: number) => {
-          const args = [offset, Math.min(length, filesystemChunkBytes)];
-          return result(await fileRequest("read", args, "read"), (data): data is Uint8Array<ArrayBuffer> => data instanceof Uint8Array);
+          const maximum = Math.min(length, filesystemChunkBytes);
+          const args = [offset, maximum];
+          const data = result(await fileRequest("read", args, "read"),
+            (value): value is Uint8Array<ArrayBuffer> => value instanceof Uint8Array);
+          if (data.byteLength > maximum) throw filesystemError("EPROTO", "Invalid filesystem read length");
+          payloads?.addRead(data.byteLength);
+          return data;
         },
         ...(writable && { write: async (offset: number, bytes: Uint8Array) => {
           const chunk = bytes.slice(0, filesystemChunkBytes);
-          return result(await fileRequest("write", [offset], chunk), isNumber);
+          const reply = await fileRequest("write", [offset], chunk);
+          if (!isWriteCount(reply) || reply > chunk.byteLength) {
+            throw filesystemError("EPROTO", "Invalid filesystem write count");
+          }
+          const written = reply;
+          payloads?.addWrite(written);
+          return written;
         } }),
         getattr: async () => attr(await fileCall("fileGetattr")),
         setattr: async (attrs: FsSetAttr) => acknowledge(await fileCall("fileSetattr", attrs)),

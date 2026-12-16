@@ -2,6 +2,7 @@ import { addAbortSignal } from "node:stream";
 import type { SpanResult } from "@fabric/client/span";
 import { spanExitCode } from "@fabric/contract/span";
 import type { JobContext } from "./jobs.ts";
+import { refusalSummary, summarizeSpan } from "./job-summary.ts";
 import { projectExport } from "./project.ts";
 import { createReadStream } from "node:fs";
 import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
@@ -12,7 +13,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { parseArgs } from "node:util";
 import { guestPlatform, parseFleetJobJson } from "@fabric/contract";
-import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestRoot, JobEvent, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
+import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestNetwork, GuestRoot, JobEvent, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
@@ -116,6 +117,7 @@ interface FleetGuestOptions {
   mounts?: readonly Mount[];
   deadlineMs?: number;
   provider?: ProviderId;
+  providers?: ReadonlySet<ProviderId>;
   backend?: GuestJob["backend"];
   onRootTransfer?: FleetRootTransfer;
   onEvent?: (event: JobEvent) => void | Promise<void>;
@@ -140,6 +142,28 @@ export interface FleetRoot {
 }
 
 const runsNative = (view: ReadyProviderView) => view.capabilities.backends.some(backend => backend.kind === "native-vm");
+
+export function directNetworkingConsent(view: ReadyProviderView) {
+  return view.capabilities.directNetworking === true;
+}
+
+export function assertDirectNetworkingConsent(selected: readonly ReadyProviderView[], subject: string) {
+  const denied = selected.filter(view => !directNetworkingConsent(view));
+  if (!denied.length) return;
+  const details = denied.map(view => `${view.capabilities.name} does not advertise direct networking`).join("; ");
+  throw new UsageError(`Direct networking needs provider approval for ${subject}. ${details}. Start that provider with --allow-guest-network or choose an approved provider.`);
+}
+
+export function selectDirectNetworkingProviders(views: readonly ReadyProviderView[], network: GuestNetwork | undefined, explicit: boolean,
+  subject = "the selected providers"): ReadyProviderView[] {
+  if (network !== "direct") return [...views];
+  if (explicit) assertDirectNetworkingConsent(views, subject);
+  const consenting = views.filter(directNetworkingConsent);
+  if (!consenting.length) {
+    throw new UsageError("No ready provider advertises direct networking. Start a provider with --allow-guest-network or omit --network direct.");
+  }
+  return consenting;
+}
 
 /** The ready providers that run native VM guests. */
 async function readyNativeProviders(pool: EnrolledProviderPool) {
@@ -234,8 +258,9 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
-    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, provider: target = provider, mounts: mounted = mounts }): GuestJob => ({
+    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, provider: target = provider, mounts: mounted = mounts, network }): GuestJob => ({
       ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(architecture && { architecture }),
+      ...(network !== undefined && { network }),
       ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
       ...(target && { where: { kind: "provider", id: target } }), ...(backend && { backend }),
       ...(mounted?.length && { mounts: mounted }), ...(workspaceEdits && { workspaceEdits }), ...(workspaceChanges && { workspaceChanges }),
@@ -299,14 +324,22 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin }: GuestIo, { mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
     mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
     distributed: boolean; members?: readonly string[]; stdin: boolean; job: JobContext | undefined;
   }) {
+  const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
   await using fleet = await openFleet({ signal, roots });
-  const span = target || distributed || project ? await import("./span.ts") : undefined;
-  const selected = await span?.selectSpanProviders(fleet, target ? [target] : members, architecture);
+  const span = target || distributed || project || network === "direct" ? await import("./span.ts") : undefined;
+  let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, architecture);
+  let networkProviders: ReadonlySet<ProviderId> | undefined;
+  if (network === "direct") {
+    const explicit = !!(target || distributed || members);
+    selected = selectDirectNetworkingProviders(selected ?? [], network, explicit,
+      target ? `provider ${target}` : "the selected Span members");
+    if (!explicit) networkProviders = new Set(selected.map(view => view.capabilities.id));
+  }
   if (distributed && selected!.length < 2) throw new UsageError("--distributed needs two ready providers. Check fabric status.");
   const pinned = target ? selected![0]!.capabilities.id : undefined;
   let request: GuestRequest, image: ContainerImageReceipt | undefined;
@@ -327,29 +360,29 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const backend = roots ? "native-vm" : undefined;
     const binaries = await span.prepareSpanMembers(selected, backend);
     const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
-    tracking?.update({ placement: providers.map(provider => provider.name).join(", "), state: "running" });
+    tracking?.update({ placement: providers.map(provider => provider.name).join(", ") });
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, { ...request, size: { ...request.size, memoryMiB } },
       { home: fleet.home, mounts, deadlineMs, backend }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
+        processLabel: () => { onDispatch?.(); return undefined; },
         output: (fd, bytes) => (fd === 1 ? stdout : stderr)(bytes),
         diagnostic: async (provider, bytes) => { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
       });
     const receipt = { kind: "span", members: result.members, exit: result.exit };
     const failure = spanFailure(result);
-    const remoteProcesses = result.members.filter(member => member.provider.id !== providers[0]!.id).reduce((n, member) => n + member.processes, 0);
-    tracking?.update({ receipt, remoteProcesses, resources: result.members.map(member => ({
-      provider: member.provider.name, processes: member.processes,
-      ...(member.backend && { backend: member.backend.kind }), ...(member.onlineCpus && { cpus: member.onlineCpus }),
-      ...(member.cpuMs !== null && { cpuMs: member.cpuMs }),
-    })), ...failure });
+    const status = spanExitCode(result.exit);
+    if (!failure) tracking?.exited(status);
+    tracking?.update({ receipt, ...summarizeSpan(result, providers[0]!.id), ...failure });
     if (failure) report(`fabric: ${failure.problem}`);
     if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
     report(`fabric: receipt ${JSON.stringify(receipt)}`);
-    return spanExitCode(result.exit);
+    return status;
   }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await fleet.schedule(request, { signal, mounts, deadlineMs, onStdin, ...(pinned && { provider: pinned }), onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
+  const job = await fleet.schedule(request, { signal, mounts, deadlineMs, onStdin,
+    ...(pinned && { provider: pinned }), ...(networkProviders && { providers: networkProviders }),
+    onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
@@ -360,9 +393,14 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     return (event.stream === "stdout" ? stdout : stderr)(event.data);
   } });
   const { outcome } = job;
+  if (outcome.status === "done") tracking?.exited(outcome.exitCode);
+  const problem = outcome.status === "unknown" || outcome.status === "lost"
+    ? `${describe(job)} Check for side effects before retrying.` : describe(job);
+  const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking?.update({
+    ...(refusals.length && { refusals }),
     ...(job.provider && { placement: job.provider.name }),
-    ...(outcome.status !== "done" && { state: outcome.status, problem: describe(job) }),
+    ...(outcome.status !== "done" && { state: outcome.status, problem }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {
     if (!streamed) {
@@ -380,7 +418,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     report(`fabric: receipt ${JSON.stringify(detail)}`);
     if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }
-  if (outcome.status !== "done") report(`fabric: ${describe(job)}`);
+  if (outcome.status !== "done") report(`fabric: ${problem}`);
   if (outcome.status === "queued") report(`fabric: No provider admitted the job within the ${deadlineMs / 1000} s queue deadline. Pass --deadline to wait longer.`);
   for (const refusal of job.refusals) report(`fabric: ${refusal.name} (${refusal.state}): ${refusal.why}`);
   return outcome.status === "done" ? outcome.exitCode : 1;

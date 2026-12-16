@@ -263,6 +263,40 @@ grep ' / / ' /proc/self/mountinfo | cut -d' ' -f6,9; stat -c %a / /dev/shm /tmp;
   assert.equal(plain.rootMs, undefined);
 });
 
+// The root has no ip, udhcpc or resolver tools, and its resolv.conf is a dangling link, as in an image built for systemd-resolved.
+vm("a direct job's root gets a default route and a resolver without its own network tools, and the image keeps its bytes", async t => {
+  const { directory, root } = await busyboxImage(t, [{ path: "etc/resolv.conf", type: "symlink", mode: 0o777, target: "../run/systemd/resolve/stub-resolv.conf" }]);
+  const shared = join(directory, "shared");
+  await mkdir(shared);
+  const before = digest(await readFile(root.image));
+  const script = `while read -r device destination gateway rest; do
+  if [ "$destination" = 00000000 ] && [ "$gateway" != 00000000 ]; then echo "$device"; fi
+done < /proc/net/route
+stat -c %F /etc/resolv.conf; grep '^nameserver' /etc/resolv.conf || true; ls /sys/class/net`;
+  const network = async options => {
+    const result = await runNativeJob("sh", ["-ec", script], { root, ...options });
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    return result.stdout.toString().trimEnd().split("\n");
+  };
+  assert.deepEqual(await network({}), ["symbolic link", "lo"]);
+  assert.deepEqual(await network({ network: "isolated" }), ["symbolic link", "lo"]);
+  const [device, kind, nameserver, ...interfaces] = await network({ network: "direct" });
+  assert.match(device, /^(?!lo$)\S+$/);
+  assert.equal(kind, "regular file");
+  assert.match(nameserver, /^nameserver (?!127\.)\d+(?:\.\d+){3}$/);
+  assert.deepEqual(interfaces.sort(), [device, "lo"].sort());
+  for (const guest of ["/etc/resolv.conf", "/etc", "/"]) {
+    await assert.rejects(network({ network: "direct", mounts: [{ host: shared, guest, readOnly: true }] }), error =>
+      error instanceof TypeError && error.message === `Direct networking cannot mount ${guest}: it would cover /etc/resolv.conf`);
+  }
+  const [mountedDevice, mountedKind, mountedNameserver] = await network({ network: "direct",
+    mounts: [{ host: shared, guest: "/etc/resolv.conf.d", readOnly: true }] });
+  assert.match(mountedDevice, /^(?!lo$)\S+$/);
+  assert.equal(mountedKind, "regular file");
+  assert.match(mountedNameserver, /^nameserver (?!127\.)\d+(?:\.\d+){3}$/);
+  assert.equal(digest(await readFile(root.image)), before);
+});
+
 vm("what a guest writes to its root goes to its work disk, more than its memory holds, and the image is the same bytes afterwards", async t => {
   const { root } = await busyboxImage(t);
   const before = digest(await readFile(root.image));

@@ -25,7 +25,9 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, directory: suppliedDirectory, host = {}, limits = {}, readAvailableMemoryMiB = () => 65_536 } = {}) {
+  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, directory: suppliedDirectory, host = {}, limits = {},
+  allowGuestNetwork = false, nativeDirectNetwork, nativeDirectNetworkReason,
+  readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
   const key = await providerIdentity(join(directory, "identity"));
   const token = randomBytes(32).toString("base64url");
@@ -42,6 +44,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
       release: { name: `fabric_${"a".repeat(64)}`, publisher: key.id, version: "0.0.0", artifactManifest: "a".repeat(64) },
       backends: [...guestBackends,
         ...(workspaces ? [{ kind: "process", cost: "host-user", user: "fixture" }] : [])], unavailable: [],
+      ...(allowGuestNetwork && { directNetworking: true }),
       limits: { cores: config.maxCpus, capacitySlots: config.concurrency,
         maxGuestMemoryMiB: Math.min(config.maxMemoryMiB, budget), maxSeconds: config.maxSeconds },
     }),
@@ -51,6 +54,8 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
   const adapter = startGuest === null ? {} : { startGuest: async (job, context) => guestResult(job, await startGuest(job, context)) };
   const common = { membership, providerId: key.id, tls: { key: key.key, cert: key.cert,
     requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" }, ...adapter, guestBackends,
+    allowGuestNetwork, ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
+    ...(nativeDirectNetworkReason !== undefined && { nativeDirectNetworkReason }),
     readAvailableMemoryMiB, roots, ...(connectSpanPeer && { connectSpanPeer }), ...(workDisks && { workDisks }) };
   server = workspaces ? await createWorkspaceServer({ ...common, workspaces, name: host.name ?? "test",
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,

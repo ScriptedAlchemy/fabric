@@ -48,26 +48,20 @@ The first command previews access. The second lists the project on beta. The thi
 
 ## A shell on two machines
 
-Enroll your two machines with [`fabric up` and `fabric join`](docs/operators/providers.md#enroll-a-second-machine). For this example each machine needs the native VM image, 20 free CPUs and 16 GiB of guest RAM above its memory floor. On smaller machines, lower `--cpus` and `--memory-mib` to fit both hosts. On alpha, in a terminal that exports alpha's `FABRIC_HOME`, open a span with 20 vCPUs in each guest and ask how many CPUs a program sees:
+With two [enrolled machines](docs/setup.md) ready, check how many CPUs a program sees. This example requests two vCPUs and 512 MiB per guest. It does not share your project.
 
 ```sh
-fabric span --provider alpha --provider beta --cpus 20 --memory-mib 16384 -- nproc 2>span.err
-sed -n 's/^fabric: receipt //p' span.err | node -e '
-const { members } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-for (const m of members) console.log(m.provider.name, "vCPUs", m.onlineCpus, "processes", m.processes);
-console.log("total vCPUs", members.reduce((n, m) => n + m.onlineCpus, 0));'
+fabric run --distributed --no-project --cpus 2 --memory-mib 512 nproc
+fabric ps
 ```
 
-On two GX10s on December 14, 2026, at `cd324051`, only alpha and beta were ready. Both shell examples ran without the two optional `--provider` flags. The first printed
+Copy the job ID for `nproc` from `fabric ps`. Replace `JOB` with that ID:
 
-```text
-20
-alpha vCPUs 20 processes 1
-beta vCPUs 20 processes 0
-total vCPUs 40
+```sh
+fabric explain JOB
 ```
 
-`nproc` prints 20 because a program sees only its own guest. The span holds 40 vCPUs in two guests, and the helper totals the two counts in the receipt on stderr. A `make -j"$(nproc)"` or a test runner's default worker count sizes itself for one guest.
+`nproc` prints `2` because a program sees only its own guest. With two providers, `explain` reports four online vCPUs but only one provider ran a process. `nproc` starts no children. A `make -j"$(nproc)"` or a test runner's default worker count sizes itself for one guest.
 
 For a shell, add `--stdin` and run `sh`. A shell needs less than a build, so this span asks for 4 vCPUs and 4,096 MiB in each guest and boots the stock guest, with no image or share:
 
@@ -83,7 +77,7 @@ cat /proc/sys/kernel/random/boot_id
 FABRIC_SPAN=remote /bin/busybox cat /proc/sys/kernel/random/boot_id </dev/null
 ```
 
-On the same machines and build, the shell printed:
+On two GX10s at `cd324051`, the shell printed:
 
 ```text
 4
@@ -149,10 +143,10 @@ Five words cover most of Fabric.
 | Word | Means |
 | --- | --- |
 | Provider | The Fabric process on one machine. `fabric up` starts the first one, and `fabric join` adds a machine. |
-| Guest | A Linux VM that a provider boots for a job, with KVM or Apple Virtualization, or a Wasm guest where neither is available. It has no network, and a native guest writes to its own work disk. |
+| Guest | A Linux VM that a provider boots for a job, with KVM or Apple Virtualization, or a Wasm guest where neither is available. It has only loopback networking by default; direct networking is opt-in. A native guest writes to its own work disk. |
 | Span | One guest on each machine, joined for one command. A process picks its guest when it starts and stays there. |
 | Export | A directory one machine shares with `fabric share`. Every guest that mounts it sees the same files. `--ttl` gives each job 10 minutes by default to bind its mount after grant issuance. |
-| Receipt | A JSON line that names the machines, the guests and what ran where. `fabric run` and `fabric span` print it on stderr, and `fabric batch` prints one for each job with its results. |
+| Receipt | A JSON line that names the machines, the guests and what ran where. Guest receipts include the requested `network`. `fabric run` and `fabric span` print it on stderr, and `fabric batch` prints one for each job with its results. |
 
 A span places a process when the process calls `exec`. It never moves a running process, and guests share files but no memory. [How Span places processes](docs/span.md)
 
@@ -231,7 +225,7 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 - Guests share files and pipes. Each guest has its own memory. `/dev/shm` is private to each guest, and only one guest at a time can map a shared file writable.
 - A span's `/tmp` and every other shared directory refuse sockets and FIFOs. For a native program that needs a socket, such as Chromium, give just that program a fresh `TMPDIR` under [`/span-local`](docs/span.md#files) on its guest’s work disk.
 - A span's `/tmp` is shared by every job. Give each heavy job its own shared directory on disk for `TMPDIR` and build output.
-- Guest networking defaults to isolated. [Direct networking](docs/project-commands.md#choose-a-toolchain-and-network) is opt-in for a local Wasm guest. Prepare dependencies in the image or on the host.
+- Guest networking defaults to isolated. [Direct networking](docs/project-commands.md#choose-a-toolchain-and-network) is opt-in: guests can reach networks accessible to their hosts, native guests get a NAT interface and resolver, and each provider must approve it with `--allow-guest-network`. `--auto` cannot use direct networking. Prepare dependencies in the image or on the host.
 - A span fails when it loses a machine.
 
 [Every Span limit](docs/span.md#what-span-does-not-do) · [Why each guest runs on one machine](docs/reference.md#why-each-guest-runs-on-one-machine)

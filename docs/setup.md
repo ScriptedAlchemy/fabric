@@ -1,6 +1,35 @@
 # Set up Fabric
 
-Install Fabric on the machine where you type commands. For a private canary, [download a GitHub prerelease](../RELEASING.md#manual-private-github-prereleases). Keep its eight tarballs together and install the CLI tarball with npm, or use the included installer to set up Node as well.
+Install Fabric on the machine where you type commands. For a private canary or release candidate, [download a GitHub prerelease](../RELEASING.md#manual-private-github-prereleases). Keep its eight tarballs together and install the CLI tarball with npm, or use the included installer to set up Node as well.
+
+## Install a private GitHub prerelease
+
+Use this on a new machine with the GitHub CLI authenticated for `ScriptedAlchemy/unkernel-runner-lab`. Replace `TAG` with the exact tag from the [private release list](https://github.com/ScriptedAlchemy/unkernel-runner-lab/releases): an experimental prerelease such as `fabric-0.0.0-experimental.20261215T000000Z.g0123456789ab`, or a release candidate such as `fabric-0.0.0-rc.20261215T000000Z.g0123456789ab`. Experimental builds may include uncommitted changes described in their notes; release candidates come from a clean checkout. The command downloads only `SHA256SUMS` and `install.sh` through authenticated `gh`, checks the manifest entry and SHA-256 of `install.sh` before executing it, and never pipes an unauthenticated download into a shell. The installer then downloads all ten release assets through authenticated `gh`, verifies every entry in `SHA256SUMS`, and keeps the eight tarballs in the private installation for later `fabric add` bootstraps.
+
+```sh
+TAG='fabric-0.0.0-experimental.20261215T000000Z.g0123456789ab' sh -c '
+set -eu
+d=$(mktemp -d)
+trap "rm -rf -- \"$d\"" EXIT
+gh release download "$TAG" -R ScriptedAlchemy/unkernel-runner-lab -p SHA256SUMS -p install.sh -D "$d"
+expected=$(awk "\$2 == \"install.sh\" && NF == 2 { count += 1; hash = \$1 } END { if (count == 1) print hash; else exit 1 }" "$d/SHA256SUMS") || { echo "install.sh is missing or repeated in SHA256SUMS." >&2; exit 1; }
+[ -n "$expected" ] || { echo "install.sh has no valid SHA256SUMS entry." >&2; exit 1; }
+case "$expected" in *[!0-9a-f]*) echo "install.sh has no valid SHA256SUMS entry." >&2; exit 1 ;; esac
+[ "${#expected}" = 64 ] || { echo "install.sh has no valid SHA256SUMS entry." >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$d/install.sh"); else actual=$(shasum -a 256 "$d/install.sh"); fi
+[ "${actual%% *}" = "$expected" ] || { echo "install.sh SHA-256 mismatch." >&2; exit 1; }
+sh "$d/install.sh" --github "$TAG"
+'
+```
+
+After installation, add the private command directory to `PATH`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+fabric doctor
+```
+
+The GitHub release directory is stored under `~/.local/lib/fabric-cli/release` (or under your chosen install prefix) with owner-only permissions. The generated launcher sets `FABRIC_RELEASE_DIR` to it, so `fabric add beta` sends the same verified tarballs to a peer without requiring a checkout or a temporary download directory. You can also pass it explicitly as `fabric add beta --release "$FABRIC_RELEASE_DIR"`, or set `FABRIC_RELEASE_DIR` when starting the installed CLI another way. To choose another prefix, set `FABRIC_INSTALL_PREFIX` to an absolute path before the command.
 
 In a Fabric checkout with the eight release tarballs in `release/`, run
 
@@ -24,7 +53,7 @@ Here `beta` is an SSH host alias. SSH must already recognize its host key and au
 
 `fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. Both hosts must be able to reach each other's advertised address and port. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
 
-When the SSH target needs Fabric, `add` installs from the original local release directory or the installed commit preview. Keep the release tarballs accessible for future installs, or supply `fabric add beta --release /path/to/release`. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
+When the SSH target needs Fabric, `add` installs from the installed release directory named by `FABRIC_RELEASE_DIR`, the original local release directory, or the installed commit preview. Keep the release tarballs accessible for future installs, or supply `fabric add beta --release /path/to/release`. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
 
 `add` checks a fresh signature from the peer’s Fabric key and sends a ten-minute, one-use guest invite over the same SSH connection. The peer saves its enrollment, removes its temporary invite and starts its service. Run `fabric status` on the seed to see the available CPUs and the separate limit for one guest. If a machine detects a native backend but cannot allocate work disks, the status also shows the reason. If the connection drops during enrollment, check that status and the peer's `fabric service logs` before trying again. A machine with another enrollment or installed service keeps its configuration. The provider guide covers manual starts, CPU and memory limits, scope approvals, logout behavior and revocation. [Manage providers](operators/providers.md).
 
@@ -61,13 +90,13 @@ Run `fabric status` on both machines. Check that the SSH account uses the same `
 
 ## Enable native project images
 
-The portable installation runs the stock Linux guest in Wasm. Docker project images and custom root archives need a native VM. During installation, pass the path to a trusted source checkout matching the release.
+The portable installation runs the stock Linux guest in Wasm and is the default. Docker project images and custom root archives need a native VM. Add `--native` during installation to build the native VM image and, on ARM64 macOS, the signed host virtualization helper from the `setup/` source tree packaged inside the installed `@fabric/cli` package. This needs no source checkout:
 
 ```sh
-sh packages/cli/install.sh --native-from "$PWD" --release ./release
+sh packages/cli/install.sh --native --release ./release
 ```
 
-The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS it uses Xcode tools to build and sign the host virtualization helper and uses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
+For a private GitHub installation, append `--native` to the installer call, so the documented command ends with `sh "$d/install.sh" --github "$TAG" --native`. To use a trusted checkout instead of the packaged setup tree, pass `--native-from /path/to/checkout`; the checkout's commit must match the installed release commit. The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS it uses Xcode tools to build and sign the host virtualization helper and uses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
 
 ## Existing installations
 

@@ -9,6 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
+import { jobHighlights, localBaseline } from "./job-summary.ts";
+import type { Distribution } from "./job-summary.ts";
 import { UsageError } from "./usage.ts";
 
 const logLimit = 1024 * 1024;
@@ -34,6 +36,8 @@ export interface Job extends JobSpec {
   receipt?: unknown;
   clipped?: boolean;
   remoteProcesses?: number;
+  distribution?: Distribution;
+  refusals?: string[];
   resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number }[];
 }
 
@@ -163,6 +167,7 @@ export async function history(home = fabricHome()) {
     },
     async track(spec: JobSpec, parent: AbortSignal, execute: (context: JobContext) => Promise<number>) {
       prune(Date.now() - week, 99);
+      const localMedianMs = spec.mode === "span" ? localBaseline(list(), spec.workload) : undefined;
       const job: Job = { ...spec, id: randomUUID(), started: Date.now(), state: "starting" };
       const ownerStart = processStart(process.pid);
       const details = () => JSON.stringify(job.finished === undefined ? { ...job, ownerStart } : job);
@@ -175,6 +180,7 @@ export async function history(home = fabricHome()) {
         .run(job.id, process.pid, job.started, details());
       let remaining = logLimit;
       let pending = 0;
+      let exitCode: number | undefined;
       const buffer = Buffer.allocUnsafe(64 * 1024);
       function flush() {
         if (pending) append.run(buffer.subarray(0, pending), job.id);
@@ -189,8 +195,9 @@ export async function history(home = fabricHome()) {
       timer.unref();
       try {
         signal.throwIfAborted();
-        const code = await execute({
+        return await execute({
           id: job.id, signal,
+          exited(code) { exitCode = code; },
           output(bytes) {
             const take = Math.min(remaining, bytes.length);
             if (pending + take > buffer.length) flush();
@@ -209,14 +216,8 @@ export async function history(home = fabricHome()) {
           },
           update(fields) { Object.assign(job, fields); update(); },
         });
-        if (!["unknown", "lost", "refused", "queued", "killed"].includes(job.state)) {
-          job.exitCode = code;
-          job.state = code ? "failed" : "succeeded";
-        }
-        return code;
       } catch (error) {
         job.problem = error instanceof Error ? error.message : String(error);
-        job.state = "failed";
         throw error;
       } finally {
         clearInterval(timer);
@@ -224,8 +225,19 @@ export async function history(home = fabricHome()) {
         if (signal.aborted) {
           job.state = "cancelled";
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
+        } else if (exitCode !== undefined) {
+          job.exitCode = exitCode;
+          job.state = exitCode ? "failed" : "succeeded";
+        } else if (job.state === "starting") {
+          job.state = "refused";
+        } else if (job.state === "admitted" || job.state === "running") {
+          job.state = "unknown";
+        }
+        if ((job.state === "unknown" || job.state === "lost") && !job.problem?.includes("before retrying")) {
+          job.problem = [job.problem, "Check for side effects before retrying."].filter(Boolean).join(" ");
         }
         job.finished = Date.now();
+        if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
         update();
       }
     },
@@ -235,8 +247,10 @@ export async function history(home = fabricHome()) {
 export interface JobContext {
   id: string;
   signal: AbortSignal;
+  /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
+  exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals">>): void;
 }
 
 export async function jobCommand(command: string, args: string[], signal: AbortSignal) {
@@ -296,10 +310,11 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       const elapsed = (job.finished ?? Date.now()) - job.started;
       console.log(`${job.program} on ${job.placement} · ${job.state} · ${elapsed} ms`);
       console.log(job.reason);
+      for (const line of jobHighlights(job)) console.log(line);
       for (const host of job.resources ?? []) {
         const parts = [host.provider, host.backend, host.cpus && `${host.cpus} vCPU${host.cpus === 1 ? "" : "s"}`, host.memoryMiB && `${host.memoryMiB} MiB`,
           host.execMs !== undefined && `${Math.round(host.execMs)} ms executing`,
-          host.processes !== undefined && `${host.processes} processes`, host.cpuMs !== undefined && `${Math.round(host.cpuMs)} ms CPU`,
+          host.processes !== undefined && `${host.processes} ${host.processes === 1 ? "process" : "processes"}`, host.cpuMs !== undefined && `${Math.round(host.cpuMs)} ms CPU`,
           host.maxRssKiB !== undefined && `${host.maxRssKiB} KiB peak RSS`];
         console.log(parts.filter(Boolean).join(" · "));
       }

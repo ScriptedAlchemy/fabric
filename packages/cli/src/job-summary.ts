@@ -1,0 +1,125 @@
+import type { SpanMemberReceipt, SpanResult } from "@fabric/client/span";
+import type { FleetDiagnostic } from "@fabric/client/provider-pool";
+import { parseReceipt } from "@fabric/contract";
+import type { ProviderId } from "@fabric/contract";
+import type { Job } from "./jobs.ts";
+
+export interface Distribution {
+  providers: number;
+  usedProviders: number;
+  onlineCpus?: number;
+  originProcesses: number;
+  remoteProcesses: number;
+  successfulRemoteProcesses: number;
+  directOutputBytes?: number;
+  peakProcessRssKiB?: number;
+  localMedianMs?: number;
+}
+
+export function median(values: number[]) {
+  const ordered = values.sort((a, b) => a - b);
+  const middle = Math.floor(ordered.length / 2);
+  return ordered.length % 2 ? ordered[middle]! : (ordered[middle - 1]! + ordered[middle]!) / 2;
+}
+
+export function localBaseline(jobs: readonly Job[], workload: string) {
+  const recent = jobs.filter(job => job.workload === workload && job.mode === "local" &&
+    job.state === "succeeded" && job.finished !== undefined && job.finished > job.started)
+    .sort((a, b) => b.finished! - a.finished!).slice(0, 5);
+  return recent.length ? median(recent.map(job => job.finished! - job.started)) : undefined;
+}
+
+function directOutput(members: readonly SpanMemberReceipt[], origin: ProviderId) {
+  const root = members.find(member => member.provider.id === origin);
+  if (!root) return;
+  let bytes = 0;
+  for (const member of members) {
+    if (member === root) continue;
+    const incoming = root.transfers.find(t => t.kind === "span-link" && t.peer === member.provider.id);
+    const outgoing = member.transfers.find(t => t.kind === "span-link" && t.peer === origin);
+    if (incoming?.kind !== "span-link" || outgoing?.kind !== "span-link") return;
+    const { stdout, stderr } = incoming.received;
+    if (stdout !== outgoing.sent.stdout || stderr !== outgoing.sent.stderr) return;
+    bytes += stdout + stderr;
+  }
+  return bytes;
+}
+
+export function summarizeSpan({ members, records }: SpanResult, origin: ProviderId) {
+  const byProvider = new Map(members.map(member => [member.provider.id, {
+    processes: 0, peak: 0, missingRss: false,
+  }]));
+  let remoteProcesses = 0, successfulRemoteProcesses = 0, originProcesses = 0;
+  for (const record of records) {
+    if ("error" in record.exit) continue;
+    const host = byProvider.get(record.provider.id)!;
+    host.processes++;
+    if (record.maxRssKiB === null) host.missingRss = true;
+    else host.peak = Math.max(host.peak, record.maxRssKiB);
+    if (record.provider.id === origin) originProcesses++;
+    else {
+      remoteProcesses++;
+      if ("status" in record.exit && record.exit.status === 0) successfulRemoteProcesses++;
+    }
+  }
+  const resources = members.map(member => {
+    const { processes, peak, missingRss } = byProvider.get(member.provider.id)!;
+    return {
+      provider: member.provider.name, processes,
+      ...(member.backend && { backend: member.backend.kind }),
+      ...(member.onlineCpus && { cpus: member.onlineCpus }),
+      ...(member.cpuMs !== null && { cpuMs: member.cpuMs }),
+      ...(processes && !missingRss && { maxRssKiB: peak }),
+    };
+  });
+  const used = resources.filter(host => host.processes > 0);
+  const directOutputBytes = directOutput(members, origin);
+  const distribution: Distribution = {
+    providers: members.length, usedProviders: used.length, originProcesses, remoteProcesses, successfulRemoteProcesses,
+    ...(members.length && members.every(m => m.onlineCpus !== undefined) &&
+      { onlineCpus: members.reduce((total, m) => total + m.onlineCpus!, 0) }),
+    ...(directOutputBytes !== undefined && { directOutputBytes }),
+    ...(used.length && used.every(host => host.maxRssKiB !== undefined) &&
+      { peakProcessRssKiB: Math.max(...used.map(host => host.maxRssKiB!)) }),
+  };
+  return { resources, distribution, remoteProcesses };
+}
+
+export function refusalSummary(refusals: readonly FleetDiagnostic[]) {
+  const groups = new Map<string, Set<string>>();
+  for (const { name, state, why } of refusals) {
+    const reason = `${state}: ${why}`;
+    const names = groups.get(reason) ?? new Set<string>();
+    names.add(name);
+    groups.set(reason, names);
+  }
+  return Array.from(groups, ([reason, names]) => `${[...names].join(", ")} · ${reason}`);
+}
+
+export function jobHighlights(job: Job): string[] {
+  const lines: string[] = [];
+  const parsed = job.receipt === undefined ? undefined : parseReceipt(job.receipt);
+  const filesystem = parsed?.ok && parsed.value.kind === "guest" ? parsed.value.filesystem : undefined;
+  if (filesystem) {
+    lines.push(`Filesystem: ${filesystem.readBytes} bytes read · ${filesystem.writeBytes} bytes written`);
+  }
+  const d = job.distribution;
+  if (d) {
+    lines.push(`Used ${d.usedProviders} of ${d.providers} providers · ${d.onlineCpus ?? "unknown"} online vCPUs`,
+      `Recorded processes: ${d.originProcesses} on origin · ${d.remoteProcesses} remote · ${d.successfulRemoteProcesses} remote successes`,
+      `Direct output: ${d.directOutputBytes === undefined ? "unknown" : `${d.directOutputBytes} bytes`}`,
+      `Largest recorded process peak RSS: ${d.peakProcessRssKiB === undefined ? "unknown" : `${d.peakProcessRssKiB} KiB`}`);
+    if (job.state === "succeeded" && job.finished !== undefined) {
+      const elapsed = job.finished - job.started;
+      if (d.localMedianMs === undefined || elapsed <= 0) lines.push("No comparable local timing.");
+      else {
+        const delta = d.localMedianMs - elapsed;
+        const change = delta === 0 ? "same elapsed time" : `${Math.abs(delta)} ms ${delta > 0 ? "faster" : "slower"}`;
+        lines.push(`Local median: ${d.localMedianMs} ms · this run was ${change} including startup.`);
+      }
+      if (!d.successfulRemoteProcesses) lines.push("No successful remote process was recorded.");
+    }
+  }
+  for (const reason of job.refusals ?? []) lines.push(`Placement: ${reason}`);
+  return lines;
+}

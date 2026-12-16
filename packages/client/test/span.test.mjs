@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { queryObjects } from "node:v8";
 import { startSpan } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
+import { guestReceiptMismatch } from "@fabric/client/peer-jobs";
 import { SpanFrameReader, spanDataBytes, spanControlBytes, spanFrameParts, spanWindowBytes } from "@fabric/contract/span";
 
 const agent = Buffer.of(127, 69, 76, 70, 0, 255);
@@ -39,7 +40,8 @@ function scripted(t, cpus, options) {
       return io.stdout(wire(frame));
     };
     const receipt = { provider, placement: { onlineCpus: cpus },
-      backend: { kind: "wasm", wasmKernel: "a".repeat(64), cost: "emulated", jit: true }, transfers: [] };
+      backend: { kind: "wasm", wasmKernel: "a".repeat(64), cost: "emulated", jit: true }, transfers: [],
+      ...(typeof options?.receipt === "function" ? options.receipt(name) : options?.receipt) };
     return [name, {
       provider,
       get endCount() { return endCount; },
@@ -120,7 +122,7 @@ function scripted(t, cpus, options) {
   }));
   origin = members.values().next().value;
   const providers = [...members.values()].map(member => member.provider);
-  const { input, output, listenForSignals, session, ...rest } = options ?? {};
+  const { input, output, listenForSignals, session, receipt: _, ...rest } = options ?? {};
   const span = startSpan({
     providers, origin: providers[0].id, agent: () => agent,
     submit: (provider, io) => members.get(provider.name).start(io),
@@ -732,6 +734,46 @@ test("an origin background exec arriving after root exit does not dispatch or re
   assert.deepEqual((await result).exit, { status: 0 });
   assert.equal(beta.pending, 0);
   t.diagnostic("the root exits 0 and the late exec reaches no target");
+});
+
+test("a span report keeps each member's validated network and filesystem receipt metadata", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 }, {
+    receipt: name => name === "alpha"
+      ? { network: "direct", filesystem: { readBytes: 4096, writeBytes: 1024 } }
+      : { network: "direct", filesystem: { readBytes: 0, writeBytes: 0 } },
+  });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.exit(root.id, { status: 0 });
+  const report = await result;
+  assert.deepEqual(report.members.map(({ provider, network, filesystem }) => ({ provider: provider.name, network, filesystem })), [
+    { provider: "alpha", network: "direct", filesystem: { readBytes: 4096, writeBytes: 1024 } },
+    { provider: "beta", network: "direct", filesystem: { readBytes: 0, writeBytes: 0 } },
+  ]);
+});
+
+test("a member receipt mismatch fails the aggregate span outcome instead of becoming a warning", async t => {
+  for (const endWith of [
+    { error: `lost · ${guestReceiptMismatch}`, outcome: "lost" },
+    { error: `lost · ${guestReceiptMismatch}` },
+  ]) {
+    const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+    const [alpha, beta] = members.values();
+    await Promise.all([alpha.hello(), beta.hello()]);
+    await alpha.next();
+    const root = await alpha.next();
+    await alpha.emit(spawn(processId("background"), root.id));
+    assert.equal((await beta.next()).id, processId("background"));
+    beta.endWith = endWith;
+    await alpha.exit(root.id, { status: 0 });
+    const failed = await result;
+    assert.match(failed.error, /Span member beta-linux on provider beta .*Guest receipt does not match the submission/);
+    assert.equal(failed.members[1].warning, undefined);
+    assert.deepEqual(failed.records.find(record => record.id === processId("background")).exit, { error: failed.error });
+    assert.equal(beta.endCount, 1);
+  }
 });
 
 test("a member that ends nonzero during drain leaves the root status and records a named warning", async t => {

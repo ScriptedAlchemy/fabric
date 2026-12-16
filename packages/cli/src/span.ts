@@ -10,7 +10,7 @@ import { guestPlatform } from "@fabric/contract";
 import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { spanExitCode } from "@fabric/contract/span";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { attachImage, describe, openFleet } from "./fleet.ts";
+import { attachImage, describe, openFleet, selectDirectNetworkingProviders } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
@@ -18,7 +18,7 @@ import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
-import { UsageError } from "./usage.ts";
+import { parseNetworkOption, UsageError } from "./usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
 
@@ -227,13 +227,15 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
-      stdin: { type: "boolean" }, record: { type: "string" }, help: { type: "boolean", short: "h" },
+      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) { help(); return 0; }
   if (delimiter < 0 || !args[delimiter + 1]) throw new UsageError("Pass a Linux command after --.");
   const requested = parseGuestArguments(values, "fleet", args.slice(delimiter + 1));
   const backend = spanBackend(values.backend);
+  const network = values.network === undefined ? undefined : parseNetworkOption(values.network);
+  if (network) requested.request.network = network;
   if (backend === "wasm" && (requested.image !== undefined || requested.request.root !== undefined)) {
     throw new UsageError("A span with --image or --root needs native-vm.");
   }
@@ -274,7 +276,9 @@ export async function spanCommand(args: string[], help: () => void) {
   try {
     const roots = requested.image !== undefined || requested.request.root !== undefined;
     await using fleet = await openFleet({ signal, roots });
-    const selected = await selectSpanProviders(fleet, values.provider, requested.architecture);
+    const initial = await selectSpanProviders(fleet, values.provider, requested.architecture);
+    const selected = selectDirectNetworkingProviders(initial, network, true,
+      values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members");
     let request: GuestRequest;
     if (requested.image !== undefined) {
       ({ request } = await attachImage(fleet, requested.request, requested.image, requested.architecture, signal, selected));

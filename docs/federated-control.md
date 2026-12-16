@@ -40,7 +40,7 @@ if (latest) {
 
 | Method | Source and result |
 | --- | --- |
-| `status()` | Live backends, CPU, RAM, slots and workspaces for each ready machine, or a reason for an unreachable machine. If the local provider is stopped, the result has `name: null`, an empty machine list and a message. |
+| `status()` | Live backends, CPU, RAM, slots, workspaces and direct-networking approval (`directNetworking: true`, when the provider was started with `--allow-guest-network`) for each ready machine, or a reason for an unreachable machine. If the local provider is stopped, the result has `name: null`, an empty machine list and a message. |
 | `jobs()` | The submitter’s local `jobs.sqlite`, newest first. A missing database yields an empty list. Jobs submitted from another home stay there, even if they ran on this provider. |
 | `inspect(id)` | The retained job, including placement, reason and any recorded receipt. Both job lookups accept a full ID or unique prefix and reject missing or ambiguous matches. |
 | `logs(id)` | A Node `Buffer` of combined stdout and stderr, capped at the first 1 MiB. Check `job.clipped` before treating the output as complete. |
@@ -101,3 +101,27 @@ Reuse the host and gate across calls. Each `loadFrom` resolves current membershi
 If a name is missing or ambiguous, check `fabric status --json` and retry with the full provider ID. An unreachable member may have only its ID available. Its lookup error includes the reason reported by `control.status()`. Aborting the signal rejects with the caller’s reason. It stops waiting for discovery or module loading and signals the transfer. Code already running may finish.
 
 The gate verifies the publisher, manifest digest, contracts and executable files before loading code. A different release needs a new trusted pin. A pinned module runs with your Node process’s permissions. See [verified release boundaries](../packages/client/README.md#verified-releases).
+
+## Load a capability through the SDK
+
+Get the publisher ID and artifact manifest SHA-256 through a trusted channel. Add them to the pins when you create the SDK client. Each pin authorizes a specific release to run with your Node process’s permissions.
+
+```js
+import { createFabric } from "@fabric/cli/sdk";
+
+const [home, publisher, artifactManifest] = process.argv.slice(2);
+await using fabric = createFabric({ home, releases: { pins: [{ publisher, artifactManifest }] } });
+
+console.table(await fabric.capabilities.list());
+const { module: run, origin } = await fabric.capabilities.load("fabric.run", 1, {
+  signal: AbortSignal.timeout(30_000),
+});
+console.log(origin.providerName, origin.artifactManifest, run.descriptor);
+```
+
+`fabric.capabilities.list()` lists the capability advertisements of ready providers that match your pins. An advertisement names a capability, its contract version and expose, and the provider and release that offer it. The SDK verifies the release when you load it.
+
+
+The SDK selects an exact contract version. It uses the order of your pins, then provider ID to break ties. Pass `{ from: "beta" }` to restrict the search to one provider by name or full ID. Each load checks current membership and advertisements before reusing a previously loaded module. A failure during adoption or module loading rejects the call.
+
+The SDK stores verified files in `release-cache` inside your Fabric home by default. Set `releases.cache` to use a different private directory. Closing the client cancels pending capability calls. JavaScript already running can finish.

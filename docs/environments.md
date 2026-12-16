@@ -45,6 +45,10 @@ fabric env stop build
 
 Choose `--backend wasm` or `--backend native-vm` to require a backend. A custom image needs the native backend, a supported ARM64 provider and Docker on the submitting machine. An interactive shell also needs `/bin/sh` in the image. Use `--cpus` and `--memory-mib` to request a guest size at creation. Wasm guests take at most 2048 MiB.
 
+`fabric env create dev --idle-timeout 10m` stops a running guest after 10 minutes without an exec or shell. The timer starts when the guest is ready and after the last command settles. Active or queued commands and an open terminal keep it alive; status checks do not reset it. A timeout uses the same graceful stop and export release as `fabric env stop`, and the saved workspace remains available for `fabric env resume`. Omit `--idle-timeout` to keep the guest running until explicitly stopped.
+
+Guests default to `--network isolated`. `fabric env create dev --network direct` gives the guest outbound access to networks accessible to its provider's host; a native guest gets a NAT interface, default route and resolver in its private overlay, and a Wasm guest uses host sockets. Direct networking needs the selected provider's approval: choose a provider started with `--allow-guest-network` (or start the local provider with it when `--on` is omitted). The check happens when the guest starts, so `start`, `exec` or `shell` refuses before publishing the workspace export or booting a guest if that provider has not opted in; a provider also refuses a direct job before reservation, work disk allocation or boot. Configuring an environment with `--network direct` does not by itself start a guest; a missing approval does not fail `create`. Snapshots and forks keep the configured network, and environment jobs record it.
+
 ## Input, output and files
 
 - `exec` forwards arguments after `--` and returns the guest command's exit status. Use `--stdin` to stream input. Otherwise the command sees EOF.
@@ -61,7 +65,7 @@ fabric env exec experiment -- npm test
 fabric env list --json
 ```
 
-Stop the environment before taking a snapshot. It captures the workspace and guest configuration. Each fork gets its own writable copy. Copies retain symlinks, hard links and file modes and use filesystem clones when available. The image reference is saved as supplied. Pin it by digest to keep the same toolchain across starts and forks.
+Stop the environment before taking a snapshot. It captures the workspace and guest configuration, including the image, backend, size, network and idle timeout. Each fork gets its own writable copy. Copies retain symlinks, hard links and file modes and use filesystem clones when available. The image reference is saved as supplied. Pin it by digest to keep the same toolchain across starts and forks.
 
 ```sh
 fabric env stop experiment

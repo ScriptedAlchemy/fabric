@@ -1,5 +1,7 @@
 import { guestProbe, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { execPiped } from "@fabric/guest/run";
+import { guestNetworkOptions } from "@fabric/guest/boot-options";
+import type { BootOptions } from "@fabric/guest/boot-options";
 import { untilAbort } from "@fabric/client/abort";
 import type { openPeerMount } from "@fabric/client/peer-mount";
 import type { JobTransfer } from "@fabric/contract";
@@ -21,7 +23,7 @@ type MountableGuest = Parameters<typeof execPiped>[0] & {
 };
 
 interface Bootable {
-  boot(kernel: Uint8Array | WebAssembly.Module, options: { cpus?: number; memoryMiB?: number; signal?: AbortSignal }): Promise<MountableGuest>;
+  boot(kernel: Uint8Array | WebAssembly.Module, options: Pick<BootOptions, "cpus" | "memoryMiB" | "signal" | "net">): Promise<MountableGuest>;
 }
 
 export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, mountFilesystem: MountGuest,
@@ -29,7 +31,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
   const started = performance.now();
-  const vm = await machine.boot(kernel, { cpus: job.cpus, memoryMiB: job.memoryMiB, signal });
+  const vm = await machine.boot(kernel, { cpus: job.cpus, memoryMiB: job.memoryMiB, signal, ...guestNetworkOptions(job.network) });
   const opened: { at: `/${string}`; fs: Awaited<ReturnType<typeof openPeerMount>> }[] = [];
   let stopping: Promise<number> | undefined;
   const stop = () => stopping ??= (async () => {

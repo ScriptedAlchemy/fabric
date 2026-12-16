@@ -12,6 +12,7 @@ import { field } from "@fabric/contract/wire";
 import { privateWrite } from "@fabric/provider/provider-identity";
 import { validPublicationId, withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
+import { assertDirectNetworkingConsent } from "./fleet.ts";
 import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory } from "./environment-store.ts";
 import { frames } from "./environment-terminal.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
@@ -113,6 +114,9 @@ export async function guestSession(home: string, path: string, record: Environme
   const chosen = matches[0];
   if (chosen?.state !== "ready") throw new Error(`No ready provider named ${target}. Check fabric status before starting ${record.name}.`);
   if (matches.length !== 1) throw new Error(`Multiple ready providers are named ${target}. Choose a provider by ID with --on when creating an environment.`);
+  if (record.network === "direct") {
+    assertDirectNetworkingConsent([chosen], record.provider ? `environment provider ${record.provider}` : "the local provider");
+  }
   const id = chosen.capabilities.id;
   const resources = new AsyncDisposableStack();
   try {
@@ -127,7 +131,8 @@ export async function guestSession(home: string, path: string, record: Environme
     signal.throwIfAborted();
     const span = resources.use(await openSpan({ home, providers: [id], mounts: [publication.mount], signal,
       ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }),
-      ...(record.backend && { backend: record.backend }), ...(record.image && { image: record.image, deadlineMs: 900_000 }) }, {
+      ...(record.backend && { backend: record.backend }), ...(record.network && { network: record.network }),
+      ...(record.image && { image: record.image, deadlineMs: 900_000 }) }, {
       id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
     return { run: span.run, ended: span.ended(), provider: chosen.capabilities.name, close: () => resources.disposeAsync() };
@@ -159,6 +164,7 @@ function finishCommand(bytes: Buffer, job?: JobContext) {
     throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${error}). Check for side effects before retrying.`);
   }
   job?.update({ receipt: value, ...(error && { problem: error }) });
+  job?.exited(value.code);
   return value.code;
 }
 
@@ -230,19 +236,67 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   signal.throwIfAborted();
   const session = await start(signal);
   const ended = Promise.withResolvers<void>();
-  let stopping: ServerResponse | undefined;
+  let stopping = false;
+  let stopResponse: ServerResponse | undefined;
+  let activeCommands = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearIdleTimer = () => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    idleTimer = undefined;
+  };
+  const beginStop = (response?: ServerResponse) => {
+    if (stopping) {
+      if (response && !stopResponse) stopResponse = response;
+      return;
+    }
+    stopping = true;
+    stopResponse = response;
+    clearIdleTimer();
+    ended.resolve();
+  };
+  const armIdleTimer = () => {
+    clearIdleTimer();
+    if (record.idleTimeoutMs === undefined || stopping || signal.aborted || stop.signal.aborted) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (activeCommands === 0) beginStop();
+    }, record.idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+  const beginCommand = () => {
+    activeCommands += 1;
+    clearIdleTimer();
+  };
+  const endCommand = () => {
+    activeCommands -= 1;
+    if (activeCommands === 0) armIdleTimer();
+  };
   const server = createServer(async (req, res) => {
     try {
       if (req.headers["x-fabric-environment"] !== identity) { res.writeHead(403).end(); return; }
-      if (req.method === "POST" && req.url === "/stop" && !stopping) {
-        stopping = res;
-        ended.resolve();
+      if (req.method === "POST" && req.url === "/stop") {
+        if (stopResponse) { res.writeHead(409).end(`Environment ${record.name} is stopping.`); return; }
+        beginStop(res);
         return;
       }
       if (stopping || stop.signal.aborted) { res.writeHead(409).end(`Environment ${record.name} is stopping.`); return; }
       if (req.method === "GET" && req.url === "/ready") { res.end("ready"); return; }
       if (req.method !== "POST" || req.url !== "/exec") { res.writeHead(409).end(); return; }
-      await runRequest(req, res, session, stop.signal);
+      beginCommand();
+      let commandSettled = false;
+      const finishCommand = () => {
+        if (commandSettled) return;
+        commandSettled = true;
+        endCommand();
+      };
+      res.once("finish", finishCommand);
+      res.once("close", finishCommand);
+      try {
+        await runRequest(req, res, session, stop.signal);
+      } catch (error) {
+        if (res.headersSent) res.destroy();
+        else res.writeHead(400).end(errText(error));
+      }
     } catch (error) {
       if (res.headersSent) res.destroy();
       else res.writeHead(400).end(errText(error));
@@ -255,28 +309,31 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   });
   server.requestTimeout = 0;
   // Keep the stop request open so it can learn the cleanup outcome.
-  const dropClients = () => { for (const client of connections) if (client !== stopping?.socket) client.destroy(); };
-  const aborted = () => ended.resolve();
+  const dropClients = () => { for (const client of connections) if (client !== stopResponse?.socket) client.destroy(); };
+  const aborted = () => beginStop();
   signal.addEventListener("abort", aborted, { once: true });
   try {
     server.listen(socket.path);
     await once(server, "listening");
     signal.throwIfAborted();
     ready();
+    armIdleTimer();
     await (session.ended ? Promise.race([ended.promise, session.ended]) : ended.promise);
   } finally {
     signal.removeEventListener("abort", aborted);
+    stopping = true;
+    clearIdleTimer();
     stop.abort(new Error("Environment stopped."));
     dropClients();
     // During provider loss, a concurrent stop can still join the cleanup and learn its outcome.
     try {
       await session.close();
-    } catch (error) { stopping?.writeHead(500).end(errText(error)); throw error; }
+    } catch (error) { stopResponse?.writeHead(500).end(errText(error)); throw error; }
     finally {
       const closed = new Promise<void>(accept => server.close(() => accept()));
       dropClients();
       lease[Symbol.dispose]();
-      if (stopping && !stopping.writableEnded) stopping.end("stopped");
+      if (stopResponse && !stopResponse.writableEnded) stopResponse.end("stopped");
       await closed;
     }
   }
@@ -294,7 +351,7 @@ export async function requestEnvironment(path: string, identity: string, action:
     req.once("response", resolve);
     req.on("error", reject);
   });
-  let sent = false, accepted = false;
+  let sent = false, refused = false;
   req.once("socket", socket => socket.once("connect", () => { sent = true; }));
   const inputFailed = (error: Error) => { req.destroy(error); };
   try {
@@ -303,6 +360,7 @@ export async function requestEnvironment(path: string, identity: string, action:
     if (input) input.pipe(req); else req.end();
     const res = await response;
     if (res.statusCode !== 200 || action !== "exec") {
+      refused = res.statusCode === 400 || res.statusCode === 403 || res.statusCode === 409;
       const chunks: Buffer[] = [];
       for await (const bytes of res) chunks.push(bytes);
       const message = Buffer.concat(chunks).toString();
@@ -311,21 +369,21 @@ export async function requestEnvironment(path: string, identity: string, action:
       }
       return 0;
     }
-    accepted = true;
+    sent = true;
     const provider = res.headers["x-fabric-provider"];
     job?.update({ state: "running", ...(typeof provider === "string" && { placement: decodeURIComponent(provider) }) });
     let pending: Buffer = Buffer.alloc(0);
-    let code: number | undefined;
+    let result: Buffer | undefined;
     for await (const bytes of res) {
       pending = pending.length ? Buffer.concat([pending, bytes]) : bytes;
       while (pending.length >= 5) {
         const kind = pending[0];
         const size = pending.readUInt32BE(1);
-        if (code !== undefined || !size || size > maxOutputBytes || ![1, 2, 3].includes(kind!)) throw new Error("Invalid environment output frame.");
+        if (result || !size || size > maxOutputBytes || ![1, 2, 3].includes(kind!)) throw new Error("Invalid environment output frame.");
         if (pending.length < 5 + size) break;
         const data = pending.subarray(5, 5 + size);
         if (kind === 3) {
-          code = finishCommand(data, job);
+          result = data;
         } else {
           job?.output(data);
           await writeOutput(kind === 1 ? stdout : stderr, data, signal);
@@ -333,13 +391,13 @@ export async function requestEnvironment(path: string, identity: string, action:
         pending = pending.subarray(5 + size);
       }
     }
-    if (code === undefined || pending.length) throw new Error("Incomplete environment response.");
-    return code;
+    if (!result || pending.length) throw new Error("Incomplete environment response.");
+    return finishCommand(result, job);
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof EnvironmentOutcomeUnknown) throw error;
-    if (accepted || (action === "exec" && sent && disconnected(error))) {
-      throw new EnvironmentOutcomeUnknown(`The environment disconnected before confirming exit (${errText(error)}). Check for side effects before retrying.`, { cause: error });
+    if (action === "exec" && sent && !refused) {
+      throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${errText(error)}). Check for side effects before retrying.`, { cause: error });
     }
     if (action !== "stop" && disconnected(error)) {
       throw new Error("The guest session is unavailable. Check fabric env list and stop any interrupted session before restarting.", { cause: error });

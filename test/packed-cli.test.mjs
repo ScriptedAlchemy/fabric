@@ -40,6 +40,21 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     assert.ok(paths.has(file), file);
   }
   assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
+  for (const file of [
+    "scripts/build-native-vm-image.sh", "scripts/build-native.mjs", "scripts/native-image-check.mjs",
+    "native/vz/unkernel-vz.swift", "native/vz/unkernel-vz.entitlements", "native/vm-image/Dockerfile",
+    "native/vm-image/archive.go", "native/vm-image/agent/main.go", "native/vm-image/agent/network.go",
+    "native/vm-image/agent/port_linux.go", "native/vm-image/agent/workspace_changes.go",
+    "native/vm-image/agent/go.mod", "native/vm-image/agent/go.sum",
+    "native/vm-image/kernel.config", "native/vm-image/kernel.arm64.config",
+    "native/vm-image/kernel.arm64-64k.config", "native/vm-image/kernel.amd64.config",
+    "native/vm-image/patches/9p-keep-direct-append-separate-from-writeback.patch",
+  ]) assert.ok(paths.has(`setup/${file}`), `Missing native setup input: ${file}`);
+  const setupPaths = [...paths].filter(path => path.startsWith("setup/"));
+  assert.deepEqual(setupPaths.filter(path => path.endsWith("_test.go")), [], "native setup ships no Go tests");
+  assert.deepEqual(setupPaths.filter(path => /(?:^|\/)build\//.test(path.slice("setup/".length))), [], "native setup ships no build output");
+  assert.deepEqual(setupPaths.filter(path => /\/test(?:data)?\//.test(path) || /\.(?:bin|o|node)$/.test(path)), [], "native setup ships no test or build artifacts");
+  assert.ok(![...paths].some(path => path.startsWith("setup/build/")));
   for (const file of ["remote/client/index.html", "remote/client/disk-worker.js", "remote/web/mf-manifest.json", "remote/web/remoteEntry.js"]) {
     assert.ok(paths.has(file), file);
   }

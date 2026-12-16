@@ -14,7 +14,9 @@ import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { JobContext } from "./jobs.ts";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
-import { duration, reportDescriptor, UsageError } from "./usage.ts";
+import { projectDirectory } from "./project.ts";
+import { resolveProjectProfile } from "./project-profile.ts";
+import { duration, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
 import { writeOutput } from "./output.ts";
 
 export const guestOptions = {
@@ -59,36 +61,25 @@ export function parseRunArgs(args: string[]) {
   }
   if (flags.auto && (flags.mount || flags.deadline || flags.network === "direct")) throw new UsageError("Use explicit placement with --mount, --deadline or direct networking.");
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
-  const network = flags.network ?? "isolated";
-  if (network !== "isolated" && network !== "direct") throw new UsageError("--network needs isolated or direct.");
-  if (network === "direct" && (flags.on || flags.local || flags.distributed || flags.preset && flags.preset !== "portable")) {
-    throw new UsageError("Direct networking is available only in a portable guest on this machine.");
-  }
-  const preset = flags.preset ?? (flags.on || flags.distributed ? "fleet" : network === "direct" ? "portable" : "local");
+  const network = parseNetworkOption(flags.network);
+  const preset = flags.preset ?? (flags.on || flags.distributed ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
   const shorthand = !!command.length && !separator;
   const project = flags.project ?? (shorthand && !flags["no-project"] && !flags.mount && flags.preset !== "portable" ? "." : undefined);
   const parsed = parseGuestArguments(flags, preset, command);
+  if (flags.network !== undefined) parsed.request.network = network;
   if (project) {
     if ([...parsed.mounts.map(m => m.at), ...parsed.localMounts.map(m => m.guest)].some(at => at === "/workspace" || at.startsWith("/workspace/"))) {
       throw new UsageError("The project already occupies /workspace.");
     }
     parsed.request.cwd ??= "/workspace";
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
-    if (!parsed.image && !parsed.request.root && flags.preset !== "portable") {
-      const program = basename(command[0] ?? "");
-      const image = ["npm", "npx", "node", "corepack"].includes(program) ? "node:24-bookworm"
-        : ["python", "python3", "pip"].includes(program) ? "python:3.13-bookworm" : undefined;
-      if (image && network === "direct") {
-        throw new UsageError(`Direct networking uses stock Wasm without the inferred ${image} image. Omit --network direct for the image, or choose --preset portable with your own tools.`);
-      }
-      if (image) parsed.image = image;
-    }
-    if (parsed.image && !flags.deadline) parsed.deadlineMs = 900_000;
   }
   return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!flags.distributed, target: flags.on,
+    implicitPlacement: !flags.preset && !flags.local && !flags.on && !flags.distributed && !flags.auto,
+    defaultDeadline: flags.deadline === undefined,
     tracked: shorthand || !!flags.auto || flags.network !== undefined || !!(flags.project || flags.local || flags.on || flags.distributed || flags["no-project"]),
     stdin: flags.stdin, reportFd: reportDescriptor(flags["report-fd"]) ?? 2, ...parsed } as const;
 }
@@ -184,22 +175,44 @@ export async function resolveGuestRequest(requested: RequestedGuest, source: { r
   return { request, image, container };
 }
 
-export async function run(args: string[], cancelled: AbortSignal, help: () => void) {
+export async function run(args: string[], cancelled: AbortSignal, help: () => void, action: "run" | "prepare" = "run") {
   let options = parseRunArgs(args);
   if (options.help) {
     help();
     return 0;
   }
-  if (!options.tracked && !options.dryRun) return execute(options, cancelled);
+  const original = options.request.command;
+  if (action === "prepare" && (!options.project || original?.length !== 1 || options.distributed || options.auto || options.preset === "portable")) {
+    throw new UsageError("Use fabric prepare [--project DIR] [--on NAME] TOOL with a single project tool, such as npm.");
+  }
+  let program = basename(original?.[0] ?? "image");
+  let projectReason: string | undefined;
   if (options.project) {
-    const directory = await (await import("./project.ts")).projectDirectory(options.project);
+    const directory = await projectDirectory(options.project);
     if (options.preset === "local") options.localMounts.at(-1)!.host = directory;
     options = { ...options, project: directory };
+    if (original && options.preset !== "portable") {
+      const explicitRuntime = options.image !== undefined || options.request.root !== undefined;
+      const profile = await resolveProjectProfile(directory, original, action, explicitRuntime);
+      if (profile.image) options = { ...options, image: profile.image };
+      options.request.command = profile.argv;
+      if (profile.env) options.request.env = { ...profile.env, ...options.request.env };
+      if (action === "prepare") program = basename(profile.program);
+      if (profile.cpus !== undefined) options.request.size.cpus ??= profile.cpus;
+      if (profile.memoryMiB !== undefined) options.request.size.memoryMiB ??= profile.memoryMiB;
+      projectReason = profile.reason;
+    }
+    if (options.image && options.defaultDeadline) options = { ...options, deadlineMs: 900_000 };
   }
+  if (options.implicitPlacement && options.network === "direct" && !options.image && !options.request.root &&
+      options.localMounts.length === (options.project ? 1 : 0)) {
+    options = { ...options, preset: "portable", localMounts: [] };
+  }
+  if (!options.tracked && !options.dryRun) return execute(options, cancelled);
   const { history, readHistory } = await import("./jobs.ts");
   const { fabricHome } = await import("@fabric/provider/provider-identity");
-  const program = basename(options.request.command?.[0] ?? "image");
-  const workload = createHash("sha256").update(JSON.stringify([options.project, options.request, options.image, options.architecture, options.network])).digest("hex");
+  const { network: _network, ...work } = options.request;
+  const workload = createHash("sha256").update(JSON.stringify([options.project, work, options.image, options.architecture, options.network])).digest("hex");
   let reason = options.target ? "Pinned to the requested provider." : options.distributed ? "Distributed execution requested for eligible child processes."
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
   let members: string[] | undefined;
@@ -214,6 +227,7 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
       options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
     }
   }
+  if (projectReason) reason += " " + projectReason;
   const mode = options.distributed ? "span" : options.preset;
   const placement = options.target ?? mode;
   if (options.dryRun) {
@@ -288,8 +302,15 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
   };
 
   if (job) report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + " mounted read-write at /workspace" : "no automatic project mount"}`);
-  if (options.network === "direct") report("fabric: direct networking enabled. Guest connections use this machine’s network access.");
-  const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }) };
+  if (options.network === "direct") report("fabric: direct networking requested. Guests can reach networks accessible to their hosts.");
+  let dispatched = false;
+  const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }),
+    onDispatch() {
+      if (dispatched) return;
+      dispatched = true;
+      job?.update({ state: "running" });
+    },
+  };
 
   try {
     const { id } = preset === "fleet" ? { id: undefined } : await (await import("@fabric/provider/provider-identity")).providerIdentity().catch(error => {
@@ -303,7 +324,7 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
     const imageReceipt = image && { reference: image.reference, identity: image.identity, platform: image.platform };
-    job?.update({ state: "running", placement: hostname() });
+    job?.update({ placement: hostname() });
     const { localNative, localWasm } = await import("./local.ts");
     let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {
@@ -311,25 +332,33 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
         native = await localNative(request, io, localMounts, image);
       } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof Error && "stage" in error &&
+          ["job", "work", "root", "network", "mount", "user", "cwd"].some(stage => stage === error.stage)) {
+          job?.update({ state: "refused" });
+          throw error;
+        }
         if ((error instanceof WorkDiskRefused || error instanceof WorkDiskUnsupported) && request.root === undefined && !image && !localMounts.length) {
           throw new Error(`${error.message} Pass --preset portable to run in the Wasm guest instead.`, { cause: error });
         }
-        if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm") throw error;
+        if (dispatched || !(error instanceof FabricUnavailableError) || error.capability !== "native-vm") throw error;
         if (request.root !== undefined) throw new Error(`--root needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });
         if (image || localMounts.length && !(options.project && localMounts.length === 1)) throw new Error(`${image ? "--image" : "A live local directory mount"} needs the native-vm guest, which is unavailable here. ${error.reason}.`, { cause: error });
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
-    const result = native ?? await localWasm(request, io, { direct: options.network === "direct", project: options.project });
+    const result = native ?? await localWasm(request, io, options.project);
     signal.throwIfAborted();
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");
+    if (native && !native.commandStarted) job?.update({ state: "refused", problem: `The guest could not start ${request.command[0]}.` });
+    else job?.exited(exitCode);
     const receipt = parseReceipt({
       kind: "guest",
       job: job?.id ?? randomUUID(),
       provider: { id, name: hostname() },
       backend,
+      ...(request.network && { network: request.network }),
       placement: { onlineCpus: observed.onlineCpus, cpuList: observed.online, memoryMiB: observed.linuxMemTotalMiB },
       timings,
       transfers: [],
@@ -352,6 +381,9 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
       problem = requested.timeoutMs !== undefined
         ? `The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`
         : "The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.";
+    } else if (error instanceof Error && "code" in error && error.code === "EREMOTE" && "stage" in error &&
+      ["exec", "chdir", "user"].some(stage => stage === error.stage)) {
+      job?.update({ state: "refused" });
     }
     job?.update({ problem, ...(timedOut && preset !== "fleet" && { state: "killed" }) });
     report(`fabric: ${problem}`);

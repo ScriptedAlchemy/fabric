@@ -4,12 +4,7 @@ import type { GuestArchitecture, ProviderView, ReadyProviderView } from "@fabric
 import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { GuestSize } from "./local.ts";
 import type { Job } from "./jobs.ts";
-
-function median(values: number[]) {
-  const ordered = values.sort((a, b) => a - b);
-  const middle = Math.floor(ordered.length / 2);
-  return ordered.length % 2 ? ordered[middle]! : (ordered[middle - 1]! + ordered[middle]!) / 2;
-}
+import { localBaseline, median } from "./job-summary.ts";
 
 export function preferSpan(jobs: readonly Job[], workload: string) {
   // History is ordered by start time. Overlapping jobs can finish in a different order.
@@ -20,15 +15,17 @@ export function preferSpan(jobs: readonly Job[], workload: string) {
   if (latest?.state === "unknown" || latest?.state === "lost") {
     return here(`The last matching job ended with status ${latest.state}. Check for side effects before retrying. Running locally.`);
   }
-  const local = matching.filter(job => job.mode === "local" && job.state === "succeeded").slice(0, 5);
-  const spans = matching.filter(job => job.mode === "span").slice(0, 5);
-  if (!local.length) return here("No successful local history yet. Establishing a local baseline.");
+  const localMs = localBaseline(matching, workload);
+  const spans = matching.filter(job => job.mode === "span");
+  if (localMs === undefined) return here("No successful local history yet. Establishing a local baseline.");
   if (spans.length && spans[0]!.state !== "succeeded") return here("The last distributed run did not succeed. Use --distributed to try again.");
   if (!spans.length) return { distributed: true, reason: "A local result is available. Trying eligible child processes on the fleet for this invocation." };
-  if (!spans[0]!.remoteProcesses) return here("The last distributed run placed no child processes on another provider.");
+  if (!(spans[0]!.distribution?.successfulRemoteProcesses ?? 0)) {
+    return here("The last distributed run had no successful child processes on another provider.");
+  }
   const elapsed = (job: Job) => job.finished! - job.started;
-  const localMs = median(local.map(elapsed));
-  const distributedMs = median(spans.filter(job => job.state === "succeeded").map(elapsed));
+  const distributedMs = median(spans.filter(job => job.state === "succeeded" &&
+    (job.distribution?.successfulRemoteProcesses ?? 0) > 0).slice(0, 5).map(elapsed));
   return { distributed: distributedMs < localMs, reason:
     `Recent successful runs including startup had medians of ${localMs} ms locally and ${distributedMs} ms distributed. The last span placed ${spans[0]!.remoteProcesses} processes remotely.` };
 }

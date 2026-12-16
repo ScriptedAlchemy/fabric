@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
-import { getInstance } from "@module-federation/runtime";
+import { createInstance, getInstance } from "@module-federation/runtime";
 import type { ModuleFederation, ModuleFederationRuntimePlugin } from "@module-federation/runtime";
 import { artifactPlugin } from "../artifact-plugin.ts";
 import type { ArtifactPluginOptions } from "../artifact-plugin.ts";
@@ -95,6 +96,12 @@ function contractVersion(value: number, label: string): number {
 // The container API is fixed by the runtime. get and init are the two methods it calls.
 function isEntry(value: unknown): value is EntryExports {
   return typeof field(value, "get") === "function" && typeof field(value, "init") === "function";
+}
+
+export function createReleaseHost(options: FabricRemotesOptions) {
+  const gate = fabricRemotes(options);
+  const host = createInstance({ name: `fabric_release_host_${randomUUID()}`, remotes: [], plugins: [gate] });
+  return { host, gate };
 }
 
 export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
@@ -432,25 +439,25 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     },
     async adopt(source, adoptOptions) {
       if (host === undefined) throw new TypeError("Pass fabricRemotes() to createInstance before adopting a release");
+      const capability = adoptOptions?.capability;
+      const contractVersion = adoptOptions?.contractVersion;
       // Cache I/O must not hold selection of releases that are already verified.
       // Concurrent cache writers publish immutable files without replacing each other.
       const admitted = await cacheRelease(source, {
         cache: options.cache,
         pins,
         ...(adoptOptions?.signal && { signal: adoptOptions.signal }),
-        // Once adopted, any expose of the release can be loaded, so every
-        // capability it offers must declare the version this consumer speaks.
         prepare(manifest) {
+          // Once adopted, any expose of this release can be loaded by the host.
           for (const [id, listed] of Object.entries(manifest.capabilities)) {
             if (listed !== undefined) declares(id, listed.contract, versionFor(id));
           }
-          const capability = adoptOptions?.capability;
           if (capability === undefined) return;
           const listed = manifest.capabilities[capability];
           if (listed === undefined) {
             throw new ReleaseRefused("unknown-capability", { capability, message: `${capability} is not in this release` });
           }
-          if (adoptOptions?.contractVersion !== undefined) declares(capability, listed.contract, versionFor(capability, adoptOptions.contractVersion));
+          if (contractVersion !== undefined) declares(capability, listed.contract, versionFor(capability, contractVersion));
         },
       });
       const { release, ready } = await critical(async () => {

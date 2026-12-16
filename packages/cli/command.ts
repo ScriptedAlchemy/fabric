@@ -1,5 +1,5 @@
-import { environmentUsage, membershipCommands, membershipUsage, serviceNotes, serviceUsage, shareUsage, shellUsage,
-  speedBenchUsage, UsageError, workspaceBenchUsage } from "./src/usage.ts";
+import { environmentNotes, environmentUsage, membershipCommands, membershipNotes, membershipUsage, serviceNotes, serviceUsage,
+  shareUsage, shellUsage, speedBenchUsage, UsageError, workspaceBenchUsage } from "./src/usage.ts";
 
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
 const benchUsage = `  fabric bench local|portable ${benchFlags}
@@ -41,6 +41,7 @@ const jobCommands = ["ps", "top", "logs", "inspect", "explain", "cancel"];
 
 const synopsis = `Usage
   fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME] [--project DIR | --no-project] [--network isolated|direct] COMMAND [ARG ...]
+  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME] [--image REF] [--network isolated|direct] TOOL
   fabric init [--name NAME] [--listen IPv4:PORT]
   fabric add HOST [--name NAME] [--release DIR]
   fabric add --invite-file FILE [--name NAME] [--listen IPv4:PORT]
@@ -59,8 +60,8 @@ ${environmentUsage}
   fabric inspect JOB [--json]
   fabric explain JOB [--json]
   fabric cancel JOB [--json]
-  fabric run [--preset local|portable|fleet] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
-  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]
   fabric doctor
@@ -74,6 +75,7 @@ ${serviceUsage}
   fabric --help`;
 
 const guides: Record<string, string> = {
+  prepare: "Install Linux project dependencies in a guest. This writes to your project and can run install scripts. Review fabric prepare --dry-run npm first. Enable outbound access explicitly with --network direct; any remote provider must opt in with --allow-guest-network.",
   init: "Start this machine as the seed using your per-user service manager. Use fabric status to see its capacity.",
   add: "Use fabric add HOST with a trusted SSH alias. For LAN discovery run fabric add --available on the new machine, then fabric discover here. Verify its ID before pairing. Guest access is separate from host workspace permission.",
   discover: "Show LAN announcements, including machines waiting to pair. Use fabric status to see enrolled machines.",
@@ -95,8 +97,9 @@ const guides: Record<string, string> = {
 const notes = `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.
 Use --dry-run to see placement, networking and writable mounts without starting a guest or pulling an image.
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
-Networking defaults to isolated. --network direct uses this host's outbound network in a stock portable guest.
-Omit --local, --auto and image options for direct networking.
+Networking defaults to isolated. --network direct lets a guest reach networks accessible to its host; a native direct guest gets a NAT interface, default route and resolver in its private overlay.
+Direct networking cannot use --auto. With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
+A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 --auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
 --local stays here. --on pins one provider. --distributed runs a span across ready providers.
 fabric run -- COMMAND keeps the explicit mount syntax. Only fabric shell uses a trusted host workspace.
@@ -140,6 +143,8 @@ shared and writable. While it does, the same mmap on another member fails with E
 reports as "disk I/O error" until the first member has closed the database.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
+Networking defaults to isolated. --network direct uses networks accessible to each member's host; a native member gets a NAT interface, default route and resolver.
+Every selected Span provider must opt in with --allow-guest-network and advertise direct networking; otherwise the span refuses before reserving a member, allocating a work disk or booting a guest.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.
 fabric groups runs each plan command in its own native fleet guest from one image.
@@ -165,6 +170,8 @@ Keep the source unchanged until the snapshot ID is printed. The copy is not atom
 A bound mount lasts until the job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 ${benchHelp}
 ${serviceNotes}
+${environmentNotes}
+${membershipNotes}
 `;
 
 // A note paragraph starts at a line naming its topic and runs until the next topic starts.
@@ -172,7 +179,7 @@ ${serviceNotes}
 const noteTopics: [prefix: string, command: string][] = [
   ["fabric run COMMAND", "run"], ["local prefers ", "run"], ["fabric span ", "span"], ["Batch files ", "batch"], ["fabric groups ", "groups"], ["Run reports ", "run"],
   ["fabric open ", "open"], ["fabric share ", "share"], ["fabric bench ", "bench"],
-  ["fabric service ", "service"],
+  ["fabric service ", "service"], ["fabric env create accepts", "env"], ["fabric up, fabric join", "up"],
 ];
 
 function commandUsage(command: string) {
@@ -324,7 +331,7 @@ Use fabric COMMAND --help for command details.
 `);
     return 0;
   }
-  const commands = ["run", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  const commands = ["run", "prepare", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (!topic || args.length !== 1 || !commands.includes(topic)) throw new UsageError("Use fabric help COMMAND. See fabric --help for the command list.");
@@ -348,7 +355,8 @@ Use fabric COMMAND --help for command details.
   if (command === "storage" || command === "clean") return (await import("./src/storage.ts")).storageCommand(command, args).catch(usageFromArguments);
   if (jobCommands.includes(command)) return withJobSignals(async signal =>
     (await import("./src/jobs.ts")).jobCommand(command, args, signal).catch(usageFromArguments));
-  if (command === "run") return withJobSignals(async signal => (await import("./src/run.ts")).run(args, signal, () => { process.stdout.write(commandUsage("run")); }));
+  if (command === "run" || command === "prepare") return withJobSignals(async signal =>
+    (await import("./src/run.ts")).run(args, signal, () => { process.stdout.write(commandUsage(command)); }, command));
   if (command === "span") return (await import("./src/span.ts")).spanCommand(args, () => { process.stdout.write(commandUsage("span")); }).catch(usageFromArguments);
   if (command === "batch") return withJobSignals(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal).catch(usageFromArguments));
   if (command === "groups") return withJobSignals(async signal => (await import("./src/groups.ts")).groupsCommand(args, signal).catch(usageFromArguments));

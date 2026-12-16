@@ -42,7 +42,13 @@ import type {
   Offer,
   ParseResult,
   ProviderCapabilities,
+  PublishedRelease,
 } from "./types.ts";
+
+export const MAX_PUBLISHED_RELEASES = 16;
+export const MAX_PUBLISHED_CAPABILITIES_PER_RELEASE = 64;
+export const MAX_PUBLISHED_CAPABILITIES = 256;
+export const MAX_PUBLISHED_RELEASES_JSON_BYTES = 32 * 1024;
 
 function capabilityIdAt(value: unknown, path: string): ParseResult<string> {
   const id = textWithoutNulAt(value, path, true);
@@ -81,6 +87,88 @@ function parseUnavailable(value: unknown, path: string): ParseResult<ProviderCap
   return ok(result);
 }
 
+function parseArtifactCapabilityAt(value: unknown, path: string): ParseResult<ArtifactCapability> {
+  const capability = recordAt(value, path);
+  if (!capability.ok) return capability;
+  const unexpectedCapability = onlyFields(capability.value, ["expose", "contract"], path);
+  if (unexpectedCapability) return unexpectedCapability;
+  const expose = requiredAt(capability.value, "expose", path, (item, at) => textWithoutNulAt(item, at, true));
+  if (!expose.ok) return expose;
+  if (
+    expose.value.length > 256 ||
+    !/^\.\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(expose.value) ||
+    expose.value.slice(2).split("/").some((segment) => segment === "." || segment === "..")
+  ) {
+    return fail(child(path, "expose"), "invalid-value", "Expected a normalized Module Federation expose name.");
+  }
+  const contract = requiredAt(capability.value, "contract", path, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
+  if (!contract.ok) return contract;
+  return ok(nullPrototype({ expose: expose.value, contract: contract.value }));
+}
+
+function parseArtifactCapabilities(value: unknown, path: string): ParseResult<ArtifactManifest["capabilities"]> {
+  const capabilitiesRecord = recordAt(value, path);
+  if (!capabilitiesRecord.ok) return capabilitiesRecord;
+  const entries: [string, ArtifactCapability][] = [];
+  for (const id of Object.keys(capabilitiesRecord.value)) {
+    const capabilityPath = child(path, id);
+    const parsedId = capabilityIdAt(id, capabilityPath);
+    if (!parsedId.ok) return parsedId;
+    const capability = parseArtifactCapabilityAt(capabilitiesRecord.value[id], capabilityPath);
+    if (!capability.ok) return capability;
+    entries.push([id, capability.value]);
+  }
+  return ok(dictionary(entries));
+}
+
+export function parsePublishedReleases(value: unknown): ParseResult<readonly PublishedRelease[]> {
+  const data = checkJsonData(value);
+  return data.ok ? publishedReleasesAt(data.value, "$") : data;
+}
+
+function publishedReleasesAt(value: unknown, path: string): ParseResult<readonly PublishedRelease[]> {
+  const array = arrayAt(value, path);
+  if (!array.ok) return array;
+  if (array.value.length > MAX_PUBLISHED_RELEASES) {
+    return fail(path, "invalid-value", `At most ${MAX_PUBLISHED_RELEASES} published releases can be advertised.`);
+  }
+  const releases: PublishedRelease[] = [];
+  const digests = new Set<string>();
+  let capabilityCount = 0;
+  for (const [index, item] of array.value.entries()) {
+    const releasePath = child(path, index);
+    const record = recordAt(item, releasePath);
+    if (!record.ok) return record;
+    const unexpected = onlyFields(record.value, ["publisher", "artifactManifest", "capabilities"], releasePath);
+    if (unexpected) return unexpected;
+    const publisher = requiredAt(record.value, "publisher", releasePath, publisherIdAt);
+    if (!publisher.ok) return publisher;
+    const artifactManifest = requiredAt(record.value, "artifactManifest", releasePath, sha256At);
+    if (!artifactManifest.ok) return artifactManifest;
+    if (digests.has(artifactManifest.value)) {
+      return fail(child(releasePath, "artifactManifest"), "invalid-value", "Published release digests must be unique.");
+    }
+    digests.add(artifactManifest.value);
+    const capabilitiesPath = child(releasePath, "capabilities");
+    const capabilities = requiredAt(record.value, "capabilities", releasePath, parseArtifactCapabilities);
+    if (!capabilities.ok) return capabilities;
+    const count = Object.keys(capabilities.value).length;
+    if (count > MAX_PUBLISHED_CAPABILITIES_PER_RELEASE) {
+      return fail(capabilitiesPath, "invalid-value", `A published release can advertise at most ${MAX_PUBLISHED_CAPABILITIES_PER_RELEASE} capabilities.`);
+    }
+    capabilityCount += count;
+    if (capabilityCount > MAX_PUBLISHED_CAPABILITIES) {
+      return fail(capabilitiesPath, "invalid-value", `Published releases can advertise at most ${MAX_PUBLISHED_CAPABILITIES} capabilities.`);
+    }
+    releases.push({ publisher: publisher.value, artifactManifest: artifactManifest.value, capabilities: capabilities.value });
+  }
+  const byteLength = new TextEncoder().encode(JSON.stringify(releases)).byteLength;
+  if (byteLength > MAX_PUBLISHED_RELEASES_JSON_BYTES) {
+    return fail(path, "invalid-value", `Published release summaries must fit in ${MAX_PUBLISHED_RELEASES_JSON_BYTES} UTF-8 bytes.`);
+  }
+  return ok(releases);
+}
+
 export function parseProviderCapabilities(value: unknown): ParseResult<ProviderCapabilities> {
   const path = "$";
   const data = checkJsonData(value);
@@ -89,7 +177,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
-    ["schema", "id", "name", "platform", "architecture", "release", "backends", "unavailable", "nativeAdmissionRefusal", "limits", "workspaces"],
+    ["schema", "id", "name", "platform", "architecture", "release", "publishedReleases", "backends", "unavailable", "directNetworking", "nativeAdmissionRefusal", "limits", "workspaces"],
     path,
   );
   if (unexpected) return unexpected;
@@ -158,6 +246,10 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (refusal.value && !availableKinds.has("native-vm")) {
     return fail(child(path, "nativeAdmissionRefusal"), "invalid-value", "Native admission requires a native backend.");
   }
+  const directNetworking = record.value.directNetworking;
+  if (Object.hasOwn(record.value, "directNetworking") && directNetworking !== true) {
+    return fail(child(path, "directNetworking"), "invalid-value", "Expected true when direct guest networking is enabled.");
+  }
   const limitsPath = child(path, "limits");
   const limitsRecord = requiredAt(record.value, "limits", path, recordAt);
   if (!limitsRecord.ok) return limitsRecord;
@@ -189,6 +281,11 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     workspaces.push(parsed.value);
   }
 
+  const publishedReleases = Object.hasOwn(record.value, "publishedReleases")
+    ? requiredAt(record.value, "publishedReleases", path, publishedReleasesAt)
+    : ok(undefined);
+  if (!publishedReleases.ok) return publishedReleases;
+
   return ok({
     schema: schema.value,
     id: id.value,
@@ -203,6 +300,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     },
     backends,
     unavailable: unavailable.value,
+    ...(directNetworking === true && { directNetworking }),
     ...(refusal.value && { nativeAdmissionRefusal: refusal.value }),
     limits: {
       cores: limits.cores!,
@@ -211,6 +309,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
       maxSeconds: limits.maxSeconds!,
     },
     workspaces,
+    ...(publishedReleases.value && { publishedReleases: publishedReleases.value }),
   });
 }
 
@@ -570,30 +669,8 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
   }
 
   const capabilitiesPath = child(path, "capabilities");
-  const capabilitiesRecord = requiredAt(record.value, "capabilities", path, recordAt);
-  if (!capabilitiesRecord.ok) return capabilitiesRecord;
-  const capabilities: [string, ArtifactCapability][] = [];
-  for (const id of Object.keys(capabilitiesRecord.value)) {
-    const capabilityPath = child(capabilitiesPath, id);
-    const parsedId = capabilityIdAt(id, capabilityPath);
-    if (!parsedId.ok) return parsedId;
-    const capability = recordAt(capabilitiesRecord.value[id], capabilityPath);
-    if (!capability.ok) return capability;
-    const unexpectedCapability = onlyFields(capability.value, ["expose", "contract"], capabilityPath);
-    if (unexpectedCapability) return unexpectedCapability;
-    const expose = requiredAt(capability.value, "expose", capabilityPath, (item, at) => textWithoutNulAt(item, at, true));
-    if (!expose.ok) return expose;
-    if (
-      expose.value.length > 256 ||
-      !/^\.\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(expose.value) ||
-      expose.value.slice(2).split("/").some((segment) => segment === "." || segment === "..")
-    ) {
-      return fail(child(capabilityPath, "expose"), "invalid-value", "Expected a normalized Module Federation expose name.");
-    }
-    const contract = requiredAt(capability.value, "contract", capabilityPath, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
-    if (!contract.ok) return contract;
-    capabilities.push([id, nullPrototype({ expose: expose.value, contract: contract.value })]);
-  }
+  const capabilities = requiredAt(record.value, "capabilities", path, parseArtifactCapabilities);
+  if (!capabilities.ok) return capabilities;
 
   const kernelsPath = child(path, "kernels");
   const kernelArray = requiredAt(record.value, "kernels", path, arrayAt);
@@ -614,7 +691,7 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     schema: schema.value,
     publisher: publisher.value,
     files,
-    capabilities: dictionary(capabilities),
+    capabilities: capabilities.value,
     kernels,
   });
 }

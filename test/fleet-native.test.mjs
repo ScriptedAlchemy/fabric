@@ -9,6 +9,7 @@ import { checkNative } from "../packages/cli/src/local.ts";
 import { localMembership } from "../packages/cli/src/local-membership.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { enrolledPool } from "../packages/cli/src/enrollment.ts";
+import { publishExport } from "../packages/cli/src/share.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -102,6 +103,35 @@ test("up and join advertise zero guest headroom with a floor above physical RAM,
     assert.match(error.stderr, /No provider admitted the job within the 1 s queue deadline/);
     return true;
   });
+});
+
+test("up and join opt in to direct networking for mounted and unmounted Wasm jobs", { skip: built, timeout: 90_000 }, async t => {
+  const { fabric, pool } = await fleet(t, {}, ["--allow-guest-network"]);
+  await fabric.join("fleet-2");
+  await pool.registry.refresh();
+  const views = pool.registry.list().toSorted((a, b) => a.capabilities.name.localeCompare(b.capabilities.name));
+  assert.deepEqual(views.map(view => [view.capabilities.name, view.capabilities.directNetworking]), [["fleet-1", true], ["fleet-2", true]]);
+  const directory = await temporaryIn(t, fabric.directory, "network-input-");
+  await writeFile(join(directory, "marker"), "mounted\n");
+  const publication = await publishExport(fabric.home, { name: "network-input", directory, mode: "ro", allow: "enrolled", ttlMs: 60_000 });
+  t.after(() => publication.response.destroy());
+
+  const probe = "if grep -q '^[[:space:]]*eth0:' /proc/net/dev; then echo direct; else echo isolated; fi";
+  const jobs = [
+    { where: { kind: "provider", id: views[0].capabilities.id }, args: ["-ec", probe] },
+    { where: { kind: "provider", id: views[1].capabilities.id }, network: "isolated", args: ["-ec", probe] },
+    { where: { kind: "provider", id: views[0].capabilities.id }, network: "direct", args: ["-ec", probe] },
+    { where: { kind: "provider", id: views[1].capabilities.id }, network: "direct",
+      args: ["-ec", probe + "; cat /inputs/marker"], mounts: [{ export: "network-input", at: "/inputs", mode: "ro" }] },
+  ].map(job => ({ isolation: "guest", backend: "wasm", command: "sh", cpus: 1, memoryMiB: 128, ...job }));
+  const runs = await pool.schedule(jobs, { deadlineMs: 20_000, signal: t.signal });
+  for (const { outcome } of runs) {
+    assert.equal(outcome.status, "done", JSON.stringify(outcome));
+    assert.equal(outcome.exitCode, 0, outcome.stderr);
+  }
+  assert.deepEqual(runs.map(({ outcome }) => [outcome.receipt.network, outcome.stdout]), [
+    [undefined, "isolated\n"], ["isolated", "isolated\n"], ["direct", "direct\n"], ["direct", "direct\nmounted\n"],
+  ]);
 });
 
 test("an enrolled Wasm provider runs three guests together and queues a guest that needs their RAM", {

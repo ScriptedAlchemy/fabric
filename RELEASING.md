@@ -21,17 +21,30 @@ For a per-user command with automatic Node setup, download and verify the assets
 
 ### Check or publish a build
 
-Use a checkout with the build prerequisites and a current kernel. The static Span shims can use Zig when a cross-compiler and Docker are unavailable. To check the build locally, run
+Use a checkout with the build prerequisites and a current kernel. The build prefers a local ARM64 Linux compiler or Zig for the static Span shims. It uses Docker if neither is available. To check the build locally, run
 
 ```sh
 npm run release:github
 ```
 
-This builds eight private npm packages with one experimental version, stages `install.sh` and `SHA256SUMS`, and installs the CLI tarball in a temporary project with a fresh npm cache. It checks all eight versions and sibling references, runs `doctor`, boots Linux and reads the job output through the SDK. The local check removes the temporary files and needs no GitHub access.
+This builds eight private npm packages with one experimental version, stages `install.sh` and `SHA256SUMS`, and installs the CLI tarball in a temporary project with a fresh npm cache. It checks all eight versions and sibling references, verifies the installed kernel files byte-for-byte against the selected federation build artifacts, runs `doctor`, boots Linux and reads the job output through the SDK. The local check removes the temporary files and needs no GitHub access.
 
 To create a new prerelease, authenticate `gh` and run `npm run release:github -- --publish`. A dirty checkout also requires `--notes "Describe uncommitted changes and known limitations"`. The assets can include local changes. The tag and GitHub source archives identify the base commit, which must already exist in the private repository.
 
-Publishing repeats the local check, confirms the repository is still private, and uploads the assets as a prerelease without changing the latest stable release. It then downloads the release, compares every asset's SHA-256 and repeats the installation and guest checks with another fresh cache. Neither command publishes to npm or pkg.pr.new.
+### Release candidates
+
+A clean release candidate uses the same eight-tarball path but the explicit `--rc` channel:
+
+```sh
+npm run release:github -- --rc
+npm run release:github -- --rc --publish
+```
+
+The version and tag are `0.0.0-rc.<UTC timestamp>.g<12-character SHA>` and `fabric-0.0.0-rc.<UTC timestamp>.g<12-character SHA>`. The checkout must be clean before the build and remains exact after the build; `--notes` cannot override that rule. RC publication still requires the private repository and the exact full SHA on GitHub. The release script ignores inherited `GIT_*` variables when it reads the checkout's commit and status, so an external Git environment cannot spoof the clean-checkout check or the commit named in the tag; it rechecks that exact commit and cleanliness after the build and before upload.
+
+RC verification adds three installed-package proofs to the experimental checks. A missing `--on` provider in an empty `FABRIC_HOME` must exit nonzero and record a refused job with no invented guest exit code. A portable project run must read a file through guest I/O, and the SDK must read that same successful job and retained output from the isolated history. The installed `fabric dashboard` must bind loopback with its private token and return the SDK job and its marker output through its jobs and logs endpoints. The checks run before publication and again from the downloaded release assets.
+
+Publishing repeats the local check, confirms the repository is still private, and uploads the assets as a prerelease without changing the latest stable release. It then downloads the release, compares every asset's SHA-256 and repeats the installation and guest checks with another fresh cache. RC downloads repeat the RC evidence as well. If the post-publish download, checksum, installation or guest verification fails, the script deletes the GitHub prerelease and its tag that this run created so unverified assets are not left published. Neither command publishes to npm or pkg.pr.new.
 
 ## Temporary install URL
 
@@ -79,13 +92,14 @@ Module Federation tree-shakes a shared dependency when the installed package set
 
 Proven on every release pack: `fabric doctor`, `fabric run --preset portable -- COMMAND` (Wasm, emulated), `fabric bench portable --rounds 1` (the record goes to the working directory), and `fabric open --no-browser` serving the page, the web remote and its kernel, on the host and, when Docker is running, in a clean `node:24-bookworm` container. The pack checks fetch the page over HTTP. `fabric bench local` takes the same paths as `portable` and adds the native arm when the native VM is set up as below.
 
-Not shipped, and how to get it today:
+Not shipped as prebuilt binaries or images, and how to get them today:
 
-- **The native VM helper (`unkernel-vz`, macOS ARM64).** It is built per host and signed ad hoc with the virtualization entitlement, so it is not in any tarball. Build it in a checkout with `npm run build`.
+- **Native setup sources.** `@fabric/cli` ships the source inputs under `setup/` for the per-host native VM image, the macOS ARM64 virtualization helper and its scripts. Installing with `--native` builds them from that packaged tree without a source checkout; `--native-from CHECKOUT` uses a trusted checkout override whose commit must match the release commit. The [setup guide](docs/setup.md#enable-native-project-images) covers both options and leaves the portable Wasm default unchanged.
+- **The native VM helper (`unkernel-vz`, macOS ARM64).** It is built per host and signed ad hoc with the virtualization entitlement, so no tarball contains a prebuilt helper. `--native` builds it from the installed package's `setup/` tree; in a checkout `npm run build` builds it too.
 - **The RoCEv2 helper (Linux ARM64).** `npm run build` includes it when `pkg-config` finds the libibverbs and librdmacm development files. OpenSSL needs only its runtime library, `libcrypto.so.3`: without the development package the helper declares what it uses. `fabric doctor` says whether the transfer is ready and on which addresses. The provider needs access to an active RoCEv2 interface, a `FABRIC_HOME` on a disk filesystem and a locked-memory limit of at least 132 MiB for each link. The helper refuses to receive into a memory filesystem. The fleet uses its pinned TLS archive path wherever the helper is unavailable.
-- **The reference Linux image for the native VM.** Build it in a checkout with `scripts/build-native-vm-image.sh arm64` (Docker, a few minutes). On Linux the hypervisor is the system QEMU with KVM.
+- **The reference Linux image for the native VM.** `--native` builds it per host from the installed package's `setup/` tree; in a checkout, `scripts/build-native-vm-image.sh arm64` builds it with Docker, taking a few minutes. On Linux the hypervisor is the system QEMU with KVM.
 
-To use them from an installed CLI, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` (for native helpers) and `FABRIC_NATIVE_IMAGE_DIR` to its `build/native-vm/arm64`. `fabric doctor` prints exactly this when the native VM is unavailable. The macOS path was run once from an installed CLI (`fabric run --preset local -- uname -sm` reported `native-vm` via `vz`); the Linux path was not run from an installed package.
+To use a native VM or helpers from an installed CLI without `--native`, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` (for native helpers) and `FABRIC_NATIVE_IMAGE_DIR` to its `build/native-vm/arm64`. `fabric doctor` prints exactly this when the native VM is unavailable. The macOS path was run once from an installed CLI (`fabric run --preset local -- uname -sm` reported `native-vm` via `vz`); the Linux path was not run from an installed package.
 
 `fabric bench browser` and `fabric bench mount` find the installed remote and write their records to the working directory. The browser mode needs Playwright Chromium. The mount mode starts two loopback providers from the same CLI. `test/packed-cli.test.mjs` runs both modes in empty directories against the checkout and the packed CLI. Use `--build-dir` for browser, or `UNKERNEL_BUILD_DIR` for either mode, to select a different build.
 

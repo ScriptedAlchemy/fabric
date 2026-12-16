@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, test } from "@rstest/core";
 import { createInstance } from "@module-federation/enhanced/runtime";
+import { adoptFrom, createFabric, loadFrom } from "@fabric/cli/sdk";
 import { fabricRemotes, ReleaseRefused } from "@fabric/client";
 import { loadNodeRemote } from "@fabric/client/node";
 import { peerRelease } from "@fabric/client/release/peer";
@@ -17,6 +18,7 @@ import { stampPath } from "@fabric/client/release/bytes";
 import { skipReason } from "../capability-test.ts";
 import { kernelMissing, remoteBuild } from "./build.ts";
 import { unixSocketUnavailable } from "../../../packages/cli/test/support/unix-socket.ts";
+import { startLoopbackFleet } from "../../../packages/cli/src/loopback-fleet.ts";
 import { buildRelease, publisher, reseal } from "../../release-fixture.mjs";
 
 let work;
@@ -353,8 +355,6 @@ test.skipIf(Boolean(unixSocketUnavailable))("cancelling provider discovery leave
 
 const unavailable = kernelMissing || unixSocketUnavailable;
 test.skipIf(Boolean(unavailable))("an enrolled provider name resolves a pinned release without a manifest URL", skipReason(unavailable), async t => {
-  const { adoptFrom, loadFrom } = await import("@fabric/cli/sdk");
-  const { startLoopbackFleet } = await import("../../../packages/cli/src/loopback-fleet.ts");
   const { directory, digest } = await resealed(t);
   const prior = { home: process.env.FABRIC_HOME, dir: process.env.UNKERNEL_BUILD_DIR };
   const root = await mkdtemp(join(tmpdir(), "fabric-named-release-"));
@@ -369,6 +369,20 @@ test.skipIf(Boolean(unavailable))("an enrolled provider name resolves a pinned r
     const status = await openControl({ home }).status();
     const peer = status.machines.find(machine => machine.name === "fleet-2");
     assert.equal(peer?.state, "ready");
+    assert.equal(peer.publishedReleases[0].artifactManifest, digest);
+    assert.equal(peer.publishedReleases[0].publisher, publisher);
+    assert.equal(peer.publishedReleases[0].capabilities["fabric.run"].contract, 1);
+    const sdk = createFabric({ home, releases: { pins: [{ publisher, artifactManifest: digest }] } });
+    try {
+      const ads = await sdk.capabilities.list();
+      assert.equal(ads.filter(ad => ad.name === "fabric.run").length, 2);
+      const selected = await sdk.capabilities.load("fabric.run", 1, { from: peer.name });
+      assert.equal(selected.origin.providerId, peer.id);
+      assert.equal(selected.origin.artifactManifest, digest);
+      assert.deepEqual(await (await selected.module.open()).run({ id: "automatic" }), { id: "automatic", release: "L" });
+    } finally {
+      await sdk.close();
+    }
     const cache = join(fleet.directory, "cache");
     const gate = fabricRemotes({ cache, pins: [{ publisher, artifactManifest: digest }] });
     const stop = new AbortController();

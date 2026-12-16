@@ -8,18 +8,18 @@ import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
 import { history, readHistory } from "../src/jobs.ts";
+import { jobHighlights } from "../src/job-summary.ts";
 import { parseRunArgs } from "../src/run.ts";
 import { projectDirectory } from "../src/project.ts";
 
 const spec = { program: "echo", placement: "local", reason: "pinned", workload: "abc" };
 
-test("project shorthand forwards command flags, infers a runtime and preserves the explicit guest form", () => {
+test("project shorthand forwards command flags and preserves the explicit guest form", () => {
   const run = parseRunArgs(["--on", "peer", "npm", "test", "--", "--local", "-h"]);
   assert.ok(!run.help);
   assert.equal(run.target, "peer");
   assert.equal(run.preset, "fleet");
   assert.equal(run.request.cwd, "/workspace");
-  assert.equal(run.image, "node:24-bookworm");
   assert.deepEqual(run.request.command, ["npm", "test", "--", "--local", "-h"]);
   const explicit = parseRunArgs(["--", "npm", "test"]);
   assert.ok(!explicit.help);
@@ -28,10 +28,13 @@ test("project shorthand forwards command flags, infers a runtime and preserves t
   assert.deepEqual(explicit.localMounts, []);
   assert.throws(() => parseRunArgs(["--distributed", "--on", "peer", "echo"]), /Choose one/);
   assert.throws(() => parseRunArgs(["--project", ".", "--mount", "./foo:/workspace", "echo"]), /already occupies/);
-  for (const flags of [["--local"], ["--preset", "local"]]) {
-    assert.throws(() => parseRunArgs([...flags, "--network", "direct", "true"]), /only in a portable guest/);
+  for (const flags of [["--local"], ["--preset", "local"], ["--on", "peer"], ["--distributed"], ["--image", "test:tools"]]) {
+    const requested = parseRunArgs([...flags, "--network", "direct", "true"]);
+    assert.ok(!requested.help);
+    assert.equal(requested.request.network, "direct");
   }
-  assert.throws(() => parseRunArgs(["--network", "direct", "npm", "test"]), /without the inferred node:24-bookworm/);
+  assert.throws(() => parseRunArgs(["--network", "unknown", "npm", "test"]), /isolated or direct/);
+  assert.throws(() => parseRunArgs(["--auto", "--network", "direct", "true"]), /explicit placement/);
   const portable = parseRunArgs(["--preset", "portable", "--network", "direct", "--project", ".", "./tools/node"]);
   assert.ok(!portable.help);
   assert.equal(portable.image, undefined);
@@ -69,6 +72,7 @@ test("readers recognize an abandoned job even when another process holds its PID
     assert.equal(reader.find(job.id).state, "unknown");
     assert.throws(() => store.cancel(job.id), /already ended/);
     assert.match(store.find(job.id).problem!, /side effects/);
+    job.exited(0);
     return 0;
   });
 });
@@ -121,11 +125,13 @@ test("failed jobs retain their code and announce clipped logs without changing t
   const code = await db.track(spec, new AbortController().signal, async job => {
     job.output(Buffer.alloc(1024 * 1024, 65));
     job.output(Buffer.of(66));
+    job.exited(7);
     return 7;
   });
   assert.equal(code, 7);
   const [job] = db.list();
   assert.equal(job!.state, "failed");
+  assert.equal(job!.exitCode, 7);
   assert.equal(job!.clipped, true);
   assert.equal(db.logs(job!.id).length, 1024 * 1024);
 });
@@ -142,23 +148,50 @@ test("a live log follower sees the full retained prefix as soon as clipping is r
     job.output(Buffer.of(0, 255, 42, 67));
     assert.equal(reader.find(job.id).clipped, true);
     assert.deepEqual(reader.logs(job.id, limit - 3), Buffer.of(0, 255, 42));
+    job.exited(0);
     return 0;
   });
+});
+
+test("a missing provider refuses the run without recording a guest exit", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-preflight-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cli = (...args: string[]) => spawnSync(process.execPath, [mainModule, ...args], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home },
+  });
+  const run = cli("run", "--on", "missing", "--no-project", "true");
+  assert.equal(run.status, 1, run.stderr);
+  const id = /fabric: job ([0-9a-f-]{36}) /.exec(run.stderr)?.[1];
+  assert.ok(id, run.stderr);
+  const inspect = cli("inspect", id);
+  assert.equal(inspect.status, 0, inspect.stderr);
+  const job = JSON.parse(inspect.stdout);
+  assert.match(job.problem, /No running Fabric provider/);
+  assert.equal(job.exitCode, undefined);
+  assert.equal(job.state, "refused");
+  const explain = cli("explain", id);
+  assert.equal(explain.status, 0, explain.stderr);
+  assert.match(explain.stdout, /No running Fabric provider/);
+  assert.doesNotMatch(explain.stdout, /Exit \d/);
 });
 
 test("a nonzero CLI status cannot supply a missing guest exit code", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-unknown-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   using store = await history(home);
-  for (const state of ["unknown", "lost", "queued", "refused", "killed"]) {
+  for (const [progress, state] of [["starting", "refused"], ["running", "unknown"], ["lost", "lost"],
+    ["queued", "queued"], ["refused", "refused"], ["killed", "killed"]] as const) {
+    let id!: string;
     const status = await store.track(spec, t.signal, async job => {
-      job.update({ state });
+      id = job.id;
+      job.update({ state: progress, problem: "Command status unavailable." });
       return 1;
     });
     assert.equal(status, 1);
-    const [job] = store.list();
-    assert.equal(job!.state, state);
-    assert.equal(job!.exitCode, undefined);
+    const job = store.find(id);
+    assert.equal(job.state, state);
+    assert.equal(job.exitCode, undefined);
+    if (state === "unknown" || state === "lost") assert.match(job.problem!, /Check for side effects before retrying/);
   }
 });
 
@@ -168,7 +201,7 @@ test("pruning clears expired log contents and compacts large idle histories", as
   using db = await history(home);
   const file = join(home, "jobs.sqlite");
   const log = Buffer.alloc(1024 * 1024, "private expired output");
-  const write = () => db.track(spec, t.signal, async job => { job.output(log); return 0; });
+  const write = () => db.track(spec, t.signal, async job => { job.output(log); job.exited(0); return 0; });
   await write();
   const marker = log.subarray(0, 64);
   assert.ok((await readFile(file)).includes(marker));
@@ -183,6 +216,7 @@ test("pruning clears expired log contents and compacts large idle histories", as
     assert.equal(db.prune(Date.now(), 0).length, 6);
     assert.equal(db.logs(job.id).toString(), "live");
     assert.ok((await stat(file)).size >= before.size);
+    job.exited(0);
     return 0;
   });
   db.prune(0, 99);
@@ -207,6 +241,7 @@ test("a follower can finish at exactly 1 MiB while the job is still running", { 
     assert.deepEqual(Buffer.concat(seen), expected);
     assert.equal(Buffer.concat(errors).length, 0);
     assert.equal(db.find(job.id).finished, undefined);
+    job.exited(0);
     return 0;
   });
 });
@@ -214,7 +249,8 @@ test("a follower can finish at exactly 1 MiB while the job is still running", { 
 test("automatic placement uses matching successful observations, useful remote work and explicit failure history", async () => {
   const { preferSpan } = await import("../src/placement.ts");
   const local = { ...spec, id: "first", mode: "local" as const, state: "succeeded", started: 0, finished: 1000 };
-  const span = { ...local, id: "second", mode: "span" as const, remoteProcesses: 2, finished: 900 };
+  const distribution = { providers: 2, usedProviders: 1, originProcesses: 1, remoteProcesses: 2, successfulRemoteProcesses: 2 };
+  const span = { ...local, id: "second", mode: "span" as const, remoteProcesses: 2, distribution, finished: 900 };
   assert.equal(preferSpan([], "abc").distributed, false);
   assert.equal(preferSpan([local], "abc").distributed, true);
   assert.equal(preferSpan([local], "other").distributed, false);
@@ -226,10 +262,25 @@ test("automatic placement uses matching successful observations, useful remote w
     assert.equal(preferSpan([{ ...uncertain, workload: "other" }, span, local], "abc").distributed, true);
     assert.equal(preferSpan([{ ...local, started: 1200, finished: 2200 }, uncertain, span], "abc").distributed, true);
   }
-  assert.equal(preferSpan([{ ...span, remoteProcesses: 0 }, local], "abc").distributed, false);
+  assert.equal(preferSpan([{ ...span, distribution: { ...distribution, successfulRemoteProcesses: 0 } }, local], "abc").distributed, false);
   assert.equal(preferSpan([{ ...span, finished: 1020 }, local], "abc").distributed, false);
   assert.equal(preferSpan([{ ...span, state: "unknown" }, span, local], "abc").distributed, false);
   assert.throws(() => parseRunArgs(["--auto", "--on", "peer", "echo"]), /Choose one/);
+});
+
+test("job highlights surface guest filesystem payload totals when present", () => {
+  const digest = "a".repeat(64);
+  const common = { job: "job-123", provider: { id: `SHA256:${"b".repeat(64)}`, name: "provider-a" },
+    timings: { queuedMs: 2, bootMs: 10, execMs: 50, stopMs: 1 }, transfers: [], decided: { provider: "first-fit", backend: "provider-rule" } };
+  const guestReceipt = { ...common, kind: "guest", backend: { kind: "wasm", cost: "emulated", wasmKernel: digest, jit: true },
+    placement: { onlineCpus: 2, cpuList: "0-1", memoryMiB: 2048 } };
+  const guest = { ...spec, id: "guest", state: "succeeded", started: 0, finished: 1,
+    receipt: { ...guestReceipt, filesystem: { readBytes: 2048, writeBytes: 512 } } };
+  assert.deepEqual(jobHighlights(guest), ["Filesystem: 2048 bytes read · 512 bytes written"]);
+  assert.deepEqual(jobHighlights({ ...guest, receipt: guestReceipt }), []);
+  assert.deepEqual(jobHighlights({ ...guest, receipt: { ...guestReceipt, filesystem: { readBytes: 0, writeBytes: 0 } } }),
+    ["Filesystem: 0 bytes read · 0 bytes written"]);
+  assert.deepEqual(jobHighlights({ ...guest, receipt: { ...guestReceipt, kind: "process", filesystem: { readBytes: 1, writeBytes: 2 } } }), []);
 });
 
 test("the dashboard serves only its own authenticated page and reads job output on demand", async t => {
@@ -241,6 +292,7 @@ test("the dashboard serves only its own authenticated page and reads job output 
   const output = Buffer.concat([Buffer.from("sensitive output"), Buffer.of(0, 255, 42)]);
   await db.track(spec, t.signal, async job => {
     job.output(output);
+    job.exited(7);
     return 7;
   });
   await using server = await serveDashboard(openControl({ home }));
@@ -297,6 +349,7 @@ test("follow emits each binary chunk once and stops when the job finishes", asyn
     child.stdout.on("data", chunk => seen.push(chunk));
     await Promise.race([once(child.stdout, "data"), closed]);
     job.output(last);
+    job.exited(0);
     return 0;
   });
   await follower.promise;

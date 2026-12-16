@@ -28,7 +28,7 @@ import { announceProvider } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { openPeerMount } from "@fabric/client/peer-mount";
-import { filesystemFromOperations } from "@fabric/client/filesystem-client";
+import { createFilesystemPayloadAccumulator, filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerHandler } from "@fabric/peer";
 import { publishPeerReleases } from "@fabric/provider/peer-releases";
@@ -129,6 +129,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
     const env = job.env;
     const result = await nativeGuest([job.command, ...job.args, ...(span ? ["--work-disk"] : [])], {
       cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000, workDisk,
+      ...(job.network !== undefined && { network: job.network }),
       exportMounts: mounts.map(({ fs, guest, readOnly, immutable }) => ({ fs, guest, readOnly, immutable })),
       onEvent: event => { void onEvent(event.type === "booted" ? { ...event, backend: "native-vm" } : event); },
       // The outcome carries a capped copy of the output. These events carry all of it while the guest runs.
@@ -198,6 +199,7 @@ export async function localExportControl(request: IncomingMessage, response: Ser
 
 async function launch({ command, args, home }: Launch) {
   const { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces } = parseProviderOptions(command, args);
+  const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
   const concurrency = Math.min(cpus, maxJobs ?? cpus);
   const { host, port, advertise, links } = await listenAddress(values.listen ?? "0.0.0.0:0");
@@ -369,20 +371,25 @@ async function launch({ command, args, home }: Launch) {
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch),
       release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
+      ...(artifacts?.publishedReleases && { publishedReleases: artifacts.publishedReleases }),
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),
         ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
       unavailable: native.available ? [] : [{ kind: "native-vm", why: native.reason }],
+      ...(allowGuestNetwork && { directNetworking: true }),
       ...(workDisks && !workDisks.supported && { nativeAdmissionRefusal: workDisks.refusal.message }),
       limits: { cores: maxJobCpus, capacitySlots: concurrency, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
       workspaces: Object.keys(workspaces),
     });
     if (!capabilities.ok) throw new Error(capabilities.error.message);
     const verifiedCapabilities = capabilities.value;
+    const nativeDirectNetwork = native.available ? native.directNetwork : undefined;
+    const nativeDirectNetworkReason = native.available ? native.directNetworkReason : undefined;
     const guestBackends = verifiedCapabilities.backends.flatMap(backend => backend.kind === "process" ? [] : [backend]);
     const wasmBackend = guestBackends.find(backend => backend.kind === "wasm");
     if (!wasmBackend) throw new Error("The enrolled provider needs its Wasm backend");
     const startGuest = async (job: GuestExecutionJob, context: GuestExecutionContext): Promise<GuestExecutionResult> => {
+      const payloads = job.mounts?.length ? createFilesystemPayloadAccumulator() : undefined;
       const openMount: OpenJobMount = async (mount, signal) => {
         const grant = parseMountGrant(mount.grant);
         if (!grant.ok) throw new Error(grant.error.message);
@@ -392,17 +399,25 @@ async function launch({ command, args, home }: Launch) {
             op, args: transfer instanceof Uint8Array
               ? [...args, Buffer.from(transfer.buffer, transfer.byteOffset, transfer.byteLength)]
               : args,
-          }), signal);
+          }), signal, payloads ? { payloads } : {});
           return { ...fs, close: local.close, transfer: () => undefined };
         }
         const current = await providers(signal).catch(() => []);
         const url = new URL(grant.value.url).origin;
         const target = current.find(provider => provider.id === grant.value.exporter && provider.url === url) ?? { id: grant.value.exporter, url };
-        return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id, ...(mount.snapshot && { snapshot: mount.snapshot }) }, signal);
+        return openPeerMount(sessions, target, grant.value, { export: grant.value.export, mode: mount.mode, job: context.id, ...(mount.snapshot && { snapshot: mount.snapshot }) }, signal, payloads);
       };
-      let why = nativeVmUnsupported(job) ?? (native.available ? undefined : native.reason);
+      let why = nativeVmUnsupported(job) ?? (native.available
+        ? job.network === "direct" && !native.directNetwork
+          ? native.directNetworkReason ?? "The native launcher does not support direct networking"
+          : undefined
+        : native.reason);
       if (job.backend !== "wasm" && why === undefined) {
-        try { return await nativeJob(job, context, maxSeconds, openMount); }
+        try {
+          const result = await nativeJob(job, context, maxSeconds, openMount);
+          const filesystem = payloads?.snapshot();
+          return { ...result, ...(filesystem && { filesystem }) };
+        }
         catch (error) {
           if (!(error instanceof FabricUnavailableError) || error.capability !== "native-vm" || job.backend === "native-vm" || wasmUnsupported(job)) throw error;
           why = error.reason;
@@ -412,11 +427,15 @@ async function launch({ command, args, home }: Launch) {
         ? await runMountedGuest(machine, kernel, openMount, job, context)
         : await machine.run(job.command, job.args, {
           kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal: context.signal, onEvent: context.onEvent,
+          ...(job.network !== undefined && { network: job.network }),
           input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input,
           ...(context.onStdin && { onStdin: context.onStdin }),
           env: job.env, cwd: job.cwd, user: job.user,
         });
-      return { ...result, backend: wasmBackend, ...(job.backend === undefined && why !== undefined && { fallback: { from: "native-vm", why } }) };
+      const filesystem = payloads?.snapshot();
+      return { ...result, backend: wasmBackend,
+        ...(filesystem && { filesystem }),
+        ...(job.backend === undefined && why !== undefined && { fallback: { from: "native-vm", why } }) };
     };
     function verify(token: string, scope: GrantScope) {
       if (!token) throw new MembershipError(401, "A grant is required");
@@ -442,6 +461,9 @@ async function launch({ command, args, home }: Launch) {
     });
     server = await createWorkspaceServer({
       membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
+      allowGuestNetwork,
+      ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
+      ...(nativeDirectNetworkReason !== undefined && { nativeDirectNetworkReason }),
       ...(workDisks && { workDisks: { allocate: async signal => {
         if (!workDisks.supported) throw workDisks.refusal;
         return workDisks.disks.allocate(workDiskMiB, signal);

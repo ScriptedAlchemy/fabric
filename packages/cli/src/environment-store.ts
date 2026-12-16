@@ -7,9 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeJsonText } from "@fabric/contract";
+import type { GuestNetwork } from "@fabric/contract";
 import { wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { privateDirectory, privateRead, privateWrite } from "@fabric/provider/provider-identity";
-import { UsageError } from "./usage.ts";
+import { parseNetworkOption, UsageError } from "./usage.ts";
 
 export interface EnvironmentConfig {
   image?: string;
@@ -17,6 +18,8 @@ export interface EnvironmentConfig {
   provider?: string;
   cpus?: number;
   memoryMiB?: number;
+  idleTimeoutMs?: number;
+  network?: GuestNetwork;
 }
 
 export interface EnvironmentRecord extends EnvironmentConfig {
@@ -41,6 +44,7 @@ export function parseConfig(value: unknown): EnvironmentConfig {
     if (typeof v !== "string" || !v || /[\s\0]/.test(v)) throw new UsageError(`Invalid environment ${key}.`);
     config[key] = v;
   }
+  if ("network" in value) config.network = parseNetworkOption(value.network);
   const backend: unknown = Reflect.get(value, "backend");
   if (backend !== undefined) {
     if (backend !== "wasm" && backend !== "native-vm") throw new UsageError("Use --backend wasm or native-vm.");
@@ -54,6 +58,14 @@ export function parseConfig(value: unknown): EnvironmentConfig {
       throw new UsageError(`--${key === "cpus" ? "cpus" : "memory-mib"} needs a whole number of at least ${minimum}.`);
     }
     config[key] = v;
+  }
+  const idleTimeoutMs: unknown = Reflect.get(value, "idleTimeoutMs");
+  if (idleTimeoutMs !== undefined) {
+    if (typeof idleTimeoutMs !== "number" || !Number.isSafeInteger(idleTimeoutMs) ||
+      idleTimeoutMs < 1 || idleTimeoutMs > 2_147_483_647) {
+      throw new UsageError("--idle-timeout needs a positive duration in ms, s, m, or h, at most about 24.8 days.");
+    }
+    config.idleTimeoutMs = idleTimeoutMs;
   }
   return config;
 }

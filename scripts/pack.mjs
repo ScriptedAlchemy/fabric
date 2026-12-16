@@ -3,16 +3,17 @@
 // The checkout runs every package from its TypeScript source, and Node strips
 // types only outside node_modules. So each tarball is staged from the compiled
 // dist/src of `npm run build`, with its exports rewritten to JavaScript.
-// @fabric/cli also carries its command bundle, the Node remote and its Wasm kernels
-// from dist/node in remote/node, and the browser page and web remote in
-// remote/client and remote/web. The workspace package.json files stay
-// private, so `npm publish` from a workspace directory refuses to run.
+// @fabric/cli also carries its command bundle, the native setup tree in setup/,
+// the Node remote and its Wasm kernels from dist/node in remote/node, and the
+// browser page and web remote in remote/client and remote/web. The workspace
+// package.json files stay private, so `npm publish` from a workspace directory
+// refuses to run.
 //
 //   node scripts/pack.mjs [out directory] [--packages application,client]
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { federationDirectory } from "./federation-inputs.mjs";
 
@@ -34,8 +35,8 @@ function compiled(target) {
 function distribution({ experimental, preview }) {
   if (experimental !== undefined) {
     if (preview !== undefined) throw new Error("Choose either an experimental release or a preview.");
-    if (typeof experimental !== "string" || !/^0\.0\.0-experimental\.[0-9]{8}T[0-9]{6}Z\.g[0-9a-f]{12}$/.test(experimental)) {
-      throw new Error("Expected an experimental build version with UTC timestamp and commit.");
+    if (typeof experimental !== "string" || !/^0\.0\.0-(?:experimental|rc)\.[0-9]{8}T[0-9]{6}Z\.g[0-9a-f]{12}$/.test(experimental)) {
+      throw new Error("Expected an experimental or RC build version with UTC timestamp and commit.");
     }
     return {
       version: experimental, private: true,
@@ -115,6 +116,47 @@ function requireFile(path, action) {
   if (!existsSync(path)) throw new Error(`Missing ${relative(root, path)}. ${action}`);
 }
 
+// The installed CLI builds native guests without a source checkout. Ship every
+// input the image recipe, its freshness check and the host helper build read.
+const nativeSetupScripts = [
+  "build-native-vm-image.sh",
+  "build-native-vm-images.mjs",
+  "build-native.mjs",
+  "native-image-check.mjs",
+  "build-span.mjs",
+  "federation-inputs.mjs",
+];
+const nativeSetupTrees = ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"];
+// Test sources and local build outputs are not inputs to a native build.
+const unusedNativeSetup = [
+  /(?:^|\/)(?:build|test|tests|testdata)(?:\/|$)/,
+  /_test\.go$/,
+  /\.(?:bin|o|obj|node)$/,
+];
+
+function isNativeSetupInput(path) {
+  return !unusedNativeSetup.some(pattern => pattern.test(path));
+}
+
+/** Stage the native build scripts and source trees under `stage/setup`. */
+export function stageNativeSetup(stage, sourceRoot = root) {
+  for (const script of nativeSetupScripts) {
+    const from = join(sourceRoot, "scripts", script);
+    requireFile(from, "The checkout is missing a native setup script.");
+    const to = join(stage, "setup/scripts", script);
+    mkdirSync(dirname(to), { recursive: true });
+    cpSync(from, to);
+  }
+  for (const tree of nativeSetupTrees) {
+    const from = join(sourceRoot, tree);
+    requireFile(from, "The checkout is missing a native setup tree.");
+    cpSync(from, join(stage, "setup", tree), {
+      recursive: true,
+      filter: path => isNativeSetupInput(relative(from, path).replaceAll("\\", "/")),
+    });
+  }
+}
+
 /**
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
@@ -154,6 +196,8 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         cpSync(join(directory, cliBundle), join(stage, cliBundle));
         cpSync(join(directory, "install.sh"), join(stage, "install.sh"));
         manifest.files.push(cliBundle, "install.sh");
+        stageNativeSetup(stage);
+        manifest.files.push("setup");
         // The native helper is built per host and not shipped; see RELEASING.md.
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,

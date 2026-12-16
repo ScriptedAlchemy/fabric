@@ -1,12 +1,19 @@
 import { fstatSync, writeSync } from "node:fs";
+import type { GuestNetwork } from "@fabric/contract";
 
 export class UsageError extends Error {}
 
+export function parseNetworkOption(value: unknown): GuestNetwork {
+  if (value === undefined) return "isolated";
+  if (value === "isolated" || value === "direct") return value;
+  throw new UsageError("--network needs isolated or direct.");
+}
+
 export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
 
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--no-announce]
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--no-announce] [--allow-guest-network]
   fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--no-announce]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--no-announce] [--allow-guest-network]
   fabric ls
   fabric route PROVIDER
   fabric approve PROVIDER_ID --workspace-commands
@@ -53,7 +60,7 @@ export function reportDescriptor(value: string | undefined) {
   return fd;
 }
 
-export const environmentUsage = `  fabric env create NAME [--from DIR] [--backend wasm|native-vm] [--image REF] [--on PROVIDER] [--cpus N] [--memory-mib N]
+export const environmentUsage = `  fabric env create NAME [--from DIR] [--backend wasm|native-vm] [--image REF] [--on PROVIDER] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
   fabric env exec NAME [--stdin] [--report-fd FD] -- COMMAND [ARG ...]
   fabric env shell NAME
   fabric env list [--json]
@@ -62,3 +69,7 @@ export const environmentUsage = `  fabric env create NAME [--from DIR] [--backen
   fabric env fork SNAPSHOT NEW_NAME
   fabric env remove-snapshot SNAPSHOT
   fabric env read|write NAME PATH`;
+
+export const environmentNotes = `fabric env create accepts --network isolated|direct. Guests default to isolated; --network direct lets the guest reach networks accessible to its provider's host and needs that provider's --allow-guest-network approval. A native guest gets a NAT interface, default route and resolver. --idle-timeout stops a running guest after the duration without an exec or shell; active or queued commands and an open terminal keep it alive, and status checks do not reset it.`;
+
+export const membershipNotes = `fabric up, fabric join and fabric service install accept --allow-guest-network to approve direct guest networking requested with --network direct. Guests are isolated by default; a provider without this opt-in refuses a direct job before reserving a guest, allocating a work disk or booting.`;

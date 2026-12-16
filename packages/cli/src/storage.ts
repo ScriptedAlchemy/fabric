@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { cachedImages, removeCachedImage } from "@fabric/guest/root-image";
 import type { CachedImage } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { environmentName, readRecord } from "./environment-store.ts";
 import { UsageError } from "./usage.ts";
 import { cleanSpanScratch } from "./span-scratch.ts";
 
@@ -90,7 +91,12 @@ function skippedPath(error: unknown, path: string, unreadable: Set<string>) {
   unreadable.add(path);
 }
 
-async function diskUsage(path: string, seen: Set<string>, unreadable: Set<string>): Promise<number> {
+async function diskUsage(
+  path: string,
+  seen: Set<string>,
+  unreadable: Set<string>,
+  onDirectChild?: (name: string, bytes: number) => void,
+): Promise<number> {
   let bytes = 0;
   try {
     const info = await lstat(path, { bigint: true });
@@ -99,10 +105,108 @@ async function diskUsage(path: string, seen: Set<string>, unreadable: Set<string
     seen.add(key);
     bytes = Number(info.blocks) * 512;
     if (info.isDirectory()) {
-      for (const name of await readdir(path)) bytes += await diskUsage(join(path, name), seen, unreadable);
+      for (const name of await readdir(path)) {
+        const child = join(path, name);
+        const childBytes = await diskUsage(child, seen, unreadable);
+        onDirectChild?.(name, childBytes);
+        bytes += childBytes;
+      }
     }
   } catch (error) { skippedPath(error, path, unreadable); }
   return bytes;
+}
+
+export interface StorageEnvironment {
+  kind: "environment" | "snapshot";
+  name: string;
+  bytes: number;
+  incomplete: boolean;
+}
+
+interface EnvironmentInventory {
+  rows: StorageEnvironment[];
+  bytes: number;
+}
+
+function permissionError(error: unknown) {
+  const code = field(error, "code");
+  return code === "EACCES" || code === "EPERM";
+}
+
+async function environmentRows(
+  directory: string,
+  seen: Set<string>,
+  unreadable: Set<string>,
+): Promise<EnvironmentInventory> {
+  const childBytes = new Map<string, number>();
+  const bytes = await diskUsage(directory, seen, unreadable, (name, child) => {
+    childBytes.set(name, child);
+  });
+  const rows: StorageEnvironment[] = [];
+  for (const entry of [...childBytes.keys()].sort()) {
+    const kind = entry.startsWith("environment-") ? "environment" : entry.startsWith("snapshot-") ? "snapshot" : undefined;
+    if (!kind) continue;
+    let name: string;
+    try {
+      name = environmentName(entry.slice(kind.length + 1));
+    } catch {
+      continue;
+    }
+    const path = join(directory, entry);
+    const entryBytes = childBytes.get(entry) ?? 0;
+    const addRow = (rowKind: typeof kind, rowName: string) => {
+      const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
+      rows.push({ kind: rowKind, name: rowName, bytes: entryBytes, incomplete });
+    };
+    const directoryInfo = await lstat(path).catch(error => {
+      if (permissionError(error)) {
+        skippedPath(error, path, unreadable);
+        addRow(kind, name);
+      } else skippedPath(error, path, unreadable);
+      return undefined;
+    });
+    if (!directoryInfo || directoryInfo.isSymbolicLink() || !directoryInfo.isDirectory()) continue;
+    const manifest = join(path, "environment.json");
+    const manifestInfo = await lstat(manifest).catch(error => {
+      if (permissionError(error)) {
+        skippedPath(error, manifest, unreadable);
+        addRow(kind, name);
+      } else skippedPath(error, manifest, unreadable);
+      return undefined;
+    });
+    if (!manifestInfo || manifestInfo.isSymbolicLink() || !manifestInfo.isFile()) continue;
+    try {
+      const record = await readRecord(path);
+      addRow(record.kind, record.name);
+    } catch (error) {
+      const code = field(error, "code");
+      if (permissionError(error)) {
+        skippedPath(error, manifest, unreadable);
+        addRow(kind, name);
+      } else if (code !== undefined && code !== null) {
+        // System errors follow the same policy as the directory walk:
+        // missing entries are ignored and unexpected errors propagate.
+        skippedPath(error, manifest, unreadable);
+      }
+      // Malformed records have no system error code and stay omitted from
+      // named rows; their bytes remain in the walked parent total.
+    }
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
+  return { rows, bytes };
+}
+
+async function environmentInventory(
+  directory: string,
+  seen: Set<string>,
+  unreadable: Set<string>,
+): Promise<EnvironmentInventory | undefined> {
+  const info = await lstat(directory).catch(error => {
+    skippedPath(error, directory, unreadable);
+    return undefined;
+  });
+  if (!info?.isDirectory()) return undefined;
+  return environmentRows(directory, seen, unreadable);
 }
 
 async function available(path: string): Promise<number | undefined> {
@@ -120,6 +224,7 @@ export async function storageOverview(home = fabricHome()) {
   const seen = new Set<string>();
   const unreadable = new Set(cache.unreadablePaths);
   const usage = [];
+  let environments: StorageEnvironment[] = [];
   const names = await readdir(resolvedHome).catch(error => {
     skippedPath(error, resolvedHome, unreadable);
     return [];
@@ -128,13 +233,28 @@ export async function storageOverview(home = fabricHome()) {
   const priority = (name: string) => Number(name !== "roots" && name !== "image-archives");
   for (const name of names.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b))) {
     const path = join(resolvedHome, name);
+    if (name === "environments") {
+      const inventory = await environmentInventory(path, seen, unreadable);
+      if (!inventory) {
+        const bytes = await diskUsage(path, seen, unreadable);
+        const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
+        if (!bytes && !incomplete) continue;
+        usage.push({ name, path, bytes, owner: "protected", incomplete, reclaimable: 0, protectedBytes: bytes });
+        continue;
+      }
+      environments = inventory.rows;
+      const bytes = inventory.bytes;
+      const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
+      if (!bytes && !incomplete) continue;
+      usage.push({ name, path, bytes, owner: "environments and snapshots", incomplete, reclaimable: 0, protectedBytes: bytes });
+      continue;
+    }
     const bytes = await diskUsage(path, seen, unreadable);
     const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
     if (!bytes && !incomplete) continue;
     const owner = name === "roots" || name === "image-archives" ? "image cache" :
       name === "work-disks" ? "guest work disks" :
       name === "fleet-roots" ? "provider" :
-      name === "environments" ? "environments and snapshots" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
@@ -146,6 +266,7 @@ export async function storageOverview(home = fabricHome()) {
   usage.sort((a, b) => a.name.localeCompare(b.name));
   const unreadablePaths = [...unreadable].sort();
   return { home: resolvedHome, available: await available(resolvedHome), policy: cache.policy, usage, total: bytesOf(usage),
+    environments,
     images: cache.entries, cacheBytes: cache.total, reclaimable: cache.reclaimable,
     protectedBytes: usage.reduce((sum, row) => sum + row.protectedBytes, 0),
     unreadablePaths, incomplete: unreadablePaths.length > 0 };
@@ -171,7 +292,7 @@ function describe({ budgetMiB, days }: Policy) {
 }
 
 function showStorage(overview: Awaited<ReturnType<typeof storageOverview>>) {
-  const { home, total, available, policy, usage, protectedBytes, reclaimable, incomplete, unreadablePaths } = overview;
+  const { home, total, available, policy, usage, protectedBytes, reclaimable, incomplete, unreadablePaths, environments } = overview;
   console.log(`${display(home)} · ${size(total)} on disk${incomplete ? " (incomplete)" : ""}${available === undefined ? "" : ` · ${size(available)} available`}`);
   console.log(`${describe(policy)} · ${size(overview.cacheBytes)} in verified images and builds`);
   for (const row of usage) {
@@ -182,6 +303,12 @@ function showStorage(overview: Awaited<ReturnType<typeof storageOverview>>) {
     const label = row.owner === "protected" ? "" : row.owner;
     console.log([size(row.bytes).padStart(11), display(row.path), label, ...details].filter(Boolean).join(" · "));
   }
+  if (environments.length) {
+    console.log("Named environments and snapshots");
+    for (const row of environments) {
+      console.log(`${size(row.bytes).padStart(11)}  ${row.kind.padEnd(11)} ${row.name}${row.incomplete ? " · incomplete" : ""}`);
+    }
+  }
   const retained = Math.max(0, total - reclaimable - protectedBytes);
   console.log(`${size(reclaimable)} reclaimable · ${size(retained)} kept by policy · ${size(protectedBytes)} protected`);
   if (unreadablePaths.length) {
@@ -189,7 +316,25 @@ function showStorage(overview: Awaited<ReturnType<typeof storageOverview>>) {
     for (const path of unreadablePaths) console.log(`  unreadable · ${display(path)}`);
   }
   console.log("Preview this policy with fabric clean --dry-run or all idle images with fabric clean --budget-mib 0 --dry-run.");
-  if (usage.some(row => row.name === "environments")) console.log("Review environments and snapshots with fabric env list.");
+  const environmentUsage = usage.find(row => row.name === "environments");
+  if (environments.length) {
+    if (environments.some(row => row.kind === "environment")) {
+      console.log("Stop keeps /workspace; /tmp, /var/tmp and the guest home are temporary.");
+      console.log("Stop with fabric env stop NAME; remove a stopped environment with fabric env remove NAME.");
+    }
+    if (environments.some(row => row.kind === "snapshot")) {
+      console.log("Snapshots remain until fabric env remove-snapshot NAME; create one with fabric env snapshot ENV SNAPSHOT.");
+    }
+    if (environments.some(row => row.kind === "environment" && row.incomplete)) {
+      console.log("For an interrupted environment, restore its provider and retry fabric env stop NAME.");
+    }
+    if (environments.some(row => row.kind === "snapshot" && row.incomplete)) {
+      console.log("Review incomplete snapshots with fabric env list; remove one with fabric env remove-snapshot NAME.");
+    }
+    console.log("Review state with fabric env list.");
+  } else if (environmentUsage) {
+    console.log("Review environments and snapshots with fabric env list.");
+  }
 }
 
 type CleanResult = Awaited<ReturnType<typeof manageCache>> & { scratch: Awaited<ReturnType<typeof cleanSpanScratch>> };

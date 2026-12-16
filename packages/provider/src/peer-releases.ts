@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { MAX_JSON_BYTES, parseArtifactManifestJson } from "@fabric/contract";
+import { MAX_JSON_BYTES, parseArtifactManifestJson, parsePublishedReleases } from "@fabric/contract";
 import type { ProviderId } from "@fabric/contract";
 import { encodePeerArtifact, peerBulkBytes, peerOperation, parsePeerArtifactRequest } from "@fabric/contract/peer";
 import type { PeerSession } from "@fabric/peer";
@@ -43,6 +43,7 @@ async function openPublishedFile(directory: string, path: string) {
 export async function publishPeerReleases(directories: readonly string[],
   liveMembers: (signal: AbortSignal) => ReadonlySet<ProviderId> | Promise<ReadonlySet<ProviderId>>) {
   const publications = new Map<string, Publication>();
+  const publishedReleases = [];
   const sessions = new WeakMap<PeerSession, Streams>();
   const leases = new MembershipLeases(liveMembers);
   for (const path of directories) {
@@ -65,7 +66,14 @@ export async function publishPeerReleases(directories: readonly string[],
     if (publications.has(digest)) throw new Error(`Release ${digest} is published twice`);
     publications.set(digest, { directory, files: new Map([...manifest.value.files.map(file => [file.path, file.bytes] as const),
       [manifestName, bytes]]) });
+    publishedReleases.push({
+      publisher: manifest.value.publisher,
+      artifactManifest: digest,
+      capabilities: manifest.value.capabilities,
+    });
   }
+  const advertised = parsePublishedReleases(publishedReleases);
+  if (!advertised.ok) throw new Error(advertised.error.message);
 
   function retire(session: PeerSession, state: Streams, stream: number, binding: Binding) {
     return binding.closing ??= Promise.resolve().then(async () => {
@@ -164,5 +172,5 @@ export async function publishPeerReleases(directories: readonly string[],
     }
   }
 
-  return { handle, owns, close: () => leases.close() };
+  return { handle, owns, publishedReleases: advertised.value, close: () => leases.close() };
 }

@@ -3,17 +3,18 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { chmod, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { kvmUnavailable } from "@fabric/guest/linux-image";
-import { checkNativeImage, driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob, qemuJobArguments, runNativeJob, validateDisks,
-  validateMounts } from "@fabric/guest/native-job";
+import { checkNativeImage, directNetworkMountConflict, driveNativeJob, frame, frames, jobPayload, nativeJobProtocol, probeNativeJob,
+  probeQemuNetworkSupport, qemuJobArguments, qemuProbeArguments, runNativeJob, validateDirectNetworkMounts, validateDisks, vzJobArguments,
+  validateMounts, vzProbeCapabilities } from "@fabric/guest/native-job";
 import { openWorkDisks, releaseWorkDisk, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
@@ -22,6 +23,31 @@ readCurrentNativeImage();
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
 const digest = data => createHash("sha256").update(data).digest("hex");
+
+async function fakeNativeImage(t, architecture) {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-image-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const kernel = architecture === "arm64" ? "Image" : "bzImage";
+  const files = {};
+  for (const name of [kernel, "initramfs.cpio.gz"]) {
+    await writeFile(join(directory, name), name);
+    files[name] = { sha256: digest(name), bytes: name.length };
+  }
+  await writeFile(join(directory, "manifest.json"), JSON.stringify({
+    format: 1, architecture, pageSize: 4096, agentProtocol: nativeJobProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
+  return { directory, architecture, kernel };
+}
+
+async function commandScript(path, body) {
+  await writeFile(path, `#!/bin/sh\n${body}`, { mode: 0o700 });
+}
+
+function runNodeChild(script, env = {}) {
+  const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8", cwd: fileURLToPath(new URL("../", import.meta.url)), env: { ...process.env, ...env },
+  });
+  return JSON.parse(stdout.trim());
+}
 
 function helperPid(helper) {
   if (process.platform === "linux") {
@@ -103,7 +129,7 @@ function inputAck(sequence, accepted = true) {
   return frame;
 }
 
-const hello = { protocol: 10, kernel: "6.12.0", arch: "arm64" };
+const hello = { protocol: 11, kernel: "6.12.0", arch: "arm64" };
 const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
 const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
 
@@ -139,7 +165,7 @@ test("legacy agents and image manifests are refused before a job is dispatched",
   }
   const manifest = agentProtocol => writeFile(join(directory, "manifest.json"), JSON.stringify({
     format: 1, architecture, pageSize: 4096, agentProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
-  for (const [label, protocol] of [["published", 8], ["disk-only", 9], ["mapping-only", 9]]) {
+  for (const [label, protocol] of [["published", 8], ["disk-only", 9], ["mapping-only", 9], ["isolated-only", 10]]) {
     await t.test(label, async () => {
       const vm = simulatedVm();
       const ran = simulate(vm);
@@ -149,10 +175,10 @@ test("legacy agents and image manifests are refused before a job is dispatched",
       for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
       assert.deepEqual(sent, []);
       await manifest(protocol);
-      await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol ${protocol} and this host speaks 10`));
+      await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol ${protocol} and this host speaks 11`));
     });
   }
-  await manifest(10);
+  await manifest(11);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
 });
 
@@ -450,6 +476,252 @@ test("QEMU uses an independent control port, KVM and explicit read-only shares",
   assert.ok(args.includes("local,id=fabric0,path=/one,,two,security_model=none,readonly=on"));
   const x86 = qemuJobArguments("x86_64", { kernel: "bzImage", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 });
   assert.ok(x86.includes("virtio-balloon-pci,free-page-reporting=on"));
+});
+
+test("only a direct job gets a NAT NIC, the kernel's DHCP client and a network field in its job", () => {
+  const image = { kernel: "Image", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 };
+  const option = (args, name) => args[args.indexOf(name) + 1];
+  const qemu = qemuJobArguments("arm64", image), vz = vzJobArguments(image);
+  assert.equal(option(qemu, "-nic"), "none");
+  assert.equal(option(qemu, "-append"), "console=hvc0");
+  assert.ok(!vz.includes("--network"));
+  assert.equal(option(vz, "--append"), "console=hvc0");
+  const direct = { ...image, network: "direct" };
+  const qemuDirect = qemuJobArguments("arm64", direct), vzDirect = vzJobArguments(direct);
+  assert.deepEqual(qemuDirect.filter(arg => arg === "-nic"), ["-nic"]);
+  assert.equal(option(qemuDirect, "-nic"), "user,model=virtio-net-pci");
+  assert.ok(!qemuDirect.some(arg => arg.includes("hostfwd")));
+  assert.equal(option(qemuDirect, "-append"), "console=hvc0 ip=dhcp");
+  assert.equal(option(vzDirect, "--network"), "nat");
+  assert.equal(option(vzDirect, "--append"), "console=hvc0 ip=dhcp");
+  const field = options => JSON.parse(jobPayload("sh", [], options).toString()).network;
+  assert.equal(field({}), undefined);
+  assert.equal(field({ network: "isolated" }), undefined);
+  assert.equal(field({ network: "direct" }), "direct");
+  assert.throws(() => jobPayload("sh", [], { network: "bridged" }), /network must be "isolated" or "direct"/);
+});
+
+test("direct networking refuses mounts covering /etc/resolv.conf and reports the conflict for admission", () => {
+  for (const guest of ["/etc/resolv.conf", "/etc", "/"]) {
+    assert.equal(directNetworkMountConflict(["/work", guest]), guest);
+    assert.equal(directNetworkMountConflict([{ guest: "/work" }, { guest }]), guest);
+    assert.equal(directNetworkMountConflict(["/work", { at: guest }]), guest);
+    assert.throws(() => validateDirectNetworkMounts("direct", [guest]), error =>
+      error instanceof TypeError && error.message === `Direct networking cannot mount ${guest}: it would cover /etc/resolv.conf`);
+  }
+  for (const guest of ["/work", "/etc/hosts", "/etc/resolv.conf.d", "/etc/resolv.conf.d/nameserver", "/etc/resolv.conf.local"]) {
+    assert.equal(directNetworkMountConflict([guest]), undefined);
+  }
+  assert.equal(directNetworkMountConflict([]), undefined);
+  assert.doesNotThrow(() => validateDirectNetworkMounts(undefined, ["/", "/etc", "/etc/resolv.conf"]));
+  assert.doesNotThrow(() => validateDirectNetworkMounts("isolated", ["/", "/etc", "/etc/resolv.conf"]));
+});
+
+test("a direct job with a resolver-covering mount fails before probing or allocating a work disk", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-mounts-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const host = join(directory, "host"), workDir = join(directory, "disks");
+  await mkdir(host);
+  const options = { workDiskDir: workDir, workDiskMiB: 16, network: "direct", imageDir: join(directory, "missing-image"),
+    onEvent() { assert.fail("the rejected job emitted a VM event"); } };
+  for (const guest of ["/etc/resolv.conf", "/etc", "/"]) {
+    const message = `Direct networking cannot mount ${guest}: it would cover /etc/resolv.conf`;
+    await assert.rejects(runNativeJob("true", [], { ...options, mounts: [{ host, guest, readOnly: true }] }),
+      error => error instanceof TypeError && error.message === message);
+    await assert.rejects(runNativeJob("true", [], { ...options, exportMounts: [{ fs: {}, guest }] }),
+      error => error instanceof TypeError && error.message === message);
+  }
+  await assert.rejects(stat(workDir), { code: "ENOENT" });
+});
+
+test("QEMU probe arguments distinguish isolated and direct support and probe user networking without booting", async t => {
+  const option = (args, name) => args[args.indexOf(name) + 1];
+  for (const arch of ["arm64", "x64"]) {
+    const isolated = qemuProbeArguments(arch, false), direct = qemuProbeArguments(arch, true);
+    assert.equal(option(isolated, "-nic"), "none");
+    assert.equal(option(direct, "-nic"), "user,model=virtio-net-pci");
+    assert.equal(option(isolated, "-machine"), arch === "arm64" ? "virt,gic-version=host" : "q35");
+    assert.equal(option(isolated, "-qmp"), "stdio");
+    assert.ok(isolated.includes("-S") && !isolated.includes("user,model=virtio-net-pci"));
+  }
+  const directory = await mkdtemp(join(tmpdir(), "native-job-qemu-probe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const log = join(directory, "log");
+  const make = async (name, mode) => {
+    const path = join(directory, name);
+    const body = mode === "base-fail"
+      ? 'echo "qemu: kvm acceleration is unavailable" >&2; exit 1\n'
+      : `for arg in "$@"; do printf '%s\\n' "$arg"; done >> ${JSON.stringify(log)}
+printf -- '---\\n' >> ${JSON.stringify(log)}
+case " $* " in
+  *" -nic user,model=virtio-net-pci "*)
+    ${mode === "no-user" ? 'echo "qemu: user networking is unavailable" >&2; exit 1' : ":"} ;;
+esac
+cat >/dev/null
+exit 0
+`;
+    await commandScript(path, body);
+    return path;
+  };
+  const ok = await make("qemu-ok", "ok"), noUser = await make("qemu-no-user", "no-user"), broken = await make("qemu-broken", "base-fail");
+  assert.deepEqual(await probeQemuNetworkSupport(ok, "arm64"), { supported: true });
+  const logged = async () => (await readFile(log, "utf8")).split("---\n").filter(Boolean)
+    .map(block => block.trimEnd().split("\n"));
+  let calls = await logged();
+  assert.equal(calls.length, 1);
+  assert.equal(option(calls[0], "-nic"), "user,model=virtio-net-pci");
+  await writeFile(log, "");
+  const absent = await probeQemuNetworkSupport(noUser, "arm64");
+  assert.equal(absent.supported, false);
+  assert.match(absent.reason, /cannot attach a user-mode NIC.*user networking is unavailable/s);
+  calls = await logged();
+  assert.equal(calls.length, 2);
+  assert.equal(option(calls[0], "-nic"), "user,model=virtio-net-pci");
+  assert.equal(option(calls[1], "-nic"), "none");
+  await assert.rejects(probeQemuNetworkSupport(broken, "x64"), /kvm acceleration is unavailable/);
+});
+
+test("the VZ probe reports direct networking only when the helper announces it", () => {
+  assert.deepEqual(vzProbeCapabilities({ nativeJobProtocol: 3, directNetwork: true }), { directNetwork: true });
+  const old = vzProbeCapabilities({ nativeJobProtocol: 3 });
+  assert.equal(old.directNetwork, false);
+  assert.match(old.directNetworkReason, /direct networking/i);
+  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 2, directNetwork: true }), /Unsupported native job helper protocol/);
+  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 3, directNetwork: "yes" }), /Invalid native job helper probe/);
+});
+
+test("the Linux probe keeps isolated jobs available when QEMU lacks user networking and refuses direct jobs before a work disk", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-linux-probe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const architecture = process.arch === "x64" ? "amd64" : process.arch;
+  const image = await fakeNativeImage(t, architecture);
+  const bin = join(directory, "bin"), mock = join(directory, "linux-image.mjs"), workDir = join(directory, "disks");
+  await mkdir(bin);
+  const qemu = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
+  await commandScript(join(bin, "setpriv"), 'if [ "$1" = "--version" ]; then echo "setpriv 2.39"; exit 0; fi\nexec "$@"\n');
+  await commandScript(join(bin, qemu), `case " $* " in
+  *" -nic user,model=virtio-net-pci "*)
+    if [ "$FABRIC_TEST_QEMU" = "no-user" ]; then
+      echo "qemu: user networking is unavailable" >&2
+      exit 1
+    fi ;;
+esac
+if [ "$FABRIC_TEST_QEMU" = "base-fail" ]; then
+  echo "qemu: kvm acceleration is unavailable" >&2
+  exit 1
+fi
+cat >/dev/null
+exit 0
+`);
+  await writeFile(mock, `export const kvmUnavailable = async () => undefined;
+export const bootAppend = ({ append, network }) => network === "direct" ? \`\${append} ip=dhcp\` : append;
+export const parentBound = (_name, executable, args) => args;
+export const qemuArguments = () => [];
+`);
+  const result = runNodeChild(`
+    import { registerHooks } from "node:module";
+    import { pathToFileURL } from "node:url";
+    registerHooks({ resolve(specifier, context, next) {
+      return specifier === "./linux-image.ts" && context.parentURL?.endsWith("/packages/guest/src/native-job.ts")
+        ? { url: pathToFileURL(process.env.FABRIC_TEST_LINUX_IMAGE).href, shortCircuit: true } : next(specifier, context);
+    } });
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    const { probeNativeJob, runNativeJob } = await import("@fabric/guest/native-job");
+    const imageDir = process.env.FABRIC_TEST_IMAGE;
+    process.env.FABRIC_TEST_QEMU = "ok";
+    const ok = await probeNativeJob({ imageDir, checkoutHints: false });
+    process.env.FABRIC_TEST_QEMU = "no-user";
+    const absent = await probeNativeJob({ imageDir, checkoutHints: false });
+    let directError;
+    try {
+      await runNativeJob("true", [], { imageDir, network: "direct", workDiskDir: process.env.FABRIC_TEST_WORK,
+        workDiskMiB: 16, checkoutHints: false });
+      directError = null;
+    } catch (error) {
+      directError = { name: error.name, capability: error.capability, message: error.message };
+    }
+    process.env.FABRIC_TEST_QEMU = "base-fail";
+    const broken = await probeNativeJob({ imageDir, checkoutHints: false });
+    console.log(JSON.stringify({ ok, absent, directError, broken }));
+  `, { FABRIC_TEST_LINUX_IMAGE: mock, FABRIC_TEST_IMAGE: image.directory, FABRIC_TEST_WORK: workDir,
+    PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(result.ok.available, true);
+  assert.equal(result.ok.directNetwork, true);
+  assert.equal(result.ok.directNetworkReason, undefined);
+  assert.equal(result.absent.available, true);
+  assert.equal(result.absent.directNetwork, false);
+  assert.match(result.absent.directNetworkReason, /cannot attach a user-mode NIC.*user networking is unavailable/s);
+  assert.equal(result.directError?.name, "FabricUnavailableError");
+  assert.equal(result.directError?.capability, "native-vm");
+  assert.match(result.directError?.message, /cannot attach a user-mode NIC.*user networking is unavailable/s);
+  assert.equal(result.broken.available, false);
+  assert.match(result.broken.reason, /kvm acceleration is unavailable/);
+  assert.match(result.broken.reason, /Install QEMU and util-linux/);
+  await assert.rejects(stat(workDir), { code: "ENOENT" });
+});
+
+test("the VZ probe accepts old helpers for isolated jobs, supports direct jobs on new helpers, and refuses direct jobs before a work disk", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-vz-probe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const image = await fakeNativeImage(t, "arm64");
+  const bin = join(directory, "bin"), workDir = join(directory, "disks");
+  await mkdir(bin);
+  await commandScript(join(bin, "sw_vers"), 'if [ "$1" = "-productVersion" ]; then echo 13.0; fi\nexit 0\n');
+  await commandScript(join(bin, "codesign"), "exit 0\n");
+  const asset = async (name, probe) => {
+    const root = join(directory, `assets-${name}`);
+    const platform = join(root, "native", "darwin-arm64");
+    await mkdir(platform, { recursive: true });
+    const helper = join(platform, "unkernel-vz");
+    await commandScript(helper, `if [ "$1" = "probe" ]; then printf '%s\\n' '${JSON.stringify(probe)}'; exit 0; fi
+echo "unexpected boot" >&2
+exit 2
+`);
+    const bytes = await readFile(helper);
+    await writeFile(join(root, "native", "manifest.json"), JSON.stringify({
+      "darwin-arm64": { "unkernel-vz": { file: "unkernel-vz", sha256: digest(bytes) } } }));
+    return pathToFileURL(root.endsWith("/") ? root : root + "/").href;
+  };
+  const baseProbe = { supported: true, architecture: "arm64", nativeJobProtocol: 3, minCpus: 1, maxCpus: 8, minMemoryBytes: 1, maxMemoryBytes: 1 };
+  const oldBase = await asset("old", baseProbe);
+  const newBase = await asset("new", { ...baseProbe, directNetwork: true });
+  const invalidBase = await asset("invalid", { ...baseProbe, directNetwork: "yes" });
+  const result = runNodeChild(`
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+    const { probeNativeJob, runNativeJob } = await import("@fabric/guest/native-job");
+    const imageDir = process.env.FABRIC_TEST_IMAGE;
+    const old = await probeNativeJob({ imageDir, assetBase: process.env.FABRIC_TEST_OLD, checkoutHints: false });
+    const fresh = await probeNativeJob({ imageDir, assetBase: process.env.FABRIC_TEST_NEW, checkoutHints: false });
+    const invalid = await probeNativeJob({ imageDir, assetBase: process.env.FABRIC_TEST_INVALID, checkoutHints: false });
+    let directError;
+    try {
+      await runNativeJob("true", [], { imageDir, assetBase: process.env.FABRIC_TEST_OLD, network: "direct",
+        workDiskDir: process.env.FABRIC_TEST_WORK, workDiskMiB: 16, checkoutHints: false });
+      directError = null;
+    } catch (error) {
+      directError = { name: error.name, capability: error.capability, message: error.message };
+    }
+    console.log(JSON.stringify({ old, fresh, invalid, directError }));
+  `, { FABRIC_TEST_IMAGE: image.directory, FABRIC_TEST_OLD: oldBase, FABRIC_TEST_NEW: newBase,
+    FABRIC_TEST_INVALID: invalidBase, FABRIC_TEST_WORK: workDir, PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(result.old.available, true);
+  assert.equal(result.old.directNetwork, false);
+  assert.match(result.old.directNetworkReason, /direct networking/i);
+  assert.equal(result.fresh.available, true);
+  assert.equal(result.fresh.directNetwork, true);
+  assert.equal(result.fresh.directNetworkReason, undefined);
+  assert.equal(result.invalid.available, false);
+  assert.match(result.invalid.reason, /Invalid native job helper probe/);
+  assert.equal(result.directError?.name, "FabricUnavailableError");
+  assert.equal(result.directError?.capability, "native-vm");
+  assert.match(result.directError?.message, /does not support direct networking/i);
+  await assert.rejects(stat(workDir), { code: "ENOENT" });
+});
+
+test("the VZ helper probe announces direct NAT support", async () => {
+  const source = await readFile(new URL("../native/vz/unkernel-vz.swift", import.meta.url), "utf8");
+  assert.match(source, /let directNetwork = true/);
 });
 
 test("QEMU attaches each job disk as a virtio-blk device with its serial", async () => {
@@ -1150,6 +1422,30 @@ test("a substituted or sparse supplied work disk is refused without boot or remo
     await releaseWorkDisk(work);
     assert.ok(existsSync(work.path));
   }
+});
+
+vm("native guests get a default route and resolver only with direct networking", async t => {
+  const shared = await mkdtemp(join(tmpdir(), "native-job-direct-mount-"));
+  t.after(() => rm(shared, { recursive: true, force: true }));
+  const inspect = async options => {
+    const result = await runNativeJob("sh", ["-ec", `
+      ls /sys/class/net
+      ip -4 route show default
+      if test -r /etc/resolv.conf; then cat /etc/resolv.conf; fi
+    `], options);
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    return result.stdout.toString();
+  };
+  assert.equal((await inspect({})).trim(), "lo");
+  const direct = await inspect({ network: "direct" });
+  assert.match(direct, /^default via \S+ dev (?!lo\b)\S+/m);
+  assert.match(direct, /^nameserver\s+(?!127\.)\d+(?:\.\d+){3}/m);
+  assert.equal((await inspect({ network: "isolated" })).trim(), "lo");
+  await assert.rejects(inspect({ network: "direct", mounts: [{ host: shared, guest: "/etc/resolv.conf", readOnly: true }] }),
+    /Direct networking cannot mount \/etc\/resolv\.conf/);
+  const mounted = await inspect({ network: "direct", mounts: [{ host: shared, guest: "/etc/resolv.conf.d", readOnly: true }] });
+  assert.match(mounted, /^default via \S+ dev (?!lo\b)\S+/m);
+  assert.match(mounted, /^nameserver\s+(?!127\.)\d+(?:\.\d+){3}/m);
 });
 
 vm("the guest's loopback interface has ::1 and a process lists its children", async () => {

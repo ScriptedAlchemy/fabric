@@ -3,8 +3,10 @@ import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import type { GuestNetwork } from "@fabric/contract";
 import { wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { PeerJobWriter } from "@fabric/contract/peer";
+import { guestNetworkOptions } from "@fabric/guest/boot-options";
 import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kernel-info";
 import { execPiped } from "@fabric/guest/run";
@@ -27,6 +29,7 @@ type WriteOutput = (bytes: Uint8Array) => void | Promise<void>;
 export interface GuestRequest {
   command: Command;
   size: GuestSize;
+  network?: GuestNetwork;
   /** An uncompressed root filesystem tar. Only a native VM starts from one. */
   root?: string;
   cwd?: string;
@@ -42,6 +45,7 @@ export interface GuestIo {
   stdout: WriteOutput;
   stderr: WriteOutput;
   onStdin?: (writer: PeerJobWriter) => void;
+  onDispatch?: () => void;
   report: (line: string) => void;
 }
 type Machine = typeof import("@fabric/guest/machine");
@@ -86,8 +90,8 @@ export async function prepareWasm() {
   }
 }
 
-export async function localWasm({ command, size, cwd, env, user, timeoutMs }: GuestRequest,
-  { signal: cancelled, stdout, stderr, onStdin }: GuestIo, access: { direct: boolean; project: string | undefined } = { direct: false, project: undefined }) {
+export async function localWasm({ command, size, cwd, env, user, timeoutMs, network }: GuestRequest,
+  { signal: cancelled, stdout, stderr, onStdin, onDispatch }: GuestIo, project?: string) {
   const started = performance.now();
   const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
   const signal = timeout ? AbortSignal.any([cancelled, timeout]) : cancelled;
@@ -105,12 +109,10 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
   let result, observed, jit, bootMs, execMs, startupMs;
   let stopMs = 0;
   try {
-    vm = await machine.boot(kernel, { memoryMiB, cpus, signal,
-      ...(access.direct && { net: { kind: "net", backend: { kind: "direct" }, hostLoopback: false } }),
-    });
-    if (access.project) {
+    vm = await machine.boot(kernel, { memoryMiB, cpus, signal, ...guestNetworkOptions(network) });
+    if (project) {
       const { nodeFs } = await import("@fabric/guest/filesystem");
-      await vm.mount("/workspace", nodeFs(access.project));
+      await vm.mount("/workspace", nodeFs(project));
     }
     const probe = await vm.exec(...guestProbe, { signal });
     if (probe.exitCode !== 0) throw new Error(`Could not read Wasm guest CPU and memory: ${probe.stderr}`);
@@ -122,6 +124,8 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs }: Gu
     startupMs = process.uptime() * 1000;
     const options = { signal, ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }) };
     const args = ["-c", execCommand, "fabric", ...command];
+    signal.throwIfAborted();
+    onDispatch?.();
     result = await execPiped(vm, shell, args, { ...options, onStdin,
       onOutput: (stream, bytes) => (stream === "stdout" ? stdout : stderr)(bytes) });
     signal.throwIfAborted();
@@ -171,8 +175,8 @@ export async function nativeGuest([file, ...args]: Command, options: NativeGuest
 /** A real build or test suite outlasts the 60 s a native job gets by default. */
 const localNativeTimeoutMs = 3_600_000;
 
-export async function localNative({ command, size, root, cwd, env, user, timeoutMs = localNativeTimeoutMs }: GuestRequest,
-  { signal, stdout, stderr, report, onStdin }: GuestIo, mounts?: NativeGuestOptions["mounts"], image?: ContainerImage) {
+export async function localNative({ command, size, root, cwd, env, user, network, timeoutMs = localNativeTimeoutMs }: GuestRequest,
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, mounts?: NativeGuestOptions["mounts"], image?: ContainerImage) {
   await using roots = new AsyncDisposableStack();
   let prepared;
   if (root !== undefined || image !== undefined) {
@@ -186,7 +190,9 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
   let startupMs: number | undefined;
   let commandStarted = false;
   const { usage, ...guest } = await nativeGuest(command, { ...resources, ...size, signal, timeoutMs, maxOutputBytes: 0, onStdout: stdout, onStderr: stderr,
+    ...(network !== undefined && { network }),
     onEvent: event => {
+      if (event.type === "exec") onDispatch?.();
       if (event.type !== "started") return;
       startupMs = process.uptime() * 1000;
       commandStarted = typeof event.pid === "number";
@@ -196,7 +202,7 @@ export async function localNative({ command, size, root, cwd, env, user, timeout
     ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }),
     ...(prepared && { root: prepared }) });
   const { userMs, systemMs, maxRssKiB } = usage;
-  const result = { ...guest, timings: { ...guest.timings, ...(startupMs !== undefined && { startupMs }) },
+  const result = { ...guest, commandStarted, timings: { ...guest.timings, ...(startupMs !== undefined && { startupMs }) },
     usage: commandStarted ? { cpuMs: userMs + systemMs, ...(maxRssKiB !== undefined && { maxRssKiB }) } : undefined };
   if (!prepared) return result;
   const { sha256, cache } = prepared;

@@ -202,6 +202,47 @@ test("a provider refuses a guest job for another instruction set before it start
   assert.match(refused.refusal.message, new RegExp(`runs linux/${own} guests and the job needs linux/${other}`));
 });
 
+test("a hand-built pinned direct guest is refused before reservation, work-disk allocation or boot", async t => {
+  const native = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) };
+  const started = [];
+  let allocations = 0, memoryReads = 0;
+  const provider = await providerFixture(t, { guestBackends: [wasmBackend, native],
+    workDisks: { allocate() { allocations++; throw Error("unexpected work disk"); } },
+    readAvailableMemoryMiB() { memoryReads++; return 65_536; },
+    startGuest(job) { started.push(job.network); return {}; },
+  });
+  const where = { kind: "provider", id: provider.key.id };
+  const refused = await provider.submit({ where, backend: "native-vm", network: "direct" });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.refusal.name, "DirectGuestNetworkDisabled");
+  assert.match(refused.refusal.message, /--allow-guest-network/);
+  assert.equal(provider.server.active.size, 0);
+  assert.equal(memoryReads, 0);
+  assert.equal(allocations, 0);
+  assert.deepEqual(started, []);
+
+  const isolated = (await events(await provider.submit({ where, backend: "wasm", network: "isolated" }))).at(-1);
+  assert.equal(isolated.status, "done", JSON.stringify(isolated));
+  assert.equal(isolated.receipt.network, "isolated");
+  assert.deepEqual(started, ["isolated"]);
+});
+
+test("the peer guest client reports an isolated or unmarked receipt for a direct request as lost", async t => {
+  const provider = await providerFixture(t);
+  const client = provider.client();
+  const submit = client.submit.bind(client);
+  let network;
+  t.mock.method(client, "submit", (target, start, options) => submit(target, {
+    ...start, job: { ...start.job, network },
+  }, options));
+  for (network of [undefined, "isolated"]) {
+    const result = await client.runGuest(provider.address, provider.token,
+      { isolation: "guest", where: { kind: "provider", id: provider.key.id }, command: "work", network: "direct" },
+      t.signal, () => {}, { id: randomUUID(), grants: [] });
+    assert.deepEqual(result, { status: "lost", provider: provider.key.id, reason: "Guest receipt does not match the submission" });
+  }
+});
+
 test("provider deadline returns a terminal outcome after releasing its CPU and RAM reservation", { timeout: 10000 }, async t => {
   const provider = await providerFixture(t, { limits: { maxSeconds: 0.05 }, startGuest: (job, { signal }) => job.command === "sleep"
     ? new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })) : {} });
@@ -318,4 +359,37 @@ test("provider outcomes preserve adapter truncation and any additional capture t
     assert.equal(result.stderr.length, 1_048_576);
     assert.deepEqual(result.truncated, { stdout: true, stderr: true });
   });
+});
+
+test("guest receipts carry filesystem totals only for mounted jobs", async t => {
+  const id = randomUUID();
+  const provider = await providerFixture(t, { startGuest: job => ({
+    filesystem: job.mounts?.length ? { readBytes: 12, writeBytes: 7 } : { readBytes: 99, writeBytes: 99 },
+  }) });
+  const unmounted = (await events(await provider.submit())).at(-1);
+  assert.equal(unmounted.status, "done");
+  assert.equal("filesystem" in unmounted.receipt, false);
+
+  const grant = {
+    export: "fixtures", mode: "ro", job: id, exporter: provider.key.id, url: provider.url,
+    token: "token", expiresAt: Date.now() + 60_000,
+  };
+  const mounts = [{ export: "fixtures", at: "/work", mode: "ro" }];
+  const mounted = (await events(await provider.submit({ mounts }, { id, mountGrants: [grant] }))).at(-1);
+  assert.equal(mounted.status, "done");
+  assert.deepEqual(mounted.receipt.filesystem, { readBytes: 12, writeBytes: 7 });
+
+  const zeroProvider = await providerFixture(t, { startGuest: () => ({ filesystem: { readBytes: 0, writeBytes: 0 } }) });
+  const zeroId = randomUUID();
+  const zeroGrant = { ...grant, job: zeroId, exporter: zeroProvider.key.id, url: zeroProvider.url };
+  const zero = (await events(await zeroProvider.submit({ mounts }, { id: zeroId, mountGrants: [zeroGrant] }))).at(-1);
+  assert.equal(zero.status, "done");
+  assert.deepEqual(zero.receipt.filesystem, { readBytes: 0, writeBytes: 0 });
+
+  const unavailableProvider = await providerFixture(t, { startGuest: () => ({}) });
+  const unavailableId = randomUUID();
+  const unavailableGrant = { ...grant, job: unavailableId, exporter: unavailableProvider.key.id, url: unavailableProvider.url };
+  const unavailable = (await events(await unavailableProvider.submit({ mounts }, { id: unavailableId, mountGrants: [unavailableGrant] }))).at(-1);
+  assert.equal(unavailable.status, "done");
+  assert.equal("filesystem" in unavailable.receipt, false);
 });

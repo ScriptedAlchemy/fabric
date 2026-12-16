@@ -84,7 +84,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
     for (const line of synopsis) assert.ok(line === `  fabric ${command}` || line.startsWith(`  fabric ${command} `), `${args.join(" ")}: ${line}`);
     for (const note of notes) assert.match(result.stdout, note, args.join(" "));
     if (command !== "run") assert.doesNotMatch(result.stdout, /local prefers|Run reports/, args.join(" "));
-    if (command !== "share" && command !== "unshare") assert.doesNotMatch(result.stdout, /--allow/, args.join(" "));
+    if (command !== "share" && command !== "unshare") assert.doesNotMatch(result.stdout, /--allow(?!-guest-network)/, args.join(" "));
   }
 });
 

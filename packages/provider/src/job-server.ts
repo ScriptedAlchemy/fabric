@@ -17,6 +17,7 @@ import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contrac
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
+import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
 import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { WorkDisk } from "@fabric/guest/work-disk";
@@ -35,6 +36,7 @@ export interface GuestExecutionJob {
   cwd?: GuestJob["cwd"];
   user?: GuestJob["user"];
   backend?: GuestJob["backend"];
+  network?: GuestJob["network"];
   workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: GuestJob["workspaceChanges"];
   root?: { image: string };
@@ -58,6 +60,7 @@ export interface GuestExecutionResult {
     linuxMemTotalMiB?: number | undefined;
   } };
   transfers?: readonly JobTransfer[];
+  filesystem?: GuestReceipt["filesystem"];
   timing?: { bootMs: number | undefined; execMs: number; stopMs: number };
 }
 
@@ -125,6 +128,9 @@ export interface JobServerOptions {
   workspaceStream?: WorkspaceStream;
   /** Available local guest backends. With no adapter, this server serves only workspace jobs. */
   guestBackends?: readonly GuestReceipt["backend"][];
+  allowGuestNetwork?: boolean;
+  nativeDirectNetwork?: boolean;
+  nativeDirectNetworkReason?: string;
   roots?: GuestRoots;
   /** Allocates the disk of each guest job that runs in a native VM, before the job is admitted. */
   workDisks?: { allocate(signal: AbortSignal): Promise<WorkDisk> };
@@ -357,7 +363,8 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; 
 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
-  host = {}, workspaceStream, guestBackends, files, roots, workDisks, readAvailableMemoryMiB, connectSpanPeer }: JobServerOptions) {
+  host = {}, workspaceStream, guestBackends, allowGuestNetwork, nativeDirectNetwork, nativeDirectNetworkReason,
+  files, roots, workDisks, readAvailableMemoryMiB, connectSpanPeer }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
@@ -519,6 +526,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const memoryMiB = job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0;
     const mustUseWasm = job.isolation === "guest" && !job.root && !job.architecture && (job.backend === "wasm" ||
       job.backend === undefined && (nativeVmUnsupported({ memoryMiB }) !== undefined ||
+        job.network === "direct" && nativeDirectNetwork !== true ||
         !guestBackends?.some(backend => backend.kind === "native-vm")));
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
     return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB, native: job.isolation === "guest" && !mustUseWasm,
@@ -538,6 +546,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
     function prepareGuest(): ExecuteJob {
       if (!startGuest || !guestBackends || !guestBackend || job.isolation !== "guest") throw bad("A guest submission carries a guest job");
+      if (job.network === "direct" && allowGuestNetwork !== true) {
+        throw failure(403, "DirectGuestNetworkDisabled", "Direct guest networking is disabled on this provider. Start it with --allow-guest-network to enable it");
+      }
+      if (job.network === "direct") {
+        const conflict = directNetworkMountConflict(job.mounts ?? []);
+        if (conflict !== undefined) throw bad(`Direct networking cannot mount ${conflict}: it would cover ${directNetworkResolverPath}`);
+        const requiresNative = job.backend === "native-vm" || job.root !== undefined || job.architecture !== undefined;
+        if (requiresNative && nativeDirectNetwork !== true) {
+          throw bad(nativeDirectNetworkReason ?? "This provider's native launcher does not support direct networking");
+        }
+      }
       const executeGuest = startGuest;
       const backends = guestBackends;
       const defaultBackend = guestBackend;
@@ -564,7 +583,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       }
       if (memoryMiB < 64 || memoryMiB > config.maxMemoryMiB) throw bad(`memoryMiB must be 64 to ${config.maxMemoryMiB}`);
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,
-        env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user };
+        env: executionEnvironment(job.env), input: job.input, cwd: job.cwd, user: job.user,
+        ...(job.network !== undefined && { network: job.network }) };
       const mounts = job.mounts?.length ? grantedMounts(grants, job.mounts, id) : undefined;
       return async (cpus, context, send, root, workDisk, span) => {
         send({ type: "accepted", job: id, provider: self });
@@ -586,11 +606,13 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         if (span?.failure) throw span.failure;
         const direct = await span?.finish();
         const receipt = parseReceipt({ kind: "guest", job: id, provider: { id: self, name: hostName },
+          ...(job.network !== undefined && { network: job.network }),
           backend: result.backend ?? defaultBackend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
           ...(root && { root: root.receipt }),
           ...(mounts && { mounts: job.mounts }),
+          ...(mounts && result.filesystem && { filesystem: result.filesystem }),
           transfers: [transfer, ...(root?.transfer ? [root.transfer] : []), ...(result.transfers ?? []), ...(direct ?? [])],
           decided: { provider: job.where.kind === "provider" ? "pinned" : "first-fit", backend: backend ? "pinned" : "provider-rule" } });
         if (!receipt.ok) throw Error(`Invalid guest receipt at ${receipt.error.path}. ${receipt.error.message}`);

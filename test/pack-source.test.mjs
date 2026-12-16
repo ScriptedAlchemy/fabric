@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { copyCompiled, publishedManifest } from "../scripts/pack.mjs";
+import { copyCompiled, publishedManifest, stageNativeSetup } from "../scripts/pack.mjs";
 import { published, root, selectedPackages } from "../scripts/package-scope.mjs";
 import { buildArguments } from "../scripts/build-packages.mjs";
 import { createPrerelease } from "../scripts/github-release.mjs";
@@ -129,7 +129,7 @@ test("release packing rejects conflicting versions and invalid preview locations
   const preview = { repository: "local/fabric", sha };
   const pack = options => publishedManifest(source, [], options);
   assert.throws(() => pack({ experimental, preview }), /either/);
-  assert.throws(() => pack({ experimental: "0.0.0" }), /experimental build version/);
+  assert.throws(() => pack({ experimental: "0.0.0" }), /experimental or RC build version/);
   assert.throws(() => pack({ preview: { ...preview, sha: "abc" } }), /full commit SHA/);
   assert.throws(() => pack({ preview: { ...preview, repository: "local/.." } }), /owner\/repository/);
   for (const origin of ["https://example.com", "http://0.0.0.0:8080", "http://127.0.0.1:65536", "http://127.0.0.1:80/path"]) {
@@ -172,6 +172,43 @@ test("manual releases require a private repository and known base, disclose chan
   for (const text of ["uncommitted changes", build.notes, sha, kernel, assets[0], "shasum -a 256 -c SHA256SUMS"]) {
     assert.ok(notes.includes(text), text);
   }
+});
+
+test("native setup stages its scripts and source trees without tests or build outputs", t => {
+  const { directory } = fixture(t);
+  const source = join(directory, "source");
+  const stage = join(directory, "stage");
+  const write = (path, text = "input\n", options) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, options);
+  };
+  const scripts = ["build-native-vm-image.sh", "build-native-vm-images.mjs", "build-native.mjs",
+    "native-image-check.mjs", "build-span.mjs", "federation-inputs.mjs"];
+  for (const script of scripts) write(join(source, "scripts", script), "input\n", script.endsWith(".sh") ? { mode: 0o755 } : undefined);
+  for (const tree of ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"]) {
+    write(join(source, tree, "input.txt"));
+  }
+  write(join(source, "native/vm-image/agent/agent_test.go"));
+  write(join(source, "native/vm-image/build/output"));
+  write(join(source, "native/span/test/proof.sh"));
+  write(join(source, "native/span/testdata/frames.json"));
+  write(join(source, "native/span/shim/stub.bin"));
+  write(join(source, "native/rdma/engine.o"));
+  write(join(source, "native/peer-link/addon.node"));
+  stageNativeSetup(stage, source);
+  const files = readdirSync(stage, { recursive: true }).map(path => path.replaceAll("\\", "/"));
+  for (const script of scripts) assert.ok(files.includes(`setup/scripts/${script}`), script);
+  for (const tree of ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"]) {
+    assert.ok(files.includes(`setup/${tree}/input.txt`), tree);
+  }
+  assert.ok(statSync(join(stage, "setup/scripts/build-native-vm-image.sh")).mode & 0o100, "scripts keep executable mode");
+  for (const file of ["setup/native/vm-image/agent/agent_test.go", "setup/native/vm-image/build/output",
+    "setup/native/span/test/proof.sh", "setup/native/span/testdata/frames.json",
+    "setup/native/span/shim/stub.bin", "setup/native/rdma/engine.o", "setup/native/peer-link/addon.node"]) {
+    assert.ok(!files.includes(file), file);
+  }
+  assert.ok(!files.some(file => file.endsWith("_test.go")));
+  assert.ok(!files.some(file => /(?:^|\/)build\//.test(file)));
 });
 
 test("packing a warm build excludes deleted modules, declarations and stale subdirectories", { timeout: 15_000 }, t => {
@@ -226,3 +263,27 @@ for (const missing of [".js", ".d.ts"]) {
     });
   });
 }
+
+test("release packaging accepts RC versions but rejects malformed prerelease versions", () => {
+  const source = workspace("cli");
+  const pack = version => publishedManifest(source, [], { experimental: version });
+  const rc = `0.0.0-rc.${timestamp}.g${sha.slice(0, 12)}`;
+  const manifest = pack(rc);
+  assert.equal(manifest.version, rc);
+  assert.equal(manifest.private, true);
+  assert.equal(
+    manifest.dependencies["@fabric/contract"],
+    `file:./fabric-contract-${rc}.tgz`,
+  );
+  for (const version of [
+    "0.0.0-rc",
+    "0.0.0-rc.20261215T012345Z",
+    "0.0.0-RC.20261215T012345Z.gabcdef012345",
+    "0.0.0-rc.2026-12-15T01:23:45Z.gabcdef012345",
+    `0.0.0-rc.${timestamp}.G${sha.slice(0, 12)}`,
+    `0.0.0-rc.${timestamp}.g${sha.slice(0, 11)}`,
+    "1.0.0-rc.20261215T012345Z.gabcdef012345",
+  ]) {
+    assert.throws(() => pack(version), /experimental or RC build version with UTC timestamp and commit/, version);
+  }
+});

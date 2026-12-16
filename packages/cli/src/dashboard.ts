@@ -6,6 +6,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import type { Control } from "./exposes/control.ts";
 import { manifestUrl } from "./build-dir.ts";
 import { dashboardPage, dashboardScript, dashboardStyle } from "./dashboard-page.ts";
+import { jobHighlights } from "./job-summary.ts";
 
 const hash = (body: string) => "'sha256-" + createHash("sha256").update(body).digest("base64") + "'";
 const policy = `default-src 'none'; script-src ${hash(dashboardScript)}; style-src ${hash(dashboardStyle)}; ` +
@@ -32,8 +33,10 @@ export async function serveDashboard(control: Control) {
     try {
       const path = req.url ?? "";
       const id = /^\/logs\/([a-f0-9-]{36})$/.exec(path)?.[1];
-      if (path === "/jobs") res.end(JSON.stringify(await control.jobs()));
-      else if (path === "/machines") res.end(JSON.stringify(await control.status()));
+      if (path === "/jobs") {
+        const jobs = await control.jobs();
+        res.end(JSON.stringify(jobs.map(job => ({ ...job, highlights: jobHighlights(job) }))));
+      } else if (path === "/machines") res.end(JSON.stringify(await control.status()));
       else if (path === "/storage") res.end(JSON.stringify(await control.storage()));
       else if (id) {
         const output = await control.logs(id);

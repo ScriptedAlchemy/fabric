@@ -16,6 +16,7 @@ function expectedRunner(source, workerSource = "") {
   if (imports(source, /^(?:unkernel_remote|fabric_[0-9a-f]{64})\//)
       || /\.loadRemote\s*\(/.test(source)
       || remote.test(source)
+      || /\.capabilities\.load\s*\(/.test(source)
       || remote.test(workerSource)
       || (imports(source, /^@module-federation\//) && /\bfabricRemotes\s*\(/.test(source) && /\.submit\s*\(/.test(source))) {
     return { directory: "test/rstest/federation/", runner: "@rstest/core" };

@@ -263,7 +263,9 @@ test("submitted job exposes its ID, placement failure and diagnostics independen
   assert.equal(result.exitCode, 1);
   assert.deepEqual(result.stdout, Buffer.alloc(0));
   assert.match(result.diagnostics, /No running Fabric provider/);
-  assert.equal((await fabric.inspect(id)).state, "failed");
+  const refused = await fabric.inspect(id);
+  assert.equal(refused.state, "refused");
+  assert.equal(refused.exitCode, undefined);
   assert.equal((await fabric.jobs())[0]!.id, id);
   assert.deepEqual(await fabric.logs(id), Buffer.alloc(0));
 });

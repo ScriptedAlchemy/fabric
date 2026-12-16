@@ -94,11 +94,11 @@ function buildShim(out, name, sourceFiles) {
   if (compilerWorks("aarch64-linux-gnu-gcc")) {
     return buildShimNative(out, name, sourceFiles, "aarch64-linux-gnu-gcc");
   }
-  if (spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0) {
-    return buildShimDocker(out, name, sourceFiles);
-  }
   if (spawnSync("zig", ["version"]).status === 0) {
     return buildShimNative(out, name, sourceFiles, "zig", ["cc", "-target", "aarch64-linux-musl"]);
+  }
+  if (spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0) {
+    return buildShimDocker(out, name, sourceFiles);
   }
   throw new Error("needs aarch64-linux-gnu-gcc, Docker or Zig to build the static Span shims");
 }

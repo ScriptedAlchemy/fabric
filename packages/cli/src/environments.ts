@@ -15,7 +15,7 @@ import { writeOutput } from "./output.ts";
 import { projectDirectory } from "./project.ts";
 import { history } from "./jobs.ts";
 import { claimActorDispatch, environmentExecEnded, environmentExecPreflight } from "./sdk-actor.ts";
-import { environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
+import { duration, environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
 
 function count(args: string[], n: number) {
   if (args.length !== n) throw new UsageError(environmentUsage);
@@ -97,13 +97,15 @@ async function manage(action: string, args: string[], directory: string, signal:
   }
   if (action === "create") {
     const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-      from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" }, cpus: { type: "string" }, "memory-mib": { type: "string" },
+      from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" },
+      cpus: { type: "string" }, "memory-mib": { type: "string" }, "idle-timeout": { type: "string" }, network: { type: "string" },
     } });
     count(positionals, 1);
     for (const flag of ["cpus", "memory-mib"] as const) {
       const value = values[flag];
       if (value !== undefined && !/^\d+$/.test(value)) throw new UsageError(`--${flag} needs a whole number.`);
     }
+    const idleTimeoutMs = values["idle-timeout"] === undefined ? undefined : duration("idle-timeout", values["idle-timeout"]);
     const from = values.from === undefined ? undefined : await projectDirectory(values.from).catch(error => {
       if (error instanceof UsageError || error.code === "ENOENT" || error.code === "ENOTDIR") {
         throw new UsageError("--from needs an existing project directory separate from your home and Fabric state. Omit --from for an empty workspace.");
@@ -113,6 +115,7 @@ async function manage(action: string, args: string[], directory: string, signal:
     await createEntry(entryPath(directory, positionals[0]!), "environment", parseConfig({
       image: values.image, backend: values.backend, provider: values.on, cpus: values.cpus === undefined ? undefined : Number(values.cpus),
       memoryMiB: values["memory-mib"] === undefined ? undefined : Number(values["memory-mib"]),
+      idleTimeoutMs, ...(values.network !== undefined && { network: values.network }),
     }), signal, from);
     return;
   }
@@ -201,7 +204,7 @@ export async function environmentCommand(args: string[], signal: AbortSignal): P
   const workload = createHash("sha256").update(JSON.stringify([record.id, command])).digest("hex");
   using store = await history().catch(notDispatched);
   return await store.track({
-    program: basename(command[0]!), placement: record.provider ?? "local provider", workload, network: "isolated",
+    program: basename(command[0]!), placement: record.provider ?? "local provider", workload, network: record.network ?? "isolated",
     reason: `The command runs in named environment ${name} on its selected provider.`,
     requested: { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) },
   }, signal, async job => {

@@ -9,7 +9,7 @@ export const federationDirectory = resolve(checkoutRoot, configuredFederationDir
 export const federationStamp = ".fabric-inputs";
 const outputs = ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html"];
 
-async function buildEnvironment(root) {
+export async function buildEnvironment(root = checkoutRoot) {
   const env = { ...process.env, NODE_ENV: process.env.NODE_ENV || "production" };
   const mode = env.NODE_ENV;
   if ([".env", ".env.local", `.env.${mode}`, `.env.${mode}.local`].some(file => existsSync(join(root, file)))) {
@@ -19,8 +19,21 @@ async function buildEnvironment(root) {
   return env;
 }
 
+export function resolveBuildPaths(root, env) {
+  return {
+    directory: resolve(root, env.UNKERNEL_BUILD_DIR ?? "dist"),
+    kernelFile: resolve(root, env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm"),
+  };
+}
+
+export async function buildConfiguration(root = checkoutRoot) {
+  const env = await buildEnvironment(root);
+  return { env, ...resolveBuildPaths(root, env) };
+}
+
 export async function federationInputs(root = checkoutRoot) {
   const env = await buildEnvironment(root);
+  const { directory } = resolveBuildPaths(root, env);
   const { UNKERNEL_KERNEL_FILE, UNKERNEL_STATE_FILE, UNKERNEL_STARTUP_FILE } = env;
   const inputs = [
     "package.json", "package-lock.json", "rsbuild.config.mjs",
@@ -54,7 +67,7 @@ export async function federationInputs(root = checkoutRoot) {
     }
   }
   for (const path of inputs.sort()) add(path);
-  return { digest: hash.digest("hex"), directory: resolve(root, env.UNKERNEL_BUILD_DIR ?? "dist") };
+  return { digest: hash.digest("hex"), directory };
 }
 
 export async function federationStatus(directory = federationDirectory) {

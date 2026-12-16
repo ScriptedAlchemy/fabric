@@ -84,6 +84,9 @@ export interface BinaryInput {
   readonly base64: string;
 }
 
+/** Guests are isolated when no network mode is specified. */
+export type GuestNetwork = "isolated" | "direct";
+
 interface JobCommon {
   readonly command: string;
   readonly args?: readonly string[];
@@ -97,6 +100,7 @@ export interface GuestJob extends JobCommon {
   readonly isolation: "guest";
   readonly where: GuestPlacement;
   readonly backend?: "native-vm" | "wasm";
+  readonly network?: GuestNetwork;
   readonly memoryMiB?: number;
   readonly cwd?: string;
   readonly user?: string | number;
@@ -115,6 +119,7 @@ export interface ProcessJob extends JobCommon {
   readonly root?: never;
   readonly architecture?: never;
   readonly backend?: never;
+  readonly network?: never;
   readonly memoryMiB?: never;
   readonly user?: never;
 }
@@ -135,6 +140,12 @@ export interface JobTimings {
   readonly stopMs: number;
 }
 
+/** Completed export-file payload bytes observed by one guest job. */
+export interface GuestFilesystemPayload {
+  readonly readBytes: number;
+  readonly writeBytes: number;
+}
+
 export interface JobDecisions {
   readonly provider: "pinned" | "workspace-owner" | "first-fit";
   readonly backend: "pinned" | "provider-rule";
@@ -153,6 +164,7 @@ interface ReceiptCommon {
 export interface GuestReceipt extends ReceiptCommon {
   readonly kind: "guest";
   readonly backend: NativeVmBackend | WasmBackend;
+  readonly network?: GuestNetwork;
   /** Observed inside the guest. These values never repeat the job request. */
   readonly placement: {
     readonly onlineCpus: number;
@@ -160,6 +172,8 @@ export interface GuestReceipt extends ReceiptCommon {
     readonly memoryMiB: number;
   };
   readonly mounts?: readonly Mount[];
+  /** Actual file payload bytes transferred through this job's Fabric exports. */
+  readonly filesystem?: GuestFilesystemPayload;
   /** Present when the provider rule preferred native-vm and ran the job in Wasm instead. */
   readonly fallback?: { readonly from: "native-vm"; readonly why: string };
   /**
@@ -175,6 +189,7 @@ export interface ProcessReceipt extends ReceiptCommon {
   readonly kind: "process";
   readonly backend: ProcessBackend;
   readonly cwd: WorkspacePath;
+  readonly network?: never;
   readonly placement?: never;
 }
 
@@ -278,6 +293,8 @@ export interface ProviderCapabilities {
     readonly artifactManifest: Sha256;
   };
   readonly backends: readonly Backend[];
+  /** The operator explicitly permits guests to use this provider's network. */
+  readonly directNetworking?: true;
   /** A detected native backend can still refuse jobs when it cannot allocate work disks. */
   readonly nativeAdmissionRefusal?: string;
   readonly unavailable: readonly {
@@ -292,6 +309,13 @@ export interface ProviderCapabilities {
     readonly maxSeconds: number;
   };
   readonly workspaces: readonly WorkspaceName[];
+  readonly publishedReleases?: readonly PublishedRelease[];
+}
+
+export interface PublishedRelease {
+  readonly publisher: PublisherId;
+  readonly artifactManifest: Sha256;
+  readonly capabilities: ArtifactManifest["capabilities"];
 }
 
 export interface Offer {

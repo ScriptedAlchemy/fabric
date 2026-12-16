@@ -2,6 +2,7 @@ import type { AdoptOptions, FabricRemoteGate } from "@fabric/client";
 import { untilAbort } from "@fabric/client/abort";
 import { peerRelease } from "@fabric/client/release/peer";
 import { ReleaseRefused } from "@fabric/client/release/refusal";
+import type { ProviderId } from "@fabric/contract";
 import { declaredLinks } from "@fabric/contract/transports";
 import { PeerSessions } from "@fabric/peer";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
@@ -12,13 +13,26 @@ import { machineStatus } from "./status.ts";
 export async function adoptFrom(gate: FabricRemoteGate, from: string, digest: string,
   { home = fabricHome(), ...options }: AdoptOptions & { home?: string } = {}) {
   const { signal } = options;
-  const { registry, self } = await untilAbort(() => discoverMembership(home), signal);
+  const membership = await untilAbort(() => discoverMembership(home), signal);
+  const machine = releaseProvider(membership, from);
+  return adoptProviderRelease(gate, membership, machine.id, digest, { home, ...options });
+}
+
+type Membership = Awaited<ReturnType<typeof discoverMembership>>;
+
+export function releaseProvider({ registry }: Membership, from: string) {
   const matches = registry.list().map(machineStatus).filter(machine => machine.name === from || machine.id === from);
   const machine = matches[0];
   if (!machine) throw new Error(`No ready provider named ${JSON.stringify(from)}. Check fabric status or use the provider ID.`);
   if (matches.length > 1) throw new Error(`Multiple providers match ${JSON.stringify(from)}. Use a provider ID from fabric status --json.`);
   if (machine.state !== "ready") throw new Error(`Provider ${machine.id} is unreachable. ${machine.why} ${machine.fix ?? "Check fabric status."}`);
-  const target = registry.target(machine.id);
+  return machine;
+}
+
+export async function adoptProviderRelease(gate: FabricRemoteGate, { registry, self }: Membership,
+  provider: ProviderId, digest: string, { home, ...options }: AdoptOptions & { home: string }) {
+  const { signal } = options;
+  const target = registry.target(provider);
   if (!target) throw new Error("The provider left before the release could be read.");
   const key = await untilAbort(() => providerIdentity(home), signal);
   if (key.id !== self.id) throw new Error("Local provider identity changed.");

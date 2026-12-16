@@ -71,6 +71,27 @@ test("parseJob rejects multi-machine and mixed-isolation fields", () => {
   for (const [input, path] of cases) errorAt(parseJob(input), path);
 });
 
+test("networking is optional on guest jobs and receipts and forbidden on process jobs and receipts", () => {
+  for (const network of ["isolated", "direct"]) {
+    assert.deepEqual(parseJob({ ...guestJob, network }), { ok: true, value: { ...guestJob, network } });
+    assert.deepEqual(parseReceipt({ ...guestReceipt, network }), { ok: true, value: { ...guestReceipt, network } });
+    errorAt(parseJob({ ...processJob, network }), "$.network");
+    errorAt(parseReceipt({ ...processReceipt, network }), "$.network");
+  }
+  for (const network of [false, true, null, "", "bridge"]) {
+    errorAt(parseJob({ ...guestJob, network }), "$.network");
+    errorAt(parseReceipt({ ...guestReceipt, network }), "$.network");
+  }
+});
+
+test("provider capabilities advertise direct networking only as an explicit opt-in", () => {
+  const enabled = { ...providerCapabilities, directNetworking: true };
+  assert.deepEqual(parseProviderCapabilities(enabled), { ok: true, value: enabled });
+  for (const directNetworking of [false, null, 1, "true"]) {
+    errorAt(parseProviderCapabilities({ ...providerCapabilities, directNetworking }), "$.directNetworking");
+  }
+});
+
 test("parseJob rejects malformed common fields at the first path", () => {
   errorAt(parseJob({ ...guestJob, command: 7, cpus: 0 }), "$.command");
   errorAt(parseJob({ ...guestJob, args: ["ok", 7] }), "$.args[1]");
@@ -239,6 +260,31 @@ test("parseReceipt separates guest and process observations", () => {
   const { platform: _, ...unplatformed } = image;
   errorAt(parseReceipt({ ...rooted, root: { ...rooted.root, image: unplatformed } }), "$.root.image.platform");
   errorAt(parseReceipt({ ...rooted, root: { ...rooted.root, image: { ...image, platform: "linux/arm/v7" } } }), "$.root.image.platform");
+});
+
+test("guest receipt filesystem counts are nonnegative safe integers", () => {
+  const filesystem = { readBytes: 0, writeBytes: Number.MAX_SAFE_INTEGER };
+  const receipt = { ...guestReceipt, filesystem };
+  assert.deepEqual(parseReceipt(receipt), { ok: true, value: receipt });
+  const combined = { ...guestReceipt, network: "direct", filesystem };
+  assert.deepEqual(parseReceipt(combined), { ok: true, value: combined });
+
+  for (const bad of [
+    { readBytes: -1, writeBytes: 0 },
+    { readBytes: 0, writeBytes: -0.5 },
+    { readBytes: 1.5, writeBytes: 0 },
+    { readBytes: Number.MAX_SAFE_INTEGER + 1, writeBytes: 0 },
+    { readBytes: "4", writeBytes: 0 },
+    { readBytes: null, writeBytes: 0 },
+  ]) {
+    const path = "readBytes" in bad && typeof bad.readBytes !== "number" || bad.readBytes < 0 || !Number.isSafeInteger(bad.readBytes)
+      ? "$.filesystem.readBytes" : "$.filesystem.writeBytes";
+    errorAt(parseReceipt({ ...guestReceipt, filesystem: bad }), path);
+  }
+
+  errorAt(parseReceipt({ ...guestReceipt, filesystem: { readBytes: 1 } }), "$.filesystem.writeBytes");
+  errorAt(parseReceipt({ ...guestReceipt, filesystem: { readBytes: 1, writeBytes: 2, extra: 3 } }), "$.filesystem.extra");
+  errorAt(parseReceipt({ ...processReceipt, filesystem: { readBytes: 1, writeBytes: 2 } }), "$.filesystem");
 });
 
 test("job receipts require actual links and identify the transfer each link carried", () => {

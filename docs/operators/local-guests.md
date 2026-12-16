@@ -4,7 +4,7 @@
 
 The output below came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
 
-The examples use the original explicit `-- COMMAND` form. [Project commands](../project-commands.md) add automatic mounts, job history and an opt-in network for local Wasm guests.
+The examples use the original explicit `-- COMMAND` form. [Project commands](../project-commands.md) add automatic mounts, job history and `--network direct` access when the placement is explicit and the provider opts in with `--allow-guest-network`.
 
 ## What you need
 
@@ -65,7 +65,7 @@ fabric run --preset portable --cpus 1 --memory-mib 256 -- uname -sm
 
 The guest printed `Linux aarch64`, and the receipt had `"backend":{"kind":"wasm",…}`. The Wasm guest needs no hypervisor and emulates the CPU, so it runs the same everywhere and runs slower than a native VM.
 
-## The stock guest has no tools and no network
+## The stock guest has no tools and no network by default
 
 ```sh
 fabric run --cpus 1 --memory-mib 256 -- node --version
@@ -83,7 +83,7 @@ local:0
 net:1
 ```
 
-The first command exits 127, because the stock guest has BusyBox and nothing else. The second block shows four of the eleven lines `ping` printed. To run your own tools, [boot a guest from your image](images-and-roots.md).
+The first command exits 127, because the stock guest has BusyBox and nothing else. The second block shows four of the eleven lines `ping` printed. Guests are isolated unless an explicit placement requests `--network direct` and the provider has opted in with `--allow-guest-network`. To run your own tools, [boot a guest from your image](images-and-roots.md).
 
 ## Stop and clean up
 
