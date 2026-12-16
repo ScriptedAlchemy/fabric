@@ -139,7 +139,7 @@ func initializeSharedSeeds(ctx context.Context, shared string, dirs [][2]string)
 
 func deliverSharedSeeds(ctx context.Context, shared string, dirs [][2]string) error {
 	pending := filepath.Join(shared, ".seed-pending")
-	file, err := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.OpenFile(pending, os.O_WRONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}

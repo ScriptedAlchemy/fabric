@@ -1,13 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes, sign, verify, X509Certificate } from "node:crypto";
-import { on } from "node:events";
-import { watch } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { announceProvider, browseProviders } from "@fabric/client/discovery-announcement";
 import { membershipName, membershipProviderId, membershipWire } from "@fabric/contract/membership";
@@ -92,24 +91,16 @@ export async function availableForPairing(signal: AbortSignal, deps = {
   if (!lanAddress(ip)) throw new UsageError("No IPv4 LAN interface is available for pairing.");
   const { id } = await providerIdentity(home);
   signal.throwIfAborted();
-  const watcher = watch(home);
+  const stop = await deps.announce({ id, url: `https://${ip}` }, ip).catch(error => {
+    throw new Error(`Cannot advertise on ${ip}. Check multicast access or use fabric add HOST on the seed.`, { cause: error });
+  });
   try {
-    const changes = on(watcher, "change", { signal });
-    let stop;
-    try {
-      stop = await deps.announce({ id, url: `https://${ip}` }, ip).catch(error => {
-        throw new Error(`Cannot advertise on ${ip}. Check multicast access or use fabric add HOST on the seed.`, { cause: error });
-      });
-      signal.throwIfAborted();
-      deps.print(`Available at ${ip}\n${id}\nOn the seed run\n  fabric add --nearby ${id}\nPress Ctrl-C to stop advertising.`);
-      while (!(await exists(paths[0]!)) && !(await exists(paths[1]!))) {
-        await changes.next();
-      }
-    } finally {
-      stop?.();
-      await changes.return?.();
+    signal.throwIfAborted();
+    deps.print(`Available at ${ip}\n${id}\nOn the seed run\n  fabric add --nearby ${id}\nPress Ctrl-C to stop advertising.`);
+    while (!(await exists(paths[0]!)) && !(await exists(paths[1]!))) {
+      await delay(250, undefined, { signal });
     }
-  } finally { watcher.close(); }
+  } finally { stop(); }
 }
 
 function challenge() { return randomBytes(32).toString("hex"); }

@@ -161,7 +161,8 @@ test("a failed or cut-short seed archive publishes no tree and leaves no scratch
             if (mode !== undefined) seen.modes.add(mode);
           }
           if (names.includes("trees")) seen.published = true;
-          if (names.includes(".seed-pending")) {
+          if (names.includes(".seed-pending") &&
+              await stat(join(shared, ".seed-pending")).then(info => info.size > 0, missing(false))) {
             seen.packing = true;
             if (abortWhilePacking) stop.abort(new Error("caller stopped"));
           }
@@ -251,7 +252,8 @@ test("a span's export and scratch directory go once its member jobs settle, with
     const [scratch] = await readdir(staging);
     assert.equal((await readdir(staging)).length, 1, "one open span has one scratch directory");
     const exported = join(staging, scratch, "shared");
-    assert.deepEqual(await readdir(exported), []);
+    assert.deepEqual(await readdir(exported), [".seed-pending"]);
+    assert.equal((await stat(join(exported, ".seed-pending"))).mode & 0o777, 0o600);
     outer.abort(new Error("caller stopped"));
     await assert.rejects(ready, /caller stopped/);
     const closed = closeEarly ? span.close() : undefined;

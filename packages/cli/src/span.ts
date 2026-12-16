@@ -149,6 +149,8 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
   };
   try {
     await mkdir(shared, { mode: 0o700 });
+    // Create on the host so the elected member only needs to open the seed file over 9P.
+    await writeFile(join(shared, ".seed-pending"), "", { flag: "wx", mode: 0o600 });
     ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs },
       scratch.publicationId));
     const stopSpan = new AbortController();

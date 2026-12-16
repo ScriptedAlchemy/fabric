@@ -46,6 +46,9 @@ func TestWriteSeedTreeKeepsModesAndLinks(t *testing.T) {
 func TestInitializeSharedSeedsSendsOneArchiveAcrossMembers(t *testing.T) {
 	for _, members := range []int{1, 2, 3} {
 		shared, source := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(shared, ".seed-pending"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(source, "example"), []byte("seed"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -139,6 +142,9 @@ func (c *waitingContext) Done() <-chan struct{} {
 
 func TestFailedInitializerDoesNotDeliverAPartialArchive(t *testing.T) {
 	shared, source := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(shared, ".seed-pending"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dirs := [][2]string{{"tmp", source}, {"home", filepath.Join(source, "missing")}}
 	if _, err := initializeSharedSeeds(t.Context(), shared, dirs); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing source returned %v", err)
