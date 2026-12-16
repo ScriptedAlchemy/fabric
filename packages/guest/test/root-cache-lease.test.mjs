@@ -136,7 +136,7 @@ test("a replacement cleans dead-process pins and keeps live consumers", async t 
   const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await once(child, "exit");
   const abandoned = join(cacheDir, `${basename(dirname(root.image)).split(".")[0]}.${child.pid}.${randomUUID()}.pin`);
-  await mkdir(abandoned);
+  await mkdir(abandoned, { mode: 0o700 });
   await fsPromises.link(root.image, join(abandoned, "root.img"));
   await replace();
   await using replacement = await prepareRoot(archive, { cacheDir });

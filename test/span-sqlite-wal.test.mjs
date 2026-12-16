@@ -9,13 +9,15 @@ import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.
 import { buildMapwrite, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
 import { prepareSqliteExport, sqliteSpanCommand, verifySqliteSpan } from "./span-sqlite-wal-support.mjs";
+import { readHostAvailableMemoryMiB } from "../packages/provider/src/host-memory.ts";
 
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 const native = kvm ? await checkNative() : undefined;
 const skip = unixSocketUnavailable || needsFederationBuild || (!native?.available && "needs ARM64 KVM for native Span") || (spanBuildUnavailable() ?? false);
 
 test("a SQLite WAL database on span storage keeps every commit it acknowledged", { skip }, async t => {
-  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib",
+    String(Math.max(0, Math.min(20_480, (readHostAvailableMemoryMiB() ?? 0) - 4096)))]);
   await fleet.join("fleet-2");
   const root = join(fleet.directory, "shared");
   await prepareSqliteExport(root, buildMapwrite(join(fleet.directory, "tools")));

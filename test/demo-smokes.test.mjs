@@ -107,6 +107,26 @@ test("a gate step finds the host's browsers, and a Chromium skip fails where Chr
   assert.deepEqual(gateSkips(output, { chromium: true }).map(skip => skip.allowed), [false, true]);
 });
 
+test("the gate rejects capability skips on a host that has the capability", () => {
+  const reasons = ["needs Linux", "needs KVM", "needs a native VM and /dev/shm", "needs /dev/shm",
+    "needs a physical Linux ARM64 host", "needs ARM64 KVM for native Span", "needs an ARM64 Linux C compiler", "hypervisor is vz"];
+  const output = reasons.map((reason, index) => `﹣ ${index} # ${reason}`).join("\n");
+  const linux = { chromium: true, platform: "linux", arch: "arm64", kvm: true, shm: true };
+  assert.deepEqual(gateSkips(output, linux).map(skip => skip.allowed), reasons.map(() => false));
+  const withoutKvm = { ...linux, kvm: false };
+  assert.deepEqual(gateSkips("﹣ one # needs KVM\n﹣ two # needs a native VM and /dev/shm", withoutKvm)
+    .map(skip => skip.allowed), [true, true]);
+  const withoutShm = { ...linux, shm: false };
+  assert.deepEqual(gateSkips("﹣ one # needs /dev/shm\n﹣ two # needs a native VM and /dev/shm", withoutShm)
+    .map(skip => skip.allowed), [true, true]);
+  const x64 = { ...linux, arch: "x64" };
+  assert.deepEqual(gateSkips("﹣ one # needs a physical Linux ARM64 host\n﹣ two # needs an ARM64 Linux C compiler", x64)
+    .map(skip => skip.allowed), [true, true]);
+  const mac = { chromium: true, platform: "darwin", arch: "arm64", kvm: false, shm: false };
+  assert.deepEqual(gateSkips("﹣ one # needs Linux\n﹣ two # needs KVM\n﹣ three # needs a native VM and /dev/shm", mac)
+    .map(skip => skip.allowed), [true, true, true]);
+});
+
 test("a failed gate step names the failed tests, however far above the end they are", () => {
   const passing = Array.from({ length: 300 }, (_, i) => ` ✓ later file ${i}`);
   const output = ["✔ an early test", "✖ the test that failed (12ms)", "  ✖ its subtest (3ms)", ...passing, "✖ failing tests:", "✖ the test that failed (12ms)"].join("\n");

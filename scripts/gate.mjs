@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,24 @@ const allowedSkips = new Set([
   "root opens any file",
 ]);
 
+const requiresLinux = new Set([
+  "needs Linux",
+  "needs Linux, whose sysfs and mount table are the evidence",
+  "needs /dev/shm and Linux filesystem types",
+  "needs a Linux host, where a work disk is allocated with fallocate and formatted with mkfs.ext4",
+  "needs Linux /proc",
+  "needs Linux RLIMIT_NOFILE",
+  "needs the native peer engine",
+  "needs Linux child subreaping",
+  "needs Linux tmpfs",
+]);
+
+const requiresKvm = new Set([
+  "needs KVM",
+  "needs KVM, where the host sees which files the VM holds open",
+  "hypervisor is vz",
+]);
+
 /**
  * The environment each step runs in. The gate gives every step its own cache directory. On Linux, Playwright looks for
  * its browsers under that directory, so the steps also need to be told where the browsers really are. Without that,
@@ -50,8 +68,21 @@ export function gateEnvironment(work, base = process.env, platform = process.pla
 }
 
 /** A capability skip is accepted only while this host lacks the capability. */
-export function gateAllowsSkip(reason, { chromium }) {
-  return allowedSkips.has(reason) && !(chromium && reason === "needs Chromium");
+export function gateAllowsSkip(reason, {
+  chromium = false, platform = process.platform, arch = process.arch, kvm = false, shm = existsSync("/dev/shm"),
+} = {}) {
+  if (!allowedSkips.has(reason)) return false;
+  if (reason === "needs Chromium" && chromium) return false;
+  if (platform === "linux") {
+    if (requiresLinux.has(reason)) return false;
+    if (reason === "needs /dev/shm" && shm) return false;
+    if (reason === "needs an ARM64 Linux C compiler" && arch === "arm64") return false;
+    if (reason === "needs a physical Linux ARM64 host" && arch === "arm64") return false;
+    if (reason === "needs ARM64 KVM for native Span" && arch === "arm64" && kvm) return false;
+  }
+  if (reason === "needs a native VM and /dev/shm" && kvm && shm) return false;
+  if (kvm && requiresKvm.has(reason)) return false;
+  return true;
 }
 
 /**
@@ -90,7 +121,14 @@ async function main() {
   // Probe once, in this process. A step that then reports "needs Chromium" on a host that has it fails the gate.
   const browser = await launchChromium();
   await browser?.close();
-  const capabilities = { chromium: Boolean(browser) };
+  let kvm = false;
+  if (process.platform === "linux") {
+    try {
+      accessSync("/dev/kvm", constants.R_OK | constants.W_OK);
+      kvm = true;
+    } catch {}
+  }
+  const capabilities = { chromium: Boolean(browser), platform: process.platform, arch: process.arch, kvm, shm: existsSync("/dev/shm") };
   const filesystem = () => [process.execPath, "scripts/filesystem-smoke.mjs", ...(capabilities.chromium ? [] : ["--node-only"])];
   const steps = [
     ["build", cleanBuild],

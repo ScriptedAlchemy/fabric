@@ -31,7 +31,7 @@ import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { guestArchitecture } from "@fabric/contract";
 import { hostLinks, sharesIpv4Subnet } from "@fabric/contract/transports";
 import { detectRdma } from "@fabric/guest/rdma";
-import { hostMemorySampler } from "../packages/provider/src/host-memory.ts";
+import { hostMemorySampler, readHostAvailableMemoryMiB } from "../packages/provider/src/host-memory.ts";
 import { mainModule, nodeAssetBase } from "../packages/cli/src/build-dir.ts";
 import { localControl } from "../packages/cli/src/enrollment.ts";
 import { publishExport } from "../packages/cli/src/share.ts";
@@ -110,7 +110,7 @@ async function openFabric(t, beforeMemberView = () => {}, rdma, nativeLocks = rd
     laneBytes: rdma.engine.laneBytes,
     // TLS uses two host addresses for pinned admission. Verbs uses the real device for both ends.
     start: (_local, _remote, ...args) => rdma.engine.start(rdma.address, rdma.address, ...args),
-  }, memory: { floorMiB: 20_480, sample: hostMemorySampler() } };
+  }, memory: { floorMiB: Math.max(0, Math.min(20_480, (readHostAvailableMemoryMiB() ?? 0) - 4096)), sample: hostMemorySampler() } };
   const accepting = new PeerSessions({ key: seedKey, localLinks: rdma ? [link(listener)] : [], native, admit: async () => true, handle: (session, frame, body, signal) => {
     if (frame.operation === peerOperation.job) return server.handlePeer(session, frame, body, signal);
     served.push(frame.operation === peerOperation.path && !frame.handle ? `path:${body[0]}` : `op:${frame.operation}`);

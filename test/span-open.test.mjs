@@ -16,6 +16,9 @@ import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.
 import { needsFederationBuild } from "./built-checkout.mjs";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+import { readHostAvailableMemoryMiB } from "../packages/provider/src/host-memory.ts";
+
+const providerFloor = ["--memory-floor-mib", String(Math.max(0, Math.min(20_480, (readHostAvailableMemoryMiB() ?? 0) - 4096)))];
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
@@ -49,7 +52,7 @@ syncBuiltinESMExports();`);
     }
   });
   process.env.NODE_OPTIONS = [previous.NODE_OPTIONS, `--import=${observer}`].filter(Boolean).join(" ");
-  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  await using fleet = await startLoopbackFleet(t.signal, providerFloor);
   await fleet.join("fleet-2");
   const busybox = cpioFile(gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
   const probe = async files => {
@@ -89,7 +92,7 @@ cat "$HOME/written"`], { env: { FABRIC_SPAN: "local" } });
 
 test("a native span checks image aliases for private scratch before sharing the home or placing an exec", { skip: built || !native?.available && "needs KVM" }, async t => {
   readCurrentNativeImage(native.imageDir);
-  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  await using fleet = await startLoopbackFleet(t.signal, providerFloor);
   const busybox = cpioFile(gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz"))), "bin/busybox");
   const applets = ["head", "wc", "chmod", "mkdir"].map(name => ({ path: `bin/${name}`, type: "symlink", target: "busybox" }));
   const conflicts = [
@@ -131,7 +134,7 @@ test("a failed or cut-short seed archive publishes no tree and leaves no scratch
   readCurrentNativeImage(native.imageDir);
   const temporary = await mkdtemp(join(tmpdir(), "fabric-span-seed-"));
   t.after(() => rm(temporary, { recursive: true, force: true }));
-  await using fleet = await startLoopbackFleet(t.signal, ["--memory-floor-mib", "20480"]);
+  await using fleet = await startLoopbackFleet(t.signal, providerFloor);
   await fleet.join("fleet-2");
   const ambient = await ambientTmpdir(t, "fabric-span-seed-tmpdir-");
   const scratch = join(fleet.home, "staging", "span");

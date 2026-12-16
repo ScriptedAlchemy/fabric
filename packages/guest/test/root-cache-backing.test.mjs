@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, link, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,7 +18,7 @@ async function fixture(t) {
   let exports = 0;
   const exportArchive = async archive => {
     exports++;
-    await cp(source, archive);
+    await copyFile(source, archive);
   };
   return { directory, memory, source, exportArchive, exported: () => exports };
 }
