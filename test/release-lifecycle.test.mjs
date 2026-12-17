@@ -29,11 +29,6 @@ async function fixture(t, options = {}) {
     exposes: [{ path: "./service", assets: { js: { sync: ["remoteEntry.js"], async: [] } } }],
   }));
   const version = options.contract ?? 1;
-  const sealed = await sealRelease(root, {
-    publisher,
-    capabilities: { [capability]: { expose: "./service", contract: version } },
-    kernels: [createHash("sha256").update("fixture").digest("hex")],
-  });
   const state = { registrations: 0, loads: 0, opens: 0, invokes: 0, closes: 0, contexts: [], instances: [] };
   const module = {
     descriptor: {
@@ -62,6 +57,14 @@ async function fixture(t, options = {}) {
       return options.open ? options.open(context, instance, state) : instance;
     },
   };
+  if (options.stream) module.descriptor.verbs[0].stream = true;
+  const sealed = await sealRelease(root, {
+    publisher,
+    capabilities: {
+      [capability]: { expose: "./service", contract: version, ...(options.publishDescriptor && { descriptor: module.descriptor }) },
+    },
+    kernels: [createHash("sha256").update("fixture").digest("hex")],
+  });
   const gate = fabricRemotes({
     cache: join(root, "cache"),
     pins: [{ publisher, artifactManifest: sealed.digest }],
@@ -176,6 +179,44 @@ test("a loaded descriptor that does not declare the named version is refused bef
   await assert.rejects(gate.open({ capability }), refused("unsupported-contract"));
   assert.equal(state.loads, 1);
   assert.equal(state.opens, 0);
+});
+
+test("a pinned service opens when the loaded descriptor matches even if schema keys are reordered", async t => {
+  const { gate, directory, digest } = await fixture(t, {
+    publishDescriptor: true,
+    load(module) {
+      module.descriptor.verbs[0].output.properties = { version: { type: "integer" }, id: { type: "string" } };
+      return module;
+    },
+  });
+  await gate.adopt(directory);
+  const result = await gate.submit({ ...job, release: digest });
+  assert.equal(result.release, digest);
+  assert.deepEqual({ ...result.value }, { id: job.input.id, version: 1 });
+});
+
+test("a substituted loaded descriptor is refused before open", async t => {
+  const { gate, directory, digest, state } = await fixture(t, {
+    publishDescriptor: true,
+    load(module) {
+      module.descriptor.verbs[0].output.properties.version.type = "string";
+      return module;
+    },
+  });
+  await gate.adopt(directory);
+  await assert.rejects(gate.open({ capability, release: digest }), refused("descriptor-mismatch"));
+  assert.equal(state.opens, 0);
+});
+
+test("a pinned stream refuses one-shot and handle-based unary calls", async t => {
+  const { gate, directory, digest, state } = await fixture(t, { stream: true, publishDescriptor: true });
+  await gate.adopt(directory);
+  await assert.rejects(gate.submit({ ...job, release: digest }), refused("invalid-input"));
+  assert.equal(state.opens, 0);
+  await using opened = await gate.open({ capability, release: digest });
+  assert.equal(opened.descriptor.verbs[0].stream, true);
+  await assert.rejects(opened.invoke(job.verb, job.input), refused("invalid-input"));
+  assert.equal(state.invokes, 0);
 });
 
 test("a pinned waiter rejects when its adopted release lacks the requested capability", async t => {

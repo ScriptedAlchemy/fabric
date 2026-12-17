@@ -5,18 +5,19 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SecureContextOptions } from "node:tls";
 import { untilAbort } from "@fabric/client/abort";
 import {
-  parseApplicationHostDescription, parseApplicationHostRequestJson, parseApplicationHostResponseJson,
+  parseApplicationHostDescription, parseApplicationHostRequestJson, parseApplicationHostResponseJson, parseApplicationStreamCursor,
 } from "@fabric/contract/application";
 import type { ApplicationHostRequest } from "@fabric/contract/application";
 import type { ApplicationHost } from "./types.ts";
 import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 import {
-  DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, managedCreate, messageLimits, messageText,
+  ApplicationStreams, DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, managedCreate, messageLimits, messageText,
   parsed, positiveLimit, remoteApplicationHost, responseValue,
 } from "./transport.ts";
 
 export const APPLICATION_HOST_PATH = "/application/v1";
 const SESSION_HEADER = "x-fabric-application-session";
+const OBSERVER_HEADER = "x-fabric-application-observer";
 const JSON_TYPE = /^application\/json(?:\s*;|$)/i;
 
 function tokenBytes(token: string): Buffer {
@@ -59,6 +60,7 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
   const timeoutMs = positiveLimit(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, "timeoutMs");
   const { maxBytes, maxPending } = messageLimits(options);
   const connection = new AbortController();
+  const observer = randomUUID();
   let pending = 0;
   let session: string | undefined;
 
@@ -80,6 +82,7 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
         const request = createBeforeDispatch(managed, () => send(url, {
           method: "POST", signal,
           headers: { authorization, "content-type": "application/json", "content-length": Buffer.byteLength(body),
+            [OBSERVER_HEADER]: observer,
             ...(session === undefined ? {} : { [SESSION_HEADER]: session }) },
           ...(options.ca === undefined ? {} : { ca: options.ca }),
         }, response => {
@@ -163,6 +166,8 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
   const timeoutMs = positiveLimit(options.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, "requestTimeoutMs");
   const { maxBytes, maxPending } = messageLimits(options);
   const active = new Set<AbortController>();
+  const lifetime = new AbortController();
+  const streams = new ApplicationStreams(maxPending, maxBytes);
   const session = randomUUID();
   let stopped = false;
 
@@ -221,7 +226,9 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
         return;
       }
       if (message.operation === "cancel" || message.operation === "shutdown") throw new TypeError("This control operation is unavailable over HTTP");
-      const result = await untilAbort(() => dispatchApplicationRequest(options.host, message, controller.signal), controller.signal);
+      const observer = message.operation.startsWith("stream-") ? parsed(parseApplicationStreamCursor(request.headers[OBSERVER_HEADER])) : session;
+      const result = await untilAbort(() => dispatchApplicationRequest(options.host, message, controller.signal,
+        streams, { identity: observer, signal: lifetime.signal }), controller.signal);
       send(response, 200, result);
     } catch (error) {
       const status = error instanceof RangeError ? 413 : controller.signal.aborted ? 408 : 200;
@@ -256,6 +263,7 @@ export async function serveApplicationHost(options: ServeApplicationHostOptions)
       if (closing === undefined) closing = (async () => {
         if (closeOptions.disposeHost) await options.host.dispose();
         stopped = true;
+        lifetime.abort(new Error("Application server is closing"));
         for (const controller of active) controller.abort(new Error("Application server is closing"));
         await new Promise<void>((resolve, reject) => {
           server.close(error => error ? reject(error) : resolve());

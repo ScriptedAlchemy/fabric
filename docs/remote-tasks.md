@@ -171,6 +171,8 @@ Use an explicit `--pin` to start task mode. The environment variable alone leave
 
 All named inputs are required once. On the CLI pass each as `--name value` after the separator, with `true` or `false` for booleans. The SDK accepts the same object as the agent. Fabric checks the inputs against the sealed declaration before loading the module. Validate application constraints such as ranges in `run`.
 
+To check task names, inputs and grants in TypeScript, run `fabric bindgen --pin "$FABRIC_PIN"` and call `fabric.tasks.train(input, { workspace: "training" })` on the [generated client](sdk.md#generate-typed-names-and-tasks). The types grant nothing. The call still needs the workspace owner's approval.
+
 ## The command that run returns
 
 `run(args)` returns an array. The first entry is the executable and the rest are its arguments. Fabric does not start a shell. To use shell syntax, return `["sh", "-c", SCRIPT]` yourself. `run` can be `async`.
@@ -211,4 +213,4 @@ A task is one command. Fabric does not run task graphs, keep a pool of warm work
 
 ## When to write a release by hand
 
-A task covers code that turns arguments into a command. For a function that runs in the caller and returns data, such as the test-selection policy in [Federated checks](operators/federated-checks.md), or a service that keeps state on its provider, build a release yourself. [Use code another machine publishes](module-federation.md) covers that flow.
+A task covers code that turns arguments into a command. For a function that runs in the caller and returns data, such as the test-selection policy in [Federated checks](operators/federated-checks.md), or a service that keeps state on its provider, build a release yourself. [Use code another machine publishes](module-federation.md) covers that flow. `fabric bindgen` types the service contracts in a pinned release as well as its tasks.

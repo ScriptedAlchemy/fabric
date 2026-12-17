@@ -22,7 +22,7 @@ Use the existing release gate to select executable code. The application loader 
 ```js
 import { createInstance } from "@module-federation/runtime";
 import { fabricRemotes } from "@fabric/client";
-import { Int, Null, capability, unary } from "@fabric/application/contract";
+import { Int, Null, capability, stream, unary } from "@fabric/application/contract";
 import {
   createApplicationFabric,
   createApplicationLoader,
@@ -30,8 +30,9 @@ import {
 } from "@fabric/application";
 
 const Counter = capability("demo.counter", 1, {
-  add: unary(Int, Int, "Add an integer to the counter"),
-  read: unary(Null, Int, "Read the counter"),
+  add: unary(Int, Int, "Add to the persistent counter"),
+  read: unary(Null, Int, "Read the persistent counter"),
+  countdown: stream(Int, Int, "Count down from the current value for up to this many steps"),
 });
 
 // Supply the release directory and its expected publisher and manifest digest.
@@ -65,7 +66,7 @@ try {
 }
 ```
 
-A contract is safe to import before any release loads. `app.create({ contract })` asks for that capability id and version, then refuses the instance unless the opened descriptor is exactly the compiled one. The handle's verb methods are asynchronous. `invoke(verb, input)` remains available for a verb that collides with `close`, `detach`, `info`, `local`, `invoke`, or `then`.
+A contract is safe to import before any release loads. `app.create({ contract })` asks for that capability id and version, then refuses the instance unless the opened descriptor matches the compiled one. For generated bindings, avoid verb names reserved by the handle. These are `close`, `detach`, `info`, `local`, `invoke`, `stream` and `then`.
 
 Every `create` and `attach` names a contract; one not built with `capability()` is refused. Hosts passed into the fabric stay owned by their caller. `create` owns the service it starts; `attach(reference, contract)` checks the descriptor and only observes.
 
@@ -78,12 +79,15 @@ Every `create` and `attach` names a contract; one not built with `capability()` 
 Share the contract from a module that does not import a host. Compile it with the helpers in `@fabric/application/contract`. Those helpers cover integers, numbers, strings, booleans, null, nullable values, arrays, string enumerations, and objects whose fields are all required. Refinements, unions, open records, and value transformations are rejected when the contract is built. One `capability()` call is one contract version; its descriptor is the existing Fabric JSON schema.
 
 ```js
-import { Int, capability, unary } from "@fabric/application/contract";
+import { Int, capability, stream, unary } from "@fabric/application/contract";
 
 export const Counter = capability("example.counter", 1, {
   add: unary(Int, Int, "Add an integer to the counter"),
+  count: stream(Int, Int, "Count from one to the supplied number"),
 });
 ```
+
+`stream(input, item, description)` declares a verb that returns items one at a time. Its output schema describes one item. On a typed handle, `counter.count(3)` returns an async iterable. Wait for each item before requesting another. Breaking out of the loop, aborting the call, closing or detaching the handle ends the stream. A loaded instance serves stream verbs through `stream(verb, input, options)` beside `invoke`. A unary call to a stream verb is refused. Remote cursors expire after 30 seconds between pulls. Each pull also has a request deadline, 30 seconds by default.
 
 A release module imports that contract and `expose` from `@fabric/application/expose`. The result is still the current `{ descriptor, open }` ABI. `open` returns the factory's object unchanged, so colocated callers keep that object, and adds `invoke`, which decodes arguments and results on the receiving side. `close` remains the factory's own cleanup. If the returned object fails validation or cannot accept `invoke`, the adapter cleans it up before rejecting, preferring `Symbol.asyncDispose` over `close`.
 
@@ -96,6 +100,9 @@ export const { descriptor, open } = expose(Counter, ({ resources, dependencies, 
   return {
     state,
     add(amount) { state.count += amount; return state.count; },
+    async *count(limit) {
+      for (let value = 1; value <= limit; value++) yield value;
+    },
     async close() {
       // Release resources this service acquired itself.
     },
@@ -187,6 +194,12 @@ Both transports default to a 1 MiB message limit, 256 pending requests and a 30-
 Pass `--application-host MODULE` to `fabric up` or `fabric join`. The module exports `startPeerApplication` with the `StartPeerApplication` signature from `@fabric/application/peer`. It returns a host and the set of approved provider IDs. Each approved member can use every operation on that host. The provider owns the host and disposes it on shutdown.
 
 An application module receives the provider address, the live provider directory and the provider's existing peer sessions. Use `createPeerApplicationHost({ sessions, target, id })` to connect to an approved peer's named application host. Register the result with `createApplicationFabric` to place or attach services there. Requests and replies each fit in a 64 KiB small-class frame. After a provider restart, create a new connection and attach explicitly.
+
+From a client program, `fabric.services(from, hostId)` in `@fabric/cli/sdk` opens a session with `create(definition)` and `attach(name, contract, expectedRelease)`. The session owns the services it creates and only observes the ones it attaches. `fabric bindgen --pin` generates the contracts from the pinned release. [Keep a service on an enrolled provider](../../docs/sdk.md#keep-a-service-on-an-enrolled-provider)
+
+## Serve a guest program
+
+`createGuestServiceLoader` from `@fabric/application/guest-service` serves a long-running Linux command as a service. Pass it a runner such as an open Span session, the command, the contract's `descriptor` and a release digest you assign. Register the loader with `createLocalApplicationHost({ load })`. Each service instance starts one command. The command answers NDJSON requests on stdin and stdout, and produces one stream item per pull. The caller keeps ownership of the runner, and closing the service stops the command. [Python guest counter](../../demos/services/README.md#run-a-python-service-in-a-guest)
 
 ## Ownership, cancellation and cleanup
 

@@ -58,6 +58,7 @@ export async function applicationSmoke() {
     assert.equal(await counter.add(4), 4);
     assert.equal(await counter.add(3), 7);
     assert.equal(await counter.read(null), 7);
+    assert.deepEqual(await Array.fromAsync(counter.countdown(3)), [7, 6, 5]);
     assert.equal(counter.local.state, local.state);
     const summary = await fabric.create({
       name: "summary", contract: Summary, placement: { with: "counter" }, dependencies: { counter: "counter" },
@@ -71,6 +72,7 @@ export async function applicationSmoke() {
       name: "worker-counter", contract: Counter, placement: { host: "worker" }, resources: { state: "state" },
     });
     assert.equal(await workerCounter.add(11), 11);
+    assert.deepEqual(await Array.fromAsync(workerCounter.countdown(2)), [11, 10]);
     const crossHost = await fabric.create({
       name: "worker-summary", contract: Summary, placement: { host: "local" }, dependencies: { counter: "worker-counter" },
     });
@@ -88,6 +90,7 @@ export async function applicationSmoke() {
     const attached = await observer.attach({ host: "server", name: "http-counter" }, Counter);
     assert.equal(Counter.accepts(attached.info.descriptor), true);
     assert.equal(await attached.read(null), 13);
+    assert.deepEqual(await Array.fromAsync(attached.countdown(2)), [13, 12]);
     await observer.dispose();
     assert.equal(await http.invoke("http-counter", "read", null), 13, "ending an observer leaves the service alive");
 

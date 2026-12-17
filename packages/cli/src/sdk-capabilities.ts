@@ -5,7 +5,8 @@ import { parsePins } from "@fabric/client/release/cache";
 import { createReleaseHost } from "@fabric/client/release/remotes";
 import type { FabricRemotesOptions } from "@fabric/client/release/remotes";
 import { ReleaseRefused } from "@fabric/client/release/refusal";
-import type { ArtifactTask, ProviderId, PublisherId, Sha256 } from "@fabric/contract";
+import type { ArtifactTask, ProviderCapabilities, ProviderId, PublisherId, Sha256 } from "@fabric/contract";
+import type { ReleasePin } from "@fabric/client/release/cache";
 import type { BeforeDispatch, BeforeTaskCall } from "./remote-task.ts";
 import { discoverMembership } from "./enrollment.ts";
 import { adoptProviderRelease, namedProvider, providerManifest } from "./remote-origin.ts";
@@ -46,6 +47,18 @@ interface ObservedCapability {
   module?: unknown;
 }
 
+type Membership = Awaited<ReturnType<typeof discoverMembership>>;
+
+export function readyProviders({ registry }: Membership) {
+  return registry.list().flatMap(view => view.state === "ready" ? [view.capabilities] : [])
+    .sort((a, b) => a.id.localeCompare(b.id, "en"));
+}
+
+export function advertisedRelease(provider: ProviderCapabilities, pin: ReleasePin) {
+  return provider.publishedReleases?.find(release =>
+    release.artifactManifest === pin.artifactManifest && release.publisher === pin.publisher);
+}
+
 export function discoverCapabilities(home: string, options?: FabricReleaseOptions) {
   const pins = parsePins(options?.pins ?? []);
   const cache = resolve(options?.cache ?? join(home, "release-cache"));
@@ -54,11 +67,9 @@ export function discoverCapabilities(home: string, options?: FabricReleaseOption
 
   async function catalog(signal: AbortSignal) {
     const membership = await untilAbort(() => discoverMembership(home), signal);
-    const providers = membership.registry.list().flatMap(view => view.state === "ready" ? [view.capabilities] : [])
-      .sort((a, b) => a.id.localeCompare(b.id, "en"));
+    const providers = readyProviders(membership);
     const ads: CapabilityAdvertisement[] = pins.flatMap(pin => providers.flatMap(provider => {
-      const release = provider.publishedReleases?.find(release =>
-        release.artifactManifest === pin.artifactManifest && release.publisher === pin.publisher);
+      const release = advertisedRelease(provider, pin);
       if (release === undefined) return [];
       return Object.entries(release.capabilities).sort(([a], [b]) => a.localeCompare(b, "en"))
         .flatMap(([name, capability]) => capability === undefined ? [] : [{ name, providerId: provider.id,

@@ -32,6 +32,7 @@ A join drops --invite-file after membership is saved and reuses that FABRIC_HOME
 export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION]";
 
 export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N] [--report-fd FD]";
+export const bindgenUsage = "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
 export const speedBenchUsage = "fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]";
 

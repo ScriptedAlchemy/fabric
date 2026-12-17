@@ -1,5 +1,5 @@
-export { capability, unary, struct, array, enumeration, nullable, Int, Number, String, Boolean, Null } from "./contract.ts";
-export type { ApplicationContract, Schema, SchemaFailure, Unary } from "./contract.ts";
+export { capability, unary, stream, struct, array, enumeration, nullable, Int, Number, String, Boolean, Null } from "./contract.ts";
+export type { ApplicationContract, Schema, SchemaFailure, Stream, Unary, Verb } from "./contract.ts";
 export { expose } from "./expose.ts";
 export type { ExposedContext } from "./expose.ts";
 export { createApplicationFabric } from "./fabric.ts";

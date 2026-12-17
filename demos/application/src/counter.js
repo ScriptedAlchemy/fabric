@@ -11,6 +11,9 @@ export const { descriptor, open } = expose(Counter, ({ resources }) => {
     label: __APPLICATION_LABEL__,
     add(amount) { state.count += amount; return state.count; },
     read() { return state.count; },
+    async *countdown(steps) {
+      for (let value = state.count; value > 0 && steps-- > 0; value--) yield value;
+    },
     async close() { state.closed = (state.closed ?? 0) + 1; },
   };
 });

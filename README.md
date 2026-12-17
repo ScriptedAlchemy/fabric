@@ -121,6 +121,8 @@ fabric agent --pin "$FABRIC_PIN"
 
 Review the release before trusting the pin. Its JavaScript runs with your permissions when you call it.
 
+For TypeScript, run `fabric bindgen --pin "$FABRIC_PIN"` and import `createFabric` from `./fabric.generated.ts`. Your editor can complete provider and workspace names, task arguments and service methods. [Generate bindings and check for drift](docs/sdk.md#generate-typed-names-and-tasks)
+
 A repo can publish its test-selection rules once. Your editor, CI runner and agents can load the same approved version on demand without installing the repo's tooling in each project. You still choose where the tests run.
 
 Try these examples from a [built checkout](docs/reference.md#build-from-source). Each starts two temporary providers on this computer.

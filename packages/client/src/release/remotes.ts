@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
 import { createInstance, getInstance } from "@module-federation/runtime";
@@ -243,6 +244,9 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
     if (verb === undefined) {
       throw new ReleaseRefused("descriptor-mismatch", { capability, message: `${capability} has no ${name} verb` });
     }
+    if (verb.stream) {
+      throw new ReleaseRefused("invalid-input", { capability, message: `${capability}.${name} streams and cannot be invoked as a unary verb` });
+    }
     const input = validateAgainstSchema(verb.input, value);
     if (!input.ok) {
       throw new ReleaseRefused("invalid-input", { capability, path: input.error.path, message: input.error.message });
@@ -299,7 +303,8 @@ export function fabricRemotes(options: FabricRemotesOptions): FabricRemoteGate {
       declares(request.capability, listed.contract, version);
       const loaded: unknown = await untilAbort(() => runtime.loadRemote(`${release.name}/${listed.expose.slice(2)}`), signal);
       const descriptor = parseCapabilityDescriptor(field(loaded, "descriptor"));
-      if (!descriptor.ok || descriptor.value.id !== request.capability) {
+      if (!descriptor.ok || descriptor.value.id !== request.capability ||
+          (listed.descriptor !== undefined && !isDeepStrictEqual(listed.descriptor, descriptor.value))) {
         throw new ReleaseRefused("descriptor-mismatch", { capability: request.capability, message: `${request.capability} descriptor does not match the loaded module` });
       }
       declares(request.capability, descriptor.value.contract, version);

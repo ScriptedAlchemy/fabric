@@ -6,8 +6,9 @@ import {
   parseApplicationServiceReference,
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
-import { applicationVerb, isApplicationContract, type ApplicationContract } from "./contract.ts";
+import { applicationVerb, isApplicationContract, isReservedHandleName, type ApplicationContract } from "./contract.ts";
 import { ApplicationCreateNotSent, ApplicationError, applicationValue } from "./errors.ts";
+import { lazyStream } from "./stream.ts";
 import type {
   ApplicationCallOptions,
   ApplicationFabric,
@@ -34,8 +35,6 @@ interface ManagedService {
   dependencies: readonly ApplicationServiceReference[];
   closing?: Promise<void>;
 }
-
-const reservedHandleNames = new Set(["invoke", "close", "detach", "info", "local", "then"]);
 
 function local(host: ApplicationHost): host is LocalApplicationHost {
   return host.kind === "local" && "localInstance" in host && typeof host.localInstance === "function" &&
@@ -208,19 +207,22 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
 
   function bindVerbs(handle: ApplicationServiceHandle, contract: ApplicationContract): void {
     for (const name of Object.keys(contract.verbs)) {
-      if (reservedHandleNames.has(name)) continue;
+      if (isReservedHandleName(name)) continue;
       const verb = applicationVerb(contract, name);
       if (verb === undefined) continue;
       Object.defineProperty(handle, name, {
         enumerable: true,
         writable: false,
         configurable: false,
-        value(input: unknown, options?: ApplicationCallOptions) {
-          return Promise.resolve().then(() => {
+        value: verb.stream === true
+          ? (input: unknown, options?: ApplicationCallOptions) => lazyStream(signal => {
+            verb.input.decode(input, "invalid-input");
+            return { source: handle.stream(name, input, { ...options, signal }), item: item => verb.output.decode(item, "invalid-output") };
+          }, options)
+          : (input: unknown, options?: ApplicationCallOptions) => Promise.resolve().then(() => {
             verb.input.decode(input, "invalid-input");
             return handle.invoke(name, input, options);
-          }).then(output => verb.output.decode(output, "invalid-output"));
-        },
+          }).then(output => verb.output.decode(output, "invalid-output")),
       });
     }
   }
@@ -233,14 +235,15 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
 
   function observer(info: ApplicationServiceInfo, contract: ApplicationContract): ApplicationServiceHandle {
     running();
-    let detached = false;
+    const attachment = new AbortController();
     let closing: Promise<void> | undefined;
-    const detach = () => { detached = true; observers.delete(detach); };
+    const detach = () => {
+      observers.delete(detach);
+      attachment.abort(new ApplicationError("observer-detached", `Observer for ${info.host}/${info.name} is detached`));
+    };
     observers.add(detach);
     const host = hostFor(info.host);
-    const assertAttached = () => {
-      if (detached) throw new ApplicationError("observer-detached", `Observer for ${info.host}/${info.name} is detached`);
-    };
+    const assertAttached = () => attachment.signal.throwIfAborted();
     const handle: ApplicationServiceHandle = {
       info,
       get local() {
@@ -250,6 +253,12 @@ export function createApplicationFabric(options: ApplicationFabricOptions = {}):
       async invoke(verb, input, callOptions) {
         assertAttached();
         return host.invoke(info.name, verb, input, callOptions);
+      },
+      stream(verb, input, callOptions) {
+        return lazyStream(signal => {
+          if (host.stream === undefined) throw new ApplicationError("stream-unsupported", `Application host ${host.id} does not stream`);
+          return { source: host.stream(info.name, verb, input, { ...callOptions, signal }), item: (item: JsonValue) => item };
+        }, callOptions, { signal: attachment.signal });
       },
       close() {
         if (closing !== undefined) return closing;

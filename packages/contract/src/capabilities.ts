@@ -165,10 +165,10 @@ function artifactTaskAt(value: unknown, path: string): ParseResult<ArtifactTask>
   return ok(nullPrototype(task));
 }
 
-function parseArtifactCapabilityAt(value: unknown, path: string): ParseResult<ArtifactCapability> {
+function parseArtifactCapabilityAt(value: unknown, path: string, id: string): ParseResult<ArtifactCapability> {
   const capability = recordAt(value, path);
   if (!capability.ok) return capability;
-  const unexpectedCapability = onlyFields(capability.value, ["expose", "contract", "task"], path);
+  const unexpectedCapability = onlyFields(capability.value, ["expose", "contract", "task", "descriptor"], path);
   if (unexpectedCapability) return unexpectedCapability;
   const expose = requiredAt(capability.value, "expose", path, (item, at) => textWithoutNulAt(item, at, true));
   if (!expose.ok) return expose;
@@ -182,6 +182,19 @@ function parseArtifactCapabilityAt(value: unknown, path: string): ParseResult<Ar
   const contract = requiredAt(capability.value, "contract", path, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
   if (!contract.ok) return contract;
   const mapping = { expose: expose.value, contract: contract.value };
+  if (Object.hasOwn(capability.value, "descriptor")) {
+    const at = child(path, "descriptor");
+    if (Object.hasOwn(capability.value, "task")) {
+      return fail(at, "invalid-value", "A capability cannot declare both a descriptor and a task.");
+    }
+    const descriptor = capabilityDescriptorAt(capability.value.descriptor, at);
+    if (!descriptor.ok) return descriptor;
+    if (descriptor.value.id !== id) return fail(child(at, "id"), "invalid-value", "Descriptor id must match the capability id.");
+    if (descriptor.value.contract !== contract.value) {
+      return fail(child(at, "contract"), "invalid-value", "Descriptor contract must match the capability contract.");
+    }
+    return ok(nullPrototype({ ...mapping, descriptor: descriptor.value }));
+  }
   if (!Object.hasOwn(capability.value, "task")) return ok(nullPrototype(mapping));
   const task = artifactTaskAt(capability.value.task, child(path, "task"));
   return task.ok ? ok(nullPrototype({ ...mapping, task: task.value })) : task;
@@ -195,7 +208,7 @@ function parseArtifactCapabilities(value: unknown, path: string): ParseResult<Ar
     const capabilityPath = child(path, id);
     const parsedId = capabilityIdAt(id, capabilityPath);
     if (!parsedId.ok) return parsedId;
-    const capability = parseArtifactCapabilityAt(capabilitiesRecord.value[id], capabilityPath);
+    const capability = parseArtifactCapabilityAt(capabilitiesRecord.value[id], capabilityPath, parsedId.value);
     if (!capability.ok) return capability;
     entries.push([id, capability.value]);
   }
@@ -576,7 +589,10 @@ function parseSchemaAt(value: unknown, path: string): ParseResult<JsonSchema> {
 }
 
 export function parseCapabilityDescriptor(value: unknown): ParseResult<CapabilityDescriptor> {
-  const path = "$";
+  return capabilityDescriptorAt(value, "$");
+}
+
+function capabilityDescriptorAt(value: unknown, path: string): ParseResult<CapabilityDescriptor> {
   const strictData = checkJsonData(value, path);
   const data = strictData.ok ? strictData : checkJsonData(value, path, true);
   if (!data.ok) return data;
@@ -603,7 +619,7 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
     if (!verbData.ok) return verbData;
     const verbRecord = recordAt(verbData.value, verbPath);
     if (!verbRecord.ok) return verbRecord;
-    const unexpectedVerb = onlyFields(verbRecord.value, ["name", "description", "input", "output"], verbPath);
+    const unexpectedVerb = onlyFields(verbRecord.value, ["name", "description", "input", "output", "stream"], verbPath);
     if (unexpectedVerb) return unexpectedVerb;
     const name = requiredAt(verbRecord.value, "name", verbPath, (item, at) => stringAt(item, at, true));
     if (!name.ok) return name;
@@ -618,7 +634,14 @@ export function parseCapabilityDescriptor(value: unknown): ParseResult<Capabilit
     if (!input.ok) return input;
     const output = requiredAt(verbRecord.value, "output", verbPath, parseSchemaAt);
     if (!output.ok) return output;
-    verbs.push({ name: name.value, description: description.value, input: input.value, output: output.value });
+    const stream = verbRecord.value.stream;
+    if (Object.hasOwn(verbRecord.value, "stream") && stream !== true) {
+      return fail(child(verbPath, "stream"), "invalid-value", "Expected true for a streaming verb.");
+    }
+    verbs.push({
+      name: name.value, description: description.value, input: input.value, output: output.value,
+      ...(stream === true && { stream }),
+    });
   }
   const first = verbs[0];
   if (first === undefined) return fail(verbsPath, "invalid-value", "At least one verb is required.");

@@ -1,4 +1,4 @@
-import { environmentNotes, environmentUsage, membershipCommands, membershipNotes, membershipUsage, serviceNotes, serviceUsage,
+import { bindgenUsage, environmentNotes, environmentUsage, membershipCommands, membershipNotes, membershipUsage, serviceNotes, serviceUsage,
   shareUsage, shellUsage, speedBenchUsage, UsageError, workspaceBenchUsage } from "./src/usage.ts";
 
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
@@ -76,6 +76,7 @@ const synopsis = `Usage
   fabric build [--wasm] [--json] [TASK_FILE ...]
   fabric tasks [--pin PUBLISHER@DIGEST] [--from NAME] [--json]
   fabric call TASK [--pin PUBLISHER@DIGEST] [--from NAME] [--project DIR | --workspace NAME] [--dry-run [--json]] [-- ARG ...]
+${bindgenUsage}
   fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]
   fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
@@ -123,6 +124,7 @@ ${serviceUsage}
 const guides: Record<string, string> = {
   build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
   tasks: "List static task metadata from enrolled providers without executing task JavaScript. Supply a trusted release pin via --pin or FABRIC_PIN.",
+  bindgen: "Generate fabric.generated.ts with enrolled provider and workspace names. Supply one trusted --pin to add tasks and application contracts. --out changes the file name. --check checks for missing or stale bindings without writing files. Calls still require live approval and explicit workspace or project grants.",
   call: "Call an approved task using --pin or FABRIC_PIN. --from selects the release provider. The scheduler places the job. Pass task inputs after --, e.g. fabric call train -- --dataset exp-42. --dry-run reads metadata only. A real call runs trusted JavaScript as you. --project grants read-write access. --workspace uses an approved host workspace.",
   on: "Match all terms, separated by commas or spaces. Use arm, x64, linux, native, wasm, host=linux or host=macos. No files are shared unless requested. --project DIR shares DIR read-write. Use fabric run --on NAME to pin a provider.\nFor native macOS tools or CUDA, pass an approved --workspace NAME. Host commands have the provider user's permissions. CUDA checks Python 3 and the driver. With --image, Docker uses the provider's cached image and NVIDIA device 0.\nExamples\n  fabric on arm host=linux --cpus 4 -- uname -m\n  fabric on macos arm --workspace app -- xcodebuild -version\n  fabric on cuda --workspace train --image train:local -- python3 train.py",
 
@@ -381,7 +383,7 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(onboardingHelp);
     return 0;
   }
-  const commands = ["build", "tasks", "call", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (topic === "all" && args.length === 1) {
@@ -404,6 +406,8 @@ async function main([command, ...args]: string[]) {
     (await import("./src/task-build.ts")).buildTasks(args, signal).catch(usageFromArguments));
   if (command === "tasks" || command === "call") return withJobSignals(async signal =>
     (await import("./src/task-command.ts")).remoteTasks(command, args, signal).catch(usageFromArguments));
+  if (command === "bindgen") return withJobSignals(async signal =>
+    (await import("./src/bindgen.ts")).bindgenCommand(args, signal).catch(usageFromArguments));
   if (command === "on") return withJobSignals(async signal =>
     (await import("./src/on.ts")).onCommand(args, signal).catch(usageFromArguments));
   if (command === "dev") return withJobSignals(async signal =>

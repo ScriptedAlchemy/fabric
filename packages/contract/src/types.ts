@@ -381,7 +381,9 @@ export interface CapabilityVerb {
   readonly name: string;
   readonly description: string;
   readonly input: JsonSchema;
+  /** Schema of each item when the verb streams. */
   readonly output: JsonSchema;
+  readonly stream?: true;
 }
 
 export interface CapabilityDescriptor {
@@ -407,11 +409,10 @@ export interface ArtifactTask {
   readonly execution?: "guest" | "workspace" | "span";
 }
 
-export interface ArtifactCapability {
+export type ArtifactCapability = {
   readonly expose: string;
   readonly contract: number;
-  readonly task?: ArtifactTask;
-}
+} & CloseUnion<{ readonly task?: ArtifactTask } | { readonly descriptor?: CapabilityDescriptor }>;
 
 export interface ArtifactManifest {
   readonly schema: 1;

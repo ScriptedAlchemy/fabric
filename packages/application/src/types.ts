@@ -1,6 +1,6 @@
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
 import type { ApplicationServiceInfo, ApplicationServiceReference, ApplicationServiceRequest } from "@fabric/contract/application";
-import type { ApplicationContract, Unary } from "./contract.ts";
+import type { ApplicationContract, Stream, Unary } from "./contract.ts";
 
 export type { ApplicationServiceInfo, ApplicationServiceReference, ApplicationServiceRequest } from "@fabric/contract/application";
 
@@ -19,6 +19,11 @@ export interface ApplicationHost {
   cancelCreate?(name: string, creation: string): Promise<void>;
   inspect(name: string): Promise<ApplicationServiceInfo>;
   invoke(name: string, verb: string, input: unknown, options?: ApplicationCallOptions): Promise<JsonValue>;
+  /**
+   * Starts a streaming verb on the first pull and never replays it. The stream holds the service
+   * until its iterator ends, and ends on return, abort, or the service closing.
+   */
+  stream?(name: string, verb: string, input: unknown, options?: ApplicationCallOptions): AsyncIterable<JsonValue>;
   retain(name: string, owner: ApplicationServiceReference, options?: ApplicationCallOptions): Promise<void>;
   release(name: string, owner: ApplicationServiceReference, options?: ApplicationCallOptions): Promise<void>;
   close(name: string): Promise<void>;
@@ -45,6 +50,8 @@ export interface LoadedApplicationCapability {
   /** The actual opened object, only available to trusted code on this host. */
   readonly instance: unknown;
   invoke(verb: string, input: unknown, options?: ApplicationCallOptions): Promise<JsonValue>;
+  /** Present when the opened instance streams. `close` waits for every stream to return first. */
+  stream?(verb: string, input: unknown, options?: ApplicationCallOptions): AsyncIterable<JsonValue>;
   close(): Promise<void>;
 }
 
@@ -63,6 +70,7 @@ export interface LocalApplicationHostOptions {
 
 export interface LocalApplicationHost extends ApplicationHost {
   readonly kind: "local";
+  stream(name: string, verb: string, input: unknown, options?: ApplicationCallOptions): AsyncIterable<JsonValue>;
   registerResource(name: string, value: unknown): void;
   localInstance(name: string): unknown;
   /** A coordinator supplies peers without replacing an operator's configured resolver. */
@@ -85,22 +93,26 @@ export interface ContractServiceDefinition<C extends ApplicationContract> {
   readonly dependencies?: Readonly<Record<string, string | ApplicationServiceReference>>;
 }
 
-type ReservedHandleName = "invoke" | "close" | "detach" | "info" | "local" | "then";
+type ReservedHandleName = keyof ApplicationServiceHandle | "then";
 
-type VerbCall<V> = V extends Unary<infer I, infer O>
-  ? (input: I, options?: ApplicationCallOptions) => Promise<O>
-  : never;
+type VerbCall<V, Options> = V extends Stream<infer I, infer O>
+  ? (input: I, options?: Options) => AsyncIterable<O>
+  : V extends Unary<infer I, infer O>
+    ? (input: I, options?: Options) => Promise<O>
+    : never;
 
-/** An owned or observing handle with one asynchronous method for each non-reserved verb. */
-export type TypedServiceHandle<C extends ApplicationContract> = ApplicationServiceHandle & {
-  readonly [K in keyof C["verbs"] as K extends ReservedHandleName ? never : K]: VerbCall<C["verbs"][K]>;
+/** An owned or observing handle with one method for each non-reserved verb. A streaming verb returns its items. */
+export type TypedServiceHandle<C extends ApplicationContract, Options extends ApplicationCallOptions = ApplicationCallOptions> = ApplicationServiceHandle<Options> & {
+  readonly [K in keyof C["verbs"] as K extends ReservedHandleName ? never : K]: VerbCall<C["verbs"][K], Options>;
 };
 
-export interface ApplicationServiceHandle {
+export interface ApplicationServiceHandle<Options extends ApplicationCallOptions = ApplicationCallOptions> {
   readonly info: ApplicationServiceInfo;
   /** Same-host callers can use the original object without serialization. */
   readonly local: unknown;
-  invoke(verb: string, input: unknown, options?: ApplicationCallOptions): Promise<JsonValue>;
+  invoke(verb: string, input: unknown, options?: Options): Promise<JsonValue>;
+  /** Starts on the first pull. Detaching, closing, aborting, or returning the iterator ends it. */
+  stream(verb: string, input: unknown, options?: Options): AsyncIterable<JsonValue>;
   /** Explicitly ends the service; attach and detach alone do not end it. */
   close(): Promise<void>;
   detach(): void;
