@@ -75,6 +75,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     });
     const server = await createWorkspaceServer({
       membership, providerId: key.id, name, workspaces: { work: dir }, cpus: slots, guestBackends: [guestBackend],
+      memoryFloorMiB: 1024, readAvailableMemoryMiB: () => 1024 + 128 * slots,
       tls: { cert: key.cert, key: key.key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" },
       startGuest,
     });
@@ -270,8 +271,10 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   const [recovered] = await owner.schedule([{ ...mounted, where: { kind: "provider", id: runner.address.id } }],
     { localExports: new Set(["fixtures"]), signal: t.signal });
   assert.equal(recovered.outcome.status, "done", JSON.stringify(recovered));
-  assert.equal(attempts, 2);
-  assert.equal(recovered.refusals[0].state, "pre-dispatch");
+  assert.equal(attempts, 2, JSON.stringify(recovered.refusals));
+  assert.deepEqual(recovered.refusals.map(({ state, why }) => [state, why]), [
+    ["pre-dispatch", "Timed out requesting a grant for fixtures"],
+  ]);
   assert.deepEqual(runs, ["cat", "cat", "cat", "cat"]);
   files.route = route;
 

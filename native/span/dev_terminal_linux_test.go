@@ -115,7 +115,7 @@ func TestDevTerminal(t *testing.T) {
 		t.Fatalf("waiting for %q after terminal returned %v, output %q", marker, <-readDone, observed.Bytes())
 	}
 
-	shell("printf 'terminal-path=%s\\n' \"$PATH\"; printf 'terminal-stderr\036\\n' >&2\n")
+	shell("printf 'terminal-path=%s\\n' \"$PATH\"; printf 'terminal-stderr\\036\\n' >&2\n")
 	awaitOutput("terminal-path=" + dev.dir + ":/custom-oci-bin:/usr/bin:/bin")
 	awaitOutput("terminal-stderr\x1e")
 	shell("fabric on arm host=linux -- printf '%s' 'x ; y' ''; printf 'first-status=%s\\n' \"$?\"\n")
