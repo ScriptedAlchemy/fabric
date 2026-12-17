@@ -57,7 +57,7 @@ function receipt(report, expectedBackend) {
 }
 
 test("hello runs uname in the native-first local preset", () => {
-  const run = call(["run", "--", "uname", "-a"]);
+  const run = call(["run", "--no-project", "uname", "-a"]);
   assert.equal(run.status, 0, run.stderr.toString());
   assert.match(run.stdout.toString(), /^Linux .*\n$/);
   receipt(run.stderr, expectedLocal);
@@ -65,7 +65,7 @@ test("hello runs uname in the native-first local preset", () => {
 
 for (const [preset, expectedBackend] of [["local", expectedLocal], ["portable", "wasm"]]) {
   test(`${preset} reports Linux observations and preserves bytes and guest exit status`, () => {
-    const run = call(["run", "--preset", preset, "--report-fd", "3", "--", "sh", "-ec",
+    const run = call(["run", "--no-project", "--preset", preset, "--report-fd", "3", "--", "sh", "-ec",
       "cat /sys/devices/system/cpu/online; grep '^MemTotal:' /proc/meminfo; printf '%s\\377' \"$1\"; printf '\\000err' >&2; exit 7",
       "smoke", "--preset portable"],
     );
@@ -84,13 +84,13 @@ for (const [preset, expectedBackend] of [["local", expectedLocal], ["portable", 
   });
 
   test(`${preset} preserves command lookup and signal exit status`, () => {
-    const missing = call(["run", "--preset", preset, "--", "fabric-hello-missing-command"]);
+    const missing = call(["run", "--no-project", "--preset", preset, "--", "fabric-hello-missing-command"]);
     assert.equal(missing.status, 127, missing.stderr.toString());
     assert.equal(missing.stdout.length, 0);
     assert.match(missing.stderr.toString(), /fabric-hello-missing-command/);
     receipt(missing.stderr, expectedBackend);
 
-    const killed = call(["run", "--preset", preset, "--", "sh", "-c", "kill -TERM $$"]);
+    const killed = call(["run", "--no-project", "--preset", preset, "--", "sh", "-c", "kill -TERM $$"]);
     assert.equal(killed.status, 143, killed.stderr.toString());
     assert.equal(killed.stdout.length, 0);
     receipt(killed.stderr, expectedBackend);
@@ -105,7 +105,7 @@ test("a missing native image produces an explicit Wasm fallback", t => {
   assert.equal(doctor.status, 0, doctor.stdout.toString());
   if (native) assert.match(doctor.stdout.toString(), /native-vm .* unavailable.*manifest\.json.*build-native-vm-image/);
 
-  const run = call(["run", "--", "uname", "-a"], env);
+  const run = call(["run", "--no-project", "uname", "-a"], env);
   assert.equal(run.status, 0, run.stderr.toString());
   assert.match(run.stdout.toString(), /^Linux .*\n$/);
   assert.match(run.stderr.toString(), /native-vm unavailable.*Falling back to wasm \(emulated\)/);

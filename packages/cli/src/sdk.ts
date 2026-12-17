@@ -14,12 +14,15 @@ import type { ActorDefinition } from "./sdk-actor.ts";
 import { discoverCapabilities } from "./sdk-capabilities.ts";
 import type { CapabilityLoadOptions, FabricReleaseOptions } from "./sdk-capabilities.ts";
 import { executeCli, successful } from "./sdk-process.ts";
+import { parseRunPlan } from "./sdk-task-plan.ts";
+import type { RunPlan } from "./sdk-task-plan.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
 
 export { ActorOutcomeUnknown } from "./sdk-actor.ts";
 export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
+export type { RunPlan } from "./sdk-task-plan.ts";
 export type { OpenSpan } from "./exposes/span.ts";
 export type { CapabilityAdvertisement, CapabilityLoadOptions, CapabilityOrigin, FabricReleaseOptions, LoadedCapability } from "./sdk-capabilities.ts";
 export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase">;
@@ -39,6 +42,9 @@ export interface GuestCommandOptions extends CommandIO {
 }
 
 type Cancellable = Pick<CommandIO, "signal">;
+
+/** Placement and resource options of a run, without its input and output. */
+export type PlanOptions = Omit<GuestCommandOptions, Exclude<keyof CommandIO, "signal">>;
 
 export interface EnvironmentOptions extends Cancellable {
   from?: string;
@@ -73,9 +79,9 @@ function flags(values: Record<string, string | number | undefined>) {
   return Object.entries(values).flatMap(([key, value]) => value === undefined ? [] : [`--${key}`, String(value)]);
 }
 
-function command(file: string, args: readonly string[]) {
+function command(file: string, args: readonly string[], prefix: readonly string[] = []) {
   if (!Array.isArray(args)) throw new TypeError("Provide arguments as a string array.");
-  const argv = [file, ...args];
+  const argv = [file, ...prefix, ...args];
   if (!file || argv.some(arg => typeof arg !== "string" || arg.includes("\0"))) {
     throw new TypeError("Provide an executable and string arguments without NUL characters.");
   }
@@ -98,7 +104,7 @@ function runFlags(options: GuestCommandOptions, project: string) {
     : placement ? [`--${placement}`] : [];
   const workspace = options.project === false || placement === "portable" && options.project === undefined ? ["--no-project"]
     : ["--project", resolve(project, options.project ?? ".")];
-  return ["run", ...where, ...workspace, ...flags({ network: options.network, image: options.image, root: options.root, cpus: options.cpus,
+  return [...where, ...workspace, ...flags({ network: options.network, image: options.image, root: options.root, cpus: options.cpus,
     "memory-mib": options.memoryMiB, cwd: options.cwd, timeout: options.timeout, deadline: options.deadline }),
     ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
     ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
@@ -133,10 +139,15 @@ export function createFabric(options: { home?: string; project?: string; manifes
     return { id: id.promise, result, cancel: () => stop.abort(new Error("Fabric submission cancelled.")) };
   }
   function submit(file: string, args: readonly string[] = [], options: GuestCommandOptions = {}) {
-    return submission([...runFlags(options, project), ...command(file, args)], options);
+    return submission(["run", ...runFlags(options, project), ...command(file, args)], options);
   }
   function run(file: string, args: readonly string[] = [], options: GuestCommandOptions = {}) {
     return submit(file, args, options).result;
+  }
+  async function plan(flags: readonly string[], argv: readonly string[], { signal }: Cancellable = {}): Promise<RunPlan> {
+    const result = successful(await cli(["run", "--dry-run", "--json", ...flags, ...argv], signal ? { signal } : {}));
+    if (result.clipped.stdout) throw new Error("Run plan exceeds 1 MiB.");
+    return parseRunPlan(result.stdout.toString());
   }
   async function cancelJob(id: string) {
     lifetime.signal.throwIfAborted();
@@ -189,6 +200,9 @@ export function createFabric(options: { home?: string; project?: string; manifes
   return {
     ...openControl({ home }),
     run, submit, close,
+    plan(file: string, args: readonly string[] = [], options: PlanOptions = {}) {
+      return plan(runFlags(options, project), command(file, args), options);
+    },
     capabilities: {
       list({ signal }: Cancellable = {}) {
         return retain(capabilities.list(signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
@@ -250,17 +264,25 @@ export function createFabric(options: { home?: string; project?: string; manifes
       },
       async removeSnapshot(snapshot: string, io?: Cancellable) { await manage(["remove-snapshot", environmentName(snapshot)], io); },
     },
-    task(file: string, options: GuestCommandOptions = {}) {
+    task(file: string, ...params: [options?: GuestCommandOptions] | [args: readonly string[], options?: GuestCommandOptions]) {
+      const [first = {}, second = {}] = params;
+      const hasPrefix = Array.isArray(first);
+      if (!hasPrefix && (params.length > 1 || !first || typeof first !== "object")) {
+        throw new TypeError("Provide task arguments as a string array.");
+      }
+      const options = (hasPrefix ? second : first) as GuestCommandOptions;
+      const prefix = command(file, hasPrefix ? first : []).slice(1);
+      const argv = (args: readonly string[] = []) => command(file, args, prefix);
       const flags = runFlags({ ...options, placement: options.placement ?? "fleet" }, project);
       const io: CommandIO = { ...options, ...(options.stdin instanceof Uint8Array && { stdin: Buffer.from(options.stdin) }) };
       const taskSignal = (signal?: AbortSignal) =>
         AbortSignal.any([lifetime.signal, io.signal, signal].filter(s => s !== undefined));
       const execute = (args: readonly string[] = [], { signal }: Cancellable = {}) =>
-        submission([...flags, ...command(file, args)], { ...io, signal: taskSignal(signal) });
+        submission(["run", ...flags, ...argv(args)], { ...io, signal: taskSignal(signal) });
       async function collect(inputs: readonly (readonly string[])[], { concurrency = 4, signal }: TaskMapOptions, settle: boolean) {
         if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError("Task concurrency must be a positive integer.");
         // Validate and snapshot every input before the first guest can start.
-        const commands = Array.from(inputs, args => command(file, args));
+        const commands = Array.from(inputs, args => argv(args));
         const stop = new AbortController();
         const cancelled = AbortSignal.any([stop.signal, taskSignal(signal)]);
         const outcomes = new Array<TaskOutcome>(commands.length);
@@ -268,7 +290,7 @@ export function createFabric(options: { home?: string; project?: string; manifes
         const worker = async () => {
           while (!cancelled.aborted && next < commands.length) {
             const i = next++;
-            const job = submission([...flags, ...commands[i]!], { ...io, signal: cancelled });
+            const job = submission(["run", ...flags, ...commands[i]!], { ...io, signal: cancelled });
             try {
               outcomes[i] = { status: "fulfilled", value: await job.result };
             } catch (reason) {
@@ -286,6 +308,7 @@ export function createFabric(options: { home?: string; project?: string; manifes
       return {
         submit: execute,
         run(args?: readonly string[], io?: Cancellable) { return execute(args, io).result; },
+        plan(args?: readonly string[], io?: Cancellable) { return plan(flags, argv(args), { signal: taskSignal(io?.signal) }); },
         async map(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
           const outcomes = await retain(collect(inputs, options, false));
           return outcomes.map(outcome => {

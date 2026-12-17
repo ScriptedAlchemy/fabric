@@ -75,7 +75,7 @@ Roots and mounted exports prefer shared RoCEv2. Pinned TLS uses TCP. Within eith
 ## A batch
 
 ```sh
-FABRIC_HOME=$PWD/.a fabric run --preset fleet -- uname -sm
+FABRIC_HOME=$PWD/.a fabric run --no-project --preset fleet -- uname -sm
 FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
 ```
 

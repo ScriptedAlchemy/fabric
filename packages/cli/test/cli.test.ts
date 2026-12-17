@@ -22,29 +22,54 @@ function call(...args: string[]) {
   return result;
 }
 
-test("the workspace bin uses the CLI bundle and help needs no guest or browser build", () => {
+test("the workspace bin uses the CLI bundle and default help is concise onboarding", () => {
   assert.equal(realpathSync(fileURLToPath(new URL("../../../node_modules/.bin/fabric", import.meta.url))), realpathSync(bin));
   for (const args of [[], ["--help"], ["help"]]) {
     const result = call(...args);
     assert.equal(result.status, 0);
     assert.equal(result.stderr, "");
-    assert.match(result.stdout, /fabric run --preset portable -- uname -sm/);
-    assert.match(result.stdout, /fabric run .* \[-- COMMAND/);
+    assert.match(result.stdout, /fabric run --no-project uname -sm/);
+    assert.match(result.stdout, /fabric run --dry-run COMMAND/);
+    assert.match(result.stdout, /fabric run COMMAND/);
+    assert.match(result.stdout, /fabric run COMMAND\s+mount this directory read-write at \/workspace/);
     assert.match(result.stdout, /fabric doctor/);
-    assert.match(result.stdout, /fabric open/);
-    assert.match(result.stdout, /fabric share DIR/);
-    assert.match(result.stdout, /fabric bench local\|portable/);
-    assert.match(result.stdout, /fabric bench mount \[--across\]/);
-    assert.match(result.stdout, /fabric up /);
-    assert.match(result.stdout, /fabric service install/);
+    assert.match(result.stdout, /fabric init --name alpha/);
+    assert.match(result.stdout, /fabric add beta --name beta/);
+    assert.match(result.stdout, /fabric env exec dev -- COMMAND/);
+    assert.match(result.stdout, /first exec starts/i);
+    assert.match(result.stdout, /fabric logs last/);
+    assert.match(result.stdout, /fabric explain last/);
+    assert.match(result.stdout, /fabric help COMMAND/);
+    assert.match(result.stdout, /fabric help all/);
+    assert.doesNotMatch(result.stdout, /fabric bench local\|portable/);
+    assert.doesNotMatch(result.stdout, /fabric service install/);
   }
 });
 
-test("fabric help COMMAND opens the same reference as COMMAND --help", () => {
+test("fabric help COMMAND matches COMMAND --help and help all keeps the full reference", () => {
   const result = call("help", "run");
   assert.equal(result.status, 0);
   assert.equal(result.stdout, call("run", "--help").stdout);
-  assert.equal(call("help", "typo").status, 2);
+  const all = call("help", "all");
+  assert.equal(all.status, 0);
+  assert.equal(all.stderr, "");
+  assert.match(all.stdout, /fabric run .* \[-- COMMAND/);
+  assert.match(all.stdout, /fabric doctor/);
+  assert.match(all.stdout, /fabric open/);
+  assert.match(all.stdout, /fabric share DIR/);
+  assert.match(all.stdout, /fabric bench local\|portable/);
+  assert.match(all.stdout, /fabric bench mount \[--across\]/);
+  assert.match(all.stdout, /fabric up /);
+  assert.match(all.stdout, /fabric service install/);
+  assert.match(all.stdout, /fabric explain JOB\|last/);
+  assert.match(all.stdout, /fabric logs JOB\|last/);
+  assert.match(all.stdout, /fabric run COMMAND mounts this project/);
+  assert.match(all.stdout, /Networking defaults to isolated/);
+  for (const args of [["help", "typo"], ["help", "all", "extra"], ["typo"]]) {
+    const error = call(...args);
+    assert.equal(error.status, 2);
+    assert.match(error.stderr, /fabric help all/);
+  }
 });
 
 test("a batch line beginning with a brace explains the JSON interpretation", () => {
@@ -383,9 +408,10 @@ test("doctor and a provider refuse the Wasm guest on a Node.js without JSPI", t 
 for (const preset of ["local", "portable"]) {
   test(`fabric run --preset ${preset} resolves its identity before starting a command`, () => {
     const home = join(missing, `unwritable-${preset}`);
-    writeFileSync(home, "", { mode: 0o600 });
+    mkdirSync(home, { mode: 0o700 });
+    mkdirSync(join(home, "identity.pem"));
     const result = spawnSync(process.execPath, [
-      bin, "run", "--preset", preset, "--", "printf", "command ran",
+      bin, "run", "--no-project", "--preset", preset, "--", "printf", "command ran",
     ], { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } });
     assert.ifError(result.error);
     assert.equal(result.signal, null);
@@ -405,7 +431,7 @@ test("fabric run --root refuses to fall back to wasm when the native VM is unava
   const tar = spawnSync("tar", ["-cf", archive, "-C", home, "file"], { encoding: "utf8" });
   assert.ifError(tar.error);
   assert.equal(tar.status, 0, tar.stderr);
-  const result = spawnSync(process.execPath, [bin, "run", "--root", archive, "--", "true"], {
+  const result = spawnSync(process.execPath, [bin, "run", "--no-project", "--root", archive, "--", "true"], {
     encoding: "utf8", env: { ...process.env, FABRIC_HOME: home, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
   });
   assert.equal(result.status, 1, result.stderr);

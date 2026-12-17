@@ -25,7 +25,7 @@ Transport 10.203.12.2 TCP and RoCEv2 on rocep1s0f1 at 200000 Mb/s
 
 ## Read a receipt
 
-Every job prints a receipt on stderr. `--report-fd` writes it to another descriptor instead:
+The terminal shows a summary. Use `fabric inspect JOB` for the saved receipt. To capture the JSON during a run, redirect stderr or give `--report-fd` an open descriptor.
 
 ```sh
 fabric run --preset portable --report-fd 3 -- echo receipt-check 3>receipt.txt

@@ -888,7 +888,6 @@ export function parseJobOutcome(value: unknown): ParseResult<JobOutcome> {
   if (status.value === "refused") {
     const unexpected = onlyFields(record.value, ["status", "reason"], path);
     if (unexpected) return unexpected;
-    const reasonPath = child(path, "reason");
     const reason = requiredAt(record.value, "reason", path, parseRefusal);
     if (!reason.ok) return reason;
     return ok({ status: status.value, reason: reason.value });

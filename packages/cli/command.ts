@@ -39,6 +39,37 @@ The report gives the reason for a skip.`;
 
 const jobCommands = ["ps", "top", "logs", "inspect", "explain", "cancel"];
 
+const onboardingHelp = `Usage: fabric [--help] [COMMAND]
+
+First guest
+  fabric run --no-project uname -sm   run Linux without sharing files
+  fabric logs last                    read the saved output
+  fabric explain last                 see where it ran
+
+Preview a project command
+  fabric run --dry-run COMMAND        show files, placement and network
+  fabric run COMMAND                  mount this directory read-write at /workspace
+
+Project access
+  fabric run --project DIR COMMAND    mount DIR read-write at /workspace
+  fabric prepare --dry-run TOOL       preview Linux dependency installation
+
+Set up providers
+  fabric doctor                       check this machine
+  fabric init --name alpha            start a provider
+  fabric add beta --name beta         enroll a trusted SSH host
+  fabric status                       show enrolled providers
+
+Reuse a guest
+  fabric env create dev               create a workspace
+  fabric env exec dev -- COMMAND      the first exec starts the guest
+  fabric env shell dev                open a shell in it
+
+Explore
+  fabric help COMMAND                 details for one command
+  fabric help all                     every command and option
+`;
+
 const synopsis = `Usage
   fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME] [--project DIR | --no-project] [--network isolated|direct] COMMAND [ARG ...]
   fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME] [--image REF] [--network isolated|direct] TOOL
@@ -56,9 +87,9 @@ ${environmentUsage}
   fabric clean [--dry-run] [--budget-mib N] [--older-than-days N] [--json]
   fabric ps [--json]
   fabric top [--watch | --json]
-  fabric logs JOB [--follow | --json]
+  fabric logs JOB|last [--follow | --json]
   fabric inspect JOB [--json]
-  fabric explain JOB [--json]
+  fabric explain JOB|last [--json]
   fabric cancel JOB [--json]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
   fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
@@ -86,10 +117,10 @@ const guides: Record<string, string> = {
   agent: "Serve coding tools over MCP on stdin and stdout. Use --environment NAME for scoped guest files or --project DIR for a live writable project.",
   ps: "List recent and active jobs submitted from this Fabric home. A unique job ID prefix works with inspect, explain, cancel and logs.",
   top: "Show provider reservations and active jobs. Use --watch for live updates or --json for an active job list.",
-  logs: "Read the first 1 MiB of combined stdout and stderr. Use --follow or -f to stream new bytes until the job ends or its log fills. With --json, encoding is utf8 or base64.",
+  logs: "Read the first 1 MiB of combined stdout and stderr. Use last for the most recent job. Use --follow or -f to stream new bytes until the job ends or its log fills. With --json, encoding is utf8 or base64.",
   cancel: "Request cancellation from the submitting process. Use fabric inspect JOB to confirm the outcome. Writes may already have occurred.",
   inspect: "Show the complete retained job, including placement, exit status, resources and any receipt.",
-  explain: "Show why this job ran where it did, what it used and why it failed.",
+  explain: "Show where a job ran, why it ran there, what it used and why it failed. Use last for the most recent job.",
   storage: "Count disk blocks used in this Fabric home. Run fabric clean --dry-run to review eligible cache entries.",
   clean: "Remove expired and over-budget idle images, abandoned image builds and abandoned Span scratch. Use --dry-run first. A zero budget selects every eligible image. Leased images, environments and projects are protected.",
 };
@@ -102,7 +133,7 @@ Direct networking cannot use --auto. With --on NAME that provider must opt in wi
 A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 --auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
 --local stays here. --on pins one provider. --distributed runs a span across ready providers.
-fabric run -- COMMAND keeps the explicit mount syntax. Only fabric shell uses a trusted host workspace.
+Before a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Only fabric shell uses a trusted host workspace.
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for the guest. That provider runs it in its native VM
@@ -192,6 +223,14 @@ function commandUsage(command: string) {
   if (guides[command]) notesFor.unshift(guides[command]);
   return `Usage\n${lines.join("\n")}\n${notesFor.length ? `\n${notesFor.join("\n")}\n` : ""}`;
 }
+
+const fullHelp = `${synopsis}
+
+Command details
+${Object.entries(guides).map(([command, guide]) => `fabric ${command}\n${guide}`).join("\n\n")}
+
+${notes}
+`;
 
 async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>) {
   const controller = new AbortController();
@@ -312,29 +351,17 @@ async function bench(args: string[]) {
 
 async function main([command, ...args]: string[]) {
   if (command === undefined || command === "--help" || command === "-h" || (command === "help" && !args.length)) {
-    process.stdout.write(`Run your first Linux guest
-  fabric doctor
-  fabric run --preset portable -- uname -sm
-
-Run a project on your machines
-  fabric init
-  fabric add beta --name beta
-  fabric status
-  fabric run --on beta ls -a
-  fabric dashboard
-
-Project commands mount the current directory read-write. Preview with fabric run --dry-run COMMAND.
-
-${synopsis}
-
-Use fabric COMMAND --help for command details.
-`);
+    process.stdout.write(onboardingHelp);
     return 0;
   }
   const commands = ["run", "prepare", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
-    if (!topic || args.length !== 1 || !commands.includes(topic)) throw new UsageError("Use fabric help COMMAND. See fabric --help for the command list.");
+    if (topic === "all" && args.length === 1) {
+      process.stdout.write(fullHelp);
+      return 0;
+    }
+    if (!topic || args.length !== 1 || !commands.includes(topic)) throw new UsageError("Use fabric help COMMAND. See fabric help all for the command list.");
     process.stdout.write(commandUsage(topic));
     return 0;
   }
@@ -374,7 +401,7 @@ Use fabric COMMAND --help for command details.
   if (command === "bench") return bench(args);
   if (command === "service") return (await import("./src/service.ts")).serviceCommand(args);
   if (membershipCommands.some(entry => entry === command)) return (await import("./src/membership.ts")).membershipCommand(command, args);
-  throw new UsageError(`Unknown command "${command}". See fabric --help.`);
+  throw new UsageError(`Unknown command "${command}". See fabric help all.`);
 }
 
 try {

@@ -95,7 +95,7 @@ test("up and join advertise zero guest headroom with a floor above physical RAM,
   await pool.registry.refresh();
   assert.deepEqual(pool.registry.list().map(view => [view.capabilities.name, view.offer.freeMemoryMiB, view.offer.freeGuestBudgetMiB > 0]),
     [["fleet-1", 0, true], ["fleet-2", 0, true]]);
-  await assert.rejects(fabric.run(["run", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
+  await assert.rejects(fabric.run(["run", "--no-project", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
     assert.equal(error.code, 1);
     for (const name of ["fleet-1", "fleet-2"]) {
       assert.match(error.stderr, new RegExp(`${name} \\(ready\\): 0 MiB of live headroom above its memory floor for about \\d+ MiB`));
@@ -220,7 +220,7 @@ test("a fleet job runs in Wasm and the receipt names the provider's native probe
   else assert.ok(unavailable.why.includes(join(empty, "manifest.json")), unavailable.why);
   t.diagnostic(unavailable.why);
 
-  const { stdout, stderr } = await fabric.run(["run", "--preset", "fleet", "--", "uname", "-s"]);
+  const { stdout, stderr } = await fabric.run(["run", "--no-project", "--preset", "fleet", "--", "uname", "-s"]);
   assert.equal(stdout, "Linux\n");
   const { backend, fallback, decided } = receipt(stderr);
   assert.equal(backend.kind, "wasm");
@@ -246,7 +246,7 @@ for (const [failure, start, refusal] of [
     assert.deepEqual(capabilities.unavailable, []);
     assert.match(capabilities.nativeAdmissionRefusal, refusal);
     assert.match((await fabric.run(["status"])).stdout, refusal);
-    await assert.rejects(fabric.run(["run", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
+    await assert.rejects(fabric.run(["run", "--no-project", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
       assert.equal(error.code, 1);
       assert.match(error.stderr, refusal);
       assert.doesNotMatch(error.stderr, /fabric: receipt/, "the job ran nowhere");
@@ -272,7 +272,7 @@ test("a fleet run writes a native guest's output as it arrives and in full", {
   // The guest prints the rest only after this test has seen its first line, so a run that held output to the end
   // never finishes. The outcome's captured copy stops at 1,048,576 characters. The command must not depend on it.
   const script = "echo first; read release; head -c 1200000 /dev/zero | tr '\\0' x; echo; echo last";
-  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--stdin", "--", "/bin/sh", "-c", script], {
+  const client = spawn(process.execPath, [bin, "run", "--no-project", "--preset", "fleet", "--stdin", "--", "/bin/sh", "-c", script], {
     env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: ["pipe", "pipe", "pipe"],
   });
   let stdout = "", stderr = "";
@@ -295,14 +295,14 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.deepEqual(capabilities.backends.find(backend => backend.kind === "native-vm"),
     { kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest });
 
-  const run = await fabric.run(["run", "--preset", "fleet", "--", "/bin/sh", "-c", "uname -s; cat /sys/devices/system/cpu/online"]);
+  const run = await fabric.run(["run", "--no-project", "--preset", "fleet", "--", "/bin/sh", "-c", "uname -s; cat /sys/devices/system/cpu/online"]);
   assert.equal(run.stdout, "Linux\n0\n");
   const ran = receipt(run.stderr);
   assert.deepEqual(ran.backend, capabilities.backends.find(backend => backend.kind === "native-vm"));
   assert.equal(ran.fallback, undefined);
   assert.equal(ran.placement.cpuList, "0");
 
-  const flagged = await fabric.run(["run", "--preset", "fleet", "--cwd", "/tmp", "--env", "GREETING=hello", "--user", "65534", "--timeout", "1m", "--",
+  const flagged = await fabric.run(["run", "--no-project", "--preset", "fleet", "--cwd", "/tmp", "--env", "GREETING=hello", "--user", "65534", "--timeout", "1m", "--",
     "/bin/sh", "-c", 'echo "$GREETING $PWD $(id -u)"']);
   assert.equal(flagged.stdout, "hello /tmp 65534\n");
 
@@ -327,7 +327,7 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.ok(pinned.refusals.some(refusal => /native-vm guest needs at least 128 MiB/.test(refusal.why)), JSON.stringify(pinned));
 
   // A guest above the wasm limit runs in the native VM with the CPUs and RAM it asked for, and is never offered to wasm.
-  const big = await fabric.run(["run", "--preset", "fleet", "--cpus", "2", "--memory-mib", "4096", "--",
+  const big = await fabric.run(["run", "--no-project", "--preset", "fleet", "--cpus", "2", "--memory-mib", "4096", "--",
     "/bin/sh", "-c", "cat /sys/devices/system/cpu/online; awk '/MemTotal/ { print ($2 > 3500000) }' /proc/meminfo"]);
   assert.equal(big.stdout, "0-1\n1\n");
   assert.equal(receipt(big.stderr).backend.kind, "native-vm");
@@ -359,7 +359,7 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.deepEqual(mountedReceipt.transfers.map(transfer => transfer.kind), ["job"]);
 
   // Cancelling a native job stops its VM and frees the provider's slot.
-  const client = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--", "/bin/sh", "-c", "echo started; exec sleep 60"], {
+  const client = spawn(process.execPath, [bin, "run", "--no-project", "--preset", "fleet", "--", "/bin/sh", "-c", "echo started; exec sleep 60"], {
     env: { ...process.env, FABRIC_HOME: fabric.home }, stdio: ["ignore", "pipe", "ignore"],
   });
   const exited = new Promise(resolve => client.once("exit", (code, signal) => resolve(code ?? signal)));

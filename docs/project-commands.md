@@ -45,7 +45,9 @@ For a stock local project command, omitting placement with `--network direct` se
 
 ## Follow a job
 
-A project run prints its job ID on the report stream, normally stderr. Use the full ID or any unique prefix from `fabric ps` in another terminal with the same Fabric home.
+A project run prints its job ID on the report stream, normally stderr. In a terminal, Fabric summarizes the receipt. Use `fabric inspect JOB` for the full record. Redirect stderr or pass `--report-fd` to capture the JSON receipt.
+
+Use `fabric logs last` and `fabric explain last` for the most recent job in this Fabric home. Use the full ID or any unique prefix from `fabric ps` in another terminal with the same Fabric home.
 
 | Command | What you get |
 | --- | --- |
@@ -84,4 +86,4 @@ A new independent distributed command also starts one bounded sweep for `span-ru
 
 ## Keep existing scripts
 
-The original `fabric run -- COMMAND` form keeps explicit mounts and avoids the automatic project and job history. Existing `--mount` arguments and the explicit portable preset also suppress the automatic project mount. Add `--project DIR` to request one. Use `--no-project` for a tracked job without the project. [Trusted workspace shells](operators/workspace-shell.md) run as the provider's OS user and require separate approval. `fabric env shell NAME` opens a guest terminal.
+For a project command, put program arguments after the program name, as in `fabric run npm test -- --runInBand`. If you need a leading separator, choose access explicitly with `fabric run --project . -- npm test` or `fabric run --no-project -- uname -sm`. The portable preset and explicit mounts already omit the automatic project mount. Every run records a job, including commands with a leading separator. Add `--project DIR` to request one. Use `--no-project` for a tracked job without the project. [Trusted workspace shells](operators/workspace-shell.md) run as the provider's OS user and require separate approval. `fabric env shell NAME` opens a guest terminal.

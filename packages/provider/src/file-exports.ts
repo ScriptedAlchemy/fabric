@@ -14,7 +14,7 @@ import type { NativeFileLocks } from "@fabric/peer/native";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
 import { MembershipLeases } from "@fabric/peer/lease";
 import type { LeaseAdmissions, MembershipLease } from "@fabric/peer/lease";
-import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { maxGrantTtlMs, membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ExportName, ExportSnapshotId, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { createExportFileTables } from "./file-locks.ts";
@@ -64,7 +64,6 @@ export interface PublishedExport {
   readonly snapshot?: ExportSnapshotId;
 }
 
-const maxGrantTtlMs = 24 * 60 * 60 * 1000;
 const refusalStatus: Record<FileRefusal, number> = {
   "unknown export": 404,
   "wrong snapshot": 409,

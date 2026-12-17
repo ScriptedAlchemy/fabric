@@ -6,7 +6,7 @@
     "node": ">=24.20"
   },
   "scripts": {
-    "start": "fabric run -- uname -a"
+    "start": "fabric run --no-project uname -a"
   },
   "dependencies": {
     "@fabric/cli": "0.0.0"

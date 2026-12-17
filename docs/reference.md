@@ -100,7 +100,7 @@ npm ci --ignore-scripts
 scripts/build-kernel.sh
 npm run build
 npx fabric doctor
-npx fabric run -- uname -a
+npx fabric run --no-project uname -a
 ```
 
 On a Mac with the native VM image built, `fabric doctor` prints:
@@ -114,7 +114,7 @@ native-vm (native) ready via vz. Image SHA-256 ca3a57ae…251270. Guest pages 4 
 
 Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. Until then, `fabric run` says it fell back to Wasm.
 
-`fabric run` prints the command's output on stdout and a receipt on stderr. In this receipt the `local` preset picked the native VM:
+`fabric run` prints the command's output on stdout and a summary on the terminal. Redirect stderr to capture the full receipt. In this receipt the `local` preset picked the native VM:
 
 ```text
 Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux

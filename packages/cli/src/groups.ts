@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { decodeJsonText, parseExportName, parseJob, parseSha256, parseWorkspaceChanges } from "@fabric/contract";
 import type { ContainerImageReceipt, Mount, ProviderId, ReadyProviderView, Sha256 } from "@fabric/contract";
-import { nativeVmMinimumMiB } from "@fabric/contract/membership";
+import { maxGrantTtlMs, nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { attachImage, describe, openFleet } from "./fleet.ts";
 import { bundleNames, verifyGroupChanges } from "./group-changes.ts";
@@ -348,7 +348,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
       await chmod(directory, guestWritable);
       const publicationId = randomUUID();
       const { response } = await publishExport(fleet.home, { name: name.value, directory, mode: "rw",
-        allow: provider ? [provider] : audience, ttlMs: 86_400_000 }, publicationId);
+        allow: provider ? [provider] : audience, ttlMs: maxGrantTtlMs }, publicationId);
       exports.set(index, { name: name.value, publicationId, response });
       requests.push({ ...attached.request, command: group.command, size: { cpus: group.cpus, memoryMiB: group.memoryMiB },
         ...(attached.snapshot?.edits && { workspaceEdits: attached.snapshot.edits }),

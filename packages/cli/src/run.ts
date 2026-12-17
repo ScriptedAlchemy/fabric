@@ -1,16 +1,17 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { writeSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { hostname } from "node:os";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { guestArchitecture, guestPlatform, parseGuestPlatform, parseReceipt } from "@fabric/contract";
-import type { GuestArchitecture } from "@fabric/contract";
+import type { GuestArchitecture, Receipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
+import type { RunPlan } from "./sdk-task-plan.ts";
 import type { JobContext } from "./jobs.ts";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
@@ -66,10 +67,16 @@ export function parseRunArgs(args: string[]) {
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
-  const shorthand = !!command.length && !separator;
-  const project = flags.project ?? (shorthand && !flags["no-project"] && !flags.mount && flags.preset !== "portable" ? "." : undefined);
   const parsed = parseGuestArguments(flags, preset, command);
   if (flags.network !== undefined) parsed.request.network = network;
+  const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
+  let project = flags.project;
+  if (!project && command.length && !flags["no-project"] && !flags.mount && preset !== "portable") {
+    if (separator) {
+      throw new UsageError("Before --, pass --project . to share this directory read-write or --no-project to run without it.");
+    }
+    project = ".";
+  }
   if (project) {
     if ([...parsed.mounts.map(m => m.at), ...parsed.localMounts.map(m => m.guest)].some(at => at === "/workspace" || at.startsWith("/workspace/"))) {
       throw new UsageError("The project already occupies /workspace.");
@@ -80,8 +87,7 @@ export function parseRunArgs(args: string[]) {
   return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!flags.distributed, target: flags.on,
     implicitPlacement: !flags.preset && !flags.local && !flags.on && !flags.distributed && !flags.auto,
     defaultDeadline: flags.deadline === undefined,
-    tracked: shorthand || !!flags.auto || flags.network !== undefined || !!(flags.project || flags.local || flags.on || flags.distributed || flags["no-project"]),
-    stdin: flags.stdin, reportFd: reportDescriptor(flags["report-fd"]) ?? 2, ...parsed } as const;
+    stdin: flags.stdin, reportFd, ...parsed } as const;
 }
 
 type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] extends { multiple: true } ? string[] : string }
@@ -208,7 +214,6 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
       options.localMounts.length === (options.project ? 1 : 0)) {
     options = { ...options, preset: "portable", localMounts: [] };
   }
-  if (!options.tracked && !options.dryRun) return execute(options, cancelled);
   const { history, readHistory } = await import("./jobs.ts");
   const { fabricHome } = await import("@fabric/provider/provider-identity");
   const { network: _network, ...work } = options.request;
@@ -234,11 +239,12 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
     const { request, network, project, image, localMounts, mounts } = options;
     const filesystem = image ?? request.root ?? "stock Linux";
     const { cpus, memoryMiB } = request.size;
-    const files = [...localMounts.map(m => ({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" })),
-      ...mounts.map(m => ({ source: m.export, at: m.at, mode: m.mode }))];
+    const files: RunPlan["files"] = [];
+    for (const m of localMounts) files.push({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" });
+    for (const m of mounts) files.push({ source: m.export, at: m.at, mode: m.mode });
     if (project && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: "rw" });
-    if (options.json) console.log(JSON.stringify({ program, mode, placement, members, reason, filesystem, files,
-      network, requested: request.size, cwd: request.cwd, tracked: options.tracked }));
+    if (options.json) console.log(JSON.stringify({ program, mode, placement, ...(members && { members }), reason, filesystem, files,
+      network, requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true } satisfies RunPlan));
     else {
       console.log(`${program} · ${mode} guest${options.target ? " on " + options.target : ""} · ${filesystem}`);
       console.log(reason);
@@ -253,7 +259,7 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
   const cache = options.image || options.request.root ? await import("./storage.ts") : undefined;
   const policy = cache?.cachePolicy();
   try {
-    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job.signal, job, members));
+    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => console.error("fabric: cache cleanup failed", error.message));
@@ -261,12 +267,25 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
   }
 }
 
+export function recordReceipt(job: Pick<JobContext, "id" | "update">, receipt: Receipt, compact: boolean,
+  usage?: { cpuMs: number; maxRssKiB?: number }) {
+  if (receipt.kind === "guest") {
+    const { provider, backend, placement, timings } = receipt;
+    job.update({ receipt, resources: [{ provider: provider.name, backend: backend.kind,
+      cpus: placement.onlineCpus, memoryMiB: placement.memoryMiB, execMs: timings.execMs, ...usage }] });
+    if (compact) return `fabric: ${backend.kind} on ${provider.name} · fabric explain ${job.id}`;
+  } else {
+    job.update({ receipt });
+  }
+  return `fabric: receipt ${JSON.stringify(receipt)}`;
+}
+
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
-async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobContext, members?: string[]) {
+async function execute(options: ParsedRun, job: JobContext, members?: string[]) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
-  const signal = AbortSignal.any([cancelled, stdioError.signal]);
+  const signal = AbortSignal.any([job.signal, stdioError.signal]);
   let reading = false;
   async function feed(writer: PeerJobWriter) {
     for await (const bytes of process.stdin) await writer.write(bytes);
@@ -281,7 +300,7 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
   let stderrEndsMidLine = false;
   const write = async (stream: Writable, chunk: Uint8Array) => {
     try {
-      job?.output(chunk);
+      job.output(chunk);
       await writeOutput(stream, chunk, signal);
     } catch (error) {
       stdioError.abort(error);
@@ -301,14 +320,15 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
     } else writeSync(reportFd, line + "\n");
   };
 
-  if (job) report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + " mounted read-write at /workspace" : "no automatic project mount"}`);
+  const compact = reportFd === 2 && process.stderr.isTTY === true;
+  report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + " mounted read-write at /workspace" : "no automatic project mount"}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can reach networks accessible to their hosts.");
   let dispatched = false;
   const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }),
     onDispatch() {
       if (dispatched) return;
       dispatched = true;
-      job?.update({ state: "running" });
+      job.update({ state: "running" });
     },
   };
 
@@ -319,12 +339,12 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
     signal.throwIfAborted();
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      return await runFleet(requested, reference, architecture, io, { mounts, deadlineMs, target: options.target, distributed: options.distributed, ...(members && { members }), project: options.project, stdin: !!options.stdin, job });
+      return await runFleet(requested, reference, architecture, io, { compact, mounts, deadlineMs, target: options.target, distributed: options.distributed, ...(members && { members }), project: options.project, stdin: !!options.stdin, job });
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
     const imageReceipt = image && { reference: image.reference, identity: image.identity, platform: image.platform };
-    job?.update({ placement: hostname() });
+    job.update({ placement: hostname() });
     const { localNative, localWasm } = await import("./local.ts");
     let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {
@@ -334,7 +354,7 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
         signal.throwIfAborted();
         if (error instanceof Error && "stage" in error &&
           ["job", "work", "root", "network", "mount", "user", "cwd"].some(stage => stage === error.stage)) {
-          job?.update({ state: "refused" });
+          job.update({ state: "refused" });
           throw error;
         }
         if ((error instanceof WorkDiskRefused || error instanceof WorkDiskUnsupported) && request.root === undefined && !image && !localMounts.length) {
@@ -351,11 +371,11 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
     if (exitCode === undefined) throw new Error("The guest did not report an exit status.");
-    if (native && !native.commandStarted) job?.update({ state: "refused", problem: `The guest could not start ${request.command[0]}.` });
-    else job?.exited(exitCode);
+    if (native && !native.commandStarted) job.update({ state: "refused", problem: `The guest could not start ${request.command[0]}.` });
+    else job.exited(exitCode);
     const receipt = parseReceipt({
       kind: "guest",
-      job: job?.id ?? randomUUID(),
+      job: job.id,
       provider: { id, name: hostname() },
       backend,
       ...(request.network && { network: request.network }),
@@ -368,24 +388,22 @@ async function execute(options: ParsedRun, cancelled: AbortSignal, job?: JobCont
     if (!receipt.ok) throw new Error(`Invalid local guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
     const detail = receipt.value;
     if (detail.kind !== "guest") throw new Error("Expected a local guest receipt.");
-    job?.update({ receipt: detail, resources: [{ provider: detail.provider.name, backend: detail.backend.kind,
-      cpus: detail.placement.onlineCpus, memoryMiB: detail.placement.memoryMiB, execMs: detail.timings.execMs, ...native?.usage }] });
-    report(`fabric: receipt ${JSON.stringify(receipt.value)}`);
+    report(recordReceipt(job, detail, compact, native?.usage));
     return exitCode;
   } catch (error) {
-    cancelled.throwIfAborted();
+    job.signal.throwIfAborted();
     error = stdioError.signal.reason ?? error;
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     let problem = error instanceof Error ? error.message : String(error);
     if (timedOut) {
       problem = requested.timeoutMs !== undefined
         ? `The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`
-        : "The command ran for an hour, the limit for a local native VM run. Pass --timeout to allow longer.";
+        : "The local native guest reached its default 1h timeout. Pass --timeout 4h before the command to allow four hours.";
     } else if (error instanceof Error && "code" in error && error.code === "EREMOTE" && "stage" in error &&
       ["exec", "chdir", "user"].some(stage => stage === error.stage)) {
-      job?.update({ state: "refused" });
+      job.update({ state: "refused" });
     }
-    job?.update({ problem, ...(timedOut && preset !== "fleet" && { state: "killed" }) });
+    job.update({ problem, ...(timedOut && preset !== "fleet" && { state: "killed" }) });
     report(`fabric: ${problem}`);
     return error instanceof RootArchiveError || error instanceof UsageError ? 2 : 1;
   } finally {

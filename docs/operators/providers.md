@@ -53,13 +53,13 @@ This optional example uses a different setup. Its session ran at `ab02611f` with
 Run a job that fits beta's RAM budget and not alpha's:
 
 ```sh
-fabric run --preset fleet --cpus 1 --memory-mib 384 -- uname -sm
+fabric run --no-project --preset fleet --cpus 1 --memory-mib 384 -- uname -sm
 ```
 
 The guest printed `Linux aarch64`, and the receipt on stderr named `beta` in `provider.name`. A 512 MiB request fits neither budget, and Fabric names each cap when the queue deadline expires:
 
 ```sh
-fabric run --preset fleet --cpus 1 --memory-mib 512 --deadline 1s -- uname -sm
+fabric run --no-project --preset fleet --cpus 1 --memory-mib 512 --deadline 1s -- uname -sm
 ```
 
 ```text

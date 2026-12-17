@@ -315,7 +315,7 @@ wait`], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
           const size = ["--cpus", "1", "--memory-mib", "256"];
           for (const flags of [[], ["--cwd", "/tmp", "--env", "PATH=/bin", "--env", "FLEET_ENV=one=two"]]) {
             const command = [...size, ...flags, "--", "/bin/sh", "-c", "/bin/env | /bin/sort; pwd"];
-            const normal = await fleet.run(["run", "--preset", "fleet", ...command]);
+            const normal = await fleet.run(["run", "--no-project", "--preset", "fleet", ...command]);
             const span = await fleet.run(["span", "--origin", "fleet-1", "--backend", backend, ...command]);
             assert.equal(span.stdout, normal.stdout);
           }

@@ -1128,11 +1128,11 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.match(lines[6], /^2 done, 0 failed, 0 queued · /);
   assert.equal(successful.stderr, "#2 seed stderr | guest diagnostic\n#2 seed stderr | continued\n");
 
-  const run = await call("run", "--preset", "fleet", "--", "fixture", "fail");
+  const run = await call("run", "--no-project", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);
   assert.equal(run.stdout, "guest fixture");
-  assert.match(run.stderr, /^fabric: receipt /);
-  const receipt = JSON.parse(run.stderr.slice("fabric: receipt ".length));
+  assert.match(run.stderr, /^fabric: job [a-f0-9-]+ · guest · no automatic project mount\n/);
+  const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(run.stderr)?.[1] ?? assert.fail(run.stderr));
   assert.equal(receipt.provider.id, seed.address.id);
   assert.equal(receipt.backend.kind, "wasm");
 

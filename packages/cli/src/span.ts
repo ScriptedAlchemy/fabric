@@ -9,6 +9,7 @@ import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanReport, SpanResu
 import { guestPlatform } from "@fabric/contract";
 import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { spanExitCode } from "@fabric/contract/span";
+import { maxGrantTtlMs } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { attachImage, describe, openFleet, selectDirectNetworkingProviders } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
@@ -19,8 +20,6 @@ import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { parseNetworkOption, UsageError } from "./usage.ts";
-
-const dayMs = 24 * 60 * 60 * 1000;
 
 type Backend = NonNullable<GuestJob["backend"]>;
 
@@ -151,7 +150,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     await mkdir(shared, { mode: 0o700 });
     // Create on the host so the elected member only needs to open the seed file over 9P.
     await writeFile(join(shared, ".seed-pending"), "", { flag: "wx", mode: 0o600 });
-    ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: dayMs },
+    ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: maxGrantTtlMs },
       scratch.publicationId));
     const stopSpan = new AbortController();
     const stopSeed = new AbortController();

@@ -23,6 +23,21 @@ async function fixture(t) {
   return { root, cwd, cli, plan };
 }
 
+test("a leading separator requires explicit project access and preserves program arguments", async t => {
+  const { cli, plan, root } = await fixture(t);
+  for (const placement of [[], ["--on", "beta"], ["--distributed"], ["--local"], ["--preset", "fleet"], ["--image", "custom:tools"], ["--root", "root.tar"]]) {
+    const refused = cli("run", ...placement, "--", "npm", "test");
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /--project .*--no-project/);
+    assert.equal(refused.stdout, "");
+  }
+  for (const access of [["--project", "."], ["--no-project"]]) {
+    const args = ["npm", "test", "--", "--runInBand"];
+    assert.deepEqual(plan("run", ...access, "--", ...args), plan("run", ...access, ...args));
+  }
+  assert.deepEqual(await readdir(root), ["project"]);
+});
+
 test("project plans select a toolchain without pulling images or executing project code", async t => {
   const { root, cwd, plan } = await fixture(t);
   for (const [tool, image] of [

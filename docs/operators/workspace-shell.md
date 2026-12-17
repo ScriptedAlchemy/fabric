@@ -5,7 +5,7 @@
 | To get | Use | Each line runs |
 | --- | --- | --- |
 | A shell on one host | `ssh HOST` | On that host, as your user, with its state kept between lines |
-| A shell in a guest | `fabric run --stdin -- sh`, `fabric span --stdin -- sh` | Inside a guest |
+| A shell in a guest | `fabric run --no-project --stdin -- sh`, `fabric span --stdin -- sh` | Inside a guest |
 | One terminal over several worktrees | `fabric shell` | As a fresh host process on the worktree's owner, as that owner's user |
 
 > [!WARNING]

@@ -278,7 +278,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   const other = await membership.join("a", "b", { work: otherWork });
   const receipt = text => JSON.parse(text.match(/^fabric: receipt (.+)$/m)[1]);
   const native = await checkNative();
-  const guest = await membership.call("a", "run", "--preset", "fleet", "--", "uname", "-s");
+  const guest = await membership.call("a", "run", "--no-project", "--preset", "fleet", "--", "uname", "-s");
   assert.equal(guest.stdout, "Linux\n");
   const fleetReceipt = receipt(guest.stderr);
   assert.equal(fleetReceipt.backend.kind, native.available ? "native-vm" : "wasm", guest.stderr);
@@ -385,7 +385,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
     const archive = join(stage, "root.tar");
     const initramfs = gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz")));
     await writeFile(archive, busyboxRoot(cpioFile(initramfs, "bin/busybox")));
-    const rooted = await membership.call("a", "run", "--preset", "fleet", "--root", archive, "--mount", "fixtures:/work/export:ro", "--",
+    const rooted = await membership.call("a", "run", "--no-project", "--preset", "fleet", "--root", archive, "--mount", "fixtures:/work/export:ro", "--",
       "/bin/sh", "-ec", "tool; /bin/busybox sha256sum /work/export/hello");
     assert.equal(rooted.stdout.split("\n")[0], "tool ran", rooted.stderr);
     assert.match(rooted.stdout, /2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  \/work\/export\/hello/);

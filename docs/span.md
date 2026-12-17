@@ -151,7 +151,7 @@ The two IDs differ because the third line ran in the other guest.
 | You type in | Each line runs |
 | --- | --- |
 | `ssh HOST` | On the host, as your user |
-| `fabric run --stdin -- sh` | In one fresh guest |
+| `fabric run --no-project --stdin -- sh` | In one fresh guest |
 | `fabric span --stdin -- sh` | In the origin guest of a span |
 | `fabric shell` | As a host process on the machine that owns the worktree. No guest starts. |
 

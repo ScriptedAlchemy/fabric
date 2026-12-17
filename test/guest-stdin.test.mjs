@@ -175,7 +175,7 @@ test("fabric run --stdin passes binary input through each preset", { skip: built
   const cases = [["portable", "96", "wasm"], ["fleet", "96", "wasm"]];
   if (native.available) cases.push(["local", "128", "native-vm"], ["fleet", "128", "native-vm"]);
   for (const [preset, memory, backend] of cases) {
-    const child = spawn(process.execPath, [bin, "run", "--preset", preset, "--stdin", "--cpus", "1", "--memory-mib", memory, "--", "od", "-An", "-tx1"],
+    const child = spawn(process.execPath, [bin, "run", "--no-project", "--preset", preset, "--stdin", "--cpus", "1", "--memory-mib", memory, "--", "od", "-An", "-tx1"],
       { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
     const closed = once(child, "close");
     child.stdin.end(input);
@@ -185,7 +185,7 @@ test("fabric run --stdin passes binary input through each preset", { skip: built
     assert.ok(stderr.includes(`"kind":"${backend}"`), stderr.toString());
     t.diagnostic(`${preset} ${backend} ${stdout.toString().trim()}`);
   }
-  const closedOutput = spawn(process.execPath, [bin, "run", "--preset", "fleet", "--stdin", "--cpus", "1", "--memory-mib", "96",
+  const closedOutput = spawn(process.execPath, [bin, "run", "--no-project", "--preset", "fleet", "--stdin", "--cpus", "1", "--memory-mib", "96",
     "--", "dd", "if=/dev/zero", "bs=65536", "count=1024"], { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
   const closed = once(closedOutput, "close");
   closedOutput.stdin.end();

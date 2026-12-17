@@ -4,6 +4,27 @@
 
 [Run a project](#run-a-project) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Try it](#try-it-on-one-machine) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
 
+## First run
+
+[Install Fabric](docs/setup.md), then try a Linux guest without sharing any files. You don't need to enroll a machine.
+
+```sh
+fabric run --no-project uname -sm
+fabric logs last
+fabric explain last
+```
+
+The first command prints Linux and the guest architecture. The next two show the saved output and where the job ran.
+
+To work with files, preview the guest's access first. The second command gives the guest write access to the current directory at `/workspace`.
+
+```sh
+fabric run --dry-run ls -a
+fabric run ls -a
+```
+
+To keep files between commands in a separate workspace, [create a named environment](docs/environments.md). To use another machine, [add a provider](#run-a-project).
+
 ```mermaid
 flowchart LR
   you["Your terminal on alpha<br/>fabric span -- sh check.sh"] --> a

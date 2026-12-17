@@ -4,7 +4,7 @@
 
 The output below came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
 
-The examples use the original explicit `-- COMMAND` form. [Project commands](../project-commands.md) add automatic mounts, job history and `--network direct` access when the placement is explicit and the provider opts in with `--allow-guest-network`.
+These examples keep project files out of the guest. Every run appears in `fabric ps`. See [project commands](../project-commands.md) to mount a directory or request network access.
 
 ## What you need
 
@@ -28,21 +28,21 @@ native-vm (native) ready via kvm. Image SHA-256 2ffb…0d3d. Guest pages 4 KiB
 ## Run one command
 
 ```sh
-fabric run --cpus 1 --memory-mib 256 -- uname -a
+fabric run --no-project --cpus 1 --memory-mib 256 -- uname -a
 ```
 
 ```text
 Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 ```
 
-Every run also prints a line on stderr that starts with `fabric: receipt` and holds JSON. This page leaves those lines out. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, a separate diagnostic on stderr says why. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
+The terminal shows a brief summary. Redirect stderr to capture a JSON line that starts with `fabric: receipt`. This page leaves those lines out. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, a separate diagnostic on stderr says why. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
 
 ## Size the guest, pass input and set limits
 
 ```sh
-fabric run --cpus 2 --memory-mib 1024 -- nproc
-printf 'echo hello\n' | fabric run --cpus 1 --memory-mib 256 --stdin -- sh
-fabric run --cpus 1 --memory-mib 256 --timeout 2s -- sleep 30
+fabric run --no-project --cpus 2 --memory-mib 1024 -- nproc
+printf 'echo hello\n' | fabric run --no-project --cpus 1 --memory-mib 256 --stdin -- sh
+fabric run --no-project --cpus 1 --memory-mib 256 --timeout 2s -- sleep 30
 ```
 
 ```text
@@ -53,7 +53,7 @@ fabric: The command exceeded its 2s timeout. Pass --timeout to allow longer.
 
 - `nproc` prints 2, the vCPU count of that guest.
 - `--stdin` streams your input, and the guest sees EOF when it ends. The guest shell prints no prompt.
-- The third command exits 1 after two seconds. A local native run without `--timeout` stops after one hour.
+- The third command exits 1 after two seconds. A local native run defaults to one hour. For a longer build, use `fabric run --timeout 4h sh build.sh`.
 - `--cwd`, `--env KEY=VALUE` and `--user` set the working directory, the environment and the user.
 - Without `--cpus` a local run requests all CPUs available to the process. Without `--memory-mib` it requests 2048 MiB. The Wasm kernel and guest memory can limit the CPU count. A Wasm guest takes at most 2048 MiB.
 
@@ -68,8 +68,8 @@ The guest printed `Linux aarch64`, and the receipt had `"backend":{"kind":"wasm"
 ## The stock guest has no tools and no network by default
 
 ```sh
-fabric run --cpus 1 --memory-mib 256 -- node --version
-fabric run --cpus 1 --memory-mib 256 -- sh -c 'ping -c 1 -W 1 127.0.0.1; echo local:$?; ping -c 1 -W 1 1.1.1.1; echo net:$?'
+fabric run --no-project --cpus 1 --memory-mib 256 -- node --version
+fabric run --no-project --cpus 1 --memory-mib 256 -- sh -c 'ping -c 1 -W 1 127.0.0.1; echo local:$?; ping -c 1 -W 1 1.1.1.1; echo net:$?'
 ```
 
 ```text

@@ -96,7 +96,7 @@ test("a home given by a relative path is staged under the directory it names", a
   const previous = process.cwd();
   process.chdir(home);
   t.after(() => process.chdir(previous));
-  assert.equal(stagingPath("lab/.a", "span"), join(home, "lab/.a/staging/span"));
+  assert.equal(stagingPath("lab/.a", "span"), join(await realpath(home), "lab/.a/staging/span"));
   assert.equal(await stagingDirectory("lab/.a", "span"), join(await realpath(home), "lab/.a/staging/span"));
 });
 

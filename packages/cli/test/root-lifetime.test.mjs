@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, watch } from "node:fs";
+import { unwatchFile, watchFile } from "node:fs";
 import { mkdtemp, open, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -55,7 +55,8 @@ function transfer() {
     const sent = await source.send([1234], "fixture-secret", options.signal);
     if ("reason" in sent) throw new Error(sent.reason);
     return [{ outcome: { status: "done", exitCode: 0, stdout: "", stderr: "", truncated: { stdout: false, stderr: false },
-      receipt: { kind: "guest", provider: { id: target.id, name: "fixture" } } }, refusals: [] }];
+      receipt: { kind: "guest", provider: { id: target.id, name: "fixture" },
+        backend: { kind: "native-vm" }, placement: { onlineCpus: 1, memoryMiB: 512 }, timings: { execMs: 1 } } }, refusals: [] }];
   };
   return { entered, resume };
 }
@@ -88,8 +89,10 @@ for (const fail of [false, true]) {
     t.after(() => resume.resolve());
     const reason = new Error("controlled transfer failure");
     t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
+    const exits = [];
     const running = runFleet({ root: archive, command: ["true"], size: {} }, undefined, undefined,
-      { signal: t.signal, stdout: async () => {}, stderr: async () => {}, report: () => {} }, { mounts: [], deadlineMs: 60_000 });
+      { signal: t.signal, stdout: async () => {}, stderr: async () => {}, report: () => {} }, { mounts: [], deadlineMs: 60_000,
+        job: { id: "transfer", update() {}, exited(code) { exits.push(code); } } });
     const outcome = fail ? assert.rejects(running, error => error === reason) : running;
     const image = await entered.promise;
     await replace();
@@ -98,6 +101,7 @@ for (const fail of [false, true]) {
     if (fail) resume.reject(reason);
     else resume.resolve();
     assert.equal(await outcome, fail ? undefined : 0);
+    assert.deepEqual(exits, fail ? [] : [0]);
     await assert.rejects(stat(image), { code: "ENOENT" });
   });
 }
@@ -121,11 +125,11 @@ for (const failOpen of [false, true]) {
     const [image] = await pins(cacheDir);
     assert.ok(image);
     const released = Promise.withResolvers();
-    const watcher = watch(cacheDir, () => {
-      if (!existsSync(dirname(image))) released.resolve();
+    const pin = dirname(image);
+    watchFile(pin, { interval: 50 }, current => {
+      if (current.nlink === 0) released.resolve();
     });
-    watcher.on("error", released.reject);
-    t.after(() => watcher.close());
+    t.after(() => unwatchFile(pin));
     let closing;
     if (failOpen) { ready.reject(reason); await failed; }
     else { ready.resolve([]); closing = (await opening).close(); }
@@ -134,7 +138,7 @@ for (const failOpen of [false, true]) {
     assert.equal(await stamp(image), sha256);
     ended.resolve();
     if (closing) await closing;
-    if (existsSync(dirname(image))) await released.promise;
+    await released.promise;
     await assert.rejects(stat(dirname(image)), { code: "ENOENT" });
     await assert.rejects(stat(image), { code: "ENOENT" });
   });

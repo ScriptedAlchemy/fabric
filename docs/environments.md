@@ -8,7 +8,6 @@ Run `fabric status` to check that the submitting machine has a running provider.
 
 ```sh
 fabric env create dev
-fabric env start dev
 fabric env exec dev -- sh -c 'echo hello > greeting'
 fabric env exec dev -- cat greeting
 fabric env shell dev

@@ -33,11 +33,11 @@ export async function projectDirectory(path: string, home = fabricHome()) {
 }
 
 export async function projectExport(home: string, directory: string, providers: readonly string[],
-  exportName = "project-" + randomUUID(), publicationId: string = randomUUID()) {
+  exportName: string, publicationId: string = randomUUID()) {
   const name = parseExportName(exportName);
   if (!name.ok) throw new Error(name.error.message);
   const mount: Mount = { export: name.value, at: "/workspace", mode: "rw" };
-  const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3600_000 }, publicationId);
+  const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3_600_000 }, publicationId);
   return {
     mount,
     async [Symbol.asyncDispose]() {

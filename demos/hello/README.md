@@ -14,7 +14,7 @@ npm install /absolute/path/to/release/*.tgz
 npm start
 ```
 
-The demo runs `fabric run -- uname -a`. Linux prints its kernel version to stdout. Fabric prints a JSON receipt to stderr with the backend, cost, image digest, and CPU and memory observations from the guest. Native receipts hash the verified image manifest. Wasm receipts hash the decoded kernel bytes. Native execution time includes the guest's CPU and memory probe.
+The demo runs `fabric run --no-project uname -a`. Linux prints its kernel version to stdout. Redirect stderr to capture a JSON receipt with the backend, cost, image digest, and CPU and memory observations from the guest. Native receipts hash the verified image manifest. Wasm receipts hash the decoded kernel bytes. Native execution time includes the guest's CPU and memory probe.
 
 The receipt identifies a provider for this invocation only. Pass `--report-fd 3` and open file descriptor 3 to capture reports separately from workload stdout and stderr.
 

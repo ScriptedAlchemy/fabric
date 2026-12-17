@@ -1,4 +1,4 @@
-import { decodeJsonText, filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
+import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import type { GuestReceipt } from "@fabric/contract";
 import { newUnboundMountName } from "@fabric/contract/peer";
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";

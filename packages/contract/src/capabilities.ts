@@ -668,7 +668,6 @@ export function parseArtifactManifest(value: unknown): ParseResult<ArtifactManif
     files.push({ path: relativePath.value, sha256: sha256.value, bytes: bytes.value });
   }
 
-  const capabilitiesPath = child(path, "capabilities");
   const capabilities = requiredAt(record.value, "capabilities", path, parseArtifactCapabilities);
   if (!capabilities.ok) return capabilities;
 

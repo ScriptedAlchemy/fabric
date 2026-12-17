@@ -237,6 +237,8 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
   // fabric unshare ends the foreground fabric share, which exits 0.
   assert.equal(await seen.get("share").exited, 0, seen.get("share").output());
   const unshared = "fabric: refused · mount-denied · unknown export fixtures";
-  assert.equal(seen.get("mount after unshare").stderr, `${unshared}\n`);
+  const [job, ...diagnostics] = seen.get("mount after unshare").stderr.split("\n");
+  assert.match(job, /^fabric: job [a-f0-9-]+ · guest · no automatic project mount$/);
+  assert.deepEqual(diagnostics, [unshared, ""]);
   quoted(unshared);
 });

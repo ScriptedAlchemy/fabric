@@ -2,12 +2,41 @@
 
 Install the [Fabric release](../README.md#install) in your Node project. The SDK uses the same Fabric home, enrollment, guest images and job history as the CLI. Run it from the machine that owns the project. Give `createFabric` a `project` or `home` path to change either default.
 
-## Run a development command
+## Run a command
 
 ```ts
 import { createFabric } from "@fabric/cli/sdk";
 
 await using fabric = createFabric({ project: process.cwd() });
+const result = await fabric.run("npm", ["test"]);
+console.log(result.exitCode, result.stdout.toString());
+```
+
+`fabric.run(file, args, options)` starts one Linux guest on this machine with the project mounted read-write at `/workspace`, waits for the command and returns its result. Arguments travel individually and no shell parses them. A nonzero exit is an ordinary result with the exit code and the guest's output. `result.id` identifies the job in history.
+
+## Run the same command many times
+
+```ts
+const test = fabric.task("npm", ["test"], { placement: "fleet", image: "node:24-bookworm" });
+await test.run();
+await test.run(["--", "--runInBand"]);
+const results = await test.map([["--", "src/a.test.ts"], ["--", "src/b.test.ts"]], { concurrency: 2 });
+```
+
+`fabric.task(file, args, options)` fixes a program, its leading arguments and its options. Every `run`, `submit`, `map`, `mapSettled` and `plan` call adds its own arguments after the leading ones, so `test.run(["--", "--runInBand"])` runs `npm test -- --runInBand`. The task copies the leading arguments, options, environment variables and stdin when you create it, and later changes to your arrays or objects do not reach it. `fabric.task(file, options)` without leading arguments still works. A task places each job on the fleet unless its options say otherwise.
+
+## Preview a run
+
+```ts
+const plan = await fabric.plan("npm", ["test"], { placement: "fleet", cpus: 2 });
+console.log(plan.mode, plan.placement, plan.filesystem, plan.files);
+```
+
+`fabric.plan(file, args, options)` and `task.plan(args)` pass the CLI the flags the matching run would use, with `fabric run --dry-run --json`, and return its plan: program name, mode, placement, Span members when chosen, reason, filesystem, mounted files, network, requested size and working directory. Planning starts no guest, pulls no image, executes no project code and records no job. The plan omits the command's arguments and environment values. Admission, images and file access are checked only when the job runs. The SDK rejects a plan whose JSON has a missing, unknown or invalid field, and a CLI usage error rejects with the CLI's message.
+
+## Submit and follow a job
+
+```ts
 const job = fabric.submit("npm", ["test", "--", "--runInBand"], {
   placement: { on: "beta" },
   image: "node:24-bookworm",
@@ -18,7 +47,7 @@ const result = await job.result;
 console.log(result.exitCode, (await fabric.inspect(await job.id)).placement);
 ```
 
-`fabric.status()` lists enrolled machines and current capacity. `fabric.run(file, args, options)` returns the command result directly. Arguments travel individually. A nonzero exit returns an exit code and the guest’s output. `result.id` identifies the job in history. If the CLI fails before creating a job, `job.id` rejects and `result.id` is absent. Check `stderr` and `diagnostics` for the reason.
+`fabric.status()` lists enrolled machines and current capacity. `fabric.submit` returns the job ID before the command finishes. If the CLI fails before creating a job, `job.id` rejects and `result.id` is absent. Check `stderr` and `diagnostics` for the reason.
 
 Pass an `AbortSignal` as `signal` or call `job.cancel()` to cancel a submission. The local result rejects. A second client sharing the home can request cancellation with `fabric.cancel(id)`. Inspect the job to see its final state. Client disposal cancels outstanding submissions and closes owned sessions. Named environments and saved actors persist across clients.
 
@@ -26,7 +55,7 @@ The project is mounted read-write at `/workspace` by default. Pass `project: fal
 
 Pass `stdin` as a string or byte array. The SDK copies the bytes at submission. Output callbacks receive bytes as the CLI delivers them, including bytes beyond the capture limit, and can return promises to apply backpressure. If a peer job stops at its deadline while output is still waiting for the submitter, the provider can discard that output and report the undelivered bytes in the job receipt or loss reason. The result captures the first 1 MiB of each output stream and diagnostics separately. Check `clipped` before parsing captured output. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same retained history as the CLI without creating a database. Logs contain combined raw output, capped at 1 MiB per retained job.
 
-## Independent tasks and reusable sessions
+## Task maps and reusable sessions
 
 ```ts
 const check = fabric.task("sh", {
@@ -39,7 +68,7 @@ const results = await check.map([["scripts/lint.sh"], ["scripts/unit.sh"]], { co
 for (const r of results) console.log(r.id, r.exitCode, r.stderr.toString());
 ```
 
-Each task invocation submits a fresh guest job. Use `check.run(args)` for one result or `check.submit(args)` to get a cancellable submission. Tasks snapshot their configuration, including environment variables and stdin. The fleet scheduler chooses a provider with capacity for each job. A command can write to the shared project, so give concurrent writers separate output paths.
+Each task invocation submits a fresh guest job. Use `check.run(args)` for one result or `check.submit(args)` to get a cancellable submission. The fleet scheduler chooses a provider with capacity for each job. A command can write to the shared project, so give concurrent writers separate output paths.
 
 Both map methods validate arguments before dispatch, preserve input order and accept `{ concurrency, signal }`. Concurrency defaults to four. Nonzero exits are ordinary command results. If a submission rejects, `map` cancels the remaining work and rejects. Use `mapSettled` to keep each outcome and let the other inputs continue.
 

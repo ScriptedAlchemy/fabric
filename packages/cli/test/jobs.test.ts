@@ -14,14 +14,15 @@ import { projectDirectory } from "../src/project.ts";
 
 const spec = { program: "echo", placement: "local", reason: "pinned", workload: "abc" };
 
-test("project shorthand forwards command flags and preserves the explicit guest form", () => {
+test("project commands forward program flags and require explicit access before a leading separator", () => {
   const run = parseRunArgs(["--on", "peer", "npm", "test", "--", "--local", "-h"]);
   assert.ok(!run.help);
   assert.equal(run.target, "peer");
   assert.equal(run.preset, "fleet");
   assert.equal(run.request.cwd, "/workspace");
   assert.deepEqual(run.request.command, ["npm", "test", "--", "--local", "-h"]);
-  const explicit = parseRunArgs(["--", "npm", "test"]);
+  assert.throws(() => parseRunArgs(["--", "npm", "test"]), /--project .*--no-project/);
+  const explicit = parseRunArgs(["--no-project", "--", "npm", "test"]);
   assert.ok(!explicit.help);
   assert.equal(explicit.image, undefined);
   assert.equal(explicit.project, undefined);
@@ -116,6 +117,59 @@ test("a second CLI can inspect, read binary output and cancel only its selected 
   assert.deepEqual(db.logs(job!.id), bytes);
   db.prune(Date.now(), 0);
   assert.deepEqual(db.list(), []);
+});
+
+test("logs and explain resolve positional last to the newest job without changing ID lookup", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-last-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cli = (...args: string[]) => spawnSync(process.execPath, [mainModule, ...args], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home },
+  });
+  using db = await history(home);
+  let older!: string;
+  let newer!: string;
+  await db.track({ ...spec, reason: "older job" }, t.signal, async job => {
+    older = job.id;
+    job.output(Buffer.from("older output"));
+    job.exited(0);
+    return 0;
+  });
+  await db.track({ ...spec, reason: "newer job" }, t.signal, async job => {
+    newer = job.id;
+    job.output(Buffer.from("newer output"));
+    job.exited(0);
+    return 0;
+  });
+  assert.notEqual(older, newer);
+  assert.equal(cli("logs", "last").stdout, "newer output");
+  assert.match(cli("explain", "last").stdout, /newer job/);
+  assert.doesNotMatch(cli("explain", "last").stdout, /older job/);
+  assert.equal(cli("logs", "last", "--json").status, 0);
+  assert.equal(JSON.parse(cli("logs", "last", "--json").stdout).output, "newer output");
+  using sql = new DatabaseSync(join(home, "jobs.sqlite"));
+  sql.exec("UPDATE jobs SET started=1");
+  assert.equal(cli("logs", "last").stdout, "newer output");
+  sql.exec(`UPDATE jobs SET id='aaaa-older' WHERE id='${older}'`);
+  sql.exec(`UPDATE jobs SET id='aaaa-newer' WHERE id='${newer}'`);
+  const ambiguous = cli("logs", "aaaa");
+  assert.equal(ambiguous.status, 2);
+  assert.match(ambiguous.stderr, /Ambiguous job ID/);
+  const missing = cli("explain", "missing");
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /No matching job/);
+  const cancel = cli("cancel", "last");
+  assert.equal(cancel.status, 2);
+  assert.match(cancel.stderr, /No matching job/);
+  const inspect = cli("inspect", "last");
+  assert.equal(inspect.status, 2);
+  assert.match(inspect.stderr, /No matching job/);
+  const empty = await mkdtemp(join(tmpdir(), "fabric-last-empty-"));
+  t.after(() => rm(empty, { recursive: true, force: true }));
+  const absent = spawnSync(process.execPath, [mainModule, "logs", "last"], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: join(empty, "missing") },
+  });
+  assert.equal(absent.status, 2);
+  assert.match(absent.stderr, /No matching job/);
 });
 
 test("failed jobs retain their code and announce clipped logs without changing the delivered bytes", async t => {
@@ -266,6 +320,33 @@ test("automatic placement uses matching successful observations, useful remote w
   assert.equal(preferSpan([{ ...span, finished: 1020 }, local], "abc").distributed, false);
   assert.equal(preferSpan([{ ...span, state: "unknown" }, span, local], "abc").distributed, false);
   assert.throws(() => parseRunArgs(["--auto", "--on", "peer", "echo"]), /Choose one/);
+});
+
+test("human explain reports per-host successful process counts when recorded and preserves JSON", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-explain-processes-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using db = await history(home);
+  let id!: string;
+  await db.track(spec, t.signal, async job => {
+    id = job.id;
+    job.update({ resources: [
+      { provider: "alpha", processes: 3, successfulProcesses: 2, cpuMs: 12 },
+      { provider: "beta", processes: 1 },
+    ] });
+    job.exited(0);
+    return 0;
+  });
+  const cli = (...args: string[]) => spawnSync(process.execPath, [mainModule, ...args], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home },
+  });
+  const human = cli("explain", id);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /alpha · 2 of 3 processes succeeded/);
+  assert.match(human.stdout, /beta · 1 process/);
+  assert.doesNotMatch(human.stdout, /successful process/);
+  const json = JSON.parse(cli("explain", id, "--json").stdout);
+  assert.equal(json.resources[0].successfulProcesses, 2);
+  assert.equal(json.resources[0].processes, 3);
 });
 
 test("job highlights surface guest filesystem payload totals when present", () => {

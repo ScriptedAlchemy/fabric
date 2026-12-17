@@ -3,14 +3,13 @@ import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseExportName, parseExportSnapshot } from "@fabric/contract";
-import { membershipBodyLimit, membershipProviderId, membershipWire } from "@fabric/contract/membership";
+import { maxGrantTtlMs, membershipBodyLimit, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import { membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { ExportAudience } from "@fabric/provider/file-exports";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { requestControl } from "./control-socket.ts";
 import { shareUsage, UsageError } from "./usage.ts";
 
-const dayMs = 24 * 60 * 60 * 1000;
 export const publicationIdHeader = "fabric-publication-id";
 
 export const validPublicationId = (value: unknown): value is string =>
@@ -20,7 +19,7 @@ function grantTtl(value: string) {
   const match = /^(\d+)(ms|s|m|h)$/.exec(value);
   const unit = match?.[2];
   const ms = Number(match?.[1]) * (unit === "ms" ? 1 : unit === "s" ? 1000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : Number.NaN);
-  if (!Number.isSafeInteger(ms) || ms < 1 || ms > dayMs) throw new UsageError("--ttl needs a duration from 1ms to 24h, such as 30s, 10m, or 1h.");
+  if (!Number.isSafeInteger(ms) || ms < 1 || ms > maxGrantTtlMs) throw new UsageError("--ttl needs a duration from 1ms to 24h, such as 30s, 10m, or 1h.");
   return ms;
 }
 

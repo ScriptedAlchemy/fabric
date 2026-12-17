@@ -29,6 +29,7 @@ export interface AuthorityState {
   readonly accepted: readonly (Member & { readonly digest: string })[];
   readonly invites: readonly { readonly digest: string; readonly scopes: readonly JobScope[]; readonly expires: number }[];
 }
+export const maxGrantTtlMs = 24 * 60 * 60 * 1000;
 export const membershipBodyLimit = 64 * 1024;
 export const membershipProtocol = 1;
 export const maxProviderLinks = 8;

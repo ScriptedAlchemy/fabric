@@ -19,7 +19,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./enrollment.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
-import { resolveGuestRequest } from "./run.ts";
+import { recordReceipt, resolveGuestRequest } from "./run.ts";
 import type { RequestedGuest } from "./run.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { duration, UsageError } from "./usage.ts";
@@ -324,9 +324,9 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
-    mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
-    distributed: boolean; members?: readonly string[]; stdin: boolean; job: JobContext | undefined;
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { compact = false, mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
+    compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
+    distributed: boolean; members?: readonly string[]; stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
@@ -352,7 +352,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     request = (await resolveGuestRequest(requested, undefined, signal)).request;
     if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
   }
-  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), tracking && "project-" + tracking.id) : undefined;
+  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id) : undefined;
   if (publication) mounts = [...mounts, publication.mount];
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
@@ -360,7 +360,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const backend = roots ? "native-vm" : undefined;
     const binaries = await span.prepareSpanMembers(selected, backend);
     const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
-    tracking?.update({ placement: providers.map(provider => provider.name).join(", ") });
+    tracking.update({ placement: providers.map(provider => provider.name).join(", ") });
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, { ...request, size: { ...request.size, memoryMiB } },
       { home: fleet.home, mounts, deadlineMs, backend }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
@@ -371,11 +371,13 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const receipt = { kind: "span", members: result.members, exit: result.exit };
     const failure = spanFailure(result);
     const status = spanExitCode(result.exit);
-    if (!failure) tracking?.exited(status);
-    tracking?.update({ receipt, ...summarizeSpan(result, providers[0]!.id), ...failure });
+    if (!failure) tracking.exited(status);
+    const summary = summarizeSpan(result, providers[0]!.id);
+    tracking.update({ receipt, ...summary, ...failure });
     if (failure) report(`fabric: ${failure.problem}`);
     if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
-    report(`fabric: receipt ${JSON.stringify(receipt)}`);
+    report(compact ? `fabric: processes ran on ${summary.distribution.usedProviders} of ${summary.distribution.providers} providers · fabric explain ${tracking.id}`
+      : `fabric: receipt ${JSON.stringify(receipt)}`);
     return status;
   }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
@@ -386,18 +388,18 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
-    if (event.type === "accepted") tracking?.update({ placement: event.provider, state: "admitted" });
-    if (event.type === "booted") tracking?.update({ state: "running" });
+    if (event.type === "accepted") tracking.update({ placement: event.provider, state: "admitted" });
+    if (event.type === "booted") tracking.update({ state: "running" });
     if (event.type !== "output") return;
     streamed = true;
     return (event.stream === "stdout" ? stdout : stderr)(event.data);
   } });
   const { outcome } = job;
-  if (outcome.status === "done") tracking?.exited(outcome.exitCode);
+  if (outcome.status === "done") tracking.exited(outcome.exitCode);
   const problem = outcome.status === "unknown" || outcome.status === "lost"
     ? `${describe(job)} Check for side effects before retrying.` : describe(job);
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
-  tracking?.update({
+  tracking.update({
     ...(refusals.length && { refusals }),
     ...(job.provider && { placement: job.provider.name }),
     ...(outcome.status !== "done" && { state: outcome.status, problem }),
@@ -411,11 +413,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const detail = image && receipt.kind === "guest" && receipt.root
       ? { ...receipt, root: { ...receipt.root, image } }
       : receipt;
-    tracking?.update({ receipt: detail, ...(receipt.kind === "guest" && { resources: [{
-      provider: receipt.provider.name, backend: receipt.backend.kind, cpus: receipt.placement.onlineCpus,
-      memoryMiB: receipt.placement.memoryMiB, execMs: receipt.timings.execMs,
-    }] }) });
-    report(`fabric: receipt ${JSON.stringify(detail)}`);
+    report(recordReceipt(tracking, detail, compact));
     if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }
   if (outcome.status !== "done") report(`fabric: ${problem}`);

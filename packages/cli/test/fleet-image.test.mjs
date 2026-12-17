@@ -86,7 +86,7 @@ switch (args[0]) {
   const reports = [];
   const run = ({ platform, signal = t.signal } = {}) => runFleet({ size: {} }, image, platform, {
     signal, stdout: () => {}, stderr: () => {}, report: line => reports.push(line),
-  }, { mounts: [], deadlineMs: 1 });
+  }, { mounts: [], deadlineMs: 1, job: { id: "queued", update() {}, exited() { assert.fail("Queued job exited"); } } });
   const entries = async () => existsSync(join(home, "image-archives"))
     ? (await readdir(join(home, "image-archives"))).filter(name => /^[a-f0-9]{64}$/.test(name)) : [];
   return { directory, home, revision, commands, count, run, reports, entries };

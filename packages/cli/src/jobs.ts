@@ -38,7 +38,7 @@ export interface Job extends JobSpec {
   remoteProcesses?: number;
   distribution?: Distribution;
   refusals?: string[];
-  resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number }[];
+  resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number; successfulProcesses?: number }[];
 }
 
 // A PID can be reused after a crash. Keep the start identity private to live history rows.
@@ -70,6 +70,7 @@ function ownerGone(pid: number, expected?: string) {
 
 function jobReader(db: DatabaseSync, persist?: (job: Job) => void) {
   const all = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC");
+  const latest = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC LIMIT 1");
   const lookup = db.prepare("SELECT details,owner,cancelled FROM jobs WHERE substr(id,1,length(?))=? LIMIT 2");
   const output = db.prepare("SELECT coalesce(substr(output,?),x'') AS bytes FROM jobs WHERE id=?");
   function readRow(row: Record<string, unknown>) {
@@ -92,9 +93,13 @@ function jobReader(db: DatabaseSync, persist?: (job: Job) => void) {
     if (matches.length !== 1 || !prefix) throw new UsageError(matches.length ? "Ambiguous job ID." : "No matching job.");
     return readRow(matches[0]!);
   }
+  function newest() {
+    const row = latest.get();
+    return row ? readRow(row) : undefined;
+  }
   return {
     [Symbol.dispose]() { db.close(); },
-    list, find,
+    list, find, newest,
     logs(prefix: string, offset = 0) {
       const row = output.get(offset + 1, find(prefix).id);
       if (!(row?.bytes instanceof Uint8Array)) throw new Error("Job logs expired.");
@@ -253,6 +258,15 @@ export interface JobContext {
   update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals">>): void;
 }
 
+function processSummary(host: NonNullable<Job["resources"]>[number]) {
+  if (host.successfulProcesses !== undefined) {
+    return host.processes !== undefined
+      ? `${host.successfulProcesses} of ${host.processes} ${host.processes === 1 ? "process" : "processes"} succeeded`
+      : `${host.successfulProcesses} successful ${host.successfulProcesses === 1 ? "process" : "processes"}`;
+  }
+  return host.processes !== undefined && `${host.processes} ${host.processes === 1 ? "process" : "processes"}`;
+}
+
 export async function jobCommand(command: string, args: string[], signal: AbortSignal) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     json: { type: "boolean" }, follow: { type: "boolean", short: "f" }, watch: { type: "boolean" },
@@ -261,10 +275,10 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
   if (values.watch && (command !== "top" || values.json)) throw new UsageError("Use fabric top --watch without --json.");
   const listing = command === "ps" || command === "top";
   if (positionals.length !== (listing ? 0 : 1)) throw new UsageError(`Use fabric ${command}${listing ? "" : " JOB"} [--json].`);
-  const id = positionals[0]!;
+  const requestedId = positionals[0]!;
   if (command === "cancel") {
     using store = await history();
-    const cancelled = store.cancel(id);
+    const cancelled = store.cancel(requestedId);
     console.log(values.json ? JSON.stringify({ cancelled }) : `Cancellation requested for ${cancelled}`);
     return 0;
   }
@@ -287,6 +301,9 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
   }
   using store = await readHistory(fabricHome());
   if (!store) throw new UsageError("No matching job.");
+  const id = requestedId === "last" && (command === "logs" || command === "explain")
+    ? store.newest()?.id ?? requestedId
+    : requestedId;
   if (command === "logs") {
     let job = store.find(id);
     let offset = 0;
@@ -313,8 +330,7 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       for (const line of jobHighlights(job)) console.log(line);
       for (const host of job.resources ?? []) {
         const parts = [host.provider, host.backend, host.cpus && `${host.cpus} vCPU${host.cpus === 1 ? "" : "s"}`, host.memoryMiB && `${host.memoryMiB} MiB`,
-          host.execMs !== undefined && `${Math.round(host.execMs)} ms executing`,
-          host.processes !== undefined && `${host.processes} ${host.processes === 1 ? "process" : "processes"}`, host.cpuMs !== undefined && `${Math.round(host.cpuMs)} ms CPU`,
+          host.execMs !== undefined && `${Math.round(host.execMs)} ms executing`, processSummary(host), host.cpuMs !== undefined && `${Math.round(host.cpuMs)} ms CPU`,
           host.maxRssKiB !== undefined && `${host.maxRssKiB} KiB peak RSS`];
         console.log(parts.filter(Boolean).join(" · "));
       }

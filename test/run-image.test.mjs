@@ -138,11 +138,11 @@ test("a missing Docker daemon names the prepared-archive alternative", async t =
 
 test("a local run needs an image for this host's platform and refuses another before exporting it", async t => {
   const { run, commands, clean } = await fixture(t);
-  const other = await run(["--image", image, "--", "true"], { env: { FABRIC_TEST_DOCKER_ARCH: foreign } });
+  const other = await run(["--no-project", "--image", image, "--", "true"], { env: { FABRIC_TEST_DOCKER_ARCH: foreign } });
   assert.equal(other.status, 1, other.stderr);
   assert.match(other.stderr, new RegExp(`is linux/${foreign}, and this run needs linux/${host}\\. Pull that platform with docker pull --platform linux/${host}`));
   assert.deepEqual((await commands()).map(([action]) => action), ["image", "image"]);
-  const explicit = await run(["--image", image, "--platform", `linux/${foreign}`, "--", "true"]);
+  const explicit = await run(["--no-project", "--image", image, "--platform", `linux/${foreign}`, "--", "true"]);
   assert.equal(explicit.status, 2, explicit.stderr);
   assert.match(explicit.stderr, new RegExp(`A local native VM runs linux/${host} guests\\. Use --preset fleet for linux/${foreign}\\.`));
   assert.equal((await commands()).length, 2);
@@ -169,7 +169,7 @@ exec ${JSON.stringify(executable)} "$@"
   assert.deepEqual(first.receipt.root.image, { reference: image, identity: identity("a"), platform: `linux/${host}` });
   await writeFile(probes, "");
   // A multi-platform image in Docker's containerd store: the same ID, described for this host only when asked.
-  const second = await run([...args, "--env", "LABEL=explicit", "--cwd", "/tmp", "--user", "0",
+  const second = await run([...args, "--no-project", "--env", "LABEL=explicit", "--cwd", "/tmp", "--user", "0",
     "--", "/bin/sh", "-c", 'echo "$LABEL $PWD $(id -u)"; cat /generation'],
   { env: { FABRIC_TEST_DOCKER_ARCH: foreign, FABRIC_TEST_DOCKER_PLATFORMS: host } });
   assert.equal(second.status, 0, second.stderr);
@@ -190,7 +190,7 @@ exec ${JSON.stringify(executable)} "$@"
 
 test("failed and interrupted image exports remove their container and staging files", { skip: !probe.available && "needs KVM", timeout: 60_000 }, async t => {
   const { run, clean, commands } = await fixture(t);
-  const args = ["--image", image, "--user", "0", "--", "true"];
+  const args = ["--no-project", "--image", image, "--user", "0", "--", "true"];
   const failed = await run(args, { state: "fail" });
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stderr, /export failed/);

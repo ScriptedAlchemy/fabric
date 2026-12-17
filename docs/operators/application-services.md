@@ -7,8 +7,8 @@
 Write a file in one guest, then read it from the next:
 
 ```sh
-fabric run --preset local -- sh -c "echo 4 > /tmp/count"
-fabric run --preset local -- cat /tmp/count
+fabric run --no-project --preset local -- sh -c "echo 4 > /tmp/count"
+fabric run --no-project --preset local -- cat /tmp/count
 ```
 
 ```text

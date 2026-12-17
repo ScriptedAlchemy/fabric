@@ -28,7 +28,7 @@ Save the [example jobs](#write-the-job-file) as `jobs.txt` before you run the ba
 
 ```sh
 fabric batch jobs.txt --deadline 30s
-fabric run --preset fleet -- uname -sm
+fabric run --no-project --preset fleet -- uname -sm
 fabric bench fleet --rounds 3
 ```
 

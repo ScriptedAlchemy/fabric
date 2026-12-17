@@ -75,7 +75,7 @@ Export a disposable container to a tar, remove the container even when the expor
 ```sh
 id=$(docker create "$image" true) &&
 	{ docker export -o exported.tar "$id"; status=$?; docker rm "$id" >/dev/null; test "$status" = 0; } &&
-	fabric run --root exported.tar --cpus 1 --memory-mib 512 -- cat /etc/os-release
+	fabric run --no-project --root exported.tar --cpus 1 --memory-mib 512 -- cat /etc/os-release
 ```
 
 The guest printed `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"` and nine more lines. Later runs of the same tar reuse its image by path, size and modification time, and replacing the tar builds a new one. Live `--mount` paths work as with `--image`.

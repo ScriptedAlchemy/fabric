@@ -49,8 +49,8 @@ Keep `FABRIC_HOME` on a local disk, readable by its owner only. The default is `
 | You type in | The command runs | Reach it with |
 | --- | --- | --- |
 | A host terminal | On your machine, or on a host you reached with `ssh`. Every `fabric` command starts here. | Your terminal, or `ssh HOST` |
-| The text after `--` | Inside the guest | `fabric run -- COMMAND` |
-| A guest shell | Inside one guest, line by line, with no prompt | `fabric run --stdin -- sh`, or `fabric span --stdin -- sh` for a span's origin guest |
+| The text after `--` | Inside the guest | `fabric run --no-project -- COMMAND` |
+| A guest shell | Inside one guest, line by line, with no prompt | `fabric run --no-project --stdin -- sh`, or `fabric span --stdin -- sh` for a span's origin guest |
 | The Fabric shell | As a host process on the workspace owner. No guest starts. | `fabric shell` |
 
 ### How CPUs are counted

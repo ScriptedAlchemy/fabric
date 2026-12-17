@@ -72,7 +72,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   await writeFile(second, bytes);
   const root = await inspectRootArchive(archive, t.signal);
 
-  const first = await cluster.run(["run", "--preset", "fleet", "--root", archive, "--cpus", "2", "--memory-mib", "512",
+  const first = await cluster.run(["run", "--no-project", "--preset", "fleet", "--root", archive, "--cpus", "2", "--memory-mib", "512",
     "--cwd", "/work", "--env", "CI=yes", "--user", "dev", "--timeout", "20s", "--",
     "sh", "-c", 'echo "$CI $(id -u) $HOME $PWD"; nproc; touch /work/overlay-write']);
   assert.equal(first.stdout, "yes 1000 /home/dev /work\n2\n");
@@ -100,7 +100,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   const tooLarge = { ...root, archiveBytes: 64 * 2 ** 30, imageBytes: 64 * 2 ** 30 };
   assert.equal(placeFleetJob(guest(tooLarge, { kind: "provider", id: other.capabilities.id }), ranked), undefined);
 
-  const warm = await cluster.run(["run", "--preset", "fleet", "--root", second, "--", "sh", "-c",
+  const warm = await cluster.run(["run", "--no-project", "--preset", "fleet", "--root", second, "--", "sh", "-c",
     "test ! -e /work/overlay-write && tool"]);
   assert.equal(warm.stdout, "tool ran\n");
   assert.doesNotMatch(warm.stderr, /received .*root archive bytes/);
@@ -192,7 +192,7 @@ test("fabric run --preset fleet --root refuses a Wasm-only provider", {
   await using fleet = cluster;
   const archive = join(fleet.directory, "root.tar");
   await writeFile(archive, tar([{ path: "contents", data: "root\n" }]));
-  await assert.rejects(fleet.run(["run", "--preset", "fleet", "--deadline", "1s", "--root", archive, "--", "true"]),
+  await assert.rejects(fleet.run(["run", "--no-project", "--preset", "fleet", "--deadline", "1s", "--root", archive, "--", "true"]),
     error => error.code === 1 && error.stdout === "" && /No native-vm backend/.test(error.stderr));
   assert.equal(existsSync(rootPath(fleet, "fleet-1")), false);
 });

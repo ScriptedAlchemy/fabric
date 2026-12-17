@@ -27,12 +27,13 @@ const interfaces = [
   { address: "10.80.0.1", prefix: 30, mbps: 100_000, roce: "mlx5_0" },
   { address: "10.80.0.5", prefix: 30, mbps: 100_000, roce: "mlx5_0" },
 ];
+const temporaryDirectory = await fsp.realpath(tmpdir());
 const links = [{ sender: "10.80.0.2", receiver: "10.80.0.1" }];
 const nativeBackend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: identity };
 const MiB = 2 ** 20, GiB = 2 ** 30, chunk = 8 * MiB;
 
 async function storeWithStandInHelper(t, { seed = [], seedBytes = archive.imageBytes, cap = archive.imageBytes * 2, log, freeBytes, workDisks } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-root-reclaim-"));
+  const directory = await mkdtemp(join(temporaryDirectory, "fabric-root-reclaim-"));
   const storage = join(directory, "store");
   const helper = join(directory, "helper.mjs");
   const mode = join(directory, "mode");
@@ -212,7 +213,7 @@ test("an upload cancelled before publication leaves its digest unpublished", asy
 
 async function workDisksUnsupported() {
   if (process.platform !== "linux") return "needs a Linux host, where a work disk is allocated with fallocate and formatted with mkfs.ext4";
-  const directory = await mkdtemp(join(tmpdir(), "fabric-root-work-probe-"));
+  const directory = await mkdtemp(join(temporaryDirectory, "fabric-root-work-probe-"));
   try {
     await openWorkDisks(directory);
     return false;
@@ -281,7 +282,7 @@ test("a work disk and a root upload on one filesystem share its free space in ei
 test("a root store that is a link into memory is refused, and a linked image in a store on disk is not offered", {
   skip: process.platform === "linux" ? false : "needs /dev/shm",
 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-root-backing-"));
+  const directory = await mkdtemp(join(temporaryDirectory, "fabric-root-backing-"));
   const memory = await mkdtemp("/dev/shm/fabric-root-backing-");
   t.after(() => Promise.all([directory, memory].map(path => rm(path, { recursive: true, force: true }))));
   await fsp.symlink(memory, join(directory, "alias"));
@@ -472,7 +473,7 @@ function diskError() {
 }
 
 test("a restarted provider removes an interrupted upload and leaves every other file in its store", async t => {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-root-restart-"));
+  const directory = await mkdtemp(join(temporaryDirectory, "fabric-root-restart-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const storage = join(directory, "store");
   const kept = "b".repeat(64);
@@ -643,7 +644,7 @@ test("a leased root keeps its published path through reclamation, and an image b
 });
 
 test("pinned RoCE staging falls back before verification and publishes only complete compatible images", { timeout: 15_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-rdma-test-"));
+  const directory = await mkdtemp(join(temporaryDirectory, "fabric-rdma-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const helper = join(directory, "helper.mjs");
   const mode = join(directory, "mode");
@@ -810,7 +811,7 @@ test("the helper's ring sizing and the provider's reservation agree at every str
 });
 
 test("the RoCEv2 helper builds with its own OpenSSL declarations, and doctor reports the transfer", { skip: !helper && "needs RDMA", timeout: 60_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), "fabric-rdma-build-"));
+  const directory = await mkdtemp(join(temporaryDirectory, "fabric-rdma-build-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const run = (file, args) => new Promise((resolve, reject) => execFile(file, args, { encoding: "utf8" },
     (error, stdout, stderr) => error ? reject(new Error(`${file} ${args.join(" ")}: ${stderr || error.message}`)) : resolve(stdout)));
@@ -941,7 +942,7 @@ async function transferVerified(t, source, target, bytes, digest, options = {}) 
 }
 
 async function diskDirectory(t, prefix) {
-  const directory = await mkdtemp(join(tmpdir(), prefix));
+  const directory = await mkdtemp(join(temporaryDirectory, prefix));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }

@@ -61,7 +61,7 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   assert.ok(Number.isFinite(used.cpuMs) && used.cpuMs > 0, JSON.stringify(used));
   assert.ok(Number.isSafeInteger(used.maxRssKiB) && used.maxRssKiB >= 0, JSON.stringify(used));
 
-  const second = await fabric(home, "--root", archive, "--", "tool");
+  const second = await fabric(home, "--no-project", "--root", archive, "--", "tool");
   assert.equal(second.status, 0, second.stderr);
   assert.equal(second.stdout, "tool ran\n");
   assert.doesNotMatch(second.stderr, /building|built/);
@@ -87,22 +87,22 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   assert.equal(timedOut.exitCode, undefined);
   assert.equal(timedOut.problem, "The command exceeded its 1s timeout. Pass --timeout to allow longer.");
 
-  const noUser = await fabric(home, "--root", archive, "--user", "ghost", "--", "true");
+  const noUser = await fabric(home, "--no-project", "--root", archive, "--user", "ghost", "--", "true");
   assert.equal(noUser.status, 1);
-  assert.equal(noUser.stderr, 'fabric: user: the root has no user "ghost"; pass a numeric uid\n');
-  const noDirectory = await fabric(home, "--root", archive, "--cwd", "/nowhere", "--", "true");
-  assert.equal(noDirectory.stderr, "fabric: cwd: /nowhere is not a directory in the guest\n");
+  assert.equal(noUser.stderr, `fabric: job ${(await inspectJob(home, noUser)).id} · guest · no automatic project mount\n` + 'fabric: user: the root has no user "ghost"; pass a numeric uid\n');
+  const noDirectory = await fabric(home, "--no-project", "--root", archive, "--cwd", "/nowhere", "--", "true");
+  assert.equal(noDirectory.stderr, `fabric: job ${(await inspectJob(home, noDirectory)).id} · guest · no automatic project mount\n` + "fabric: cwd: /nowhere is not a directory in the guest\n");
 
-  const absent = await fabric(home, "--root", join(directory, "absent.tar"), "--", "true");
+  const absent = await fabric(home, "--no-project", "--root", join(directory, "absent.tar"), "--", "true");
   assert.equal(absent.status, 2);
   assert.match(absent.stderr, /^fabric: Cannot read the root archive .*absent\.tar: ENOENT$/m);
   await writeFile(join(directory, "root.tar.gz"), gzipSync(await readFile(archive)));
-  const zipped = await fabric(home, "--root", join(directory, "root.tar.gz"), "--", "true");
+  const zipped = await fabric(home, "--no-project", "--root", join(directory, "root.tar.gz"), "--", "true");
   assert.equal(zipped.status, 2);
   assert.match(zipped.stderr, /root\.tar\.gz is gzip-compressed\. A root archive is an uncompressed tar, so decompress it first\.$/m);
   assert.equal(zipped.stdout, "");
 
-  const withoutRoot = await fabric(home, "--", "sh", "-c", 'echo "$PATH"; ls /init');
+  const withoutRoot = await fabric(home, "--no-project", "--", "sh", "-c", 'echo "$PATH"; ls /init');
   assert.equal(withoutRoot.stdout, "/bin\n/init\n", withoutRoot.stderr);
   assert.equal("root" in withoutRoot.receipt, false);
 });
@@ -125,7 +125,7 @@ test("a local run that cannot have a work disk fails, and runs in Wasm only when
       execFile(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...process.env, ...env, FABRIC_HOME: home } },
         (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
     });
-    const refused = await run("--", "uname", "-s");
+    const refused = await run("--no-project", "--", "uname", "-s");
     assert.equal(refused.status, 1, refused.stderr);
     assert.equal(refused.stdout, "");
     assert.match(refused.stderr, why);
@@ -159,12 +159,12 @@ test("--cwd, --env, --user and --timeout reach a wasm guest", {
   assert.equal(timedOut.problem, "The command exceeded its 1s timeout. Pass --timeout to allow longer.");
 });
 
-test("a tracked portable run records a confirmed guest exit 1", {
+test("a portable run with a leading separator records a confirmed guest exit 1", {
   skip: needsFederationBuild, timeout: 120_000,
 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "run-portable-exit-"));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const result = await fabric(home, "--no-project", "--preset", "portable", "--cpus", "1", "--memory-mib", "256", "--", "sh", "-c", "exit 1");
+  const result = await fabric(home, "--preset", "portable", "--cpus", "1", "--memory-mib", "256", "--", "sh", "-c", "exit 1");
   assert.equal(result.status, 1, result.stderr);
   assert.equal(result.receipt.backend.kind, "wasm");
   const job = await inspectJob(home, result);
@@ -227,6 +227,6 @@ test("the portable CLI reports a timeout that expires during Wasm boot", {
     { env: { ...process.env, FABRIC_HOME: home } }), {
     code: 1,
     stdout: "",
-    stderr: "fabric: The command exceeded its 123s timeout. Pass --timeout to allow longer.\n",
+    stderr: /^fabric: job [a-f0-9-]+ · guest · no automatic project mount\nfabric: The command exceeded its 123s timeout\. Pass --timeout to allow longer\.\n$/,
   });
 });
