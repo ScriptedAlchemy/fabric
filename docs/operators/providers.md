@@ -74,6 +74,7 @@ These flags on `fabric up` and `fabric join` set what a provider admits:
 - `--memory-budget-mib N` caps the declared RAM of active guests. Without it the provider leaves 10% of its effective memory limit for the host.
 - `--memory-floor-mib N` keeps that much live memory free for other work after a guest starts.
 - `--max-jobs N` caps concurrent guest and workspace jobs.
+- `--max-runtime 8h` lets a job run for up to eight hours. The default is one hour. Set a whole number of seconds on each provider. The runtime can exceed 24 hours. Mount grants limit when a job can bind a mount, independently of how long the job can run. A shorter job timeout still applies. Check `fabric status` for each provider's limit.
 - `--work-disk-mib N` sizes each native guest's [work disk](../reference.md#work-disks). The provider allocates it before it admits the job. If the disk does not fit, the fleet can try another provider.
 
 ## Remove a machine

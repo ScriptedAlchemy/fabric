@@ -155,7 +155,7 @@ test("an enrolled Wasm provider runs three guests together and queues a guest th
 });
 
 test("--max-jobs 1 advertises and restores serial admission on both up and join", { skip: built, timeout: 90_000 }, async t => {
-  const { fabric, pool } = await fleet(t, {}, ["--max-jobs", "1", "--memory-budget-mib", "256"]);
+  const { fabric, pool } = await fleet(t, {}, ["--max-jobs", "1", "--memory-budget-mib", "256", "--max-runtime", "25h"]);
   for (const invalid of ["0", "-1", "1.5", "9007199254740992"]) {
     await assert.rejects(fabric.run(["up", `--max-jobs=${invalid}`]), /--max-jobs must be a positive integer/);
   }
@@ -163,6 +163,7 @@ test("--max-jobs 1 advertises and restores serial admission on both up and join"
   await pool.registry.refresh();
   const views = pool.registry.list();
   assert.deepEqual(views.map(view => view.capabilities.limits.capacitySlots), [1, 1]);
+  assert.deepEqual(views.map(view => view.capabilities.limits.maxSeconds), [90000, 90000]);
   const [seed, joined] = views;
   assert.deepEqual([seed.capabilities.name, joined.capabilities.name], ["fleet-1", "fleet-2"]);
   const where = { kind: "provider", id: joined.capabilities.id };

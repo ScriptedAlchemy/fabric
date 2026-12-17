@@ -6,6 +6,7 @@ import type { ParseArgsOptionsConfig } from "node:util";
 import { membershipName } from "@fabric/contract/membership";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultWorkDiskMiB, parseWorkDiskMiB } from "@fabric/guest/work-disk";
+import { duration } from "./usage.ts";
 
 /** Flags shared by `fabric up` and `fabric join`. `fabric service install` records the same set. */
 export const providerFlagOptions = {
@@ -19,6 +20,7 @@ export const providerFlagOptions = {
   "invite-file": { type: "string" },
   "memory-budget-mib": { type: "string" },
   "memory-floor-mib": { type: "string" },
+  "max-runtime": { type: "string" },
   "max-jobs": { type: "string" },
   "work-disk-mib": { type: "string" },
   "allow-guest-network": { type: "boolean" },
@@ -36,6 +38,10 @@ export function parseProviderListen(value: string) {
 /** Installation and startup accept the same options before writing configuration or identity state. */
 export function parseProviderOptions(command: "up" | "join", args: readonly string[]) {
   const { values } = parseArgs({ args: [...args], options: providerFlagOptions });
+  const runtimeMs = duration("max-runtime", values["max-runtime"] ?? "1h");
+  if (runtimeMs % 1000 !== 0) {
+    throw new Error("--max-runtime needs a whole number of seconds.");
+  }
   const cap = values["max-jobs"];
   const maxJobs = cap === undefined ? undefined : Number(cap);
   if (cap !== undefined && (!/^\d+$/.test(cap) || !Number.isSafeInteger(maxJobs) || maxJobs! < 1)) {
@@ -61,5 +67,5 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
   });
   const workspaces: Record<string, string> = Object.fromEntries(pairs);
   if (Object.keys(workspaces).length !== pairs.length) throw new Error("Each workspace name may be configured once");
-  return { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces };
+  return { values, maxSeconds: runtimeMs / 1000, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces };
 }

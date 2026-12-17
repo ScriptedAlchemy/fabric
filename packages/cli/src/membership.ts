@@ -198,7 +198,7 @@ export async function localExportControl(request: IncomingMessage, response: Ser
 }
 
 async function launch({ command, args, home }: Launch) {
-  const { values, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces } = parseProviderOptions(command, args);
+  const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces } = parseProviderOptions(command, args);
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
   const concurrency = Math.min(cpus, maxJobs ?? cpus);
@@ -359,7 +359,6 @@ async function launch({ command, args, home }: Launch) {
     const artifactManifest = createHash("sha256").update(manifest).digest("hex");
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
-    const maxSeconds = 3600;
     if (native.available && workDisks?.supported && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
       roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
         ...(rdma && { rdma: { helper: rdma.helper, nativeDigest: native.imageDigest } }) }).catch(error => {

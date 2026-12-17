@@ -21,7 +21,7 @@ export function machineStatus(view: ProviderView) {
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
     ...(c.directNetworking === true && { directNetworking: true }),
     hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
-    freeMemoryMiB: offer.freeMemoryMiB, maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, sampledAt: offer.at,
+    freeMemoryMiB: offer.freeMemoryMiB, maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
   };
 }
 
@@ -83,7 +83,7 @@ export async function statusCommand(args: string[], activeJobs = false) {
       if (m.state !== "ready") console.log(m.name, m.state, m.why, m.fix ?? "");
       else {
         console.log(m.name, m.architecture, m.backends.join(", "), capacitySummary(m),
-          `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free` +
+          `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free · ${m.maxSeconds}s job limit` +
           (m.directNetworking ? " · direct network approved" : "") +
           (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
         for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");

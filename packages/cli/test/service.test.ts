@@ -147,7 +147,7 @@ test("install enables a systemd user service without calling the host service ma
   const paths = linux("install");
   const { calls, run } = callsOf();
   const providerFlags = ["--invite-file", "lab.invite", "--name", "beta", "--listen", "127.0.0.1:9", "--max-jobs", "2",
-    "--memory-floor-mib", "128", "--allow-guest-network"];
+    "--memory-floor-mib", "128", "--max-runtime", "25h", "--allow-guest-network"];
   const message = await installService(["join", ...providerFlags], {
     run, paths, fabricHome: "/var/fabric", cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [], startProblem: ready,
   });
@@ -353,6 +353,7 @@ test("invalid provider options cannot replace a working service configuration", 
   const unit = readFileSync(paths.unitPath, "utf8");
   calls.length = 0;
   for (const args of [
+    ["--max-runtime", "597h"], ["--max-runtime", "500ms"], ["--max-runtime", "0"],
     ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"], ["--work-disk-mib", "8"],
     ["--listen", "127.0.0.1:70000"], ["--name", ""], ["--fabric-name", ""],
     ["--workspace", "missing-separator"], ["--workspace", "work=one", "--workspace", "work=two"],

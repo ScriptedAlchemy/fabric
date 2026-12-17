@@ -76,8 +76,10 @@ test("an unknown publication route cannot confirm withdrawal or trigger name-onl
 
 test("disposing a project export withdraws the publication it created", { skip: unixSocketUnavailable }, async t => {
   const { home, one, files } = await fixture(t);
+  const publish = t.mock.method(files, "publish");
   {
     await using project = await projectExport(home, one, [exporter], name);
+    assert.equal(publish.mock.calls[0].arguments[0].ttlMs, 3_600_000);
     assert.deepEqual(files.list().map(entry => entry.name), [name]);
   }
   assert.deepEqual(files.list(), []);
