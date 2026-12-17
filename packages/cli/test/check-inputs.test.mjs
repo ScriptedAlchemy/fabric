@@ -156,8 +156,11 @@ test("--requires conflicts with --on, refuses Wasm and accepts provider selector
   assert.deepEqual(parsed.expect.map(item => item.path), ["a", "b/c"]);
 });
 
-test("a Git path with invalid bytes cannot be mistaken for an absent file", { skip: process.platform !== "linux" }, async t => {
+test("a Git path with invalid bytes cannot be mistaken for an absent file", async t => {
   const project = await workspace(t);
-  await writeFile(Buffer.concat([Buffer.from(join(project, "api", "name")), Buffer.of(255)]), "data");
+  const cwd = join(project, "api");
+  const blob = git(cwd, "rev-parse", "HEAD:source.txt");
+  const input = Buffer.concat([Buffer.from(`100644 ${blob}\tname`), Buffer.of(255, 0)]);
+  execFileSync("git", ["update-index", "-z", "--index-info"], { cwd, env, input });
   await assert.rejects(sourceIdentity(project, ["api"], undefined, []), /UTF-8/);
 });
