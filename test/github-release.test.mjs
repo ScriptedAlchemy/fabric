@@ -12,6 +12,7 @@ import {
   assertRcBuildInputs,
   assertReleaseAssets,
   assertReleaseStillExact,
+  assertReleaseWorkflow,
   checkoutDirty,
   checkoutHead,
   createPrerelease,
@@ -26,6 +27,19 @@ const sha = "06b60481746ccf9f05dcfa4d9d5dacc4704c899d";
 const stamp = "20261215T012345Z";
 const rcVersion = `0.0.0-rc.${stamp}.g${sha.slice(0, 12)}`;
 const experimentalVersion = `0.0.0-experimental.${stamp}.g${sha.slice(0, 12)}`;
+
+test("GitHub publication requires an OIDC-enabled dispatch at the selected main commit", () => {
+  const env = {
+    GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: sha, GITHUB_REPOSITORY: "ScriptedAlchemy/unkernel-runner-lab", RUNNER_TEMP: "/tmp",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture",
+  };
+  assert.doesNotThrow(() => assertReleaseWorkflow(sha, env));
+  for (const field of Object.keys(env)) {
+    assert.throws(() => assertReleaseWorkflow(sha, { ...env, [field]: "" }), /GitHub Actions OIDC/, field);
+  }
+  assert.throws(() => assertReleaseWorkflow("a".repeat(40), env), /GitHub Actions OIDC/);
+});
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "fabric-github-release-test-"));

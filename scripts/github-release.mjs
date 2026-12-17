@@ -73,6 +73,15 @@ export function assertReleaseStillExact(build, sha, dirty) {
   }
 }
 
+export function assertReleaseWorkflow(sha, env) {
+  if (env.GITHUB_ACTIONS !== "true" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+      env.GITHUB_REF !== "refs/heads/main" || env.GITHUB_SHA !== sha ||
+      env.GITHUB_REPOSITORY?.toLowerCase() !== repository.toLowerCase() ||
+      !env.RUNNER_TEMP || !env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    throw new Error("Publish through the Unkernel smoke test workflow on main with GitHub Actions OIDC.");
+  }
+}
+
 function checkPublication(run, build) {
   const { mode = "experimental", sha, dirty, notes } = build;
   if (mode === "rc" && dirty) throw new Error("An RC must be built from a clean checkout, even with --notes.");
@@ -342,7 +351,10 @@ if (import.meta.main) {
   const build = releaseBuild({
     mode, sha, timestamp: timestamp(), dirty: checkoutDirty(root), notes: values.notes, env: configuration.env,
   });
-  if (values.publish) checkPublication(gh, build);
+  if (values.publish) {
+    assertReleaseWorkflow(sha, process.env);
+    checkPublication(gh, build);
+  }
   const verification = {
     sourceNodeDirectory: join(configuration.directory, "node"),
     selectedKernelFile: configuration.kernelFile,
@@ -363,6 +375,8 @@ if (import.meta.main) {
     const kernels = await verify(output, build.version, build, verification);
     if (values.publish) {
       assertReleaseStillExact(build, checkoutHead(root), checkoutDirty(root));
+      execFileSync("cosign", ["sign-blob", "--yes", "--bundle",
+        join(process.env.RUNNER_TEMP, "SHA256SUMS.sigstore.json"), checksums], { stdio: "inherit" });
       await publishPrerelease(gh, build, assets, kernels, async url => {
         console.log(url);
         const download = join(scratch, "download");
@@ -374,11 +388,8 @@ if (import.meta.main) {
         await verify(download, build.version, build, verification);
         console.log(`Verified GitHub download from ${url}`);
       });
-    } else if (mode === "rc") {
-      console.log(`Local RC check passed. To create a private RC, run npm run release:github -- --rc --publish`);
     } else {
-      const notes = build.dirty ? ' --notes "Describe uncommitted changes and known limitations"' : "";
-      console.log(`Local check passed. To create a private prerelease, run npm run release:github -- --publish${notes}`);
+      console.log("Local check passed. Publish an RC with gh workflow run unkernel.yml --ref main -f release_rc=true");
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

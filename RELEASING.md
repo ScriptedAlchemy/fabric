@@ -29,16 +29,15 @@ npm run release:github
 
 This builds eight private npm packages with one experimental version, stages `install.sh` and `SHA256SUMS`, and installs the CLI tarball in a temporary project with a fresh npm cache. It checks all eight versions and sibling references, verifies the installed kernel files byte-for-byte against the selected federation build artifacts, runs `doctor`, boots Linux and reads the job output through the SDK. The local check removes the temporary files and needs no GitHub access.
 
-To create a new prerelease, authenticate `gh` and run `npm run release:github -- --publish`. A dirty checkout also requires `--notes "Describe uncommitted changes and known limitations"`. The assets can include local changes. The tag and GitHub source archives identify the base commit, which must already exist in the private repository.
-
 ### Release candidates
 
-A clean release candidate uses the same eight-tarball path but the explicit `--rc` channel:
+Run `npm run release:github -- --rc` for a local check from a clean checkout. To publish the current commit on `main`, dispatch the [Unkernel smoke test](.github/workflows/unkernel.yml) with the release option enabled.
 
 ```sh
-npm run release:github -- --rc
-npm run release:github -- --rc --publish
+gh workflow run unkernel.yml --ref main -f release_rc=true
 ```
+
+The release job runs after the checks and both smoke jobs. It signs the checksum manifest with GitHub Actions OIDC before upload. The workflow stores the Sigstore bundle in the `rc-checksum-signature` artifact. The GitHub release retains its ten-file layout. A release dispatch skips the separate commit preview.
 
 The version and tag are `0.0.0-rc.<UTC timestamp>.g<12-character SHA>` and `fabric-0.0.0-rc.<UTC timestamp>.g<12-character SHA>`. The checkout must be clean before the build and remains exact after the build; `--notes` cannot override that rule. RC publication still requires the private repository and the exact full SHA on GitHub. The release script ignores inherited `GIT_*` variables when it reads the checkout's commit and status, so an external Git environment cannot spoof the clean-checkout check or the commit named in the tag; it rechecks that exact commit and cleanliness after the build and before upload.
 
@@ -54,9 +53,9 @@ To try other commands, run `npm run test:preview -- --serve`. Copy the printed `
 
 ## Commit previews
 
-After the smoke checks pass on `main`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
+Only when manually dispatched on `main` with `publish_preview=true` and `release_rc=false`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
 
-Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. To retry a commit on `main`, dispatch **Unkernel smoke test** on that branch. The preview job signs the tarball checksums with GitHub Actions OIDC and saves them and the Sigstore bundle as the `preview-checksums` workflow artifact. It installs the published CLI in an empty directory and boots a portable Linux guest before reporting the link.
+Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves them and the Sigstore bundle as the `preview-checksums` workflow artifact. It installs the published CLI in an empty directory and boots a portable Linux guest before reporting the link.
 
 ## What a release contains
 

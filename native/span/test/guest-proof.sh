@@ -43,15 +43,15 @@ i=0
 while [ $i -lt $LOOPS ]; do i=$((i + 1)); done
 printf 'item %s\n' "$1" | sha256sum > "$OUT/$1"
 WORK
-# Let each hub measure its setup, then give identical CPU workers the same estimate.
-fanout='FABRIC_SPAN=remote /bin/true; for n in $(seq 1 40); do FABRIC_SPAN_COST=cpu:2s sh "$DIR/work.sh" $n & done; wait; exit 7'
+# Declare heavy workers from the first exec so the split uses job shares, independent of the guest's sampled load.
+# Only workers can spawn remotely here. The drained and burst cases below exercise measured placement.
+fanout='n=1; while [ $n -le 40 ]; do FABRIC_SPAN_COST=cpu:1m /bin/sh "$DIR/work.sh" $n & n=$((n + 1)); done; wait; exit 7'
 mkdir -p one two
 OUT=$DIR/one DIR=$DIR LOOPS=$LOOPS hub fanout-one --members 1 -- /bin/sh -c "$fanout"
 OUT=$DIR/two DIR=$DIR LOOPS=$LOOPS hub fanout-two --cpus 2,3 -- /bin/sh -c "$fanout"
 (cd one && sha256sum $(seq 1 40)) > one.sums 2>/dev/null
 (cd two && sha256sum $(seq 1 40)) > two.sums 2>/dev/null
 remote=$(tally fanout-two b spawned)
-remote=$((${remote:-0} - 1))
 expect fanout-one '[ "$(cat fanout-one.rc)" = 7 ] && [ "$(wc -l < one.sums)" = 40 ]' "status=$(cat fanout-one.rc) files=$(wc -l < one.sums)"
 expect fanout-two '[ "$(cat fanout-two.rc)" = 7 ] && cmp -s one.sums two.sums && [ "${remote:-0}" -gt 0 ] && [ "$remote" -lt 40 ]' \
   "status=$(cat fanout-two.rc) digests-match=$(cmp -s one.sums two.sums && echo yes || echo no) member-a=$((40 - ${remote:-0})) member-b=${remote:-0} files=$(wc -l < two.sums)"
