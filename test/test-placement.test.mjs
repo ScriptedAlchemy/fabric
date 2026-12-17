@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
+import { posix } from "node:path";
 import test from "node:test";
 
 function imports(source, specifier) {
@@ -25,6 +26,13 @@ function expectedRunner(source, workerSource = "") {
 }
 
 function misplaced(file, source, workerSource) {
+  const cliSource = posix.join("packages/cli", "command.ts");
+  for (const [, path] of source.matchAll(/["'`]([^"'`\n]*\/command\.ts)["'`]/g)) {
+    const target = posix.join(posix.dirname(file), path);
+    if (target === cliSource || path === cliSource) {
+      return `${file} bypasses the CLI bundle. Use mainModule from packages/cli/src/build-dir.ts and rebuild with npm run build:cli.`;
+    }
+  }
   const { directory, runner } = expectedRunner(source, workerSource);
   const inProject = directory ? file.startsWith(directory) : !file.startsWith("test/rstest/");
   const correctRunner = imports(source, runner === "node:test" ? /^node:test$/ : /^@rstest\/core$/);
@@ -41,6 +49,11 @@ test("test placement reports the correct project and rejects mixed test runner i
     /under test\/rstest\/browser\//);
   assert.match(misplaced("test/rstest/federation/parser.test.ts", declarations("node:test", "@rstest/core")),
     /Node suite outside test\/rstest\/ and must import node:test/);
+});
+
+test("CLI tests use the bundled command even when a source entry is available", () => {
+  const source = 'import test from "node:test"; const sourceCli = fileURLToPath(new URL("../command.ts", import.meta.url));';
+  assert.match(misplaced("packages/cli/test/cli.test.ts", source), /Use mainModule/);
 });
 
 test("browser and remote tests use their Rstest project and other tests use node:test", () => {
