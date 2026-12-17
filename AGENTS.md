@@ -1,5 +1,7 @@
 # Working in this repository
 
+When T3 invokes a pstack skill, read the bundled instructions it names and any matching project guidance in `.agents/skills/<name>/SKILL.md`. Use the project worker brief and orchestration playbook for Poteto work here.
+
 Each rule below is paired with what enforces it. If you are corrected for something not listed, fix it and add a row; if the rule is already here and nothing enforces it, add the enforcement in the same change.
 
 | Rule | Enforced by |
