@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtempDisposable, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { rs, test } from "@rstest/core";
 import { createFabric } from "@fabric/cli/sdk";
-import { mainModule } from "../../../packages/cli/src/build-dir.ts";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { checkoutRoot, mainModule } from "../../../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../../../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../../../packages/cli/test/support/unix-socket.ts";
 import { skipReason } from "../capability-test.ts";
@@ -14,6 +15,95 @@ import { kernelMissing, remoteBuild } from "./build.ts";
 
 const execute = promisify(execFile);
 const unavailable = kernelMissing || unixSocketUnavailable;
+
+test.skipIf(Boolean(unavailable))("generated bindings follow workspace ownership separately from the publisher", skipReason(unavailable), async t => {
+  const scratch = await mkdtempDisposable(join(tmpdir(), "fabric-bindgen-"));
+  t.onTestFinished(() => scratch.remove());
+  t.onTestFinished(() => rs.unstubAllEnvs());
+  rs.stubEnv("FABRIC_HOME", join(scratch.path, "home"));
+  rs.stubEnv("UNKERNEL_BUILD_DIR", remoteBuild().path);
+  rs.stubEnv("FABRIC_PIN", undefined);
+  const consumer = join(scratch.path, "consumer");
+  const workspace = join(scratch.path, "workspace");
+  await Promise.all([mkdir(consumer), mkdir(workspace)]);
+  await symlink(join(checkoutRoot, "node_modules"), join(consumer, "node_modules"), "dir");
+  const marker = join(scratch.path, "loaded");
+  await writeFile(join(scratch.path, "fabric.ts"), `import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(marker)}, "loaded\\n");
+    export const task = { name: "repo.echo", inputs: { text: "string" }, execution: "workspace",
+      requires: ["${process.platform === "darwin" ? "macos" : "linux"}"] };
+    export function run({ text }) { return ["sh", "-c", 'printf %s "$1" > result', "sh", text]; }`);
+  const { directory, pin } = JSON.parse((await execute(process.execPath, [mainModule, "build", "--json"], { cwd: scratch.path })).stdout);
+  const fleet = await startLoopbackFleet(new AbortController().signal);
+  t.onTestFinished(() => fleet[Symbol.asyncDispose]());
+  await fleet.join("fleet-2", ["--publish-release", directory]);
+  const run = (...args) => execute(process.execPath, args, {
+    cwd: consumer, env: { ...process.env, FABRIC_HOME: fleet.home },
+  });
+  const generate = (...flags) => run(mainModule, "bindgen", "--pin", pin, ...flags);
+  const file = join(consumer, "fabric.generated.ts");
+  await generate();
+  const original = await readFile(file, "utf8");
+  await generate("--check");
+  await fleet.join("fleet-3", ["--workspace", "training=" + workspace]);
+  await assert.rejects(generate("--check"), { code: 1 });
+  assert.equal(await readFile(file, "utf8"), original);
+  await generate();
+  await generate("--check");
+  const snippet = `import { createFabric } from "./fabric.generated.ts";
+    const client = createFabric();
+    client.call("", { text: "hello" }, { workspace: "" });
+    client.tasks["repo.echo"]({ text: "hello" }, { workspace: "", from: "" });`;
+  await writeFile(join(consumer, "editor.mts"), snippet);
+  await writeFile(join(consumer, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { module: "NodeNext", allowImportingTsExtensions: true, noEmit: true }, files: ["editor.mts"],
+  }));
+  const { stdout } = await run("--input-type=module", "-e", `
+    import { API } from "typescript/unstable/sync";
+    import { resolve } from "node:path";
+    const api = new API();
+    try {
+      using snapshot = api.updateSnapshot({ openProjects: [resolve("tsconfig.json")] });
+      const { checker } = snapshot.getProjects()[0];
+      console.log(JSON.stringify(Array.from(${JSON.stringify(snippet)}.matchAll(/""/g), match =>
+        checker.getCompletionsAtPosition(resolve("editor.mts"), match.index + 1)?.entries.map(e => e.name).sort())));
+    } finally { api.close(); }
+  `);
+  assert.deepEqual(JSON.parse(stdout), [["repo.echo"], ["training"], ["training"], ["fleet-1", "fleet-2", "fleet-3"]]);
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+  await writeFile(join(consumer, "run.mjs"), `
+    import { createFabric, workspaceNames } from "./fabric.generated.ts";
+    import assert from "node:assert/strict";
+    assert.deepEqual(workspaceNames, ["training"]);
+    await using client = createFabric();
+    const trace = [];
+    const result = await client.tasks["repo.echo"]({ text: "generated call" }, {
+      from: "fleet-2", workspace: "training", onTrace: event => trace.push(event),
+    });
+    assert.equal(result.origin.providerName, "fleet-2");
+    assert.doesNotMatch(JSON.stringify(trace), /generated call/);
+    assert.equal(new Set(trace.map(event => event.call)).size, 1);
+    if (process.argv[2] === "denied") {
+      assert.notEqual(result.exitCode, 0);
+      assert.match(result.stderr + result.diagnostics, /fabric approve/);
+    } else {
+      assert.equal(result.exitCode, 0, result.stderr + result.diagnostics);
+      assert.deepEqual(trace.map(event => event.phase), ["requested", "pinned", "planned", "dispatched", "settled"]);
+      assert.equal(trace[1].releaseProvider.name, "fleet-2");
+      assert.equal(trace[1].artifactManifest, result.origin.artifactManifest);
+      assert.equal(trace[2].workspace, "training");
+      assert.equal(trace[3].job, result.id);
+      assert.deepEqual(trace[4].ranOn.map(execution => execution.provider.name), ["fleet-3"]);
+    }
+  `);
+  await run("run.mjs", "denied");
+  assert.deepEqual(await readdir(workspace), []);
+  const caller = await providerIdentity(fleet.home);
+  await fleet.run(["approve", caller.id, "--workspace-commands"], "fleet-3");
+  await run("run.mjs");
+  assert.equal(await readFile(join(workspace, "result"), "utf8"), "generated call");
+  assert.equal(await readFile(marker, "utf8"), "loaded\nloaded\n");
+});
 
 test.skipIf(Boolean(unavailable))("a bare repo publishes a task that only a permitted call evaluates", skipReason(unavailable), async t => {
   const scratch = await mkdtempDisposable(join(tmpdir(), "fabric-tasks-"));

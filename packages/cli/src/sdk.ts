@@ -2,7 +2,7 @@ import { addAbortListener } from "node:events";
 import { resolve } from "node:path";
 import { untilAbort } from "@fabric/client/abort";
 import { decodeJsonText } from "@fabric/contract";
-import type { GuestNetwork } from "@fabric/contract";
+import type { ArtifactTask, GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { manifestUrl } from "./build-dir.ts";
 import type { CudaGrant } from "./environment-dispatch.ts";
@@ -19,16 +19,23 @@ import { discoverCapabilities } from "./sdk-capabilities.ts";
 import type { CapabilityLoadOptions, FabricReleaseOptions } from "./sdk-capabilities.ts";
 import { executeCli, successful } from "./sdk-process.ts";
 import { parseRunPlan } from "./sdk-task-plan.ts";
+import { connectServices } from "./sdk-services.ts";
+import type { ServiceSession, ServiceSessionOptions } from "./sdk-services.ts";
+import { pinnedStep, plannedStep, settledStep, taskTracer, traceError } from "./sdk-trace.ts";
 import type { RunPlan } from "./sdk-task-plan.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
 
 export { ActorOutcomeUnknown } from "./sdk-actor.ts";
+export type { BindingClient, BindingOptions, BindingTaskMethods, BindingTaskOptions } from "./bindgen-types.ts";
 export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 export type { RunPlan } from "./sdk-task-plan.ts";
 export type { OpenSpan } from "./exposes/span.ts";
 export type { CapabilityAdvertisement, CapabilityLoadOptions, CapabilityOrigin, FabricReleaseOptions, LoadedCapability } from "./sdk-capabilities.ts";
+export { connectServices } from "./sdk-services.ts";
+export type { ServiceCallOptions, ServiceHandle, ServiceSession, ServiceSessionOptions } from "./sdk-services.ts";
+export type { TaskTraceEvent, ServiceTraceEvent, TraceEvent, TraceObserver, TraceOutcome, TraceExecution } from "./sdk-trace.ts";
 export type { BeforeTaskCall, BeforeDispatch, TaskArguments, TaskCallOptions, RemoteTask } from "./remote-task.ts";
 export type { ArtifactTask } from "@fabric/contract";
 export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase">;
@@ -147,6 +154,15 @@ function runFlags(options: GuestCommandOptions, project: string) {
     ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
 }
 
+function taskFlags(resources: ArtifactTask, io: TaskCallOptions, project: string) {
+  const { execution, requires, image, cpus, memoryMiB } = resources;
+  if (execution === "workspace") return ["on", ...requires!, ...flags({ workspace: io.workspace, image, cpus, "report-fd": 3 }), "--"];
+  return ["run", ...(io.project ? ["--no-profile"] : []), ...runFlags({
+    project: io.project ?? false, placement: execution === "span" ? "distributed" : "fleet",
+    ...(requires && { requires }), ...(image && { image }), ...(cpus && { cpus }), ...(memoryMiB && { memoryMiB }),
+  }, project)];
+}
+
 export function createFabric(options: { home?: string; project?: string; manifestUrl?: string | URL; releases?: FabricReleaseOptions } = {}) {
   const home = resolve(options.home ?? fabricHome()), project = resolve(options.project ?? ".");
   const source = String(options.manifestUrl ?? manifestUrl());
@@ -155,14 +171,18 @@ export function createFabric(options: { home?: string; project?: string; manifes
   const lifetime = new AbortController();
   const active = new Set<Promise<unknown>>();
   const sessions = new Set<OpenSpan>();
+  const services = new Set<ServiceSession>();
   function retain<T>(promise: Promise<T>) {
     active.add(promise);
     const settled = () => active.delete(promise);
     promise.then(settled, settled);
     return promise;
   }
+  function clientSignal(signal?: AbortSignal) {
+    return signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
+  }
   function cli(args: readonly string[], io: CommandIO = {}, onId?: (id: string) => void) {
-    const signal = io.signal ? AbortSignal.any([lifetime.signal, io.signal]) : lifetime.signal;
+    const signal = clientSignal(io.signal);
     return retain(executeCli(args, home, { ...io, signal }, onId));
   }
   function submission(plan: string[], options: CommandIO): Submission {
@@ -184,19 +204,26 @@ export function createFabric(options: { home?: string; project?: string; manifes
   }
   async function call(name: string, args: TaskArguments, io: TaskCallOptions) {
     const signal = io.signal ? AbortSignal.any([io.signal, lifetime.signal]) : lifetime.signal;
-    const { match, argv, resources } = await taskCommand(capabilities, name, args, io, signal, beforeCall, beforeDispatch);
-    signal.throwIfAborted();
-    const { execution, requires, image, cpus, memoryMiB } = resources;
-    const output = { signal, ...(io.onReport && { onReport: io.onReport }),
-      ...(io.onStdout && { onStdout: io.onStdout }), ...(io.onStderr && { onStderr: io.onStderr }) };
-    const argsForJob = execution === "workspace"
-      ? ["on", ...requires!, ...flags({ workspace: io.workspace, image, cpus, "report-fd": 3 }), "--"]
-      : ["run", ...(io.project ? ["--no-profile"] : []), ...runFlags({
-        project: io.project ?? false, placement: execution === "span" ? "distributed" : "fleet",
-        ...(requires && { requires }), ...(image && { image }), ...(cpus && { cpus }), ...(memoryMiB && { memoryMiB }),
-      }, project)];
-    const result = await cli([...argsForJob, ...argv], output);
-    return { ...result, origin: match, resources };
+    const step = io.onTrace && taskTracer(io.onTrace, name);
+    step?.({ phase: "requested" });
+    let dispatched: string | undefined;
+    try {
+      const { match, argv, resources } = await taskCommand(capabilities, name, args, io, signal, beforeCall, beforeDispatch,
+        step && (pinned => step(pinnedStep(pinned))));
+      signal.throwIfAborted();
+      step?.(plannedStep(match.task, resources, io.project !== undefined, io.workspace));
+      const output = { signal, ...(io.onReport && { onReport: io.onReport }),
+        ...(io.onStdout && { onStdout: io.onStdout }), ...(io.onStderr && { onStderr: io.onStderr }) };
+      const result = await cli([...taskFlags(resources, io, project), ...argv], output, step && (job => {
+        dispatched = job;
+        step({ phase: "dispatched", job });
+      }));
+      if (step) step(await settledStep(home, result.id, result.exitCode));
+      return { ...result, origin: match, resources };
+    } catch (error) {
+      if (step) step(await settledStep(home, dispatched, null, traceError(error, signal)));
+      throw error;
+    }
   }
   async function plan(flags: readonly string[], argv: readonly string[], { signal }: Cancellable = {}): Promise<RunPlan> {
     const result = successful(await cli(["run", "--dry-run", "--json", ...flags, ...argv], signal ? { signal } : {}));
@@ -252,16 +279,19 @@ export function createFabric(options: { home?: string; project?: string; manifes
   async function shutdown() {
     lifetime.abort(new Error("Fabric client closed."));
     await Promise.allSettled([...active]);
-    const closed = await Promise.allSettled([...sessions].map(session => session.close()));
+    const closed = await Promise.allSettled([
+      ...Array.from(sessions, session => session.close()),
+      ...Array.from(services, session => session.dispose()),
+    ]);
     for (const result of closed) if (result.status === "rejected") throw result.reason;
   }
   let closing: Promise<void> | undefined;
-  const close = () => closing ??= shutdown();
+  const close = () => closing ??= shutdown().catch(error => { closing = undefined; throw error; });
   return {
     ...openControl({ home }),
     run, submit, close,
     tasks({ from, signal }: CapabilityLoadOptions = {}) {
-      return retain(capabilities.tasks(from, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
+      return retain(capabilities.tasks(from, clientSignal(signal)));
     },
     call(name: string, args: TaskArguments = [], options: TaskCallOptions = {}) {
       return retain(call(name, args, { ...options, ...(options.project && { project: resolve(project, options.project) }) }));
@@ -271,10 +301,10 @@ export function createFabric(options: { home?: string; project?: string; manifes
     },
     capabilities: {
       list({ signal }: Cancellable = {}) {
-        return retain(capabilities.list(signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
+        return retain(capabilities.list(clientSignal(signal)));
       },
       load<T = unknown>(name: string, contractVersion: number, { from, signal }: CapabilityLoadOptions = {}) {
-        return retain(capabilities.load<T>(name, contractVersion, from, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
+        return retain(capabilities.load<T>(name, contractVersion, from, clientSignal(signal)));
       },
     },
     async [Symbol.asyncDispose]() { await close(); },
@@ -308,6 +338,18 @@ export function createFabric(options: { home?: string; project?: string; manifes
       })());
     },
     cancel(id: string) { return retain(cancelJob(id)); },
+    /** A session closed with this client. Its own dispose() ends it sooner. */
+    services(from: string, hostId: string, { signal }: Pick<ServiceSessionOptions, "signal"> = {}) {
+      return retain((async () => {
+        lifetime.signal.throwIfAborted();
+        const session = await connectServices(from, hostId, { home, signal: clientSignal(signal) });
+        const dispose = () => session.dispose().then(() => { services.delete(handle); });
+        const handle: ServiceSession = { ...session, dispose, [Symbol.asyncDispose]: dispose };
+        services.add(handle);
+        if (lifetime.signal.aborted) { await dispose(); lifetime.signal.throwIfAborted(); }
+        return handle;
+      })());
+    },
     environments: {
       get: environment,
       async list(io?: Cancellable) {

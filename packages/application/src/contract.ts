@@ -3,9 +3,17 @@ import type { CapabilityDescriptor, JsonSchema, JsonValue } from "@fabric/contra
 import { ApplicationError } from "./errors.ts";
 
 const schemas = new WeakSet<object>();
-const unaries = new WeakSet<object>();
+const verbs = new WeakSet<object>();
 const contracts = new WeakSet<object>();
-const reservedVerbs = new Set(["invoke", "close", "then"]);
+const reservedVerbs = new Set(["invoke", "stream", "close", "then"]);
+
+export function isReservedVerb(name: string): boolean {
+  return reservedVerbs.has(name);
+}
+
+export function isReservedHandleName(name: string): boolean {
+  return isReservedVerb(name) || name === "detach" || name === "info" || name === "local";
+}
 
 export type SchemaFailure = "invalid-input" | "invalid-output";
 
@@ -19,12 +27,23 @@ export interface Unary<I, O> {
   readonly input: Schema<I>;
   readonly output: Schema<O>;
   readonly description?: string;
+  readonly stream?: never;
 }
+
+/** A verb that yields items on demand. `output` describes one item. */
+export interface Stream<I, O> {
+  readonly input: Schema<I>;
+  readonly output: Schema<O>;
+  readonly description?: string;
+  readonly stream: true;
+}
+
+export type Verb<I = unknown, O = unknown> = Unary<I, O> | Stream<I, O>;
 
 export interface ApplicationContract<
   Id extends string = string,
   Version extends number = number,
-  Verbs extends object = Record<string, Unary<unknown, unknown>>,
+  Verbs extends object = Record<string, Verb>,
 > {
   readonly id: Id;
   readonly version: Version;
@@ -176,25 +195,33 @@ export function struct<const Fields>(
   });
 }
 
-function isUnary(value: unknown): value is Unary<unknown, unknown> {
-  return typeof value === "object" && value !== null && unaries.has(value);
+function isVerb(value: unknown): value is Verb {
+  return typeof value === "object" && value !== null && verbs.has(value);
 }
 
-export function applicationVerb(contract: ApplicationContract, name: string): Unary<unknown, unknown> | undefined {
+export function applicationVerb(contract: ApplicationContract, name: string): Verb | undefined {
   if (!Object.hasOwn(contract.verbs, name)) return undefined;
   const verb: unknown = Reflect.get(contract.verbs, name);
-  return isUnary(verb) ? verb : undefined;
+  return isVerb(verb) ? verb : undefined;
+}
+
+function declared<V extends Verb>(helper: string, result: string, verb: V): V {
+  requireSchema(verb.input, `${helper} input`);
+  requireSchema(verb.output, `${helper} ${result}`);
+  if (verb.description !== undefined && (typeof verb.description !== "string" || verb.description.length === 0)) {
+    invalid("invalid-contract", "A verb description must be a non-empty string.");
+  }
+  verbs.add(verb);
+  return Object.freeze(verb);
 }
 
 export function unary<I, O>(input: Schema<I>, output: Schema<O>, description?: string): Unary<I, O> {
-  requireSchema(input, "unary() input");
-  requireSchema(output, "unary() output");
-  if (description !== undefined && (typeof description !== "string" || description.length === 0)) {
-    invalid("invalid-contract", "A verb description must be a non-empty string.");
-  }
-  const verb: Unary<I, O> = description === undefined ? { input, output } : { input, output, description };
-  unaries.add(verb);
-  return Object.freeze(verb);
+  return declared("unary()", "output", { input, output, ...(description === undefined ? {} : { description }) });
+}
+
+/** A verb whose result is an async iterable. Each item is checked against `item` as it is pulled. */
+export function stream<I, O>(input: Schema<I>, item: Schema<O>, description?: string): Stream<I, O> {
+  return declared("stream()", "item", { input, output: item, stream: true, ...(description === undefined ? {} : { description }) });
 }
 
 function stable(value: unknown): string {
@@ -216,17 +243,17 @@ function freezeWire(value: unknown): void {
 export function capability<const Id extends string, const Version extends number, const Verbs extends object>(
   id: Id,
   version: Version,
-  verbs: Verbs & Record<string, Unary<unknown, unknown>>,
+  declarations: Verbs & Record<string, Verb>,
 ): ApplicationContract<Id, Version, Verbs> {
-  const verbsSnapshot = Object.freeze({ ...verbs });
+  const verbsSnapshot = Object.freeze({ ...declarations });
   const names = Object.keys(verbsSnapshot);
   if (names.length === 0) invalid("invalid-contract", "A capability needs at least one verb.");
   const listed = names.map(name => {
     const verb = verbsSnapshot[name];
-    if (!isUnary(verb)) invalid("unsupported-schema", `${name} must be built with unary().`);
-    if (reservedVerbs.has(name)) invalid("invalid-contract", `${name} is reserved by the release ABI.`);
+    if (!isVerb(verb)) invalid("unsupported-schema", `${name} must be built with unary() or stream().`);
+    if (isReservedVerb(name)) invalid("invalid-contract", `${name} is reserved by the release ABI.`);
     const description = verb.description ?? name;
-    return { name, description, input: verb.input.schema, output: verb.output.schema };
+    return { name, description, input: verb.input.schema, output: verb.output.schema, ...(verb.stream === true ? { stream: true } : {}) };
   });
   const parsed = parseCapabilityDescriptor({ id, contract: version, verbs: listed });
   if (!parsed.ok) invalid("invalid-contract", `${parsed.error.path}: ${parsed.error.message}`);

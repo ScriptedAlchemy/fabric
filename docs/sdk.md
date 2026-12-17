@@ -2,7 +2,45 @@
 
 Install the [Fabric release](../README.md#install) in your Node project. The SDK uses the same Fabric home, enrollment, guest images and job history as the CLI. Run it from the machine that owns the project. Give `createFabric` a `project` or `home` path to change either default.
 
-To use code from an enrolled provider, [load a published module](module-federation.md) with `fabric.capabilities.load()` or [connect to a service](module-federation.md#choose-where-the-code-runs) with `connectApplicationHost()`. The [affected tests tutorial](operators/federated-checks.md) combines a published policy with guest jobs.
+To use code from an enrolled provider, [load a published module](module-federation.md) with `fabric.capabilities.load()` or [keep a service on the provider](#keep-a-service-on-an-enrolled-provider) with `fabric.services()`. The [affected tests tutorial](operators/federated-checks.md) combines a published policy with guest jobs.
+
+## Generate typed names and tasks
+
+`fabric bindgen` writes `fabric.generated.ts` from your enrollment. Commit the file with your code.
+
+```sh
+fabric bindgen
+fabric bindgen --pin "$FABRIC_PIN"
+```
+
+Without an explicit `--pin`, even when `FABRIC_PIN` is set, the file names the ready providers and the workspaces that have one ready owner. A name that two providers share is left out. With one trusted `--pin`, the file also has the release's tasks and its service contracts. Bindgen reads the pinned manifest from an enrolled provider and refuses a provider that advertises different capabilities for the same pin. It never loads task or service code. The file contains no private paths, credentials or task bodies. `--out FILE` writes another file.
+
+Import `createFabric` from the generated file. The examples use a TypeScript project with `"type": "module"` in `package.json`. For an explicit ES module in another project, use `--out fabric.generated.mts` and import that file. The editor then completes and checks task names, task inputs, provider names and workspace names. For `fabric.capabilities.load(name, version)` it checks the version against the named capability. This client accepts only the generated pin. The example uses the `train` task from [Give a coding agent a named tool](remote-tasks.md#give-a-coding-agent-a-named-tool).
+
+```ts
+import { createFabric } from "./fabric.generated.ts";
+
+await using fabric = createFabric();
+const result = await fabric.tasks.train({ dataset: "experiment-42", epochs: 5 }, { workspace: "training" });
+console.log(result.exitCode, result.stdout.toString());
+
+// @ts-expect-error epochs is an integer input.
+await fabric.tasks.train({ dataset: "experiment-42", epochs: "5" }, { workspace: "training" });
+// @ts-expect-error a workspace task needs a workspace grant.
+await fabric.tasks.train({ dataset: "experiment-42", epochs: 5 });
+```
+
+The generated client grants nothing. Each call to a workspace task names its workspace, and each call to a task with `files: "project"` names its project. The workspace owner still approves you, and every call checks the pin against current membership. The task's publisher and the workspace owner can be different machines. `fabric.call("train", input, options)` takes the same checked arguments, and `fabric.listTasks()` lists the pinned tasks.
+
+Run the check in CI or in a pre-commit hook with the same `--pin` and `--out`.
+
+```sh
+fabric bindgen --pin "$FABRIC_PIN" --check
+```
+
+The check writes nothing. It fails with `Bindings are stale` when the enrollment or the release no longer matches the file, and with `Bindings are missing` when there is no file.
+
+For a name you choose at run time, such as a provider read from a configuration file, import `createFabric` from `@fabric/cli/sdk` instead. That client takes strings and any number of pins, and Fabric refuses an unknown name when the call runs.
 
 ## Control a published task
 
@@ -39,6 +77,72 @@ if (result.id) console.log(await fabric.inspect(result.id));
 `beforeCall` runs after checking the inputs and file grants, before loading the task. Return replacement arguments, return nothing to keep them, or throw to refuse. `beforeDispatch` receives a copy of the generated command and resolved resources after the module runs. Throw to stop the job. Both hooks can be async and apply only to this client’s `call` method. The hooks do not sandbox JavaScript or set policy for other clients.
 
 Pass a string array for a positional task or an object for declared inputs. For example, the [training task](remote-tasks.md#give-a-coding-agent-a-named-tool) accepts `fabric.call("train", { dataset: "experiment-42", epochs: 5 }, { workspace: "training" })` on a client pinned to that release and allowed to run it. Grant a project with `{ project: "." }` only when the task requests one. Each call requires its own grant even if the client has a default project.
+
+## Keep a service on an enrolled provider
+
+A provider started with `--application-host MODULE` keeps services in its own process between calls. [Call a service on an enrolled provider](operators/application-services.md#call-a-service-on-an-enrolled-provider) sets up the provider side with the `counters` host on `fleet-2`. Generate bindings with that release's pin, then open a service session.
+
+```ts
+import { contracts, createFabric, releasePin } from "./fabric.generated.ts";
+
+const Counter = contracts["demo.counter"];
+await using fabric = createFabric();
+
+await using owner = await fabric.services("fleet-2", "counters");
+const visits = await owner.create({
+  name: "visits", contract: Counter, release: releasePin.artifactManifest, resources: { state: "state" },
+});
+await visits.add(7);
+
+await using observer = await fabric.services("fleet-2", "counters");
+const reader = await observer.attach("visits", Counter, releasePin.artifactManifest);
+console.log(await reader.read(null));
+```
+
+The observer reads 7, the count the owner left. Each verb in the contract is a typed method on the handle. A wrong verb name or input type fails to compile.
+
+The session that calls `create` owns the service. Disposing `owner` closes `visits` and then the connection. A session from `attach` only observes. Disposing `observer` detaches and leaves the service running. Closing the Fabric client disposes every session it opened. A failed close keeps the session, so you can call `dispose()` again.
+
+`attach` checks the running descriptor against your contract and refuses a mismatch. Pass the expected release digest as the third argument to also refuse a service that runs other code. That refusal detaches and leaves the service alone. Each request and each reply fits in 64 KiB. A call whose reply is lost rejects, and Fabric does not send it again. Check the service state before you repeat it.
+
+Use `connectServices(from, host, { home })` from `@fabric/cli/sdk` without a client. `connectApplicationHost()` still gives the untyped host with string verbs.
+
+## Read a streaming verb one item at a time
+
+A verb built with `stream(input, item, description)` from `@fabric/application/contract` returns an async iterable. Fabric asks the service for the next item only when your loop pulls one. Continue the session above with the counter's `countdown` method.
+
+```ts
+for await (const n of reader.countdown(7)) {
+  console.log(n);
+  if (n === 5) break;
+}
+```
+
+The loop prints 7, 6 and 5. The [guest counter](../demos/services/README.md#run-a-python-service-in-a-guest) shows how to serve a stream from Python.
+
+Leaving the loop by `break`, `return` or a thrown error ends the stream. An aborted `signal` in the call options does the same. Closing or detaching the handle ends its open streams. Wait for each pull before asking for another. Remote cursors expire after 30 seconds between pulls. Each pull also has a request deadline, 30 seconds by default. For a remote watch, have the producer send periodic updates within that deadline.
+
+## See where a call ran
+
+Pass `onTrace` to a task call or to a service method.
+
+```ts
+await fabric.tasks.train({ dataset: "experiment-42", epochs: 5 }, {
+  workspace: "training",
+  onTrace(event) { console.log(event.seq, event.phase); },
+});
+```
+
+A task call that runs reports `requested`, `pinned`, `planned`, `dispatched` and `settled`, in that order. A call refused before dispatch goes from its last phase to `settled`. `pinned` names the publisher, the manifest digest and the provider that served the release. `planned` gives the execution kind, the placement and the declared resources. `dispatched` gives the job ID. `settled` gives the outcome, the exit code and `ranOn`, which holds the provider, the backend and the placement decision from the job receipt. A service call reports `requested` and `settled`, with the release on `create` and `attach` and the item count on a stream. Every event of one call has the same `call` ID.
+
+Events carry no arguments, inputs, results, output, file paths or credentials. An error appears as a kind and a Fabric code, never as its message. An observer that throws does not change the call. The trace reports the placement Fabric already chose. It does not choose a provider.
+
+## What the generated file does not check
+
+- The file records the names and release at generation time. Run `--check` with access to the same enrollment to detect changes. Calls still depend on the current owners, available release and permissions.
+- The types come from the sealed descriptor. Fabric still validates every remote input and result against that descriptor, because the service code can return any value.
+- A task's `run` function executes in your Node process with your permissions. A service runs in its provider's process with that process's authority. Pin only code you would run yourself.
+- A service lives as long as its provider process. Nothing restores it after a restart.
 
 ## Run a command
 

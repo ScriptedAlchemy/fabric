@@ -17,7 +17,7 @@ import * as Scope from "effect/Scope";
 import type { ApplicationHost } from "./types.ts";
 import { ApplicationCreateNotSent, createBeforeDispatch } from "./errors.ts";
 import {
-  DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, hostDescription, managedCreate, messageLimits,
+  ApplicationStreams, DEFAULT_REQUEST_TIMEOUT_MS, dispatchApplicationRequest, errorResponse, hostDescription, managedCreate, messageLimits,
   messageText, parsed, positiveLimit, remoteApplicationHost, responseValue, resultResponse,
 } from "./transport.ts";
 
@@ -184,12 +184,15 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
   const port = requireParentPort();
   const { maxBytes, maxPending } = messageLimits(options);
   const session = supervisedRunner(() => new Error("Application worker is closing"));
+  const lifetime = new AbortController();
+  const streams = new ApplicationStreams(maxPending, maxBytes);
   const active = new Map<string, AbortController>();
   let closing: Promise<void> | undefined;
 
   function close() {
     if (closing === undefined) closing = (async () => {
       await host.dispose();
+      lifetime.abort(new Error("Application worker is closing"));
       for (const controller of active.values()) controller.abort(new Error("Application worker is closing"));
       await session.release();
     })().catch(error => { closing = undefined; throw error; });
@@ -203,7 +206,7 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
 
   /** Answers one request. A failure becomes that request's error response, and its slot is freed however it ends. */
   const answer = (request: ApplicationHostRequest, controller: AbortController) => Effect.tryPromise({
-    try: () => dispatchApplicationRequest(host, request, controller.signal),
+    try: () => dispatchApplicationRequest(host, request, controller.signal, streams, { identity: port, signal: lifetime.signal }),
     catch: rejection,
   }).pipe(
     Effect.catch(error => Effect.succeed(errorResponse(request.id, error.cause))),
@@ -245,7 +248,10 @@ export function serveWorkerApplicationHost(host: ApplicationHost, options: Worke
       }
     })();
   });
-  port.once("close", () => { void close().catch(() => undefined); });
+  port.once("close", () => {
+    lifetime.abort(new Error("Application worker port is closed"));
+    void close().catch(() => undefined);
+  });
   send(resultResponse("startup", hostDescription(host)));
   return { async close() { try { await close(); } finally { port.close(); } } };
 }

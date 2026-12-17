@@ -105,7 +105,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   export function run(args: string[]) { return ["echo", ...args]; }`);
   const built = call("build", "--json", join(taskSource, "fabric.ts"));
   assert.equal(built.status, 0, built.stderr);
-  const { directory: release, tasks } = JSON.parse(built.stdout);
+  const { directory: release, tasks, pin } = JSON.parse(built.stdout);
   assert.deepEqual(tasks, ["demo.test"]);
   const sealed = JSON.parse(readFileSync(join(release, "artifact-manifest.json"), "utf8"));
   assert.deepEqual(sealed.capabilities["demo.test"].task, { requires: ["wasm"] });
@@ -209,7 +209,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   }
 
   await t.test("the installed span loads its agent and runs a Wasm guest", { skip: unixSocketUnavailable }, async t => {
-    const provider = spawn(process.execPath, [main, "up", "--name", "packed-span", "--listen", "127.0.0.1:0", "--no-announce"], {
+    const provider = spawn(process.execPath, [main, "up", "--name", "packed-span", "--publish-release", release, "--listen", "127.0.0.1:0", "--no-announce"], {
       cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") }, stdio: ["ignore", "pipe", "pipe"],
     });
     const stopped = once(provider, "close");
@@ -221,6 +221,17 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
       once(lines, "line", { signal: t.signal }).then(([line]) => assert.match(line, /^Fabric .* provider packed-span /)),
       stopped.then(([code, signal]) => assert.fail(`Provider stopped at ${code ?? signal}. ${diagnostic}`)),
     ]);
+    const generated = call("bindgen", "--pin", pin);
+    assert.equal(generated.status, 0, generated.stderr);
+    const checked = call("bindgen", "--pin", pin, "--check");
+    assert.equal(checked.status, 0, checked.stderr);
+    execFileSync(process.execPath, ["--input-type=module", "--eval", `
+      import assert from "node:assert/strict";
+      import { createFabric, providerNames } from "./fabric.generated.ts";
+      await using client = createFabric();
+      assert.deepEqual(providerNames, ["packed-span"]);
+      assert.deepEqual(Object.keys(client.tasks), ["demo.test"]);
+    `], { cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") } });
     const span = call("span", "--backend", "wasm", "--memory-mib", "128", "--", "sh", "-c", "echo packed span");
     assert.equal(span.status, 0, span.stderr);
     assert.equal(span.stdout, "packed span\n");

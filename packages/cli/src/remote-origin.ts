@@ -46,14 +46,20 @@ async function outboundPeer({ registry, self }: Membership, provider: ProviderId
 export async function connectApplicationHost(from: string, id: string,
   { home = fabricHome(), signal }: { home?: string; signal?: AbortSignal } = {}): Promise<ApplicationHost & AsyncDisposable> {
   const membership = await untilAbort(() => discoverMembership(home), signal);
-  const peer = await outboundPeer(membership, namedProvider(membership, from).id, home, signal);
+  return (await connectProviderApplicationHost(membership, from, id, home, signal)).host;
+}
+
+export async function connectProviderApplicationHost(membership: Membership, from: string, id: string, home: string, signal?: AbortSignal) {
+  const { id: providerId, name } = namedProvider(membership, from);
+  const peer = await outboundPeer(membership, providerId, home, signal);
   try {
     const host = await createPeerApplicationHost({ ...peer, id, ...(signal && { signal }) });
     const dispose = async () => {
       try { await host.dispose(); }
       finally { peer.sessions.close(); }
     };
-    return { ...host, dispose, [Symbol.asyncDispose]: dispose };
+    const connected: ApplicationHost & AsyncDisposable = { ...host, dispose, [Symbol.asyncDispose]: dispose };
+    return { provider: { id: providerId, name }, host: connected };
   } catch (error) {
     peer.sessions.close();
     throw error;

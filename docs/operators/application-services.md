@@ -19,7 +19,7 @@ The block leaves out each command's receipt on stderr.
 
 ## Call a service twice
 
-The counter demo in `demos/application` has a `Counter` contract with `add` and `read`, and a `Summary` contract that reads a counter. This program builds the demo's release, opens a counter on a local host and calls it. Save it as `counter.mjs` in the checkout root:
+The counter demo in `demos/application` has a `Counter` contract with `add`, `read` and a `countdown` stream, and a `Summary` contract that reads a counter. This program builds the demo's release, opens a counter on a local host and calls it. Save it as `counter.mjs` in the checkout root:
 
 ```js
 import { mkdtemp } from "node:fs/promises";
@@ -85,31 +85,31 @@ Second connection to fleet-2 read 7. Local count stayed at 3.
 
 To use this pattern in your own program, give the provider [a host module](../../demos/consumer/peer.mjs) with `--application-host MODULE`. Its `startPeerApplication` chooses the releases, resources and caller IDs that the host accepts. Each approved caller can use every operation on that host. A provider can serve a release without granting access to a running service.
 
-Here is the client side for the demo's `counters` host. Supply the trusted release digest as `artifactManifest`. Both clients use the caller's enrolled Fabric home.
+On the client, generate typed bindings from the trusted release pin with `fabric bindgen --pin "$FABRIC_PIN"`. Then open one session that owns the service and one that observes it. Both use the caller's enrolled Fabric home.
 
-```js
-import { connectApplicationHost } from "@fabric/cli/sdk";
+```ts
+import { contracts, createFabric, releasePin } from "./fabric.generated.ts";
 
-await using owner = await connectApplicationHost("fleet-2", "counters");
-await owner.create({
-  name: "visits", capability: "demo.counter", contractVersion: 1,
-  release: artifactManifest, resources: { state: "state" },
+const Counter = contracts["demo.counter"];
+await using fabric = createFabric();
+await using owner = await fabric.services("fleet-2", "counters");
+const visits = await owner.create({
+  name: "visits", contract: Counter, release: releasePin.artifactManifest, resources: { state: "state" },
 });
-try {
-  await owner.invoke("visits", "add", 7);
-  await using reader = await connectApplicationHost("fleet-2", "counters");
-  console.log(await reader.invoke("visits", "read", null));
-} finally {
-  await owner.close("visits");
-}
+await visits.add(7);
+
+await using observer = await fabric.services("fleet-2", "counters");
+const reader = await observer.attach("visits", Counter, releasePin.artifactManifest);
+console.log(await reader.read(null));
 ```
 
-`await using` closes each client connection. The explicit `close` ends the named service. Keep a service running when several clients should reuse a resource, such as a loaded model. Send small requests and results. Each request and reply must fit in 64 KiB. [Enrolled peers](../../packages/application/README.md#enrolled-peers)
+Disposing `owner` closes `visits`. Disposing `observer` only detaches. Keep the owner session open when several clients should reuse a resource, such as a loaded model. Send small requests and results. Each request and reply must fit in 64 KiB. [Service sessions in the SDK](../sdk.md#keep-a-service-on-an-enrolled-provider)
 
 ## Limits
 
 - A service lives as long as its host process, and nothing restores it after a crash. Fabric never replays a lost call. This session did not exercise either case. [Ownership and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)
 - A service runs a pinned release's code with the full authority of its host process.
+- The examples above run JavaScript services. To serve a Python or other program from a guest, see the [guest counter](../../demos/services/README.md#run-a-python-service-in-a-guest).
 
 `app.dispose()` closes the services that coordinator created, dependents first, and `handle.detach()` ends only an observer. [Ownership, cancellation and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)
 

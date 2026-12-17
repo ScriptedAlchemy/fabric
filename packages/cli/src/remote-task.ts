@@ -3,6 +3,7 @@ import type { ArtifactTask } from "@fabric/contract";
 import { untilAbort } from "@fabric/client/abort";
 import type { CapabilityAdvertisement, discoverCapabilities } from "./sdk-capabilities.ts";
 import type { CommandIO } from "./sdk-process.ts";
+import type { TraceObserver } from "./sdk-trace.ts";
 import { requirements } from "./requirements.ts";
 import { UsageError } from "./usage.ts";
 
@@ -11,6 +12,8 @@ export interface TaskCallOptions extends Omit<CommandIO, "stdin"> {
   from?: string;
   project?: string;
   workspace?: string;
+  /** Receives a redacted timeline of this call: its pin, placement decision, job and outcome. */
+  onTrace?: TraceObserver;
 }
 
 export type TaskArguments = readonly string[] | Readonly<Record<string, string | boolean | number>>;
@@ -110,9 +113,11 @@ function command(result: unknown, task: ArtifactTask) {
 }
 
 export async function taskCommand(capabilities: ReturnType<typeof discoverCapabilities>, name: string, args: TaskArguments,
-  options: TaskCallOptions, signal: AbortSignal, beforeCall?: BeforeTaskCall, beforeDispatch?: BeforeDispatch) {
+  options: TaskCallOptions, signal: AbortSignal, beforeCall?: BeforeTaskCall, beforeDispatch?: BeforeDispatch,
+  onPinned?: (match: RemoteTask) => void) {
   const snapshot = structuredClone(args);
   const match = selectTask(await capabilities.tasks(options.from, signal, name), name);
+  onPinned?.(match);
   const { task } = match;
   if (task.execution === "workspace" ? !parseWorkspaceName(options.workspace).ok : options.workspace !== undefined) {
     throw new UsageError(task.execution === "workspace" ? "Give an approved --workspace NAME." : "Only host tasks accept --workspace.");

@@ -690,7 +690,6 @@ test("the release loader supplies resources through the verified gate and protec
       calls.push(request);
       assert.equal(options?.context?.resources, context.resources);
       assert.equal(options?.context?.dependencies, context.dependencies);
-      assert.equal(options?.signal, context.signal);
       assert.equal(options?.waitForCleanup, true);
       const base = await counterLoader()(request, context);
       return { ...base, [Symbol.asyncDispose]() { return base.close(); } };

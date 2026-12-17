@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { untilAbort } from "@fabric/client/abort";
 import { validateAgainstSchema } from "@fabric/contract";
 import type { JsonValue, ParseResult } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
 import {
   parseApplicationHostDescription, parseApplicationHostRequest, parseApplicationHostResponse,
-  parseApplicationServiceInfo,
+  parseApplicationServiceInfo, parseApplicationStreamCursor, parseApplicationStreamItem,
 } from "@fabric/contract/application";
 import type { ApplicationHostDescription, ApplicationHostRequest, ApplicationHostResponse } from "@fabric/contract/application";
 import type { ApplicationHost, ApplicationServiceInfo } from "./types.ts";
@@ -77,7 +78,8 @@ export function errorResponse(id: string, cause: unknown): ApplicationHostRespon
     ...(creationRefused ? { creationRefused: true } : {}) } };
 }
 
-export async function dispatchApplicationRequest(host: ApplicationHost, request: ApplicationHostRequest, signal: AbortSignal): Promise<ApplicationHostResponse> {
+export async function dispatchApplicationRequest(host: ApplicationHost, request: ApplicationHostRequest, signal: AbortSignal,
+  streams: ApplicationStreams, session: ApplicationStreamSession): Promise<ApplicationHostResponse> {
   createBeforeDispatch(managedCreate(request), () => signal.throwIfAborted());
   let result: unknown;
   switch (request.operation) {
@@ -90,6 +92,9 @@ export async function dispatchApplicationRequest(host: ApplicationHost, request:
       break;
     case "inspect": result = parsed(parseApplicationServiceInfo(await host.inspect(request.name))); break;
     case "invoke": result = await host.invoke(request.name, request.verb, request.input, { signal }); break;
+    case "stream-open": return streams.open(host, request, session);
+    case "stream-next": return streams.next(request.id, request.cursor, signal, session);
+    case "stream-cancel": streams.cancel(request.cursor, session); result = null; break;
     case "close": await host.close(request.name); result = null; break;
     case "retain": await host.retain(request.name, request.owner, { signal }); result = null; break;
     case "release": await host.release(request.name, request.owner, { signal }); result = null; break;
@@ -97,6 +102,103 @@ export async function dispatchApplicationRequest(host: ApplicationHost, request:
     case "shutdown": throw new TypeError("This is a transport control message");
   }
   return resultResponse(request.id, result);
+}
+
+interface ApplicationStreamSession {
+  readonly identity: object | string;
+  readonly signal: AbortSignal;
+}
+
+interface OpenApplicationStream {
+  readonly owner: ApplicationStreamSession;
+  readonly controller: AbortController;
+  readonly start: () => AsyncIterator<JsonValue>;
+  readonly onDisconnect: () => void;
+  iterator?: AsyncIterator<JsonValue>;
+  idle?: NodeJS.Timeout;
+  pull?: Promise<IteratorResult<JsonValue>>;
+  cleanup?: Promise<void>;
+}
+
+/** One bounded cursor registry per server. A cursor only advances for its original session. */
+export class ApplicationStreams {
+  readonly #entries = new Map<string, OpenApplicationStream>();
+  readonly #maxPending: number;
+  readonly #maxBytes: number;
+
+  constructor(maxPending: number, maxBytes: number) {
+    this.#maxPending = maxPending;
+    this.#maxBytes = maxBytes;
+  }
+
+  #idle(cursor: string) {
+    return setTimeout(() => this.#cancel(cursor, new Error("Application stream expired while waiting for a pull")),
+      DEFAULT_REQUEST_TIMEOUT_MS).unref();
+  }
+
+  #finish(cursor: string, stream: OpenApplicationStream) {
+    clearTimeout(stream.idle);
+    stream.owner.signal.removeEventListener("abort", stream.onDisconnect);
+    this.#entries.delete(cursor);
+  }
+
+  #cancel(cursor: string, reason: unknown) {
+    const stream = this.#entries.get(cursor);
+    if (stream === undefined || stream.cleanup !== undefined) return;
+    clearTimeout(stream.idle);
+    stream.cleanup = Promise.allSettled([stream.pull, Promise.resolve().then(() => stream.iterator?.return?.())])
+      .then(() => this.#finish(cursor, stream));
+    stream.controller.abort(reason);
+  }
+
+  open(host: ApplicationHost, request: ApplicationHostRequest & { readonly operation: "invoke" | "stream-open" },
+    session: ApplicationStreamSession): ApplicationHostResponse {
+    session.signal.throwIfAborted();
+    const stream = host.stream?.bind(host);
+    if (stream === undefined) throw new TypeError("This application host does not support streams");
+    if (this.#entries.size >= this.#maxPending) throw new Error("Application host has too many open streams");
+    const cursor = randomUUID();
+    const reply = resultResponse(request.id, cursor);
+    messageText(reply, this.#maxBytes);
+    const controller = new AbortController();
+    const start = () => stream(request.name, request.verb, request.input, { signal: controller.signal })[Symbol.asyncIterator]();
+    const onDisconnect = () => this.#cancel(cursor, session.signal.reason);
+    this.#entries.set(cursor, { owner: session, controller, start, onDisconnect, idle: this.#idle(cursor) });
+    session.signal.addEventListener("abort", onDisconnect, { once: true });
+    return reply;
+  }
+
+  async next(id: string, cursor: string, signal: AbortSignal, session: ApplicationStreamSession): Promise<ApplicationHostResponse> {
+    const stream = this.#entries.get(cursor);
+    if (stream?.owner.identity !== session.identity || stream.cleanup !== undefined) throw new Error("Application stream is unavailable in this session");
+    if (stream.pull !== undefined) throw new Error("Application stream already has a pending pull");
+    clearTimeout(stream.idle);
+    const pullSignal = AbortSignal.any([signal, stream.controller.signal]);
+    const pull = Promise.resolve().then(() => {
+      pullSignal.throwIfAborted();
+      stream.iterator ??= stream.start();
+      return stream.iterator.next();
+    });
+    stream.pull = pull;
+    try {
+      const item = await untilAbort(() => pull, pullSignal);
+      pullSignal.throwIfAborted();
+      const reply = resultResponse(id, item.done ? { done: true } : { done: false, value: item.value });
+      messageText(reply, this.#maxBytes);
+      if (item.done) this.#finish(cursor, stream);
+      else stream.idle = this.#idle(cursor);
+      return reply;
+    } catch (error) {
+      this.#cancel(cursor, error);
+      throw error;
+    } finally {
+      delete stream.pull;
+    }
+  }
+
+  cancel(cursor: string, session: ApplicationStreamSession) {
+    if (this.#entries.get(cursor)?.owner.identity === session.identity) this.#cancel(cursor, new Error("Application observer cancelled the stream"));
+  }
 }
 
 export interface ApplicationExchange {
@@ -109,20 +211,22 @@ export function remoteApplicationHost(
   kind: Exclude<ApplicationHost["kind"], "local">,
   exchange: ApplicationExchange,
   disconnect: () => void | Promise<void>,
+  streamExchange: () => ApplicationExchange = () => exchange,
 ): ApplicationHost {
   const services = new Map<string, ApplicationServiceInfo>();
   const lifetime = new AbortController();
+  const streams = new Set<() => Promise<IteratorResult<JsonValue>>>();
   let disposed: Promise<void> | undefined;
   let closing = false;
 
-  async function request(fields: Record<string, unknown>, signal?: AbortSignal, managedCreate = false): Promise<JsonValue> {
+  async function request(fields: Record<string, unknown>, signal?: AbortSignal, managedCreate = false, send = exchange): Promise<JsonValue> {
     const message = createBeforeDispatch(managedCreate, () => {
       lifetime.signal.throwIfAborted();
-      if (closing) throw new Error("Application host connection is closing");
+      if (closing && fields.operation !== "stream-cancel") throw new Error("Application host connection is closing");
       signal?.throwIfAborted();
       return parsed(parseApplicationHostRequest({ schema: 1, id: randomUUID(), ...fields }));
     });
-    return exchange(message, signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, signal]));
+    return send(message, signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, signal]));
   }
 
   function info(value: unknown, name: string): ApplicationServiceInfo {
@@ -144,6 +248,14 @@ export function remoteApplicationHost(
     if (await request(fields, signal) !== null) throw new TypeError(`Application ${String(fields.operation)} returned an unexpected result`);
   }
 
+  async function verbFor(name: string, verb: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const service = services.get(name) ?? await inspect(name, signal);
+    const contract = service.descriptor.verbs.find(entry => entry.name === verb);
+    if (contract === undefined) throw new TypeError(`Unknown application verb ${verb}`);
+    return contract;
+  }
+
   return {
     id: description.id,
     kind,
@@ -159,13 +271,93 @@ export function remoteApplicationHost(
     cancelCreate: (name, creation) => empty({ operation: "cancel-create", name, creation }),
     inspect,
     async invoke(name, verb, input, options = {}) {
-      options.signal?.throwIfAborted();
-      const service = services.get(name) ?? await inspect(name, options.signal);
-      const contract = service.descriptor.verbs.find(entry => entry.name === verb);
-      if (contract === undefined) throw new TypeError(`Unknown application verb ${verb}`);
+      const contract = await verbFor(name, verb, options.signal);
+      if (contract.stream) throw new TypeError(`Application verb ${verb} requires streaming`);
       const validated = parsed(validateAgainstSchema(contract.input, input));
       const result = await request({ operation: "invoke", name, verb, input: validated }, options.signal);
       return parsed(validateAgainstSchema(contract.output, result));
+    },
+    stream(name, verb, input, options = {}) {
+      return {
+        [Symbol.asyncIterator]() {
+          const controller = new AbortController();
+          const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
+          const send = streamExchange();
+          const done = { done: true, value: undefined } as const;
+          let pull: Promise<IteratorResult<JsonValue>> | undefined;
+          let opened: { cursor: string; contract: Awaited<ReturnType<typeof verbFor>> } | undefined;
+          let idle: NodeJS.Timeout | undefined;
+          let finished = false;
+          let cancellation: Promise<unknown> | undefined;
+          let returned = false;
+
+          function finish(cancel: boolean) {
+            if (finished) return;
+            finished = true;
+            clearTimeout(idle);
+            signal.removeEventListener("abort", cancelIfIdle);
+            const forget = () => { streams.delete(stop); };
+            if (cancel && opened !== undefined) {
+              cancellation = request({ operation: "stream-cancel", cursor: opened.cursor }, undefined, false, send)
+                .catch(() => undefined).finally(forget);
+            } else forget();
+          }
+
+          function cancelIfIdle() {
+            if (pull === undefined) finish(true);
+          }
+
+          async function stop() {
+            controller.abort(new Error("Application observer closed the stream"));
+            await pull?.catch(() => undefined);
+            finish(true);
+            await cancellation;
+            return done;
+          }
+
+          async function next(): Promise<IteratorResult<JsonValue>> {
+            try {
+              if (opened === undefined) {
+                const contract = await verbFor(name, verb, signal);
+                if (!contract.stream) throw new TypeError(`Application verb ${verb} is unary`);
+                const validated = parsed(validateAgainstSchema(contract.input, input));
+                const cursor = parsed(parseApplicationStreamCursor(await request({ operation: "stream-open", name, verb, input: validated }, signal, false, send)));
+                opened = { cursor, contract };
+              }
+              const item = parsed(parseApplicationStreamItem(await request({ operation: "stream-next", cursor: opened.cursor }, signal, false, send)));
+              signal.throwIfAborted();
+              if (item.done) { finish(false); return done; }
+              const value = parsed(validateAgainstSchema(opened.contract.output, item.value));
+              idle = setTimeout(() => controller.abort(new Error("Application stream expired while waiting for a pull")), DEFAULT_REQUEST_TIMEOUT_MS).unref();
+              return { done: false, value };
+            } catch (error) {
+              finish(true);
+              throw error;
+            }
+          }
+
+          return {
+            async next() {
+              if (returned) return done;
+              signal.throwIfAborted();
+              if (finished) return done;
+              if (pull !== undefined) throw new Error("Application stream already has a pending pull");
+              if (opened === undefined) {
+                if (streams.size >= DEFAULT_MAX_PENDING) throw new Error("Application host connection has too many open streams");
+                streams.add(stop);
+                signal.addEventListener("abort", cancelIfIdle, { once: true });
+              }
+              clearTimeout(idle);
+              pull = next();
+              try { return await pull; } finally {
+                pull = undefined;
+                if (signal.aborted) finish(true);
+              }
+            },
+            return() { returned = true; return stop(); },
+          };
+        },
+      };
     },
     close: name => empty({ operation: "close", name }),
     retain: (name, owner, options = {}) => empty({ operation: "retain", name, owner }, options.signal),
@@ -173,7 +365,7 @@ export function remoteApplicationHost(
     dispose() {
       if (disposed === undefined) {
         closing = true;
-        disposed = Promise.resolve().then(disconnect).then(() => {
+        disposed = Promise.allSettled([...streams].map(stop => stop())).then(disconnect).then(() => {
           lifetime.abort(new Error("Application host connection is closed"));
         }, error => {
           closing = false;

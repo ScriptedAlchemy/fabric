@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createInstance } from "@module-federation/runtime";
 import { fabricRemotes } from "@fabric/client";
-import { adoptFrom, connectApplicationHost, createFabric } from "@fabric/cli/sdk";
+import { adoptFrom } from "@fabric/cli/sdk";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { startLoopbackFleet } from "../../packages/cli/src/loopback-fleet.ts";
 import { createDemoHost } from "../application/host.mjs";
@@ -18,10 +19,11 @@ export async function startPeerApplication() {
   return { host, allow: new Set([caller]) };
 }
 
-async function consume(home, pin, request) {
+async function consume(home, { createFabric, contracts, releasePin: pin }, request) {
   const from = "fleet-2";
+  const Counter = contracts["demo.counter"];
   const pins = [pin];
-  await using fabric = createFabric({ home, releases: { pins } });
+  await using fabric = createFabric({ home });
   const ads = await fabric.capabilities.list();
   const counter = ads.find(ad => ad.name === "demo.counter");
   assert.equal(counter?.providerName, from);
@@ -51,21 +53,35 @@ async function consume(home, pin, request) {
     await local.close();
   }
 
-  await using peer = await connectApplicationHost(from, "counters", { home });
-  await peer.create({
-    name: "visits", capability: counter.name, contractVersion: 1,
-    release: pin.artifactManifest, resources: { state: "state" },
-  });
-  try {
-    assert.equal(await peer.invoke("visits", "add", 7), 7);
-    await using observer = await connectApplicationHost(from, "counters", { home });
-    const remote = await observer.invoke("visits", "read", null);
-    assert.equal(remote, 7);
-    assert.equal(state.count, 3);
-    console.log(`Second connection to ${from} read ${remote}. Local count stayed at ${state.count}.`);
-  } finally {
-    await peer.close("visits");
+  {
+    await using owner = await fabric.services(from, "counters");
+    const visits = await owner.create({ name: "visits", contract: Counter, release: pin.artifactManifest, resources: { state: "state" } });
+    assert.equal(await visits.add(7), 7);
+    {
+      await using reader = await fabric.services(from, "counters");
+      await assert.rejects(reader.attach("visits", Counter, "0".repeat(64)), { code: "release-mismatch" });
+      const view = await reader.attach("visits", Counter, pin.artifactManifest);
+      const remote = await view.read(null);
+      assert.equal(remote, 7);
+      const streamTrace = [];
+      for await (const value of view.countdown(7, { onTrace: event => streamTrace.push(event) })) {
+        assert.equal(value, 7);
+        break;
+      }
+      assert.deepEqual(streamTrace.map(event => event.phase), ["requested", "settled"]);
+      assert.equal(streamTrace[1].operation, "stream");
+      assert.equal(streamTrace[1].items, 1);
+      assert.equal(streamTrace[1].outcome, "returned");
+      assert.equal(state.count, 3);
+      console.log(`Second connection to ${from} read ${remote}. Local count stayed at ${state.count}.`);
+    }
+    const trace = [];
+    assert.equal(await visits.read(null, { onTrace: event => trace.push(`${event.phase} ${event.verb} on ${event.provider.name}`) }), 7);
+    console.log(`The service still held 7 after the reader left. Trace: ${trace.join(", ")}.`);
   }
+  await using later = await fabric.services(from, "counters");
+  await assert.rejects(later.attach("visits", Counter));
+  console.log(`Closing the owner's session ended visits on ${from}.`);
 }
 
 if (import.meta.main) {
@@ -79,7 +95,10 @@ if (import.meta.main) {
     const caller = (await providerIdentity(fleet.home)).id;
     process.env.FABRIC_COUNTER_DEMO = JSON.stringify({ caller, directory, pin });
     await fleet.join("fleet-2", ["--publish-release", directory, "--application-host", import.meta.filename]);
-    await consume(fleet.home, pin, process.argv[2] ?? "team/counter");
+    const output = join(root, "fabric.generated.ts");
+    await symlink(resolve(import.meta.dirname, "../../node_modules"), join(root, "node_modules"), "dir");
+    await fleet.run(["bindgen", "--out", output, "--pin", `${publisher}@${digest}`]);
+    await consume(fleet.home, await import(pathToFileURL(output)), process.argv[2] ?? "team/counter");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -7,7 +7,9 @@ import { serveWorkerApplicationHost } from "./worker.ts";
 
 function isHost(value: unknown): value is ApplicationHost {
   const description = parseApplicationHostDescription({ id: field(value, "id"), kind: field(value, "kind"), resources: field(value, "resources") });
-  return description.ok && ["create", "inspect", "invoke", "retain", "release", "close", "dispose"].every(name => typeof field(value, name) === "function");
+  const stream = field(value, "stream");
+  return description.ok && (stream === undefined || typeof stream === "function") &&
+    ["create", "inspect", "invoke", "retain", "release", "close", "dispose"].every(name => typeof field(value, name) === "function");
 }
 
 const response = parsed(parseApplicationHostResponse({ schema: 1, id: "bootstrap", ok: true, result: workerData }));

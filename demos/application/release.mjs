@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
+import { Counter, Summary } from "./src/api.js";
 
 const rsbuild = fileURLToPath(new URL("bin/rsbuild.js", import.meta.resolve("@rsbuild/core/package.json")));
 export const publisher = `SHA256:${createHash("sha256").update("fabric-application-demo").digest("hex")}`;
@@ -17,8 +18,8 @@ export async function buildApplicationRelease(out, label = "first") {
   return sealRelease(out, {
     publisher,
     capabilities: {
-      "demo.counter": { expose: "./counter", contract: 1 },
-      "demo.summary": { expose: "./summary", contract: 1 },
+      [Counter.id]: { expose: "./counter", contract: Counter.version, descriptor: Counter.descriptor },
+      [Summary.id]: { expose: "./summary", contract: Summary.version, descriptor: Summary.descriptor },
     },
     kernels: [],
   });

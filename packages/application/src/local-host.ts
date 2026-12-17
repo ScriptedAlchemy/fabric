@@ -7,6 +7,8 @@ import {
   parseApplicationServiceRequest,
 } from "@fabric/contract/application";
 import { ApplicationCreateNotSent, ApplicationError, applicationValue, createBeforeDispatch } from "./errors.ts";
+import { isReservedVerb } from "./contract.ts";
+import { lazyStream, streamCall, type StreamOwner } from "./stream.ts";
 import type {
   ApplicationCallOptions,
   ApplicationHost,
@@ -51,24 +53,34 @@ function key(ref: ApplicationServiceReference): string {
 function verbDescriptor(info: ApplicationServiceInfo, verb: string) {
   const descriptor = info.descriptor.verbs.find(item => item.name === verb);
   if (descriptor === undefined) throw new ApplicationError("unknown-verb", `${info.capability} has no ${verb} verb`);
+  if (descriptor.stream === true) throw new ApplicationError("unknown-verb", `${info.capability} ${verb} is a streaming verb`);
   return descriptor;
 }
 
-/** Remote bindings expose only schema-checked asynchronous calls, never copied objects. */
-export function applicationDependency(host: ApplicationHost, info: ApplicationServiceInfo): unknown {
+/**
+ * Remote bindings expose only schema-checked asynchronous calls, never copied objects.
+ * A stream the dependent opens belongs to `owner` and ends with it.
+ */
+export function applicationDependency(host: ApplicationHost, info: ApplicationServiceInfo, owner?: StreamOwner): unknown {
   const invoke = async (verb: string, input: unknown, options?: ApplicationCallOptions): Promise<JsonValue> => {
     const descriptor = verbDescriptor(info, verb);
     const checked = applicationValue(validateAgainstSchema(descriptor.input, input), "invalid-input");
     const output = await host.invoke(info.name, verb, checked, options);
     return applicationValue(validateAgainstSchema(descriptor.output, output), "invalid-output");
   };
+  const stream = (verb: string, input: unknown, options?: ApplicationCallOptions) => lazyStream(signal => {
+    const call = streamCall(info.descriptor, verb, input);
+    if (host.stream === undefined) throw new ApplicationError("stream-unsupported", `Application host ${host.id} does not stream`);
+    return { source: host.stream(info.name, verb, call.input, { ...options, signal }), item: call.item };
+  }, options, owner);
   const methods: Record<string, unknown> = Object.create(null);
   Object.defineProperty(methods, "invoke", { value: invoke, enumerable: true });
+  Object.defineProperty(methods, "stream", { value: stream, enumerable: true });
   for (const verb of info.descriptor.verbs) {
-    // Do not make a thenable, or overwrite the generic invocation entry point.
-    if (verb.name === "then" || verb.name === "invoke") continue;
+    if (isReservedVerb(verb.name)) continue;
+    const call = verb.stream === true ? stream : invoke;
     Object.defineProperty(methods, verb.name, {
-      value: (input: unknown, options?: ApplicationCallOptions) => invoke(verb.name, input, options),
+      value: (input: unknown, options?: ApplicationCallOptions) => call(verb.name, input, options),
       enumerable: true,
     });
   }
@@ -91,8 +103,11 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
   }
 
   function find(name: string): Instance {
+    return requireInstance(name, instances.get(name));
+  }
+
+  function requireInstance(name: string, instance: Instance | undefined): Instance {
     reference(options.id, name);
-    const instance = instances.get(name);
     if (instance === undefined) {
       throw new ApplicationError(usedNames.has(name) ? "service-closed" : "service-missing", `${options.id}/${name} is not running`);
     }
@@ -101,6 +116,15 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
 
   function assertLive(instance: Instance, name: string): void {
     if (instance.lifetime.signal.aborted) throw new ApplicationError("service-closed", `${options.id}/${name} is closing`);
+  }
+
+  function hold(instance: Instance, work: Promise<unknown>): void {
+    instance.active.add(work);
+    void work.finally(() => instance.active.delete(work)).catch(() => undefined);
+  }
+
+  function streamOwner(instance: Instance): StreamOwner {
+    return { signal: instance.lifetime.signal, hold: ended => hold(instance, ended) };
   }
 
   async function peer(id: string): Promise<ApplicationHost> {
@@ -221,7 +245,7 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
         }
         boundDependencies[alias] = dependency.host === options.id
           ? host.localInstance(dependency.name)
-          : applicationDependency(binding.host, binding.info);
+          : applicationDependency(binding.host, binding.info, streamOwner(instance));
       }
       instance.lifetime.signal.throwIfAborted();
       const pending = Promise.resolve().then(() => {
@@ -358,9 +382,20 @@ export function createLocalApplicationHost(options: LocalApplicationHostOptions)
         signal.throwIfAborted();
         return loaded.invoke(verb, checked, { signal });
       }).then(output => applicationValue(validateAgainstSchema(descriptor.output, output), "invalid-output"));
-      instance.active.add(work);
-      void work.finally(() => instance.active.delete(work)).catch(() => undefined);
+      hold(instance, work);
       return untilAbort(() => work, signal);
+    },
+    stream(name, verb, input, callOptions) {
+      const known = instances.get(name);
+      return lazyStream(async signal => {
+        const instance = requireInstance(name, known);
+        const info = await untilAbort(() => instance.opening, signal);
+        assertLive(instance, name);
+        const call = streamCall(info.descriptor, verb, input);
+        const loaded = instance.loaded;
+        if (loaded?.stream === undefined) throw new ApplicationError("stream-unsupported", `${options.id}/${name} has no streaming capability instance`);
+        return { source: loaded.stream(verb, call.input, { signal }), item: call.item };
+      }, callOptions, known === undefined ? undefined : streamOwner(known));
     },
     async retain(name, owner, callOptions = {}) {
       openHost();

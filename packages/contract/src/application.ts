@@ -42,10 +42,13 @@ export type ApplicationHostRequest = ApplicationMessageHeader & (
   | { readonly operation: "create"; readonly request: ApplicationServiceRequest }
   | { readonly operation: "cancel-create"; readonly name: string; readonly creation: string }
   | { readonly operation: "inspect" | "close"; readonly name: string }
-  | { readonly operation: "invoke"; readonly name: string; readonly verb: string; readonly input: JsonValue }
+  | { readonly operation: "invoke" | "stream-open"; readonly name: string; readonly verb: string; readonly input: JsonValue }
+  | { readonly operation: "stream-next" | "stream-cancel"; readonly cursor: string }
   | { readonly operation: "retain" | "release"; readonly name: string; readonly owner: ApplicationServiceReference }
   | { readonly operation: "cancel" | "shutdown" }
 );
+
+export type ApplicationStreamItem = { readonly done: true } | { readonly done: false; readonly value: JsonValue };
 
 export type ApplicationHostResponse = ApplicationMessageHeader & (
   | { readonly ok: true; readonly result: JsonValue }
@@ -68,9 +71,9 @@ function capabilityAt(value: unknown, path: string): ParseResult<string> {
   return /^[A-Za-z]/.test(parsed.value) ? parsed : fail(path, "invalid-value", "A capability id must start with a letter.");
 }
 
-function creationAt(value: unknown, path: string): ParseResult<string> {
+function uuidAt(value: unknown, path: string, purpose: "creation" | "stream"): ParseResult<string> {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
-    ? ok(value) : fail(path, "invalid-value", "Expected a version 4 application creation UUID.");
+    ? ok(value) : fail(path, "invalid-value", `Expected a version 4 application ${purpose} UUID.`);
 }
 
 function checkedRecord(value: unknown, fields: readonly string[], path = "$") {
@@ -80,6 +83,22 @@ function checkedRecord(value: unknown, fields: readonly string[], path = "$") {
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, fields, path);
   return unexpected ?? record;
+}
+
+export function parseApplicationStreamCursor(value: unknown): ParseResult<string> {
+  return uuidAt(value, "$", "stream");
+}
+
+export function parseApplicationStreamItem(value: unknown): ParseResult<ApplicationStreamItem> {
+  const record = checkedRecord(value, ["done", "value"]);
+  if (!record.ok) return record;
+  if (record.value.done === true) {
+    const extra = onlyFields(record.value, ["done"], "$");
+    return extra ?? ok({ done: true });
+  }
+  if (record.value.done !== false) return fail("$.done", "invalid-value", "Expected a boolean stream completion status.");
+  const item = checkJsonData(record.value.value, "$.value");
+  return item.ok ? ok({ done: false, value: item.value }) : item;
 }
 
 export function parseApplicationServiceReference(value: unknown): ParseResult<ApplicationServiceReference> {
@@ -98,7 +117,7 @@ export function parseApplicationServiceRequest(value: unknown): ParseResult<Appl
   if (!name.ok) return name;
   const capability = capabilityAt(record.value.capability, "$.capability");
   if (!capability.ok) return capability;
-  const creation = Object.hasOwn(record.value, "creation") ? creationAt(record.value.creation, "$.creation") : ok(undefined);
+  const creation = Object.hasOwn(record.value, "creation") ? uuidAt(record.value.creation, "$.creation", "creation") : ok(undefined);
   if (!creation.ok) return creation;
   let release: string | undefined;
   if (Object.hasOwn(record.value, "release")) {
@@ -200,13 +219,14 @@ export function parseApplicationHostDescription(value: unknown): ParseResult<App
 }
 
 export function parseApplicationHostRequest(value: unknown): ParseResult<ApplicationHostRequest> {
-  const record = checkedRecord(value, ["schema", "id", "operation", "request", "name", "verb", "input", "owner", "creation"]);
+  const record = checkedRecord(value, ["schema", "id", "operation", "request", "name", "verb", "input", "owner", "creation", "cursor"]);
   if (!record.ok) return record;
   const schema = literalAt(record.value.schema, [1] as const, "$.schema");
   if (!schema.ok) return schema;
   const id = nameAt(record.value.id, "$.id");
   if (!id.ok) return id;
-  const operation = literalAt(record.value.operation, ["describe", "create", "cancel-create", "inspect", "invoke", "close", "retain", "release", "cancel", "shutdown"] as const, "$.operation");
+  const operation = literalAt(record.value.operation, ["describe", "create", "cancel-create", "inspect", "invoke", "close", "retain", "release",
+    "stream-open", "stream-next", "stream-cancel", "cancel", "shutdown"] as const, "$.operation");
   if (!operation.ok) return operation;
   const base = { schema: schema.value, id: id.value };
   const fields = ["schema", "id", "operation"];
@@ -220,19 +240,25 @@ export function parseApplicationHostRequest(value: unknown): ParseResult<Applica
     const request = parseApplicationServiceRequest(record.value.request);
     return request.ok ? ok({ ...base, operation: operation.value, request: request.value }) : request;
   }
+  if (operation.value === "stream-next" || operation.value === "stream-cancel") {
+    const extra = onlyFields(record.value, [...fields, "cursor"], "$");
+    if (extra) return extra;
+    const cursor = uuidAt(record.value.cursor, "$.cursor", "stream");
+    return cursor.ok ? ok({ ...base, operation: operation.value, cursor: cursor.value }) : cursor;
+  }
   const name = nameAt(record.value.name, "$.name");
   if (!name.ok) return name;
   if (operation.value === "cancel-create") {
     const extra = onlyFields(record.value, [...fields, "name", "creation"], "$");
     if (extra) return extra;
-    const creation = creationAt(record.value.creation, "$.creation");
+    const creation = uuidAt(record.value.creation, "$.creation", "creation");
     return creation.ok ? ok({ ...base, operation: operation.value, name: name.value, creation: creation.value }) : creation;
   }
   if (operation.value === "inspect" || operation.value === "close") {
     const extra = onlyFields(record.value, [...fields, "name"], "$");
     return extra ?? ok({ ...base, operation: operation.value, name: name.value });
   }
-  if (operation.value === "invoke") {
+  if (operation.value === "invoke" || operation.value === "stream-open") {
     const extra = onlyFields(record.value, [...fields, "name", "verb", "input"], "$");
     if (extra) return extra;
     const verb = stringAt(record.value.verb, "$.verb", true);

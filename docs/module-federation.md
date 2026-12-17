@@ -24,13 +24,15 @@ Use the counter demo to compare two ways to run the same code. Start in the root
 node demos/consumer/peer.mjs
 ```
 
-The demo starts two enrolled providers in a temporary Fabric home and removes the home on exit. Provider `fleet-2` joins with `--publish-release` and `--application-host`. The consumer loads the counter into its own process and creates a separate service on `fleet-2`.
+The demo starts two enrolled providers in a temporary Fabric home and removes the home on exit. Provider `fleet-2` joins with `--publish-release` and `--application-host`. The consumer [generates bindings](sdk.md#generate-typed-names-and-tasks) from the sealed descriptor, loads the counter into its own process and creates a separate service on `fleet-2`.
 
 ```text
 Advertised by fleet-2 demo.counter, demo.summary
 Consumer hook resolved team/counter to ./counter
 Loaded from fleet-2 and ran in the consumer. Local count 3
 Second connection to fleet-2 read 7. Local count stayed at 3.
+The service still held 7 after the reader left. Trace: requested read on fleet-2, settled read on fleet-2.
+Closing the owner's session ended visits on fleet-2.
 ```
 
 The local count is 3 because the loaded module ran in the consumer and kept its state there. The service on `fleet-2` holds 7, and a second connection reads that same 7. Both providers run on one machine, so the demo shows the flow with no network between machines. [The demo source](../demos/consumer/peer.mjs)
@@ -102,7 +104,7 @@ A plugin of yours controls the requests that go through your host. It can rename
 | You call | The code runs in | The state lives in |
 | --- | --- | --- |
 | `fabric.capabilities.load()`, `loadFrom()` or `host.loadRemote()` | Your Node process | Your process. The demo's local count is 3. |
-| `connectApplicationHost(from, id, { home })` from `@fabric/cli/sdk` | The provider process that started with `--application-host MODULE` | That provider. The demo's service holds 7. |
+| `fabric.services(from, id)` or `connectApplicationHost(from, id, { home })` | The provider process that started with `--application-host MODULE` | That provider. The demo's service holds 7. |
 
 The `--application-host` module exports `startPeerApplication`, which returns an application host and the set of provider IDs it approves. Only those members can create or call its services. Each request and reply fits in 64 KiB. [Create a service and call it from two connections](operators/application-services.md#call-a-service-on-an-enrolled-provider)
 
