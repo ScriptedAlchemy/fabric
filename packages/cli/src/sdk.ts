@@ -5,8 +5,10 @@ import { decodeJsonText } from "@fabric/contract";
 import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { manifestUrl } from "./build-dir.ts";
+import type { CudaGrant } from "./environment-dispatch.ts";
 import { environmentName, parseConfig } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
+import type { TaskSource } from "./environment-task.ts";
 import { openControl } from "./exposes/control.ts";
 import { history } from "./jobs.ts";
 import { openActor } from "./sdk-actor.ts";
@@ -66,7 +68,20 @@ export interface EnvironmentOptions extends Cancellable {
   memoryMiB?: number;
   idleTimeout?: string;
   allowDispatch?: boolean;
+  forward?: readonly string[];
+  allowCuda?: CudaGrant;
+  fromTask?: TaskSource;
   network?: GuestNetwork;
+}
+
+export interface EnvironmentCheckOptions extends Omit<CommandIO, "stdin"> {
+  on?: string;
+  base?: string;
+  deadline?: string;
+  requires?: readonly string[];
+  expect?: readonly string[];
+  frozen?: boolean;
+  output?: readonly string[];
 }
 
 export interface EnvironmentInfo extends EnvironmentRecord {
@@ -88,8 +103,12 @@ export interface Submission {
   cancel(): void;
 }
 
-function flags(values: Record<string, string | number | undefined>) {
-  return Object.entries(values).flatMap(([key, value]) => value === undefined ? [] : [`--${key}`, String(value)]);
+function flags(values: Record<string, string | number | readonly string[] | undefined>) {
+  return Object.entries(values).flatMap(([key, value]) => {
+    if (value === undefined) return [];
+    const items = typeof value === "string" || typeof value === "number" ? [value] : value;
+    return items.map(item => `--${key}=${item}`);
+  });
 }
 
 function command(file: string, args: readonly string[], prefix: readonly string[] = []) {
@@ -197,9 +216,10 @@ export function createFabric(options: { home?: string; project?: string; manifes
     environmentName(name);
     const submit = (file: string, args: readonly string[] = [], io: CommandIO = {}) =>
       submission(["env", "exec", name, "--report-fd", "3", ...(io.stdin !== undefined ? ["--stdin"] : []), "--", ...command(file, args)], io);
-    const submitCheck = (file: string, args: readonly string[] = [], io: Omit<CommandIO, "stdin"> & { on?: string; base?: string; deadline?: string; requires?: readonly string[]; expect?: readonly string[] } = {}) =>
-      submission(["env", "check", name, "--report-fd", "3", ...flags({ on: io.on, base: io.base, deadline: io.deadline, requires: io.requires?.join(",") }),
-        ...(io.expect ?? []).map(value => "--expect=" + value),
+    const submitCheck = (file: string, args: readonly string[] = [], io: EnvironmentCheckOptions = {}) =>
+      submission(["env", "check", name, ...(io.frozen ? ["--frozen"] : []), ...flags({
+        "report-fd": 3, on: io.on, base: io.base, deadline: io.deadline, requires: io.requires?.join(","), expect: io.expect, output: io.output,
+      }),
         "--", ...command(file, args)], io);
     async function read(path: string, io: Cancellable = {}) {
       const result = await manage(["read", name, path], io);
@@ -302,12 +322,18 @@ export function createFabric(options: { home?: string; project?: string; manifes
         const repos = typeof options.git === "string" ? [options.git] : options.git;
         if (options.providers && !options.providers.length) throw new TypeError("Provide at least one provider or omit the list.");
         if (repos && !repos.length) throw new TypeError("Provide at least one Git directory.");
-        const placement = options.placement === "project" ? ["--placement", "project"] : options.placement ? ["--" + options.placement] : [];
-        await manage(["create", name, ...placement, ...(options.allowDispatch ? ["--allow-dispatch"] : []),
-          ...(options.providers ?? []).flatMap(provider => ["--provider", provider]),
-          ...(repos ?? []).flatMap(root => ["--git", root && resolve(project, root)]),
-          ...flags({ requires: options.requires?.join(","), live: options.live && resolve(project, options.live), base: options.base, from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,
-          on: options.on, network: options.network, cpus: options.cpus, "memory-mib": options.memoryMiB, "idle-timeout": options.idleTimeout })], options);
+        const { allowCuda, allowDispatch, fromTask, placement } = options;
+        if (allowCuda !== undefined && allowDispatch !== true) throw new TypeError("allowCuda requires allowDispatch: true.");
+        const explicitPool = placement === "fleet" || placement === "span";
+        await manage(["create", name, ...(explicitPool ? [`--${placement}`] : []), ...(allowDispatch === true ? ["--allow-dispatch"] : []),
+          ...flags({ placement: explicitPool ? undefined : placement, provider: options.providers, git: repos?.map(root => root && resolve(project, root)),
+            requires: options.requires?.join(","), live: options.live && resolve(project, options.live), base: options.base,
+            from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,
+            on: options.on, network: options.network, cpus: options.cpus, "memory-mib": options.memoryMiB, "idle-timeout": options.idleTimeout,
+            forward: options.forward,
+            ...(allowCuda !== undefined && { "allow-cuda": allowCuda?.workspace ?? "", "cuda-image": allowCuda?.image }),
+            ...(fromTask !== undefined && { "from-task": fromTask?.name ?? "", pin: fromTask?.pin }),
+          })], options);
         return env;
       },
       async fork(snapshot: string, name: string, io?: Cancellable) {

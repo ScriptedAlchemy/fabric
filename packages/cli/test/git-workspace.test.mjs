@@ -198,7 +198,8 @@ test("one working tree becomes the destination itself, including a branch with n
   const base = await temporary(t);
   const source = await repository(join(base, "fresh"));
   await writeFile(join(source, "staged.txt"), "staged\n");
-  git(source, "add", "staged.txt");
+  await writeFile(join(source, "empty.txt"), "");
+  git(source, "add", "staged.txt", "empty.txt");
   await writeFile(join(source, "loose.txt"), "untracked\n");
   const expected = view(source);
   const destination = join(base, "workspace");
@@ -206,6 +207,26 @@ test("one working tree becomes the destination itself, including a branch with n
   await rm(source, { recursive: true });
   assert.deepEqual(view(destination), expected);
   assert.equal(git(destination, "show", ":staged.txt"), "staged\n");
+});
+
+test("intent-to-add entries are refused before import without running a Git filter", async t => {
+  const base = await temporary(t);
+  const source = await repository(join(base, "checkout"));
+  const path = "intent\nflags: 0.txt";
+  await writeFile(join(source, path), "unstaged\n");
+  git(source, "add", "-N", "--", path);
+  const marker = join(base, "filter-ran");
+  await writeFile(join(source, ".gitattributes"), "* filter=canary\n");
+  git(source, "config", "filter.canary.clean", `touch '${marker}' && cat`);
+  const before = await inventory(source);
+
+  const destination = join(base, "workspace");
+  await assert.rejects(importGitWorkspace([source], destination, t.signal), {
+    message: /intent-to-add entry for "intent\\nflags: 0\.txt".*git add.*git reset/,
+  });
+  await assert.rejects(lstat(destination), { code: "ENOENT" });
+  await assert.rejects(lstat(marker), { code: "ENOENT" });
+  assert.deepEqual(await inventory(source), before);
 });
 
 test("unsupported sources are refused by name", async t => {
@@ -271,7 +292,7 @@ test("unsupported sources are refused by name", async t => {
 
 test("Git preflight runs the real command for an unborn branch and refuses a missing base or Git directory", async t => {
   const { workspaceCommand } = await import("../src/environment-check.ts");
-  const { workspaceGitEnv } = await import("../src/environment-store.ts");
+  const { workspaceEnv } = await import("../src/environment-store.ts");
   const source = await repository(join(await temporary(t), "checkout"));
   const record = { source: { kind: "git", roots: ["."] } };
   const run = base => {
@@ -285,7 +306,7 @@ test("Git preflight runs the real command for an unborn branch and refuses a mis
   assert.throws(() => run("missing"), { status: 2 });
   await rm(join(source, ".git"), { recursive: true });
   assert.throws(() => run(), /missing Git directory/);
-  assert.deepEqual(workspaceGitEnv({ source: { kind: "git", roots: ["first", "second"] } }), {
+  assert.deepEqual(workspaceEnv({ source: { kind: "git", roots: ["first", "second"] } }), {
     GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "/workspace/first",
     GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "/workspace/second",
   });

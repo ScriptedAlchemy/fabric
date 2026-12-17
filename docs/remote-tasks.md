@@ -89,6 +89,19 @@ fabric call repo.greet --pin 'PUBLISHER@DIGEST' -- Zack
 
 `--json` on `fabric tasks` prints the task list for a script or an agent.
 
+## Open an environment from a task
+
+A [named environment](environments.md) can take its guest settings from a published task. Pass the task name and one pin on the command line. `FABRIC_PIN` alone is not enough.
+
+```sh
+fabric env create greet --from-task repo.greet --pin 'PUBLISHER@DIGEST'
+fabric env shell greet
+```
+
+Fabric reads the task's sealed listing from an approved provider and checks it against the pin. It takes the image, CPUs, memory, backend and requirements from the listing and never loads the task's code. A task with `execution: "span"` opens a Span environment. Other guest tasks get one fleet provider. A task with `execution: "workspace"` is refused, because it runs on a host. With `--from-task`, you cannot override resources, image, backend, placement or networking, or grant dispatch or CUDA access.
+
+A task with `files: "project"` needs a workspace. Add `--live DIR`, `--from DIR` or `--git DIR` to `fabric env create`, or run `fabric dev --from-task repo.test --pin 'PUBLISHER@DIGEST'` in the checkout. `fabric env list --json` shows the task name and pin under `task`.
+
 ## Build separately or use portable Rspack
 
 `fabric build` reads `fabric.ts` from the current directory by default. To publish a prebuilt release, choose one or more files and pass the printed path to your provider. This keeps compilation and downloads out of service startup.

@@ -79,7 +79,7 @@ async function control(home: string, method: string, path: string, body?: unknow
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     if (code === "ENOENT" || code === "ECONNREFUSED") {
-      throw new UsageError(`No running Fabric provider at ${home}. Start fabric up or fabric join.`);
+      throw new UsageError(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     }
     throw error;
   }

@@ -20,20 +20,19 @@ This recipe uses a repository named `app` with an `npm` project. Run each host c
 1. Open a Linux shell in the checkout.
 
    ```sh
-   fabric dev app --image node:24-bookworm --allow-dispatch --idle-timeout 30m
+   fabric dev app --image node:24-bookworm --allow-dispatch --forward 5173 --idle-timeout 30m
    ```
 
-   The first use runs the guest on this machine's provider. Add `--fleet` to let the fleet pick one provider, or `--span` to spread child processes over several. Fabric saves that choice with the environment. Without a name, `fabric dev` derives one from the directory, such as `dev-app-3f9c1a2b7`, and finds the same environment from that directory again. `fabric env list` prints the name. `--allow-dispatch` is explained in step 4.
+   The first use runs the guest on this machine's provider. Add `--fleet` to let the fleet pick one provider, or `--span` to spread child processes over several. Fabric saves that choice and the other options with the environment, so later `fabric dev app` calls need no options. Without a name, `fabric dev` derives one from the directory, such as `dev-app-3f9c1a2b7`, and finds the same environment from that directory again. `fabric env list` prints the name. `--forward` is explained in step 2 and `--allow-dispatch` in step 4.
 
 2. This example assumes a Vite project with its npm packages cached for offline use in the guest image. For a first install with network access, use an approved provider, add `--network direct` at creation and omit `--offline`. Work in the shell. Your editor and the guest see the same files.
 
    ```sh
    npm ci --offline
    npm run dev -- --host 127.0.0.1 --port 5173 &
-   node -e 'fetch("http://127.0.0.1:5173/").then(response => console.log(response.status))'
    ```
 
-   The preview listens on loopback inside the same guest, so read it from that guest's shell. Fabric forwards no port to the host. A browser on your machine cannot open `localhost:5173`, and no provider gains a new external port.
+   Open `http://127.0.0.1:5173/` in a browser on the machine that owns the checkout. `--forward 5173` listens on `127.0.0.1:5173` on that machine and connects each TCP connection to `127.0.0.1:5173` inside the guest. Use `--forward 8080:5173` to listen on host port 8080 instead, and repeat the option for more ports. See [Forward a guest port](#forward-a-guest-port) for the limits.
 
 3. Step away and come back. Press `Ctrl-]` to detach, or close the terminal. The shell and its background processes keep running. Run `fabric dev app` again to reattach to the same shell. Fabric keeps the most recent output from while you were away and prints it first, up to 256 KiB or 256 output frames, whichever fills first. A dropped connection detaches the same way.
 
@@ -51,7 +50,7 @@ This recipe uses a repository named `app` with an `npm` project. Run each host c
    fabric on arm host=linux -- npm test
    ```
 
-   The guest sends only the requirement terms and the command's arguments. The host runs `fabric env check app --requires arm,host=linux -- npm test` with its own enrollment, so the guest holds no credentials. The check reads the workspace root in a separate native guest, on any matching provider, inside or outside the environment's Span. One `fabric on` runs at a time per shell. It cannot reach a host workspace, macOS tools or a GPU, and it is unavailable in a piped shell and in `fabric env exec`.
+   The guest sends only the requirement terms and the command's arguments. The host runs `fabric env check app --requires arm,host=linux -- npm test` with its own enrollment, so the guest holds no credentials. The check reads the workspace root in a separate native guest, on any matching provider, inside or outside the environment's Span. One `fabric on` runs at a time per shell. It is unavailable in a piped shell and in `fabric env exec`. It cannot reach a host workspace or macOS tools. An environment created with a [CUDA grant](#send-cuda-work-from-the-shell) can also run `fabric on cuda -- COMMAND` in one host workspace.
 
 5. Pin what a check read. Before a release build or a bisect step, name the Git base and the files you expect.
 
@@ -69,6 +68,8 @@ This recipe uses a repository named `app` with an `npm` project. Run each host c
    ```
 
    Stopping ends the shell, its processes and the guest's temporary files. Your files stay in the checkout. With `--idle-timeout`, Fabric stops the guest on its own once no command runs and no terminal is attached. A detached shell counts as idle.
+
+To run these steps from buttons in a T3 Code thread, see [T3 Code actions](operators/t3-code.md).
 
 If the owning machine's provider restarts or crashes, the session is lost. The next `fabric dev`, `fabric env exec`, `start` or `resume` withdraws the old workspace export and boots a fresh guest. Fabric replays no command, and the old shell and its processes are gone. Check the effects of an interrupted command before you run it again.
 
@@ -98,9 +99,58 @@ fabric logs "$id" --follow
 fabric wait "$id"
 ```
 
-Each check gets a separate native VM. Its lower layer reads the live workspace through a read-only export. Changes, including deletes and new files, go to a disposable layer on that guest's work disk. A write can copy a whole changed file into that layer. Save any output you need to stdout or stderr. The source stays live, so hold off on edits during a reproducible run, or use `--base` and `--expect` as in [step 5](#a-day-in-one-repository) to detect them. Use a separate private branch for stable input. A check can still have external effects if you have enabled networking.
+Each check gets a separate native VM. Its lower layer reads the live workspace through a read-only export. Changes, including deletes and new files, go to a disposable layer on that guest's work disk. A write can copy a whole changed file into that layer. Save any output you need to stdout or stderr, or use a [frozen check](#check-a-frozen-copy-and-keep-its-outputs) with `--output`. The source stays live, so hold off on edits during a reproducible run, or use `--base` and `--expect` as in [step 5](#a-day-in-one-repository) to detect them. Use a separate private branch for stable input. A check can still have external effects if you have enabled networking.
 
 A check on a Span uses one provider from the configured set. With no provider list it can use the fleet. Use `--on beta` to give another enrolled provider read access to the **whole workspace**, including hidden and ignored files in a live directory, even if it is outside your Span. `--requires TERMS` picks any matching provider the same way, runs with isolated networking and cannot be combined with `--on`. A check needs capacity alongside the running shell. Pass `--deadline 2m` to bound admission. Use `fabric submit --env-name app -- sh build.sh` when you need the command's file writes to persist. Exit the interactive shell first. A detached shell still holds the command slot.
+
+## Check a frozen copy and keep its outputs
+
+A plain check reads the live workspace, so an edit during the run can reach it. Add `--frozen` to run the check on a private copy taken before the command starts. Name each file you want back with `--output`. This example uses a Git checkout and an image that includes Git.
+
+```sh
+fabric env check app --frozen --output dist/files.txt -- sh -c 'mkdir -p dist && git ls-files > dist/files.txt'
+fabric explain last
+```
+
+Fabric copies the workspace into private staging under your Fabric home and prints `fabric: froze N files, B bytes, sha256 DIGEST` before the guest starts. In a Git workspace the copy keeps each root's branch, history, base and index, and takes tracked and unignored untracked files as they are on disk. Stage or reset any `git add -N` entries before importing a checkout. Ignored files such as `node_modules` stay behind, so the image or the command must supply dependencies. A directory without Git is copied whole. A file that changes during the copy, a special file or a file name that is not UTF-8 refuses the check. Edits to the checkout after the copy do not reach the guest.
+
+The guest reads and writes the copy. Fabric deletes the declared outputs from the copy before it hashes the input, so an old build result cannot pass as a new one. After the command exits 0, Fabric prints `fabric: published N outputs to DIR`. `DIR` is `artifacts/JOB` in your Fabric home. It holds each output under `files/` and a `manifest.json` with the input digest and the SHA-256 of every input and output file. To recompute the input digest, hash the manifest entries in order with SHA-256, using compact JSON and a newline after each entry. If an output is missing, is a symbolic link or is not a regular file, Fabric publishes nothing and records the check as `incomplete`. Fabric removes the copy when the check ends. If it cannot confirm that the provider withdrew the copy, it keeps the copy and prints its path.
+
+Each `--output` is a relative file path outside `.git`. Two outputs cannot differ only in case, and one output cannot lie inside another. `--output` needs `--frozen`. `--base` and `--expect` check the copy.
+
+## Forward a guest port
+
+`--forward PORT` or `--forward LOCAL:GUEST` on `fabric dev` or `fabric env create` saves a TCP forward with the environment. Repeat the option for more ports. Set forwards when you create the environment. Reopening it with different forwards is refused.
+
+- The host end listens on `127.0.0.1:LOCAL` on the machine that owns the environment. Other machines cannot connect, and no provider opens a new external port.
+- Each connection reaches `127.0.0.1:GUEST` inside the guest over IPv4. A server that listens only on `::1` does not answer.
+- Forwards run while an interactive shell is alive, attached or detached. They close when the shell exits or the guest stops. `fabric env exec` and a piped shell forward nothing.
+- If a host port is already in use, the shell does not start and the error names the port.
+- One shell carries at most 64 connections at a time.
+
+## Send CUDA work from the shell
+
+Guests have no GPU. To let an interactive shell send CUDA work to a [host workspace](placement.md#cuda), grant one workspace and one pinned Docker image when you create the environment. On the GPU provider, read the image ID.
+
+```sh
+docker image inspect --format '{{.Id}}' train:local
+```
+
+On the machine that owns the checkout, create the environment with that ID. Replace `sha256:DIGEST` with the printed value.
+
+```sh
+fabric dev app --allow-dispatch --allow-cuda train --cuda-image sha256:DIGEST
+```
+
+Inside the shell, send the command.
+
+```sh
+fabric on cuda -- python3 train.py
+```
+
+The host runs `fabric on cuda --workspace train --image sha256:DIGEST -- python3 train.py` with its own enrollment. The command runs in a container of that image, in the `train` worktree on the provider that declared it. It does not see the environment's files. The provider must have approved your machine for that workspace, as for any `fabric on --workspace`. The guest sends only the command's arguments, so it cannot choose another workspace or image. `fabric on cuda` with any other term is refused. In an environment without a grant, `fabric on cuda` fails with `this shell has no CUDA grant`.
+
+`--allow-cuda` takes a workspace name and needs `--allow-dispatch`. `--cuda-image` takes `sha256:DIGEST` or `NAME@sha256:DIGEST`. A tag such as `train:local` is refused.
 
 ## Use several machines
 
@@ -116,7 +166,7 @@ FABRIC_SPAN_TARGET=beta /bin/sh ./build.sh </dev/null
 
 The name must identify one current member. A missing, ambiguous or incompatible target fails the exec. Shell builtins and in-process applets bypass exec. Give the program a closed input stream and avoid inherited extra file descriptors. Only the origin routes execs. When the script moves to beta, its children run on beta too. Set the variable for one command to avoid pinning later commands in the origin shell. [Placement details](../native/span/README.md#pinning-a-process-to-a-member)
 
-Omit the provider list to select compatible available members at startup. Span needs at least two. Each has its own kernel, RAM, loopback and device access. Keep SQLite clients, local sockets and processes that share memory on one member. Use `--fleet` for a single automatically placed guest, `--on alpha` to pin the whole session, or `--requires arm,host=linux` with `--fleet` or `--span` to accept only matching providers. The running session stays put until stopped. Run an independent project with its own placement from the submitting machine. No guest needs enrollment keys. Guests have no physical GPUs and Span creates no distributed training group. Run CUDA work in a [host workspace](placement.md#cuda).
+Omit the provider list to select compatible available members at startup. Span needs at least two. Each has its own kernel, RAM, loopback and device access. Keep SQLite clients, local sockets and processes that share memory on one member. Use `--fleet` for a single automatically placed guest, `--on alpha` to pin the whole session, or `--requires arm,host=linux` with `--fleet` or `--span` to accept only matching providers. The running session stays put until stopped. Run an independent project with its own placement from the submitting machine. No guest needs enrollment keys. Guests have no physical GPUs and Span creates no distributed training group. Run CUDA work in a [host workspace](placement.md#cuda), or send it there from a shell with a [CUDA grant](#send-cuda-work-from-the-shell).
 
 ## Work on a PR
 
@@ -184,7 +234,9 @@ fabric env stop build
 
 `--from` copies the directory, including hidden files. Check the contents before sharing them with the provider. Keep the source unchanged until creation finishes. As with a live directory or a single Git repository, Fabric reads the image and resource defaults from `fabric.ts`. Pass `--placement project` to save the declared provider choice. With multiple Git repositories, choose providers explicitly. Edits in the guest stay in the copy. Omit all source flags for an empty workspace. Omit all placement flags for the enrolled provider on the submitting machine.
 
-`--allow-dispatch` lets an interactive shell in the environment run `fabric on TERMS -- COMMAND` as a private check. Set it with `fabric dev` or `fabric env create` when you create the environment. The guest gets no credentials and no host command, and the check needs a provider with a native VM. [Step 4](#a-day-in-one-repository) shows the flow.
+`--allow-dispatch` lets an interactive shell in the environment run `fabric on TERMS -- COMMAND` as a private check. Set it with `fabric dev` or `fabric env create` when you create the environment. The guest gets no credentials and no host command, and the check needs a provider with a native VM. [Step 4](#a-day-in-one-repository) shows the flow. Add `--allow-cuda` and `--cuda-image` to [send CUDA work](#send-cuda-work-from-the-shell) to one host workspace.
+
+To take the image, size, backend and requirements from a published task, use `--from-task NAME --pin PUBLISHER@DIGEST`. [Remote tasks](remote-tasks.md#open-an-environment-from-a-task) shows the flow.
 
 Choose `--backend wasm` or `--backend native-vm` to require a backend. A custom image needs the native backend, a supported ARM64 provider and Docker on the submitting machine. An interactive shell also needs `/bin/sh` in the image. Use `--cpus` and `--memory-mib` to request a guest size at creation. Wasm guests take at most 2048 MiB.
 
@@ -208,7 +260,7 @@ fabric env exec experiment -- npm test
 fabric env list --json
 ```
 
-Snapshots are explicit and available for private workspaces only. Stop the environment before taking a snapshot. It captures the workspace and guest configuration, including the image, backend, size, network and idle timeout. Each fork gets its own writable copy. Copies retain symlinks, hard links and file modes and use filesystem clones when available. The image reference is saved as supplied. Pin it by digest to keep the same toolchain across starts and forks.
+Snapshots are explicit and available for private workspaces only. Stop the environment before taking a snapshot. It captures the workspace and guest configuration, including the image, backend, size, network and idle timeout. A fork leaves out the CUDA grant and port forwards. Each fork gets its own writable copy. Copies retain symlinks, hard links and file modes and use filesystem clones when available. The image reference is saved as supplied. Pin it by digest to keep the same toolchain across starts and forks.
 
 ```sh
 fabric env stop experiment

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -87,7 +87,8 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const main = join(modules, "@fabric/cli", bin);
   assert.match(readFileSync(main, "utf8"), /^#!\/usr\/bin\/env node\n/);
   const { UNKERNEL_BUILD_DIR, FABRIC_NATIVE_IMAGE_DIR, ...env } = process.env;
-  const call = (...args) => spawnSync(process.execPath, [main, ...args], { cwd: directory, encoding: "utf8", env: { ...env, FABRIC_HOME: join(directory, "home") } });
+  const callFrom = (home, ...args) => spawnSync(process.execPath, [main, ...args], { cwd: directory, encoding: "utf8", env: { ...env, FABRIC_HOME: join(directory, home) } });
+  const call = (...args) => callFrom("home", ...args);
 
   const help = call("--help");
   assert.equal(help.status, 0, help.stderr);
@@ -120,6 +121,39 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(plan.mode, "fleet");
   assert.equal(plan.placement, "fleet");
   assert.match(plan.reason, /Requires arm64/);
+
+  const showCache = 'printf "%s\\n%s\\n" "$npm_config_cache" "$TURBO_CACHE_DIR"';
+  writeFileSync(join(taskSource, "fabric.ts"), `export const project = {
+    placement: "auto",
+    cache: true,
+    prepare: ${JSON.stringify(["sh", "-c", showCache])},
+  } as const;`);
+  const autoHome = "auto-home";
+  for (const action of ["run", "prepare"]) {
+    const args = [autoHome, action, "--project", taskSource, "--dry-run", "--json"];
+    const chosen = callFrom(...args, "--placement", "project", "--", "sh");
+    assert.equal(chosen.status, 0, chosen.stderr);
+    const fallback = JSON.parse(chosen.stdout);
+    assert.equal(fallback.mode, "local");
+    assert.match(fallback.reason, /No local provider.*Using placement from fabric\.ts/);
+    assert.deepEqual(fallback.files, [{ source: realpathSync(taskSource), at: "/workspace", mode: "rw" }]);
+
+    const override = callFrom(...args, "--on", "override", "--", "sh");
+    assert.equal(override.status, 0, override.stderr);
+    assert.equal(JSON.parse(override.stdout).placement, "override");
+    assert.equal(callFrom(...args, "--placement", "project", "--network", "direct", "--", "sh").status, 2);
+  }
+  assert.equal(existsSync(join(directory, autoHome)), false);
+  assert.deepEqual(readdirSync(taskSource), ["fabric.ts"]);
+  for (const action of ["run", "prepare"]) {
+    const result = callFrom(autoHome, action, "--project", taskSource, "--placement", "project", "--cpus", "1", "--memory-mib", "256",
+      "--env", "TURBO_CACHE_DIR=/tmp/custom-turbo", "--", "sh", ...(action === "run" ? ["-c", showCache] : []));
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(result.stdout, "/workspace/.fabric-cache/linux-arm64/npm\n/tmp/custom-turbo\n");
+  }
+  const projectCache = join(taskSource, ".fabric-cache");
+  assert.equal(readFileSync(join(projectCache, ".gitignore"), "utf8"), "*\n");
+  assert.match(readFileSync(join(projectCache, "CACHEDIR.TAG"), "utf8"), /^Signature: /);
 
   const doctor = call("doctor");
   assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout);

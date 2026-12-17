@@ -1,0 +1,25 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Fabric shell",
+      "command": "sh -c 'f=${FABRIC:-${T3CODE_PROJECT_ROOT:-.}/node_modules/.bin/fabric}; d=$(pwd -P); set -- $(printf %s \"$d\" | cksum); n=t3-$(printf %s \"${d##*/}\" | tr A-Z a-z | tr -cs a-z0-9 - | cut -c1-30)-$1; exec \"$f\" dev \"$n\" --image node:24-bookworm --idle-timeout 30m'",
+      "icon": "play"
+    },
+    {
+      "name": "Fabric check",
+      "command": "sh -c 'f=${FABRIC:-${T3CODE_PROJECT_ROOT:-.}/node_modules/.bin/fabric}; d=$(pwd -P); set -- $(printf %s \"$d\" | cksum); n=t3-$(printf %s \"${d##*/}\" | tr A-Z a-z | tr -cs a-z0-9 - | cut -c1-30)-$1; exec \"$f\" env check \"$n\" -- node --test packages/contract/test/peer.test.ts'",
+      "icon": "test"
+    },
+    {
+      "name": "Fabric status",
+      "command": "sh -c 'f=${FABRIC:-${T3CODE_PROJECT_ROOT:-.}/node_modules/.bin/fabric}; d=$(pwd -P); set -- $(printf %s \"$d\" | cksum); n=t3-$(printf %s \"${d##*/}\" | tr A-Z a-z | tr -cs a-z0-9 - | cut -c1-30)-$1; echo \"fabric environment $n\"; \"$f\" env list && \"$f\" status'",
+      "icon": "debug"
+    },
+    {
+      "name": "Fabric stop",
+      "command": "sh -c 'f=${FABRIC:-${T3CODE_PROJECT_ROOT:-.}/node_modules/.bin/fabric}; d=$(pwd -P); set -- $(printf %s \"$d\" | cksum); n=t3-$(printf %s \"${d##*/}\" | tr A-Z a-z | tr -cs a-z0-9 - | cut -c1-30)-$1; exec \"$f\" env stop \"$n\"'",
+      "icon": "configure"
+    }
+  ]
+}

@@ -21,7 +21,7 @@ import { enrolledPool } from "./enrollment.ts";
 import { fleetAdmission } from "./fleet-admission.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
 import { recordReceipt, resolveGuestRequest } from "./run.ts";
-import type { RequestedGuest } from "./run.ts";
+import type { CacheEnvironment, RequestedGuest } from "./run.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { duration, UsageError } from "./usage.ts";
 import { matchesRequirements } from "./requirements.ts";
@@ -335,9 +335,10 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, needs, stdin, job: tracking }: {
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking }: {
     compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
-    distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; needs?: Requirements; stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
+    distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
+    stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
@@ -374,7 +375,13 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     request = (await resolveGuestRequest(requested, undefined, signal)).request;
     if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
   }
-  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, undefined, workspaceOverlay ? "ro" : "rw") : undefined;
+  if (cacheEnv) {
+    const arch = architecture ?? needs?.architecture;
+    const armOnly = distributed || needs?.backend === "wasm" || selected?.every(view => view.capabilities.architecture === "arm64");
+    const platform = image?.platform ?? (arch ? guestPlatform(arch) : armOnly ? "linux/arm64" : undefined);
+    if (platform) request.env = { ...request.env, ...await cacheEnv(platform) };
+  }
+  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, publicationId, workspaceOverlay ? "ro" : "rw") : undefined;
   if (publication) mounts = [...mounts, publication.mount];
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);

@@ -24,7 +24,8 @@ func TestDevTerminal(t *testing.T) {
 	output, pty := io.Pipe()
 	defer output.Close()
 	requests, control := io.Pipe()
-	dev, err := openDevTerminal(control)
+	records := &terminalRecords{out: control}
+	dev, err := openDevTerminal(records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestDevTerminal(t *testing.T) {
 	}
 	status := make(chan int, 1)
 	go func() {
-		code, err := terminal([]string{"17", "43", "xterm", "/bin/sh", "-i"}, input, pty, dev)
+		code, err := terminal([]string{"17", "43", "xterm", "/bin/sh", "-i"}, input, pty, records, dev)
 		pty.CloseWithError(err)
 		status <- code
 	}()
@@ -183,11 +184,11 @@ func TestDevTerminalRejectsMalformedReply(t *testing.T) {
 		{5, 0, 0, 0, 5},
 		{5, 0, 0, 0, 5, 0, 0, 0, 0, 1},
 	} {
-		if err := terminalInput(bytes.NewReader(b), nil, &devTerminal{}); err == nil || err == io.EOF {
+		if err := terminalInput(bytes.NewReader(b), nil, &devTerminal{}, nil); err == nil || err == io.EOF {
 			t.Errorf("accepted malformed reply %v", b)
 		}
 	}
-	if err := terminalInput(bytes.NewReader([]byte{5, 0, 0, 0, 5, 0, 0, 0, 1, 0}), nil, nil); err == nil || err == io.EOF {
+	if err := terminalInput(bytes.NewReader([]byte{5, 0, 0, 0, 5, 0, 0, 0, 1, 0}), nil, nil, nil); err == nil || err == io.EOF {
 		t.Errorf("ordinary terminal accepted a check reply: %v", err)
 	}
 }

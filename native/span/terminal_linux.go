@@ -22,6 +22,11 @@ const (
 	terminalCheckStdout
 	terminalCheckStderr
 	terminalCheckExit
+	terminalForwardOpen
+	terminalForwardData
+	terminalForwardFIN
+	terminalForwardReset
+	terminalForwardCredit
 	terminalFrameLimit = 64 << 10
 )
 
@@ -57,7 +62,7 @@ func openTerminal(rows, columns uint16) (*os.File, *os.File, error) {
 	return master, slave, nil
 }
 
-func terminalInput(input io.Reader, master *os.File, dev *devTerminal) error {
+func terminalInput(input io.Reader, master *os.File, dev *devTerminal, forwards *terminalForwards) error {
 	var header [5]byte
 	var data [terminalFrameLimit]byte
 	for {
@@ -91,6 +96,19 @@ func terminalInput(input io.Reader, master *os.File, dev *devTerminal) error {
 				return err
 			}
 			dev.reply(header, payload)
+		case terminalForwardOpen, terminalForwardData, terminalForwardFIN, terminalForwardReset, terminalForwardCredit:
+			n := binary.BigEndian.Uint32(header[1:])
+			if n < 4 || n > 4+terminalForwardChunk {
+				return fmt.Errorf("invalid terminal forward size %d", n)
+			}
+			if _, err := io.ReadFull(input, data[:n]); err == io.EOF {
+				return io.ErrUnexpectedEOF
+			} else if err != nil {
+				return err
+			}
+			if err := forwards.frame(header[0], data[:n]); err != nil {
+				return err
+			}
 		default:
 			return errors.New("invalid terminal input frame")
 		}
@@ -130,7 +148,7 @@ func terminalOutput(output io.Writer, master, exited *os.File) error {
 	}
 }
 
-func terminal(args []string, input io.Reader, output io.Writer, dev *devTerminal) (int, error) {
+func terminal(args []string, input io.Reader, output io.Writer, records *terminalRecords, dev *devTerminal) (int, error) {
 	if len(args) < 4 {
 		return 2, errors.New("terminal requires rows, columns, TERM and a command")
 	}
@@ -165,9 +183,14 @@ func terminal(args []string, input io.Reader, output io.Writer, dev *devTerminal
 		return 1, err
 	}
 	slave.Close()
+	// Only host input controls forwards, so they end with it or with the command.
+	forwards := newTerminalForwards(records)
+	defer forwards.close()
 	inputFailed := make(chan error, 1)
 	go func() {
-		if err := terminalInput(input, master, dev); err == io.EOF {
+		err := terminalInput(input, master, dev, forwards)
+		forwards.close()
+		if err == io.EOF {
 			cmd.Process.Signal(syscall.SIGHUP)
 		} else if !errors.Is(err, os.ErrClosed) && !errors.Is(err, syscall.EIO) {
 			inputFailed <- err
@@ -207,19 +230,20 @@ func terminal(args []string, input io.Reader, output io.Writer, dev *devTerminal
 }
 
 func runTerminal(args []string, offersCheck bool) int {
+	records := &terminalRecords{out: os.Stderr}
 	var dev *devTerminal
 	if offersCheck {
 		var err error
-		dev, err = openDevTerminal(os.Stderr)
+		dev, err = openDevTerminal(records)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "fabric terminal:", err)
+			fmt.Fprintln(records, "fabric terminal:", err)
 			return 1
 		}
 		defer dev.close()
 	}
-	code, err := terminal(args, os.Stdin, os.Stdout, dev)
+	code, err := terminal(args, os.Stdin, os.Stdout, records, dev)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "fabric terminal:", err)
+		fmt.Fprintln(records, "fabric terminal:", err)
 	}
 	return code
 }

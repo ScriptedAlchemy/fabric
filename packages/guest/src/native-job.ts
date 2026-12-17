@@ -9,7 +9,7 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
-import { bootAppend, kvmUnavailable, parentBound, qemuArguments } from "./linux-image.ts";
+import { bootAppend, kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
 import { nativeImageDirectory } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import { defaultWorkDiskDirectory, defaultWorkDiskMiB, openWorkDisks, pinWorkDisk, releaseWorkDisk, workDiskBytesPerInode, workDiskSerial } from "./work-disk.ts";
@@ -228,7 +228,7 @@ export function vzProbeCapabilities(support: Record<string, unknown>): { directN
 
 export function qemuProbeArguments(arch: string, directNetwork = false) {
   return ["-no-user-config", "-nodefaults", "-display", "none",
-    "-nic", directNetwork ? "user,model=virtio-net-pci" : "none",
+    ...qemuNetworkArguments(directNetwork),
     "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
     "-cpu", "host", "-m", "128", "-S", "-qmp", "stdio"];
 }

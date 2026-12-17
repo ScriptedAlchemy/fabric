@@ -1,11 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { guestArchitecture } from "@fabric/contract";
+import { field } from "@fabric/contract/wire";
+import { fabricHome } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./enrollment.ts";
 import { active, interruptedSession } from "./environment-session.ts";
-import { catalogLock, entryPath, lock, readRecord, workspaceDirectory, workspaceGitEnv } from "./environment-store.ts";
+import { catalogLock, entryPath, lock, present, readRecord, workspaceDirectory, workspaceEnv } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import { runFleet } from "./fleet.ts";
 import { history } from "./jobs.ts";
@@ -13,7 +15,9 @@ import { requirements } from "./requirements.ts";
 import type { Command } from "./local.ts";
 import { compare, parseExpectation, preflight, sourceIdentity, verificationReport } from "./check-inputs.ts";
 import type { SourceIdentity } from "./check-inputs.ts";
+import { freezeWorkspace, parseOutputs, publishOutputs } from "./frozen-check.ts";
 import { writeOutput } from "./output.ts";
+import { withdrawExport } from "./share.ts";
 import { duration, environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
 
 // The guest runs this before the command. A check passes each root's HEAD and base as the host read them, so the guest
@@ -78,18 +82,30 @@ export function parseCheck(args: string[]) {
   const { values } = parseArgs({ args: args.slice(1, at), options: {
     "report-fd": { type: "string" }, on: { type: "string" }, base: { type: "string" }, deadline: { type: "string" },
     expect: { type: "string", multiple: true }, requires: { type: "string" },
+    frozen: { type: "boolean" }, output: { type: "string", multiple: true },
   } });
+  if (values.output && !values.frozen) throw new UsageError("--output needs --frozen.");
   if (values.on === "" || values.base === "" || values.base?.startsWith("-")) throw new UsageError(environmentUsage);
   if (values.on !== undefined && values.requires !== undefined) throw new UsageError("Use --on or --requires, not both.");
   const needs = values.requires === undefined ? undefined : requirements([values.requires]);
   if (needs?.backend === "wasm") throw new UsageError("Private checks need a native VM. Remove wasm from --requires.");
   const expect = (values.expect ?? []).map(parseExpectation);
   const deadline = values.deadline === undefined ? undefined : duration("deadline", values.deadline);
-  return { name, values, needs, expect, deadline, reportFd: reportDescriptor(values["report-fd"]) ?? 2, program, argv: args.slice(at + 2) };
+  const outputs = parseOutputs(values.output ?? []);
+  return { name, values, needs, expect, outputs, frozen: values.frozen === true, deadline, reportFd: reportDescriptor(values["report-fd"]) ?? 2, program, argv: args.slice(at + 2) };
+}
+
+async function withdrawalConfirmed(home: string, name: string, publicationId: string) {
+  try {
+    await withdrawExport(home, name, publicationId);
+    return true;
+  } catch (error) {
+    return ["ENOENT", "ECONNREFUSED"].includes(String(field(field(error, "cause"), "code")));
+  }
 }
 
 export async function checkEnvironment(directory: string, args: string[], signal: AbortSignal) {
-  const { name, values, needs: requested, expect, deadline, reportFd, program, argv } = parseCheck(args);
+  const { name, values, needs: requested, expect, outputs, frozen, deadline, reportFd, program, argv } = parseCheck(args);
   const { record, project, lease } = await openCheck(directory, entryPath(directory, name), signal);
   using held = lease;
   // --requires dispatches one guest by requirement alone, outside the environment's provider, placement and Span.
@@ -101,18 +117,72 @@ export async function checkEnvironment(directory: string, args: string[], signal
   const roots = checkRoots(record, values.base);
   const sample = () => sourceIdentity(project, roots, base, expect)
     .catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
-  const before = await sample();
+  const before = frozen ? undefined : await sample();
   const network = requested ? "isolated" : record.network ?? "isolated";
   const size = { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) };
   const deadlineMs = deadline ?? (record.image ? 900_000 : 60_000);
   using store = await history();
   return await store.track({
     mode: "fleet", program: basename(program), placement: target ?? members?.join(", ") ?? "fleet",
-    workload: createHash("sha256").update(JSON.stringify([record.id, program, argv, base, expect, before])).digest("hex"), network, requested: size,
-    reason: `Check ${name} in a native guest. Reads see the workspace and writes stay on the guest's work disk.`,
+    workload: createHash("sha256").update(JSON.stringify([record.id, program, argv, base, expect, before, ...frozen ? [outputs] : []])).digest("hex"), network, requested: size,
+    reason: frozen ? `Check ${name} in a native guest on a private copy of the workspace taken before it starts.`
+      : `Check ${name} in a native guest. Reads see the workspace and writes stay on the guest's work disk.`,
   }, signal, async job => {
     const report = (line: string) => { writeSync(reportFd, line + "\n"); };
-    report(`fabric: job ${job.id} · checking ${name} · private writes, live reads`);
+    report(`fabric: job ${job.id} · checking ${name} · ${frozen ? "frozen copy" : "private writes, live reads"}`);
+    const write = (stream: NodeJS.WriteStream) => (bytes: Uint8Array) => {
+      job.output(bytes);
+      return writeOutput(stream, bytes, job.signal);
+    };
+    // A root image runs on one instruction set: the required one, the pinned provider's, or ARM64 among several.
+    const architecture = record.image && (needs?.architecture ?? (target ? undefined : guestArchitecture("arm64")));
+    const io = { signal: job.signal, stdout: write(process.stdout), stderr: write(process.stderr), report };
+    const placement = { compact: reportFd === 2 && !!process.stderr.isTTY, mounts: [], deadlineMs, target, distributed: false,
+      ...(members && { members }), stdin: false, job };
+    if (before === undefined) {
+      const home = fabricHome();
+      const gitRoots = record.source?.kind === "git" ? record.source.roots
+        : (await present(join(project, ".git")))?.isDirectory() ? ["."] : [];
+      let stage;
+      try { stage = await freezeWorkspace(home, project, { roots: gitRoots, base, expect, outputs }, job.signal); }
+      catch (error) {
+        if (job.signal.aborted || !(error instanceof Error)) throw error;
+        const verification = { status: "incomplete" as const, problems: [error.message] };
+        job.update({ verification });
+        const message = verificationReport(name, verification);
+        throw error instanceof UsageError ? new UsageError(message) : new Error(message, { cause: error });
+      }
+      const { input, identity } = stage;
+      const publicationId = randomUUID();
+      let discard = true;
+      try {
+        const refused = preflight(identity);
+        if (refused) {
+          job.update({ verification: { ...refused, frozen: input } });
+          throw new Error(verificationReport(name, refused));
+        }
+        report(`fabric: froze ${input.files} files, ${input.bytes} bytes, sha256 ${input.digest}`);
+        const native = needs?.backend ? needs : requirements([...needs?.terms ?? [], "native"]);
+        const command = workspaceCommand(record, [program, ...argv], values.base, identity);
+        let status;
+        try {
+          status = await runFleet({ command, cwd: "/workspace", size, network, env: workspaceEnv(record) },
+            record.image, architecture || undefined, io, { ...placement, project: stage.workspace, publicationId, needs: native });
+        } catch (error) {
+          discard = await withdrawalConfirmed(home, "project-" + job.id, publicationId);
+          if (!discard) report(`fabric: kept ${stage.workspace} because its export could not be confirmed withdrawn.`);
+          throw error;
+        }
+        const published = status === 0 && outputs.length ? await publishOutputs(home, job.id, stage, outputs, job.signal) : undefined;
+        const verification = published?.problems.length
+          ? { status: "incomplete" as const, before: identity, problems: published.problems, frozen: input }
+          : { status: "verified" as const, before: identity, problems: [], frozen: input, ...published?.artifacts && { artifacts: published.artifacts } };
+        job.update({ verification });
+        if (verification.status !== "verified") throw new Error(verificationReport(name, verification));
+        if (published?.artifacts) report(`fabric: published ${outputs.length} outputs to ${published.artifacts.directory}`);
+        return status;
+      } finally { if (discard) await stage.discard(); }
+    }
     if (before instanceof Error) {
       const verification = { status: "incomplete" as const, problems: [before.message] };
       job.update({ verification });
@@ -124,16 +194,8 @@ export async function checkEnvironment(directory: string, args: string[], signal
       throw new Error(verificationReport(name, refused));
     }
     const command = workspaceCommand(record, [program, ...argv], values.base, before);
-    const write = (stream: NodeJS.WriteStream) => (bytes: Uint8Array) => {
-      job.output(bytes);
-      return writeOutput(stream, bytes, job.signal);
-    };
-    // A root image runs on one instruction set: the required one, the pinned provider's, or ARM64 among several.
-    const architecture = record.image && (needs?.architecture ?? (target ? undefined : guestArchitecture("arm64")));
-    const status = await runFleet({ command, cwd: "/workspace", size, network, env: workspaceGitEnv(record) }, record.image, architecture || undefined,
-      { signal: job.signal, stdout: write(process.stdout), stderr: write(process.stderr), report },
-      { compact: reportFd === 2 && !!process.stderr.isTTY, mounts: [], deadlineMs, target, project, workspaceOverlay: true,
-        distributed: false, ...(members && { members }), ...(needs && { needs }), stdin: false, job });
+    const status = await runFleet({ command, cwd: "/workspace", size, network, env: workspaceEnv(record) }, record.image, architecture || undefined,
+      io, { ...placement, project, workspaceOverlay: true, ...(needs && { needs }) });
     if (!roots.length && !expect.length) return status;
     const verification = compare(before, await sample());
     job.update({ verification });

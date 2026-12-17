@@ -53,6 +53,74 @@ test("SDK plans, copies and live environments opt into the same project placemen
   assert.equal(copy.cpus, 3);
 });
 
+test("SDK environment creation snapshots forward and CUDA options and requires a dispatch opt-in", async t => {
+  await using fabric = createFabric({ home: await scratch(t) });
+  const forward = ["3010:4010", "3011"];
+  const image = "sha256:" + "a".repeat(64);
+  const allowCuda = { workspace: "gpu-tools", image };
+  await assert.rejects(fabric.environments.create("denied", { allowCuda }), /allowCuda requires allowDispatch/);
+  const created = fabric.environments.create("dev", { backend: "native-vm", forward, allowDispatch: true, allowCuda });
+  forward.splice(0, 2, "9");
+  allowCuda.workspace = "changed";
+  allowCuda.image = "changed";
+  assert.equal((await created).name, "dev");
+  const rows = await fabric.environments.list();
+  assert.equal(rows.length, 1);
+  const [row] = rows;
+  assert.equal(row?.dispatch, true);
+  assert.deepEqual(row.forwards, [{ local: 3010, guest: 4010 }, { local: 3011, guest: 3011 }]);
+  assert.deepEqual(row.cuda, { workspace: "gpu-tools", image });
+});
+
+test("SDK task environment creation sends the explicit pin and keeps dash-prefixed values literal", async t => {
+  await using fabric = createFabric({ home: await scratch(t) });
+  const pin = "SHA256:" + "a".repeat(64) + "@" + "b".repeat(64);
+  const fromTask = { name: "repo.test", pin };
+  const creating = fabric.environments.create("task", { fromTask });
+  fromTask.pin = "invalid";
+  await assert.rejects(creating, /No running Fabric provider/);
+  await assert.rejects(fabric.environments.create("unsealed", { fromTask: { name: "repo.test", pin: "--allow-dispatch" } }),
+    /one explicit --pin/);
+  await assert.rejects(fabric.environments.create("override", { fromTask: { name: "repo.test", pin }, cpus: 2 }),
+    /--from-task/);
+  assert.deepEqual(await fabric.environments.list(), []);
+});
+
+test("SDK frozen checks preserve submitted output paths, history and cancellation", async t => {
+  await using fabric = createFabric({ home: await scratch(t) });
+  const env = await fabric.environments.create("work", { on: "missing" });
+  await env.files.write("--", "old output one");
+  await env.files.write("out.bin", "old output two");
+  await env.files.write("marker", "unchanged input");
+  const output = ["--", "out.bin"];
+  const expect = ["marker=" + "0".repeat(64)];
+  const job = env.submitCheck("true", ["--literal"], { frozen: true, output, expect });
+  output.splice(0, 2, "marker");
+  expect.length = 0;
+  const id = await job.id;
+  const result = await job.result;
+  assert.equal(result.id, id);
+  assert.match(result.diagnostics, /checking work · frozen copy/);
+  const recorded = await fabric.inspect(id);
+  assert.equal(recorded.state, "refused");
+  assert.equal(recorded.exitCode, undefined);
+  assert.equal(recorded.verification?.status, "stale");
+  assert.match(recorded.verification.problems.join("\n"), /marker is stale/);
+  assert.equal(recorded.verification.frozen?.files, 1);
+  assert.equal(recorded.verification.frozen.bytes, Buffer.byteLength("unchanged input"));
+  assert.equal(await env.files.readText("--"), "old output one");
+  assert.equal(await env.files.readText("out.bin"), "old output two");
+
+  const invalid = await env.check("true", [], { output: ["--frozen"] });
+  assert.equal(invalid.id, undefined);
+  assert.match(invalid.stderr.toString(), /--output needs --frozen/);
+  const cancelled = env.submitCheck("true", [], { frozen: true, onReport: () => cancelled.cancel() });
+  const resultCancelled = assert.rejects(cancelled.result, /Fabric submission cancelled/);
+  const cancelledId = await cancelled.id;
+  await resultCancelled;
+  assert.equal((await fabric.inspect(cancelledId)).id, cancelledId);
+});
+
 test("an actor serializes calls, recognizes finished requests and blocks ambiguous side effects across clients", async t => {
   const home = await scratch(t);
   const definition: ActorDefinition = { environment: "counter", command: ["count"], initialState: 0 };

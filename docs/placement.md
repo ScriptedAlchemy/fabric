@@ -68,9 +68,9 @@ fabric run --placement project --dry-run npm test
 fabric dev app --placement project
 ```
 
-The plan's reason includes `Requires arm64, host=linux.` when `--placement project` applies the project placement. `--requires` and `placement.requires` describe guests only, so `macos` and `cuda` are refused there. Host workspaces always take an explicit `fabric on ... --workspace NAME`. [Project settings](project-commands.md#choose-providers-for-a-repository) covers the other fields of `fabric.ts`.
+The plan's reason includes `Requires arm64, host=linux.` when `--placement project` applies the project placement. `--requires` and `placement.requires` describe guests only, so `macos` and `cuda` are refused there. Host workspaces always take an explicit `fabric on ... --workspace NAME`. Set `placement: "auto"` instead to let Fabric choose between one provider, a Span and this machine at each run. [Project settings](project-commands.md#choose-providers-for-a-repository) covers the other fields of `fabric.ts`.
 
-A named environment accepts `--requires` with `--fleet` or `--span`. Every environment runs on the Span runtime, even with one member, and the native Span agent runs on ARM64 today. `fabric dev app --fleet --requires arm` works. Inside an environment created with `--allow-dispatch`, an interactive shell can run `fabric on arm host=linux -- COMMAND` as a [private check](environments.md#a-day-in-one-repository) with the same terms. `--requires x64` is refused with `Persistent native guests need ARM64. Use fabric on x64 for a one-shot job.` On an x86-64 provider, an environment without an image runs in the Wasm guest.
+A named environment accepts `--requires` with `--fleet` or `--span`. Every environment runs on the Span runtime, even with one member, and the native Span agent runs on ARM64 today. `fabric dev app --fleet --requires arm` works. Inside an environment created with `--allow-dispatch`, an interactive shell can run `fabric on arm host=linux -- COMMAND` as a [private check](environments.md#a-day-in-one-repository) with the same terms. With a [CUDA grant](environments.md#send-cuda-work-from-the-shell), `fabric on cuda -- COMMAND` reaches one host workspace. `--requires x64` is refused with `Persistent native guests need ARM64. Use fabric on x64 for a one-shot job.` On an x86-64 provider, an environment without an image runs in the Wasm guest.
 
 ## When nothing matches
 
@@ -124,6 +124,8 @@ Plan only. No probe or command started.
 Docker runs the probe in a read-only container without mounting the workspace, then runs your command in a separate container from the same image. The container gets the CDI device `nvidia.com/gpu=0`, runs as the provider user's UID and GID, and sees the worktree read-write at `/workspace`. It has no network, drops every capability and never pulls. Set up the provider with [Docker CDI devices](https://docs.docker.com/reference/cli/docker/container/run/#cdi-devices) and the [NVIDIA Container Toolkit sample workload](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/sample-workload.html), and build or load the image there before the first run.
 
 Fabric does not reserve or pool GPUs. Two jobs on one machine both see device 0, and a job sees only the GPUs of the machine it runs on.
+
+An environment shell can send work here too. Create the environment with `--allow-dispatch --allow-cuda train --cuda-image sha256:DIGEST`, then run `fabric on cuda -- python3 train.py` in its shell. The owner's CLI runs the command in the granted workspace and image. [Send CUDA work from the shell](environments.md#send-cuda-work-from-the-shell) covers the grant.
 
 ### Why a guest cannot use the GPU
 

@@ -11,6 +11,8 @@ import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, guestSession, in
 import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import { shellTerminal } from "./environment-terminal.ts";
+import { parseForward } from "./environment-forward.ts";
+import { environmentTask, parseTaskSource } from "./environment-task.ts";
 import { writeOutput } from "./output.ts";
 import { projectDirectory } from "./project.ts";
 import { history } from "./jobs.ts";
@@ -90,6 +92,8 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     base: { type: "string" }, placement: { type: "string" }, live: { type: "string" }, git: { type: "string", multiple: true }, fleet: { type: "boolean" },
     span: { type: "boolean" }, provider: { type: "string", multiple: true },
     requires: { type: "string", multiple: true }, "allow-dispatch": { type: "boolean" },
+    forward: { type: "string", multiple: true }, "allow-cuda": { type: "string" }, "cuda-image": { type: "string" },
+    "from-task": { type: "string", multiple: true }, pin: { type: "string", multiple: true },
     cpus: { type: "string" }, "memory-mib": { type: "string" }, "idle-timeout": { type: "string" }, network: { type: "string" },
   } });
   if (dev && !positionals.length) {
@@ -98,6 +102,20 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     positionals.push(`dev-${slug}-${createHash("sha256").update(root).digest("hex").slice(0, 9)}`);
   }
   count(positionals, 1);
+  const forwards = values.forward?.map(parseForward);
+  const cuda = values["allow-cuda"] !== undefined || values["cuda-image"] !== undefined
+    ? { workspace: values["allow-cuda"], image: values["cuda-image"] } : undefined;
+  let task;
+  if (values["from-task"] || values.pin) {
+    if (values["from-task"]?.length !== 1 || values.pin?.length !== 1) {
+      throw new UsageError("Use --from-task NAME with one explicit --pin PUBLISHER@DIGEST.");
+    }
+    task = parseTaskSource({ name: values["from-task"][0], pin: values.pin[0] });
+    for (const key of ["image", "backend", "on", "placement", "fleet", "span", "provider", "requires", "cpus", "memory-mib",
+      "network", "allow-dispatch", "allow-cuda", "cuda-image"] as const) {
+      if (values[key] !== undefined) throw new UsageError(`--from-task cannot be combined with --${key}.`);
+    }
+  }
   if (values.span && values.fleet) throw new UsageError("Choose --fleet or --span.");
   if ([values.live, values.git, values.from].filter(v => v !== undefined).length > 1 ||
       values.live === "" || values.from === "" || values.git?.includes("")) {
@@ -128,7 +146,9 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
   }
   const source = git ? { kind: "git", roots: git.length === 1 ? ["."] : git.map(root => basename(root)), base: values.base } :
     live ? previous?.source ?? await liveSource(directory, live) : undefined;
-  const profile = project && (!previous || values.placement !== undefined)
+  const resolved = task && !previous ? await environmentTask(task.name, task.pin, signal) : undefined;
+  if (resolved?.files === "project" && !source && !from) throw new UsageError("This task needs a project. Use --live, --git or --from.");
+  const profile = project && !task && (!previous || values.placement !== undefined)
     ? await (await import("./project-profile.ts")).projectConfig(project) : undefined;
   let placement = values.span ? "span" : values.fleet ? "fleet" : undefined;
   let provider = values.on, members = values.provider, requires = values.requires;
@@ -138,7 +158,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     }
     const where = profile?.placement;
     if (!where) throw new UsageError("--placement project needs a single project with placement in fabric.ts.");
-    if (where === "fleet") placement = "fleet";
+    if (where === "fleet" || where === "auto") placement = "fleet";
     else if ("on" in where) provider = where.on;
     else if ("requires" in where) requires = where.requires;
     else { placement = "span"; members = [...where.span]; }
@@ -147,7 +167,8 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     placement, members, requires, source, provider, image: values.image ?? profile?.image, backend: values.backend,
     cpus: values.cpus === undefined ? profile?.cpus : Number(values.cpus),
     memoryMiB: values["memory-mib"] === undefined ? profile?.memoryMiB : Number(values["memory-mib"]),
-    idleTimeoutMs, dispatch: values["allow-dispatch"], ...(values.network !== undefined && { network: values.network }),
+    idleTimeoutMs, dispatch: values["allow-dispatch"], cuda, forwards, cache: profile?.cache,
+    ...(values.network !== undefined && { network: values.network }), task, ...resolved,
   });
   if (previous) {
     for (const [key, value] of Object.entries(config)) {
@@ -230,7 +251,8 @@ async function manage(action: string, args: string[], directory: string, signal:
       } else if (action === "write") await writeWorkspaceFile(workspace, record.id, args[1]!, process.stdin, signal);
       else {
         const kind = action === "fork" ? "environment" : "snapshot";
-        await createEntry(entryPath(directory, args[1]!, kind), kind, record, signal, workspace);
+        const { forwards, cuda, ...portable } = record;
+        await createEntry(entryPath(directory, args[1]!, kind), kind, portable, signal, workspace);
       }
       return;
     }

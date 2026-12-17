@@ -14,6 +14,7 @@ interface GitOptions {
 }
 
 const fixed = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.logAllRefUpdates=false"];
+const CE_INTENT_TO_ADD = 1 << 29;
 
 function git(cwd: string, args: readonly string[], signal: AbortSignal, options: GitOptions = {}) {
   const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
@@ -46,10 +47,22 @@ async function snapshot(source: string, base: string | undefined, signal: AbortS
   const head = await commit("HEAD");
   const upstream = branch && head ? await name("@{upstream}") : "";
   const baseRef = base === undefined ? "" : await name(base);
+  const staged = await git(source, ["ls-files", "-v", "-s", "-z", "--debug"], signal);
+  if (staged.includes("\uFFFD")) throw new UsageError(`${source} has a file name that is not UTF-8.`);
+  const index: string[] = [];
+  const entry = /([^\0\t]+\t([^\0]+))\0  ctime: [^\0\n]*\n  mtime: [^\0\n]*\n  dev: [^\0\n]*\n  uid: [^\0\n]*\n  size: [^\0\n]*\tflags: ([0-9a-f]+)\n/gy;
+  while (entry.lastIndex < staged.length) {
+    const [, line, path, flags] = entry.exec(staged) ?? [];
+    if (!line || !path || !flags) throw new Error(`git ls-files printed index metadata for ${source} that Fabric cannot read.`);
+    if ((parseInt(flags, 16) & CE_INTENT_TO_ADD) !== 0) {
+      throw new UsageError(`${source} has an intent-to-add entry for ${JSON.stringify(path)}. Stage the file with git add or clear the entry with git reset -- <path> before importing.`);
+    }
+    index.push(line);
+  }
   return {
     branch, head, upstream, baseRef,
     targets: [upstream && await commit(upstream), baseRef && await commit(baseRef)],
-    index: list(await git(source, ["ls-files", "-v", "-s", "-z"], signal), source),
+    index,
     untracked: list(await git(source, ["ls-files", "-o", "--exclude-standard", "-z"], signal, { userConfig: true }), source),
   };
 }

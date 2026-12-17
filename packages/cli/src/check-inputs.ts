@@ -11,9 +11,22 @@ import { UsageError } from "./usage.ts";
 export interface RootIdentity { root: string; head: string; base?: string; index: string; tree: string }
 export interface ArtifactIdentity { path: string; expected: string; actual: string | null }
 export interface SourceIdentity { roots: RootIdentity[]; artifacts: ArtifactIdentity[] }
+export type FrozenEntry =
+  | { path: string; type: "directory"; mode: number }
+  | { path: string; type: "file"; mode: number; size: number; sha256: string }
+  | { path: string; type: "symlink"; target: string };
+export interface FrozenInput {
+  kind: "git" | "directory";
+  source: string;
+  digest: string;
+  files: number;
+  bytes: number;
+  roots: Omit<RootIdentity, "tree">[];
+}
+export interface PublishedArtifacts { directory: string; manifest: string; input: string; outputs: { path: string; sha256: string; size: number }[] }
 export type CheckVerification =
-  | { status: "verified" | "stale"; before: SourceIdentity; after?: SourceIdentity; problems: string[] }
-  | { status: "incomplete"; before?: SourceIdentity; problems: string[] };
+  | { status: "verified" | "stale"; before: SourceIdentity; after?: SourceIdentity; problems: string[]; frozen?: FrozenInput; artifacts?: PublishedArtifacts }
+  | { status: "incomplete"; before?: SourceIdentity; problems: string[]; frozen?: FrozenInput };
 export interface Expectation { path: string; sha256: string }
 
 const run = promisify(execFile);

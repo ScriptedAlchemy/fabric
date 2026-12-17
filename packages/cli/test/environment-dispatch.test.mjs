@@ -5,7 +5,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
-import { shellDispatch } from "../src/environment-dispatch.ts";
+import { parseCudaGrant, shellDispatch } from "../src/environment-dispatch.ts";
+import { UsageError } from "../src/usage.ts";
+
+const imageId = `sha256:${"a".repeat(64)}`;
+const cuda = { workspace: "train", image: `registry.local:5000/lab/cuda@${imageId}` };
 
 function children(t) {
   const spawned = [];
@@ -100,6 +104,59 @@ test("refused requests answer their own id with exit 2 and start nothing", async
   }
 });
 
+test("CUDA grants require a workspace and an immutable image reference", () => {
+  assert.deepEqual(parseCudaGrant(cuda), cuda);
+  assert.deepEqual(parseCudaGrant({ ...cuda, image: imageId }), { ...cuda, image: imageId });
+  for (const value of [undefined, null, [], {}, { image: cuda.image }, { workspace: cuda.workspace },
+    { ...cuda, workspace: "../train" }, { ...cuda, extra: true }]) {
+    assert.throws(() => parseCudaGrant(value), UsageError);
+  }
+  for (const image of ["registry.local/lab/train:latest", imageId.slice(0, -1), imageId.replace(/a$/, "g"),
+    `--privileged@${imageId}`, `@${imageId}`, `repo with spaces@${imageId}`, `${cuda.image}\n`]) {
+    assert.throws(() => parseCudaGrant({ ...cuda, image }), UsageError);
+  }
+});
+
+test("CUDA requests without a grant are refused without starting a child", async t => {
+  const spawned = children(t);
+  const { frames, send } = recorder();
+  const dispatch = shellDispatch("dev", send, new AbortController().signal);
+  dispatch.stderr(request({ id: 1, terms: ["cuda"], argv: ["python3", "train.py"] }));
+  await until(() => frames.length === 2);
+  assert.equal(spawned.length, 0);
+  const [message, exit] = decode(frames);
+  assert.deepEqual([message.kind, message.id, exit.kind, exit.id, ...exit.bytes], [4, 1, 5, 1, 2]);
+  assert.match(message.bytes.toString(), /no CUDA grant/);
+});
+
+test("CUDA uses the granted workspace and image and keeps guest arguments after the separator", async t => {
+  const spawned = children(t);
+  const { frames, send } = recorder();
+  const dispatch = shellDispatch("dev", send, new AbortController().signal, parseCudaGrant(cuda));
+  const argv = ["python3", "--privileged", "--image", "other", "--workspace", "other", "--", "$HOME"];
+  dispatch.stderr(request({ id: 1, terms: ["cuda", "arm"], argv }));
+  dispatch.stderr(request({ id: 2, terms: ["cuda,linux"], argv }));
+  dispatch.stderr(request({ id: 3, terms: ["cuda"], argv, workspace: "other", image: "other" }));
+  assert.equal(spawned.length, 0);
+
+  dispatch.stderr(request({ id: 4, terms: ["cuda"], argv }));
+  assert.equal(spawned.length, 1);
+  const [{ file, args, options, child }] = spawned;
+  assert.equal(file, process.execPath);
+  assert.deepEqual(args, [mainModule, "on", "cuda", "--workspace", cuda.workspace, "--image", cuda.image, "--", ...argv]);
+  assert.equal(options.shell, undefined);
+  dispatch.stderr(request({ id: 4, cancel: true }));
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  await dispatch.settled();
+  assert.deepEqual(decode(frames).filter(frame => frame.kind === 5).map(frame => [frame.id, ...frame.bytes]),
+    [[1, 2], [2, 2], [3, 2], [4, 128 + 15]]);
+
+  dispatch.stderr(request({ id: 5, terms: ["arm"], argv: ["true"] }));
+  assert.deepEqual(spawned[1].args, [mainModule, "env", "check", "dev", "--requires", "arm64", "--", "true"]);
+  spawned[1].child.exit(0);
+  await dispatch.settled();
+});
+
 test("ids must increase, oversized and malformed requests are dropped with a bounded diagnostic", async t => {
   const spawned = children(t);
   const { frames, send } = recorder();
@@ -148,10 +205,10 @@ test("output waits for each send and splits at the frame limit", async t => {
   dispatch.stderr(request({ id: 1, terms: ["arm"], argv: ["cat"] }));
   const { child } = spawned[0];
   child.stdout.write(Buffer.alloc(65532 + 10, 1));
+  await until(() => sent.length === 1);
   child.stdout.write(Buffer.alloc(5, 2));
   child.exit(0);
-  await until(() => sent.length === 1);
-  for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.length, 1);
   while (sent.length < 4 || !decode(sent).some(frame => frame.kind === 5)) {
     const count = sent.length;
@@ -162,14 +219,16 @@ test("output waits for each send and splits at the frame limit", async t => {
   await dispatch.settled();
   const decoded = decode(sent);
   assert.deepEqual(decoded.map(frame => [frame.kind, frame.bytes.length]), [[3, 65532], [3, 10], [3, 5], [5, 1]]);
+  assert.deepEqual(Buffer.concat(decoded.slice(0, 3).map(frame => frame.bytes)),
+    Buffer.concat([Buffer.alloc(65532 + 10, 1), Buffer.alloc(5, 2)]));
 });
 
 test("aborting the shell stops the child, sends nothing more and ignores later requests", async t => {
   const spawned = children(t);
   const { frames, send } = recorder();
   const controller = new AbortController();
-  const dispatch = shellDispatch("dev", send, controller.signal);
-  dispatch.stderr(request({ id: 1, terms: ["arm"], argv: ["sleep", "9"] }));
+  const dispatch = shellDispatch("dev", send, controller.signal, parseCudaGrant(cuda));
+  dispatch.stderr(request({ id: 1, terms: ["cuda"], argv: ["sleep", "9"] }));
   controller.abort();
   assert.deepEqual(spawned[0].child.signals, ["SIGTERM"]);
   await dispatch.settled();

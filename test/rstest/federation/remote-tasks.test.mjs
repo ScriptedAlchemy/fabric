@@ -116,3 +116,58 @@ test.skipIf(Boolean(unavailable))("a bare repo publishes a task that only a perm
   assert.deepEqual(origin.task, ads[0].task);
   assert.deepEqual(module.run(["again"]), ["printf", "%s", "again"]);
 });
+
+test.skipIf(Boolean(unavailable))("the installed CLI creates an environment from a pinned task without loading its code", skipReason(unavailable), async t => {
+  const scratch = await mkdtempDisposable(join(tmpdir(), "fabric-task-env-"));
+  t.onTestFinished(() => scratch.remove());
+  t.onTestFinished(() => rs.unstubAllEnvs());
+  rs.stubEnv("FABRIC_HOME", join(scratch.path, "home"));
+  rs.stubEnv("UNKERNEL_BUILD_DIR", remoteBuild().path);
+  rs.stubEnv("FABRIC_PIN", undefined);
+  const source = join(scratch.path, "author");
+  const consumer = join(scratch.path, "caller");
+  const workspace = join(scratch.path, "workspace");
+  const marker = join(scratch.path, "loaded");
+  await Promise.all([source, consumer, workspace].map(directory => mkdir(directory)));
+  const mark = `import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(marker)}, "loaded\\n");`;
+  await writeFile(join(source, "fabric.ts"), `${mark}
+    export const task = { name: "env.guest", requires: ["wasm"], cpus: 1, memoryMiB: 256 };
+    export function run() { return ["true"]; }`);
+  await writeFile(join(source, "project.mjs"), `${mark}
+    export const task = { name: "env.project", requires: ["wasm"], files: "project" };
+    export function run() { return ["true"]; }`);
+  const build = async (...files) => JSON.parse((await execute(process.execPath, [mainModule, "build", "--json", ...files], { cwd: source })).stdout);
+  const guest = await build();
+  const project = await build("project.mjs");
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+
+  const fleet = await startLoopbackFleet(new AbortController().signal, ["--work-disk-mib", "256"]);
+  t.onTestFinished(() => fleet[Symbol.asyncDispose]());
+  await fleet.join("fleet-2", ["--publish-release", guest.directory, "--publish-release", project.directory]);
+  // FABRIC_PIN stays set so each refusal below shows that only an explicit --pin counts.
+  const cli = (...args) => execute(process.execPath, [mainModule, ...args], {
+    cwd: consumer, env: { ...process.env, FABRIC_HOME: fleet.home, FABRIC_PIN: guest.pin },
+  });
+  const list = async () => JSON.parse((await cli("env", "list", "--json")).stdout);
+
+  await assert.rejects(cli("env", "create", "no-pin", "--from-task", "env.guest"), { stderr: /one explicit --pin/ });
+  await assert.rejects(cli("env", "create", "wrong-pin", "--from-task", "env.guest", "--pin", `${guest.publisher}@${"0".repeat(64)}`), { stderr: /No approved provider/ });
+  await assert.rejects(cli("env", "create", "unknown", "--from-task", "env.missing", "--pin", guest.pin), { stderr: /No approved provider/ });
+  await assert.rejects(cli("env", "create", "bad-name", "--from-task", "../env.guest", "--pin", guest.pin), { stderr: /valid task name/ });
+  await assert.rejects(cli("env", "create", "needs-live", "--from-task", "env.project", "--pin", project.pin), { stderr: /--live/ });
+  assert.deepEqual(await list(), []);
+
+  await cli("env", "create", "from-task", "--from-task", "env.guest", "--pin", guest.pin);
+  await assert.rejects(cli("env", "create", "overridden", "--from-task", "env.guest", "--pin", guest.pin, "--memory-mib", "320"), { stderr: /cannot be combined/ });
+  await cli("env", "create", "project-task", "--from-task", "env.project", "--pin", project.pin, "--live", workspace);
+  const rows = new Map((await list()).map(row => [row.name, row]));
+  assert.deepEqual([...rows.keys()].sort(), ["from-task", "project-task"]);
+  const created = rows.get("from-task");
+  assert.deepEqual(created.task, { name: "env.guest", pin: guest.pin });
+  assert.deepEqual([created.placement, created.backend, created.requires, created.cpus, created.memoryMiB], ["fleet", "wasm", ["wasm"], 1, 256]);
+  assert.equal(created.source, undefined);
+  assert.deepEqual(rows.get("project-task").task, { name: "env.project", pin: project.pin });
+  assert.equal(rows.get("project-task").source.kind, "live");
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
+});

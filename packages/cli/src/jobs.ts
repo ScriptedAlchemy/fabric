@@ -247,7 +247,8 @@ export async function history(home = fabricHome()) {
       } finally {
         clearInterval(timer);
         flush();
-        if (signal.aborted) {
+        const published = job.verification?.status === "verified" && job.verification.artifacts;
+        if (signal.aborted && !published) {
           job.state = "cancelled";
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
         } else if (exitCode !== undefined) {
@@ -348,7 +349,13 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       const elapsed = (job.finished ?? Date.now()) - job.started;
       console.log(`${job.program} on ${job.placement} · ${job.state} · ${elapsed} ms`);
       console.log(job.reason);
-      if (job.verification) console.log(`Check inputs: ${job.verification.status}`);
+      if (job.verification) {
+        const check = job.verification;
+        console.log(`Check inputs: ${check.status}`);
+        if (check.frozen) console.log(`Frozen input SHA-256: ${check.frozen.digest}`);
+        if (check.status === "verified" && check.artifacts) console.log(`Artifacts: ${check.artifacts.directory}`);
+        for (const problem of check.problems) console.log(problem);
+      }
       for (const line of jobHighlights(job)) console.log(line);
       for (const host of job.resources ?? []) {
         const parts = [host.provider, host.backend, host.cpus && `${host.cpus} vCPU${host.cpus === 1 ? "" : "s"}`, host.memoryMiB && `${host.memoryMiB} MiB`,

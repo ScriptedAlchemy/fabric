@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
 import { projectConfig, resolveProjectProfile } from "../src/project-profile.ts";
-import { parseGuestArguments, parseRunArgs } from "../src/run.ts";
+import { hostArchitecture, parseGuestArguments, parseRunArgs } from "../src/run.ts";
 import { parseRunPlan } from "../src/sdk-task-plan.ts";
 
 async function fixture(t) {
@@ -172,7 +172,7 @@ test("project placement refuses conflicting or missing project access and ambigu
   assert.throws(() => select("--"), /--project .*--no-project/);
   assert.throws(() => select("--project", ".", "--mount", ".:/work"), /live local directory mount/);
   assert.throws(() => parseRunArgs(["--placement", "other", "node"]), /--placement project/);
-  for (const placement of [null, "auto", {}, { on: "" }, { on: "bad name" }, { on: "alpha", network: "direct" },
+  for (const placement of [null, {}, { on: "" }, { on: "bad name" }, { on: "alpha", network: "direct" },
     { on: "alpha", span: ["alpha", "beta"] }, { span: ["alpha"] }, { span: ["alpha", "alpha"] },
     { span: ["alpha", 2] }, { span: ["alpha", "SHA256:bad"] }]) {
     await writeFile(join(cwd, "fabric.ts"), `export const project = {
@@ -181,6 +181,44 @@ test("project placement refuses conflicting or missing project access and ambigu
 `);
     await assert.rejects(projectConfig(cwd), /fabric\.ts placement/);
   }
+});
+
+test("project auto is opt-in and previews a local fallback without touching the project or Fabric home", async t => {
+  const { root, cwd, cli, plan } = await fixture(t);
+  await writeFile(join(cwd, "fabric.ts"), `export const project = {
+  placement: "auto",
+  cache: true,
+  cpus: 3,
+  prepare: ["sh", "-c", "touch private-preparation"],
+} as const;
+throw new Error("fabric.ts must stay inert");
+`);
+  const auto = ["--placement", "project"];
+  for (const action of ["run", "prepare"]) {
+    const local = plan(action, "sh");
+    const fallback = plan(action, ...auto, "--cpus", "4", "sh");
+    assert.deepEqual(parseRunPlan(JSON.stringify(fallback)), fallback);
+    assert.equal(local.mode, "local");
+    assert.doesNotMatch(local.reason, /fabric\.ts|No local provider/);
+    assert.deepEqual([fallback.mode, fallback.placement, fallback.members], ["local", "local", undefined]);
+    assert.match(fallback.reason, /No local provider.*Using placement from fabric\.ts/);
+    assert.deepEqual(fallback.files, local.files);
+    assert.deepEqual(fallback.requested, { cpus: 4 });
+    assert.doesNotMatch(JSON.stringify(fallback), /private-preparation/);
+    assert.equal(plan(action, "--on", "override", "sh").placement, "override");
+    for (const flags of [["--mount", "export:/mnt"], ["--deadline", "30s"], ["--network", "direct"]]) {
+      const denied = cli(action, ...auto, "--project", ".", ...flags, "sh");
+      assert.equal(denied.status, 2);
+      assert.match(denied.stderr, /Use explicit placement/);
+    }
+    const foreign = hostArchitecture === "arm64" ? "linux/amd64" : "linux/arm64";
+    const platform = cli(action, ...auto, "--image", "example:tools", "--platform", foreign, "sh");
+    assert.equal(platform.status, 2);
+    assert.match(platform.stderr, /A local native VM runs linux\//);
+    assert.ok(platform.stderr.includes(foreign));
+  }
+  assert.deepEqual(await readdir(cwd), ["fabric.ts"]);
+  assert.deepEqual(await readdir(root), ["project"]);
 });
 
 test("prepare chooses the declared package manager or a unique lockfile and keeps its cache for later runs", async t => {

@@ -55,6 +55,7 @@ Pass `--placement project` to select providers from the file. Choose one of thes
 | Value | Where the command runs |
 | --- | --- |
 | `"fleet"` | One available provider |
+| `"auto"` | One available provider, a Span or this machine, chosen at each run as described below |
 | `{ on: "beta" }` | One named provider |
 | `{ span: ["alpha", "beta"] }` | A Span with at least two distinct providers |
 | `{ requires: ["arm", "host=linux"] }` | One provider that [matches these terms](placement.md#keep-the-requirement-with-the-project) |
@@ -65,7 +66,21 @@ fabric prepare --dry-run --placement project npm
 fabric dev app --placement project
 ```
 
+With `"auto"`, `fabric run --placement project` sends the command to one ready provider that can admit it. When this project's job history shows that distribution pays off, as with [`--auto`](#choose-where-to-run), it runs a Span across the eligible providers instead. `fabric prepare` always uses one provider. Both commands run on this machine when no provider can admit the guest, when no local provider is running, or when the last matching job ended `unknown` or `lost`. A local run of an image for another platform is refused. `--mount`, `--deadline` and `--network direct` are refused with `"auto"`. `fabric dev` and `fabric env create` save `"auto"` as one fleet provider. `--cpus` and `--memory-mib` still replace the file's size.
+
 Check the proposed providers and mounts before giving access. To install Linux dependencies into the project, review install scripts and remove `--dry-run` from the preparation command. If downloads are required, add `--network direct` before the tool name. For repeated work in a private copy, install dependencies from its [environment shell](environments.md#work-on-a-pr).
+
+Add `cache: true` to keep package manager and build caches in the project between guests.
+
+```ts
+export const project = {
+  image: "node:24-bookworm",
+  prepare: ["pnpm", "install"],
+  cache: true,
+};
+```
+
+`fabric run` and `fabric prepare` then create `.fabric-cache` in the project with mode `0700`, a `.gitignore` that hides it from Git and a `CACHEDIR.TAG`. The guest's npm, Yarn, Bun, Corepack, Turborepo, Cargo and Go caches go under `.fabric-cache/linux-arm64`, or the directory for the guest's platform, so ARM64 and x86-64 guests never share a cache. A pnpm project also keeps its store there. If a stock fleet job could run on more than one architecture, Fabric leaves the tool defaults in place. Select an image and platform to share its cache across those runs. Editing a lockfile keeps the cache. Delete `.fabric-cache` to clear it. `cache` accepts only `true`, and Fabric refuses a `.fabric-cache` that is a file or a symbolic link.
 
 On a busy provider, run `fabric quiet 30m` to decline new work from every submitter. Running jobs continue. Automatic and requirement placement skip a quiet provider, and `fabric status` lists it as unavailable with its deadline. A Span or `--on` that names it is refused. Use `fabric quiet status` to see the deadline or `fabric quiet off` to accept new jobs. Fleet ranking considers cached images, free capacity and measured host CPU when available. Admission still belongs to the provider.
 

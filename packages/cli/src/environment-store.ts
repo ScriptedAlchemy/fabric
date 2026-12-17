@@ -13,6 +13,9 @@ import { privateDirectory, privateRead, privateWrite } from "@fabric/provider/pr
 import { parseNetworkOption, UsageError } from "./usage.ts";
 import { projectDirectory } from "./project.ts";
 import { requirements } from "./requirements.ts";
+import { parseCudaGrant, type CudaGrant } from "./environment-dispatch.ts";
+import { parseForward, type PortForward } from "./environment-forward.ts";
+import { parseTaskSource, type TaskSource } from "./environment-task.ts";
 
 type Source = { kind: "live"; directory: string; dev: string; ino: string } |
   { kind: "git"; roots: string[]; base?: string };
@@ -29,6 +32,10 @@ export interface EnvironmentConfig {
   memoryMiB?: number;
   idleTimeoutMs?: number;
   dispatch?: true;
+  cuda?: CudaGrant;
+  forwards?: readonly PortForward[];
+  task?: TaskSource;
+  cache?: true;
   network?: GuestNetwork;
 }
 
@@ -51,6 +58,30 @@ export function parseConfig(value: unknown): EnvironmentConfig {
   if ("dispatch" in value && value.dispatch !== undefined) {
     if (value.dispatch !== true) throw new UsageError("Invalid environment dispatch option.");
     config.dispatch = true;
+  }
+  if ("cuda" in value && value.cuda !== undefined) {
+    if (!config.dispatch) throw new UsageError("--allow-cuda needs --allow-dispatch and --cuda-image.");
+    config.cuda = parseCudaGrant(value.cuda);
+  }
+  if ("forwards" in value && value.forwards !== undefined) {
+    if (!Array.isArray(value.forwards) || !value.forwards.length) throw new UsageError("Invalid environment port forwards.");
+    const ports = new Set<number>();
+    config.forwards = value.forwards.map(pair => {
+      if (!pair || typeof pair.local !== "number" || typeof pair.guest !== "number" || Object.keys(pair).length !== 2) {
+        throw new UsageError("Invalid environment port forward.");
+      }
+      if (ports.has(pair.local)) throw new UsageError("Each --forward needs a different local port.");
+      ports.add(pair.local);
+      return parseForward(`${pair.local}:${pair.guest}`);
+    });
+  }
+  if ("cache" in value && value.cache !== undefined) {
+    if (value.cache !== true) throw new UsageError("Invalid environment cache option.");
+    config.cache = true;
+  }
+  if ("task" in value && value.task !== undefined) {
+    if (config.dispatch) throw new UsageError("--from-task cannot grant dispatch.");
+    config.task = parseTaskSource(value.task);
   }
   for (const key of ["image", "provider"] as const) {
     const v: unknown = Reflect.get(value, key);
@@ -128,10 +159,10 @@ export function parseConfig(value: unknown): EnvironmentConfig {
 }
 
 // The export reports the submitting user's uid, which can differ from the guest's. Scope trust to the selected Git roots.
-export function workspaceGitEnv({ source }: EnvironmentRecord) {
-  if (!source) return {};
+export function workspaceEnv({ source }: EnvironmentRecord, cache?: Record<string, string>): Record<string, string> {
+  if (!source) return cache ?? {};
   const roots = source.kind === "git" ? source.roots : ["."];
-  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(roots.length) };
+  const env: Record<string, string> = { ...cache, GIT_CONFIG_COUNT: String(roots.length) };
   for (const [index, root] of roots.entries()) {
     env[`GIT_CONFIG_KEY_${index}`] = "safe.directory";
     env[`GIT_CONFIG_VALUE_${index}`] = root === "." ? "/workspace" : "/workspace/" + root;

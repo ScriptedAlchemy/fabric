@@ -490,6 +490,8 @@ test("only a direct job gets a NAT NIC, the kernel's DHCP client and a network f
   const qemuDirect = qemuJobArguments("arm64", direct), vzDirect = vzJobArguments(direct);
   assert.deepEqual(qemuDirect.filter(arg => arg === "-nic"), ["-nic"]);
   assert.equal(option(qemuDirect, "-nic"), "user,model=virtio-net-pci");
+  assert.equal(option(qemuDirect, "-global"), "virtio-net-pci.romfile=");
+  assert.ok(!qemu.includes("-global"));
   assert.ok(!qemuDirect.some(arg => arg.includes("hostfwd")));
   assert.equal(option(qemuDirect, "-append"), "console=hvc0 ip=dhcp");
   assert.equal(option(vzDirect, "--network"), "nat");
@@ -540,6 +542,8 @@ test("QEMU probe arguments distinguish isolated and direct support and probe use
     const isolated = qemuProbeArguments(arch, false), direct = qemuProbeArguments(arch, true);
     assert.equal(option(isolated, "-nic"), "none");
     assert.equal(option(direct, "-nic"), "user,model=virtio-net-pci");
+    assert.equal(option(direct, "-global"), "virtio-net-pci.romfile=");
+    assert.ok(!isolated.includes("-global"));
     assert.equal(option(isolated, "-machine"), arch === "arm64" ? "virt,gic-version=host" : "q35");
     assert.equal(option(isolated, "-qmp"), "stdio");
     assert.ok(isolated.includes("-S") && !isolated.includes("user,model=virtio-net-pci"));
@@ -616,7 +620,7 @@ exit 0
   await writeFile(mock, `export const kvmUnavailable = async () => undefined;
 export const bootAppend = ({ append, network }) => network === "direct" ? \`\${append} ip=dhcp\` : append;
 export const parentBound = (_name, executable, args) => args;
-export const qemuArguments = () => [];
+export { qemuArguments, qemuNetworkArguments } from ${JSON.stringify(import.meta.resolve("@fabric/guest/linux-image"))};
 `);
   const result = runNodeChild(`
     import { registerHooks } from "node:module";

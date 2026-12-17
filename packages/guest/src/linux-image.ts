@@ -125,10 +125,15 @@ async function imagePath(source: ImageSource, staging: () => Promise<string>, na
   return path;
 }
 
+// Fabric boots a kernel directly. Minimal QEMU installations may omit the network boot ROM.
+export function qemuNetworkArguments(direct: boolean) {
+  return direct ? ["-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="] : ["-nic", "none"];
+}
+
 export function qemuArguments(arch: string, image: LocalImage) {
   const { kernel, initrd, disks = [], cpus, memoryMiB, network } = image;
   const args = ["-no-user-config", "-nodefaults", "-display", "none",
-    "-nic", network === "direct" ? "user,model=virtio-net-pci" : "none", "-monitor", "none",
+    ...qemuNetworkArguments(network === "direct"), "-monitor", "none",
     "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
     "-cpu", "host", "-smp", String(cpus), "-m", String(memoryMiB), "-no-reboot",
     "-chardev", "stdio,id=console,signal=off", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console",

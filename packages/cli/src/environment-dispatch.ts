@@ -3,8 +3,11 @@ import type { ChildProcess } from "node:child_process";
 import { addAbortListener } from "node:events";
 import { constants } from "node:os";
 import type { Readable } from "node:stream";
+import { decodeJsonText, parseWorkspaceName } from "@fabric/contract";
+import { isRecord } from "@fabric/contract/wire";
 import { mainModule } from "./build-dir.ts";
 import { requirements } from "./requirements.ts";
+import { UsageError } from "./usage.ts";
 
 const RS = 0x1e, LF = 0x0a;
 const requestLimit = 65536;
@@ -13,6 +16,26 @@ const Stdout = 3, Stderr = 4, Exit = 5;
 const messageLimit = 512;
 
 type Request = { id: number; cancel: true } | { id: number; terms: string[]; argv: string[] };
+
+export interface CudaGrant {
+  workspace: string;
+  image: string;
+}
+
+const immutableImage = /^(?:(?:[A-Za-z0-9]|\[[0-9A-Fa-f:]+\])[A-Za-z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/;
+
+export function parseCudaGrant(value: unknown): CudaGrant {
+  if (!isRecord(value) || Object.keys(value).sort().join(",") !== "image,workspace") {
+    throw new UsageError("A CUDA grant needs a workspace and pinned image.");
+  }
+  const workspace = parseWorkspaceName(value.workspace);
+  if (!workspace.ok) throw new UsageError("Give a registered workspace name with --allow-cuda.");
+  const { image } = value;
+  if (typeof image !== "string" || !immutableImage.test(image)) {
+    throw new UsageError("Use an immutable SHA-256 image ID or name@sha256:DIGEST with --cuda-image.");
+  }
+  return { workspace: workspace.value, image };
+}
 
 class Refusal extends Error {
   readonly id: number;
@@ -42,22 +65,27 @@ function strings(value: unknown) {
 }
 
 function parse(line: Buffer, last: number): Request {
-  let value: unknown;
-  try { value = JSON.parse(line.toString("utf8")); } catch { throw new Error("fabric: dropped a dispatch request that is not JSON"); }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("fabric: dropped a dispatch request that is not an object");
-  const id: unknown = Reflect.get(value, "id");
+  const decoded = decodeJsonText(line.toString("utf8"));
+  if (!decoded.ok) throw new Error("fabric: dropped a dispatch request that is not JSON");
+  const value = decoded.value;
+  if (!isRecord(value)) throw new Error("fabric: dropped a dispatch request that is not an object");
+  const id = value.id;
   if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 0xffffffff) throw new Error("fabric: dropped a dispatch request without a valid id");
   const keys = Object.keys(value).sort().join(",");
-  if (Reflect.get(value, "cancel") === true && keys === "cancel,id") return { id, cancel: true };
+  if (value.cancel === true && keys === "cancel,id") return { id, cancel: true };
   if (id <= last) throw new Error(`fabric: dropped dispatch request ${id}, which does not follow ${last}`);
-  const terms = strings(Reflect.get(value, "terms")), argv = strings(Reflect.get(value, "argv"));
+  const terms = strings(value.terms), argv = strings(value.argv);
   if (keys !== "argv,id,terms" || !terms || !argv) throw new Refusal(id, "fabric: a dispatch request needs exactly id, terms and argv as strings");
   if (!terms.length) throw new Refusal(id, "fabric: name requirements before --, such as arm,linux");
   if (!argv.length) throw new Refusal(id, "fabric: name a command after --");
   return { id, terms, argv };
 }
 
-function checkArguments(name: string, terms: readonly string[], argv: readonly string[]) {
+function checkArguments(name: string, terms: readonly string[], argv: readonly string[], cuda?: CudaGrant) {
+  if (terms.length === 1 && terms[0] === "cuda") {
+    if (!cuda) throw new Error("fabric: this shell has no CUDA grant");
+    return ["on", "cuda", "--workspace", cuda.workspace, "--image", cuda.image, "--", ...argv];
+  }
   let needs;
   try { needs = requirements(terms); } catch (error) { throw new Error(`fabric: ${(error as Error).message}`); }
   if (needs.backend === "wasm") throw new Error("fabric: a dispatched check runs in a native guest, so it cannot require wasm");
@@ -70,11 +98,7 @@ function exitCode(code: number | null, signal: NodeJS.Signals | null) {
   return number ? 128 + number : 1;
 }
 
-/**
- * Relays `fabric on TERMS -- CMD` requests that a guest shell writes on its agent's stderr to
- * `fabric env check NAME` on this host. `stderr` returns the bytes that are not requests.
- */
-export function shellDispatch(name: string, send: (frame: Buffer) => void | Promise<void>, signal: AbortSignal) {
+export function shellDispatch(name: string, send: (frame: Buffer) => void | Promise<void>, signal: AbortSignal, cuda?: CudaGrant) {
   if (!name || name.startsWith("-")) throw new TypeError("Expected an environment name.");
   let last = 0;
   let pending: Buffer[] | undefined, pendingSize = 0, overflow = false;
@@ -142,7 +166,7 @@ export function shellDispatch(name: string, send: (frame: Buffer) => void | Prom
       return;
     }
     let args;
-    try { args = checkArguments(name, request.terms, request.argv); } catch (error) {
+    try { args = checkArguments(name, request.terms, request.argv, cuda); } catch (error) {
       refuse(request.id, (error as Error).message);
       return;
     }

@@ -53,15 +53,20 @@ async function projectFile(directory: string, name: string) {
   return buffer.toString("utf8", 0, bytesRead);
 }
 
-async function packageManifest(directory: string) {
+/** The project's package.json, the manager it pins and the managers its lockfiles name. */
+export async function nodeProject(directory: string) {
   const source = await projectFile(directory, "package.json");
   if (source === undefined) return;
   const parsed = decodeJsonText(source);
   if (!parsed.ok || !isRecord(parsed.value)) throw new UsageError("package.json must contain a JSON object without duplicate keys.");
-  return parsed.value;
+  const pkg = parsed.value;
+  const pinned = typeof pkg.packageManager === "string" ? /^(npm|pnpm|yarn|bun)@/.exec(pkg.packageManager)?.[1] : undefined;
+  const managers = new Set<string>();
+  for (const [file, manager] of locks) if (await regular(join(directory, file))) managers.add(manager);
+  return { pkg, pinned, managers };
 }
 
-export type ProjectPlacement = "fleet" | { on: string } | { span: string[] } | { requires: string[] };
+export type ProjectPlacement = "fleet" | "auto" | { on: string } | { span: string[] } | { requires: string[] };
 
 function provider(value: unknown): string {
   const id = parseProviderId(value);
@@ -71,7 +76,7 @@ function provider(value: unknown): string {
 }
 
 function projectPlacement(value: unknown): ProjectPlacement {
-  if (value === "fleet") return value;
+  if (value === "fleet" || value === "auto") return value;
   if (isRecord(value) && Object.keys(value).length === 1) {
     if (Object.hasOwn(value, "on")) return { on: provider(value.on) };
     if (Array.isArray(value.requires) && value.requires.every(item => typeof item === "string")) {
@@ -85,13 +90,14 @@ function projectPlacement(value: unknown): ProjectPlacement {
       return { span: members };
     }
   }
-  throw new UsageError('fabric.ts placement must be "fleet", { on: "NAME" }, { requires: ["arm"] } or { span: ["NAME", "NAME2"] }.');
+  throw new UsageError('fabric.ts placement must be "fleet", "auto", { on: "NAME" }, { requires: ["arm"] } or { span: ["NAME", "NAME2"] }.');
 }
 
 interface Config extends GuestSize {
   image?: string;
   prepare?: Command;
   placement?: ProjectPlacement;
+  cache?: true;
 }
 
 export async function projectConfig(directory: string): Promise<Config> {
@@ -120,6 +126,9 @@ export async function projectConfig(directory: string): Promise<Config> {
         throw new UsageError("fabric.ts prepare must be an array with a program and its arguments.");
       }
       config.prepare = [value[0], ...value.slice(1)];
+    } else if (key === "cache") {
+      if (value !== true) throw new UsageError("fabric.ts cache must be true. Omit it to keep the default caches.");
+      config.cache = true;
     } else throw new UsageError(`Unknown fabric.ts setting: ${key}.`);
   }
   return config;
@@ -133,11 +142,9 @@ async function dependencyCommand(directory: string, tool: string): Promise<Comma
     return ["python3", "-m", "pip", "install", "--target", "/workspace/.fabric-python", "-r", "requirements.txt"];
   }
   if (!["node", "npm", "yarn", "pnpm", "bun"].includes(tool)) return;
-  const pkg = await packageManifest(directory);
-  if (!pkg) return;
-  const pinned = typeof pkg.packageManager === "string" ? /^(npm|pnpm|yarn|bun)@/.exec(pkg.packageManager)?.[1] : undefined;
-  const managers = new Set<string>();
-  for (const [file, manager] of locks) if (await has(file)) managers.add(manager);
+  const project = await nodeProject(directory);
+  if (!project) return;
+  const { pkg, pinned, managers } = project;
   if (tool === "node" && !pinned && managers.size > 1) throw new UsageError("Multiple lockfiles. Name the package manager in fabric prepare.");
   const manager = tool === "node" ? pinned ?? [...managers][0] ?? "npm" : tool;
   const frozen = managers.has(manager);
@@ -150,11 +157,12 @@ async function dependencyCommand(directory: string, tool: string): Promise<Comma
 }
 
 // Dependency downloads must outlive the disposable guest that ran prepare.
-function dependencyPaths(tool: string): Record<string, string> | undefined {
+function dependencyPaths(tool: string, cache?: true): Record<string, string> | undefined {
+  if (tool === "python" || tool === "python3") return { PYTHONPATH: "/workspace/.fabric-python" };
+  if (cache) return;
   if (tool === "pnpm" || tool === "yarn" || tool === "corepack") return { COREPACK_HOME: "/workspace/.fabric-cache/corepack" };
   if (tool === "cargo") return { CARGO_HOME: "/workspace/.fabric-cache/cargo" };
   if (tool === "go") return { GOMODCACHE: "/workspace/.fabric-cache/go" };
-  if (tool === "python" || tool === "python3") return { PYTHONPATH: "/workspace/.fabric-python" };
 }
 
 export async function resolveProjectProfile(directory: string, command: Command, action: "run" | "prepare", explicitRuntime: boolean) {
@@ -167,5 +175,5 @@ export async function resolveProjectProfile(directory: string, command: Command,
   const argv: Command = inferred && (tool === "pnpm" || tool === "yarn") ? ["corepack", ...selected] : selected;
   const reason = configured && !explicitRuntime ? "Using the image in fabric.ts." :
     image ? `${tool} selects ${image}.` : undefined;
-  return { ...settings, image, argv, reason, program: tool, env: inferred ? dependencyPaths(tool) : undefined };
+  return { ...settings, image, argv, reason, program: tool, env: inferred ? dependencyPaths(tool, settings.cache) : undefined };
 }

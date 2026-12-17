@@ -14,8 +14,9 @@ import { validPublicationId, withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
 import { assertDirectNetworkingConsent } from "./fleet.ts";
 import { shellDispatch } from "./environment-dispatch.ts";
+import { shellForward } from "./environment-forward.ts";
 import { EnvironmentShell } from "./environment-shell.ts";
-import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory, workspaceGitEnv } from "./environment-store.ts";
+import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory, workspaceEnv } from "./environment-store.ts";
 import { frames, shellDetached } from "./environment-terminal.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import type { JobContext } from "./jobs.ts";
@@ -123,6 +124,12 @@ export async function recoverSession(home: string, path: string, record: Environ
 export async function guestSession(home: string, path: string, record: EnvironmentRecord, signal: AbortSignal) {
   signal.throwIfAborted();
   const workspace = await workspaceDirectory(path);
+  let cache;
+  if (record.cache) {
+    const { projectCacheEnv, ensureProjectCache } = await import("./project-cache.ts");
+    cache = await projectCacheEnv(workspace, "linux/arm64");
+    await ensureProjectCache(workspace);
+  }
   const { registry, self } = await discoverMembership(home);
   signal.throwIfAborted();
   const resources = new AsyncDisposableStack();
@@ -173,11 +180,11 @@ export async function guestSession(home: string, path: string, record: Environme
       ...(image && { image, deadlineMs: 900_000 }) }, {
       id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
-    return { run: span.run, ended: Promise.race([span.ended(), publication.closed]), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
+    return { run: span.run, cache, ended: Promise.race([span.ended(), publication.closed]), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
   } catch (error) { await resources.disposeAsync(); throw error; }
 }
 
-type Session = { run: OpenSpan["run"]; ended?: Promise<void>; provider?: string; close(): Promise<void> };
+type Session = { run: OpenSpan["run"]; cache?: Record<string, string> | undefined; ended?: Promise<void>; provider?: string; close(): Promise<void> };
 
 export class EnvironmentRefused extends Error {}
 export class EnvironmentOutcomeUnknown extends Error {}
@@ -283,7 +290,7 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
   }
   commandHeaders(res, session);
   try {
-    const result = await session.run(argv[0]!, argv.slice(1), { cwd: "/workspace", signal: runSignal, ...(record.source && { env: workspaceGitEnv(record) }),
+    const result = await session.run(argv[0]!, argv.slice(1), { cwd: "/workspace", signal: runSignal, env: workspaceEnv(record, session.cache),
       ...(req.headers["x-fabric-stdin"] === "1" && { stdin: stdin() }), onStdout: b => frame(1, b), onStderr: b => frame(2, b) });
     if (result.error && result.neverStarted) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
     await frame(3, commandReceipt(result, session.provider));
@@ -294,19 +301,34 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
 async function runShell(shell: EnvironmentShell, session: Session, record: EnvironmentRecord, argv: string[], signal: AbortSignal) {
   const exit = new AbortController();
   const runSignal = AbortSignal.any([signal, exit.signal]);
+  const send = (frame: Buffer) => writeOutput(shell.stdin, frame, runSignal);
   let bridge: ReturnType<typeof shellDispatch> | undefined;
+  let forward: Awaited<ReturnType<typeof shellForward>> | undefined;
+  const stderr = (bytes: Uint8Array) => shell.output(2, bridge ? bridge.stderr(bytes) : bytes);
   let result: Awaited<ReturnType<Session["run"]>>;
   try {
-    if (record.dispatch === true) bridge = shellDispatch(record.name, frame => writeOutput(shell.stdin, frame, runSignal), runSignal);
+    if (record.forwards?.length) {
+      try { forward = await shellForward(record.forwards, send, runSignal); }
+      catch (error) {
+        runSignal.throwIfAborted();
+        const message = errText(error);
+        await stderr(Buffer.from(`fabric: ${message}\n`));
+        return commandReceipt({ exitCode: null, signal: null, error: message, neverStarted: true, stdout: "", stderr: "",
+          truncated: { stdout: false, stderr: false }, processes: [] }, session.provider);
+      }
+    }
+    if (record.dispatch || record.cuda) bridge = shellDispatch(record.name, send, runSignal, record.cuda);
     result = await session.run("/run/fabric-span/agent", [bridge ? "dev-terminal" : "terminal", ...argv, "/bin/sh", "-i"], {
-      cwd: "/workspace", signal: runSignal, ...(record.source && { env: workspaceGitEnv(record) }), stdin: shell.stdin,
-      onStdout: bytes => shell.output(1, bytes), onStderr: bytes => shell.output(2, bridge ? bridge.stderr(bytes) : bytes),
+      cwd: "/workspace", signal: runSignal, env: workspaceEnv(record, session.cache), stdin: shell.stdin,
+      onStdout: bytes => shell.output(1, bytes), onStderr: bytes => stderr(forward ? forward.stderr(bytes) : bytes),
     });
   } finally {
     exit.abort();
     shell.stdin.destroy();
+    await forward?.close();
     await bridge?.settled();
   }
+  if (forward) await stderr(forward.remainder());
   if (result.error && result.neverStarted) await shell.output(2, Buffer.from(`fabric: ${result.error}\n`));
   return commandReceipt(result, session.provider);
 }

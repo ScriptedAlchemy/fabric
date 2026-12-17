@@ -83,10 +83,13 @@ Pick the row that matches the task. Each command runs from your project director
 | Work on a PR without touching your checkout | `fabric env create pr-a --git . --base origin/main --fleet --image node:24-bookworm` | A private copy under your Fabric home. Fetch commits back with `git fetch`. |
 | Test while that shell stays open | `fabric env check NAME -- sh check.sh`, with the name from `fabric env list` | A throwaway layer on the check's guest, gone when it exits |
 | Check that a test read the inputs you meant | `fabric env check NAME --base origin/main --expect package-lock.json=SHA256 -- npm test` | A throwaway layer. A changed input fails the check as stale. |
+| Build from a copy taken before the command starts and keep its result | `fabric env check NAME --frozen --output dist/index.html -- npm run build` | A private copy. Declared outputs go to `artifacts/JOB` in your Fabric home. |
+| Open a guest dev server in your browser | `fabric dev --forward 5173`, then `http://127.0.0.1:5173/` | Your checkout |
 | Start a long job and close the terminal | `id=$(fabric submit --preset fleet sh check.sh)`, then `fabric wait "$id"` | Your checkout |
 | Run in an ARM64 guest on a Linux host | `fabric on arm host=linux -- uname -sm` | This command mounts no project files |
 | Use macOS tools | `fabric on macos --workspace app -- xcodebuild -version` | The provider's approved worktree |
 | Use a Linux provider's GPU | `fabric on cuda --workspace train --image train:local -- python3 train.py` | The provider's approved worktree, mounted in its local Docker image |
+| Send GPU work from a `fabric dev` shell | `fabric dev --allow-dispatch --allow-cuda train --cuda-image sha256:DIGEST`, then `fabric on cuda -- python3 train.py` in the shell | The provider's approved worktree |
 | Spread one script's heavy jobs over machines | `fabric run --distributed sh check.sh` | Your checkout |
 | Run each build in its own copy | `fabric groups plan.json --image IMAGE --workspace . --out out` | `out`, only after every group succeeds |
 

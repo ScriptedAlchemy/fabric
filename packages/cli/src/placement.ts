@@ -13,7 +13,8 @@ export function preferSpan(jobs: readonly Job[], workload: string) {
   const here = (reason: string) => ({ distributed: false, reason });
   const latest = matching[0];
   if (latest?.state === "unknown" || latest?.state === "lost") {
-    return here(`The last matching job ended with status ${latest.state}. Check for side effects before retrying. Running locally.`);
+    const uncertain = `The last matching job ended with status ${latest.state}. Check for side effects before retrying.`;
+    return { ...here(uncertain + " Running locally."), uncertain };
   }
   const localMs = localBaseline(matching, workload);
   const spans = matching.filter(job => job.mode === "span");
@@ -53,16 +54,50 @@ export async function automaticPlacement(
   if (native && architecture !== undefined && architecture !== "arm64") {
     return { reason: `Running locally for ${guestPlatform(architecture)}. Native Span agents require an ARM64 guest.` };
   }
-  const { discoverMembership } = await import("./enrollment.ts");
-  const membership = await discoverMembership().catch(error => {
-    if (error.cause?.code !== "ENOENT" && error.cause?.code !== "ECONNREFUSED") throw error;
-  });
-  if (!membership) return { reason: "No local provider. Running locally. Use fabric init to start a fleet." };
-  const views = membership.registry.list();
+  const views = await placementProviders();
+  if (!views) return { reason: "No local provider. Running locally. Use fabric init to start a fleet." };
   const eligible = eligibleMembers(views, size, native);
   if (eligible.length < 2) {
     return { reason: `Only ${eligible.length} of ${views.length} providers can admit this guest now. Running locally. See fabric status.` };
   }
+  return spanPlacement(eligible, choice.reason);
+}
+
+async function placementProviders() {
+  const { discoverMembership } = await import("./enrollment.ts");
+  const membership = await discoverMembership().catch(error => {
+    if (error.cause?.code !== "ENOENT" && error.cause?.code !== "ECONNREFUSED") throw error;
+  });
+  return membership?.registry.list();
+}
+
+function spanPlacement(eligible: readonly ReadyProviderView[], reason: string) {
   const members = eligible.map(({ capabilities: { name, id } }) => ({ name, id }));
-  return { members, reason: choice.reason + " Eligible providers: " + members.map(m => m.name).join(", ") + "." };
+  return { members, reason: reason + " Eligible providers: " + members.map(m => m.name).join(", ") + "." };
+}
+
+export async function automaticProjectPlacement(jobs: readonly Job[], workload: string, size: GuestSize,
+  { native, architecture, allowSpan }: { native: boolean; architecture: GuestArchitecture | undefined; allowSpan: boolean },
+  providers: () => Promise<readonly ProviderView[] | undefined> = placementProviders) {
+  const choice = preferSpan(jobs, workload);
+  const local = (reason: string) => ({ mode: "local" as const, reason });
+  if ("uncertain" in choice) return local(choice.uncertain);
+  const views = await providers();
+  if (!views) return local("No local provider. Use fabric init to start a fleet.");
+  if (allowSpan && choice.distributed && (!native || architecture === undefined || architecture === "arm64")) {
+    const eligible = eligibleMembers(views, size, native);
+    if (eligible.length >= 2) return { mode: "span" as const, ...spanPlacement(eligible, choice.reason) };
+  }
+  const candidates = views.filter((view): view is ReadyProviderView => {
+    if (view.state !== "ready") return false;
+    const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
+    if (native && (!view.offer.roots || memory < nativeVmMinimumMiB)) return false;
+    return memory < nativeVmMinimumMiB || !view.capabilities.nativeAdmissionRefusal ||
+      !view.capabilities.backends.some(backend => backend.kind === "native-vm");
+  });
+  const fit = placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [], ...size,
+    ...(native && { backend: "native-vm" }), ...(architecture && { architecture }) }, candidates);
+  if (!fit) return local("No ready provider can admit this guest now. See fabric status.");
+  return { mode: "fleet" as const, architecture: native ? fit.view.capabilities.architecture : undefined,
+    reason: "The scheduler selects one ready provider with capacity for this job." };
 }

@@ -56,6 +56,7 @@ function splitRunArgs(args: string[]) {
 }
 
 type RunArguments = string[] | { flags: string[]; command: string[] };
+const automaticOptionRefusal = "Use explicit placement with --mount, --deadline or direct networking.";
 
 export function parseRunArgs(args: RunArguments) {
   const { flags: options, command, separator } = Array.isArray(args) ? splitRunArgs(args) : { ...args, separator: true };
@@ -72,7 +73,8 @@ export function parseRunArgs(args: RunArguments) {
   }
   if (flags.placement !== undefined && flags.placement !== "project") throw new UsageError("Use --placement project to select providers from fabric.ts.");
   const useProjectPlacement = flags.placement === "project";
-  if (flags.auto && (flags.mount || flags.deadline || flags.network === "direct")) throw new UsageError("Use explicit placement with --mount, --deadline or direct networking.");
+  const automaticConflict = flags.mount !== undefined || flags.deadline !== undefined || flags.network === "direct";
+  if (flags.auto && automaticConflict) throw new UsageError(automaticOptionRefusal);
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
   const network = parseNetworkOption(flags.network);
   const needs = flags.requires && requirements(flags.requires);
@@ -101,7 +103,7 @@ export function parseRunArgs(args: RunArguments) {
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
   }
   return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!flags.distributed, target: flags.on,
-    implicitPlacement: placements.length === 0, useProjectPlacement, profile, needs,
+    implicitPlacement: placements.length === 0, useProjectPlacement, automaticConflict, profile, needs,
     defaultDeadline: flags.deadline === undefined,
     stdin: flags.stdin, reportFd, ...parsed } as const;
 }
@@ -109,6 +111,7 @@ export function parseRunArgs(args: RunArguments) {
 type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] extends { multiple: true } ? string[] : string }
   & { user?: string; timeout?: string };
 export type RequestedGuest = Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] };
+export type CacheEnvironment = (platform: `linux/${string}`) => Promise<Record<string, string>>;
 
 const platformNeedsRuntime = "--platform selects the platform of an --image or --root.";
 
@@ -212,6 +215,8 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   }
   let program = basename(original?.[0] ?? "image");
   let projectReason: string | undefined;
+  let projectAuto = false;
+  let projectCache = false;
   let members: string[] | undefined;
   if (options.project) {
     const directory = await projectDirectory(options.project);
@@ -220,6 +225,8 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     const explicitRuntime = options.image !== undefined || options.request.root !== undefined;
     const profile = original && options.profile
       ? await resolveProjectProfile(directory, original, action, explicitRuntime) : undefined;
+    const config = profile ?? (options.profile ? await projectConfig(directory) : undefined);
+    projectCache = config?.cache === true;
     if (profile) {
       if (options.architecture && !explicitRuntime && !profile.image) throw new UsageError(platformNeedsRuntime);
       if (profile.image) options = { ...options, image: profile.image };
@@ -231,9 +238,12 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
       projectReason = profile.reason;
     }
     if (options.useProjectPlacement) {
-      const { placement } = profile ?? await projectConfig(directory);
+      const placement = config?.placement;
       if (!placement) throw new UsageError("--placement project needs a placement in fabric.ts.");
-      if (placement !== "fleet" && "on" in placement) options = { ...options, target: placement.on };
+      if (placement === "auto") {
+        if (options.automaticConflict) throw new UsageError(automaticOptionRefusal);
+        projectAuto = true;
+      } else if (placement !== "fleet" && "on" in placement) options = { ...options, target: placement.on };
       else if (placement !== "fleet" && "requires" in placement) options = { ...options, needs: requirements(placement.requires) };
       else if (placement !== "fleet") {
         members = placement.span;
@@ -255,22 +265,43 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const { history, readHistory } = await import("./jobs.ts");
   const { fabricHome } = await import("@fabric/provider/provider-identity");
   const { network: _network, ...work } = options.request;
-  const workload = createHash("sha256").update(JSON.stringify([options.project, work, options.image, options.architecture, options.network])).digest("hex");
+  const workload = createHash("sha256").update(JSON.stringify([options.project, projectCache ? { ...work, projectCache } : work,
+    options.image, options.architecture, options.network])).digest("hex");
   let reason = options.target ? "Pinned to the requested provider." : options.distributed ? "Distributed execution requested for eligible child processes."
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
-  if (options.useProjectPlacement) reason += " Using placement from fabric.ts.";
-  if (needs) reason += ` Requires ${needs.terms.join(", ")}.`;
-  if (options.auto) {
-    const { automaticPlacement } = await import("./placement.ts");
+  if (options.auto || projectAuto) {
+    const { automaticPlacement, automaticProjectPlacement } = await import("./placement.ts");
     using previous = await readHistory(fabricHome());
-    const choice = await automaticPlacement(previous?.list() ?? [], workload, options.request.size,
-      !!(options.image || options.request.root), options.architecture);
-    reason = choice.reason;
-    if (choice.members) {
-      members = choice.members.map(member => member.id);
-      options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
+    const jobs = previous?.list() ?? [];
+    const native = !!(options.image || options.request.root);
+    if (projectAuto) {
+      const choice = await automaticProjectPlacement(jobs, workload, options.request.size,
+        { native, architecture: options.architecture, allowSpan: action === "run" });
+      cancelled.throwIfAborted();
+      reason = choice.reason;
+      if (choice.mode === "local") {
+        if (options.architecture && options.architecture !== hostArchitecture) {
+          throw new UsageError(`${reason} A local native VM runs ${guestPlatform(hostArchitecture)} guests. Select a ready provider for ${guestPlatform(options.architecture)}.`);
+        }
+        reason += " Running locally.";
+        options = { ...options, preset: "local", localMounts: [{ host: options.project!, guest: "/workspace", readOnly: false }] };
+      } else if (choice.mode === "fleet") {
+        options = { ...options, architecture: choice.architecture };
+      } else {
+        members = choice.members.map(member => member.id);
+        options = { ...options, distributed: true };
+      }
+    } else {
+      const choice = await automaticPlacement(jobs, workload, options.request.size, native, options.architecture);
+      reason = choice.reason;
+      if ("members" in choice) {
+        members = choice.members.map(member => member.id);
+        options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
+      }
     }
   }
+  if (options.useProjectPlacement) reason += " Using placement from fabric.ts.";
+  if (needs) reason += ` Requires ${needs.terms.join(", ")}.`;
   if (projectReason) reason += " " + projectReason;
   const mode = options.distributed ? "span" : options.preset;
   const placement = options.target ?? mode;
@@ -295,11 +326,19 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     }
     return 0;
   }
+  let cacheEnv: CacheEnvironment | undefined;
+  if (projectCache && options.project) {
+    const directory = options.project;
+    const { ensureProjectCache, projectCacheEnv } = await import("./project-cache.ts");
+    cancelled.throwIfAborted();
+    await ensureProjectCache(directory);
+    cacheEnv = async platform => ({ ...await projectCacheEnv(directory, platform), ...options.request.env });
+  }
   using store = await history();
   const cache = options.image || options.request.root ? await import("./storage.ts") : undefined;
   const policy = cache?.cachePolicy();
   try {
-    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members));
+    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members, cacheEnv));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => console.error("fabric: cache cleanup failed", error.message));
@@ -322,7 +361,7 @@ export function recordReceipt(job: Pick<JobContext, "id" | "update">, receipt: R
 
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
-async function execute(options: ParsedRun, job: JobContext, members?: string[]) {
+async function execute(options: ParsedRun, job: JobContext, members?: string[], cacheEnv?: CacheEnvironment) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
@@ -380,17 +419,19 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[]) 
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
       return await runFleet(requested, reference, architecture, io, { compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
-        ...(members && { members }), ...(options.needs && { needs: options.needs }), project: options.project, stdin: !!options.stdin, job });
+        ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job });
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
+    const requestFor = async (platform: `linux/${string}`) => cacheEnv
+      ? { ...request, env: { ...request.env, ...await cacheEnv(platform) } } : request;
     const imageReceipt = image && { reference: image.reference, identity: image.identity, platform: image.platform };
     job.update({ placement: hostname() });
     const { localNative, localWasm } = await import("./local.ts");
     let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {
       try {
-        native = await localNative(request, io, localMounts, image);
+        native = await localNative(await requestFor(guestPlatform(hostArchitecture)), io, localMounts, image);
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof Error && "stage" in error &&
@@ -407,7 +448,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[]) 
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
-    const result = native ?? await localWasm(request, io, options.project);
+    const result = native ?? await localWasm(await requestFor("linux/arm64"), io, options.project);
     signal.throwIfAborted();
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
