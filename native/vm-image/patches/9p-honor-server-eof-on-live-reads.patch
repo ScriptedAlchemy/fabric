@@ -1,0 +1,17 @@
+Subject: [PATCH] 9p: Honor server EOF when the owner shortens a file
+
+p9_client_read loops until it fills the iterator, receives a zero-byte
+reply, or fails. An unfilled iterator without an error therefore means
+EOF even when the inode still reports the old length. Without HIT_EOF,
+netfs can keep retrying the tail of a partially satisfied direct read.
+
+---
+diff --git a/fs/9p/vfs_addr.c b/fs/9p/vfs_addr.c
+--- a/fs/9p/vfs_addr.c
++++ b/fs/9p/vfs_addr.c
+@@ -91,3 +91,4 @@
+ 		__set_bit(NETFS_SREQ_CLEAR_TAIL, &subreq->flags);
+-	if (pos + total >= i_size_read(rreq->inode))
++	if ((!err && iov_iter_count(&subreq->io_iter)) ||
++	    pos + total >= i_size_read(rreq->inode))
+ 		__set_bit(NETFS_SREQ_HIT_EOF, &subreq->flags);

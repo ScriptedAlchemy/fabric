@@ -38,8 +38,14 @@ export async function projectExport(home: string, directory: string, providers: 
   if (!name.ok) throw new Error(name.error.message);
   const mount: Mount = { export: name.value, at: "/workspace", mode };
   const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3_600_000 }, publicationId);
+  const closed = new Promise<void>(resolve => {
+    if (response.destroyed) resolve();
+    else response.once("close", resolve);
+  });
+  response.resume();
   return {
     mount,
+    closed,
     async [Symbol.asyncDispose]() {
       try { await withdrawExport(home, name.value, publicationId); }
       finally { response.destroy(); }

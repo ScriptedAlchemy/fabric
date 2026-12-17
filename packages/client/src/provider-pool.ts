@@ -61,6 +61,7 @@ interface ScheduleOptions {
   onRootTransfer?: (transfer: DataTransfer & { provider: string; bytes: number; transferMs: number; buildMs: number; kind: "archive" | "image" }) => void;
   onEvent?: (index: number, event: JobEvent) => unknown;
   onStdin?: (index: number, writer: PeerJobWriter) => void;
+  admission?: FleetAdmission;
   /** Synchronously observes each terminal result, in completion order. Observer exceptions are ignored. */
   onSettled?: (job: ScheduledJob) => void;
 }
@@ -92,13 +93,27 @@ async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSig
   throw failure instanceof Unavailable ? failure.cause : failure;
 }
 
+export type FleetFit = {
+  [Key in "cpus" | "memoryMiB" | "architecture" | "backend" | "network" | "root"]?: GuestJob[Key] | undefined;
+};
+
+type Placement = NonNullable<ReturnType<typeof placeFleetJob>>;
+
+/** Coordinates one submission with other submitters. A turn ends at admission or when the attempt gives up. */
+export interface FleetAdmission {
+  select(job: FleetFit, targets: readonly ProviderId[],
+    fits: (target: ProviderId, job: FleetFit) => boolean,
+    place: (blocked: ReadonlySet<ProviderId>) => Placement | undefined,
+    remaining: () => number): { placement: Placement; release(admitted: boolean): Promise<void> } | undefined;
+}
+
 const defaultMemory = (maximum: number) => Math.min(2048, maximum);
 
-function holdsRoot(job: GuestJob, offer: Offer) {
+function holdsRoot(job: FleetFit, offer: Offer) {
   return job.root !== undefined && offer.roots?.cached.includes(job.root.sha256) === true;
 }
 
-function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
+function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const { capabilities } = view;
   if (job.network === "direct" && capabilities.directNetworking !== true) {
     return { why: "Direct guest networking is disabled on this provider. Start it with --allow-guest-network to enable it" };
@@ -288,8 +303,9 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, admission }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
+    if (admission && (jobs.length !== 1 || span)) throw new TypeError("A fleet admission turn needs one non-Span guest");
     const localLinks = this.self && declaredLinks(this.self);
     const imageOnly = rootRdma && rootBuilder && localLinks ? (offer: RootRdmaOffer, id: ProviderId) => {
       const target = this.registry.target(id);
@@ -358,7 +374,8 @@ export class EnrolledProviderPool {
     };
 
     /** One admission attempt. Its reservation lasts until pre-dispatch is abandoned or the guest settles. */
-    const attempt = (work: Queued, view: ReadyProviderView, reservation: Reservation) => Effect.gen(function*() {
+    const attempt = (work: Queued, view: ReadyProviderView, reservation: Reservation,
+      turn?: NonNullable<ReturnType<FleetAdmission["select"]>>) => Effect.gen(function*() {
       const provider = providerIdentity(view);
       const started = performance.now();
       const finish = (outcome: ScheduledJob["outcome"]) => complete({ index: work.index, provider, outcome,
@@ -420,7 +437,10 @@ export class EnrolledProviderPool {
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
       const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
         if (stop.aborted) return;
-        if (event.type === "accepted") reservation.accepted = true;
+        if (event.type === "accepted") {
+          reservation.accepted = true;
+          if (turn) return turn.release(true).then(() => onEvent?.(work.index, event));
+        }
         return onEvent?.(work.index, event);
       }, { id: id.value, grants, ...(span && { span }), ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) });
       const outcome = yield* (span
@@ -431,7 +451,10 @@ export class EnrolledProviderPool {
         return retry("refused", why);
       }
       finish(outcome);
-    }).pipe(Effect.ensuring(Effect.sync(() => { reserved.delete(reservation); })));
+    }).pipe(Effect.ensuring(Effect.promise(async () => {
+      try { await turn?.release(false); }
+      finally { reserved.delete(reservation); }
+    })));
 
     const queue = Effect.gen(function*() {
       // Attempts belong to this scope: the caller's abort interrupts them all, and a defect in one fails the schedule.
@@ -464,9 +487,21 @@ export class EnrolledProviderPool {
               if (remaining() <= 0) break;
               const now = performance.now();
               const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
-              const { mountable } = work;
-              const placement = placeFleetJob(work.job, mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers,
-                reservations, coolingDown, imageOnly);
+              const { job, mountable } = work;
+              const eligible = mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers;
+              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob(job, eligible, reservations, blocked, imageOnly);
+              const turn = admission && (() => {
+                const targets = new Map(eligible.flatMap(view => {
+                  const id = view.capabilities.id;
+                  return coolingDown.has(id) || job.where.kind === "provider" && job.where.id !== id ? [] : [[id, view] as const];
+                }));
+                const { cpus, memoryMiB, architecture, backend, network, root } = job;
+                return admission.select({ cpus, memoryMiB, architecture, backend, network, root }, [...targets.keys()], (id, contender) => {
+                  const view = targets.get(id);
+                  return view !== undefined && fit(contender, view, view.offer).why === undefined;
+                }, blocked => place(new Set([...coolingDown, ...blocked])), remaining);
+              })();
+              const placement = admission ? turn?.placement : place(coolingDown);
               if (!placement) continue;
               const { view, offer, cpus, memoryMiB } = placement;
               const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false,
@@ -474,7 +509,7 @@ export class EnrolledProviderPool {
               pending.delete(index);
               reservations.push(reservation);
               reserved.add(reservation);
-              yield* FiberSet.run(attempts, attempt(work, view, reservation));
+              yield* FiberSet.run(attempts, attempt(work, view, reservation, turn));
             }
           }
         }

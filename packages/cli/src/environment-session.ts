@@ -13,8 +13,10 @@ import { privateWrite } from "@fabric/provider/provider-identity";
 import { validPublicationId, withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
 import { assertDirectNetworkingConsent } from "./fleet.ts";
+import { shellDispatch } from "./environment-dispatch.ts";
+import { EnvironmentShell } from "./environment-shell.ts";
 import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory, workspaceGitEnv } from "./environment-store.ts";
-import { frames } from "./environment-terminal.ts";
+import { frames, shellDetached } from "./environment-terminal.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import type { JobContext } from "./jobs.ts";
 import { writeOutput } from "./output.ts";
@@ -102,15 +104,20 @@ export async function stopSession(home: string, path: string, record: Environmen
       if (!disconnected(error)) throw error;
     }
   }
-  await recoverSession(home, path, record);
+  await recoverSession(home, path, record, "stop");
 }
 
-export async function recoverSession(home: string, path: string, record: EnvironmentRecord) {
+export async function recoverSession(home: string, path: string, record: EnvironmentRecord, action: "start" | "stop") {
   using lease = requireLock(join(path, "runtime.sqlite"), `The session for ${record.name} is still active. Retry fabric env stop ${record.name}.`);
-  if (await interruptedSession(path, record)) {
+  const owner = await sessionOwner(path, record);
+  if (owner) {
+    if (action === "start" && !owner.publicationId) {
+      throw new Error(`The previous session was interrupted without a publication ID. Run fabric env stop ${record.name} before restarting.`);
+    }
     await withdrawWorkspace(home, path, record, publicationId => withdrawExport(home, "env-" + record.id, publicationId));
   }
   await clearSocket(path);
+  return !!owner;
 }
 
 export async function guestSession(home: string, path: string, record: EnvironmentRecord, signal: AbortSignal) {
@@ -166,12 +173,13 @@ export async function guestSession(home: string, path: string, record: Environme
       ...(image && { image, deadlineMs: 900_000 }) }, {
       id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
-    return { run: span.run, ended: span.ended(), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
+    return { run: span.run, ended: Promise.race([span.ended(), publication.closed]), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
   } catch (error) { await resources.disposeAsync(); throw error; }
 }
 
 type Session = { run: OpenSpan["run"]; ended?: Promise<void>; provider?: string; close(): Promise<void> };
 
+export class EnvironmentRefused extends Error {}
 export class EnvironmentOutcomeUnknown extends Error {}
 
 function finishCommand(bytes: Buffer, job?: JobContext) {
@@ -206,7 +214,7 @@ function finishCommand(bytes: Buffer, job?: JobContext) {
   return value.code;
 }
 
-async function runRequest(req: IncomingMessage, res: ServerResponse, session: Session, signal: AbortSignal, record: EnvironmentRecord) {
+async function readCommand(req: IncomingMessage) {
   const input = req.iterator({ destroyOnReturn: false });
   const chunks: Buffer[] = [];
   let rest: Buffer | undefined, total = 0;
@@ -226,6 +234,40 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
   if (!Array.isArray(argv) || !argv.length || !argv[0] || !argv.every(arg => typeof arg === "string" && !arg.includes("\0"))) {
     throw new Error("Expected a guest command and arguments.");
   }
+  async function* stdin() {
+    if (rest?.length) yield rest;
+    for await (const bytes of { [Symbol.asyncIterator]: () => input }) yield Buffer.from(bytes);
+  }
+  return { argv, input, stdin };
+}
+
+function commandHeaders(res: ServerResponse, session: Session) {
+  res.writeHead(200, { "Content-Type": "application/octet-stream", ...(session.provider && { "x-fabric-provider": encodeURIComponent(session.provider) }) });
+  res.flushHeaders();
+}
+
+function commandReceipt(result: Awaited<ReturnType<Session["run"]>>, provider?: string) {
+  let cpuMs: number | null = null, maxRssKiB: number | null = null;
+  const byProvider = new Map<string, { provider: string; processes: number; successfulProcesses: number }>();
+  for (const process of result.processes) {
+    const { id, name } = process.provider;
+    const counts = byProvider.get(id) ?? { provider: name, processes: 0, successfulProcesses: 0 };
+    counts.processes++;
+    if ("status" in process.exit && process.exit.status === 0) counts.successfulProcesses++;
+    byProvider.set(id, counts);
+    if (process.userMs !== null && process.systemMs !== null) cpuMs = (cpuMs ?? 0) + process.userMs + process.systemMs;
+    if (process.maxRssKiB !== null) maxRssKiB = Math.max(maxRssKiB ?? 0, process.maxRssKiB);
+  }
+  return Buffer.from(JSON.stringify({
+    code: result.exitCode ?? (result.signal ? 128 + result.signal : null),
+    ...(result.neverStarted && { neverStarted: true }),
+    ...(result.error && { error: result.error.slice(0, 4096) }),
+    processes: result.processes.length, cpuMs, maxRssKiB, provider, byProvider: [...byProvider.values()], signal: result.signal,
+  }));
+}
+
+async function runRequest(req: IncomingMessage, res: ServerResponse, session: Session, signal: AbortSignal, record: EnvironmentRecord) {
+  const { argv, input, stdin: commandInput } = await readCommand(req);
   const stop = new AbortController();
   const disconnect = () => stop.abort(new Error("Environment command disconnected."));
   res.once("close", disconnect);
@@ -233,40 +275,40 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
   const runSignal = AbortSignal.any([signal, stop.signal]);
   runSignal.throwIfAborted();
   async function* stdin() {
-    if (rest?.length) yield rest;
     // An input error would fail the whole Span. A broken request cancels only its command.
-    try {
-      for await (const bytes of { [Symbol.asyncIterator]: () => input }) yield Buffer.from(bytes);
-    } catch { disconnect(); }
+    try { yield* commandInput(); } catch { disconnect(); }
   }
   async function frame(kind: number, bytes: Uint8Array) {
     for (const data of frames(kind, bytes)) await writeOutput(res, data, runSignal);
   }
-  res.writeHead(200, { "Content-Type": "application/octet-stream", ...(session.provider && { "x-fabric-provider": encodeURIComponent(session.provider) }) });
-  res.flushHeaders();
+  commandHeaders(res, session);
   try {
-    const result = await session.run(argv[0], argv.slice(1), { cwd: "/workspace", signal: runSignal, ...(record.source && { env: workspaceGitEnv(record) }),
+    const result = await session.run(argv[0]!, argv.slice(1), { cwd: "/workspace", signal: runSignal, ...(record.source && { env: workspaceGitEnv(record) }),
       ...(req.headers["x-fabric-stdin"] === "1" && { stdin: stdin() }), onStdout: b => frame(1, b), onStderr: b => frame(2, b) });
     if (result.error && result.neverStarted) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
-    let cpuMs: number | null = null, maxRssKiB: number | null = null;
-    const byProvider = new Map<string, { provider: string; processes: number; successfulProcesses: number }>();
-    for (const process of result.processes) {
-      const { id, name } = process.provider;
-      const counts = byProvider.get(id) ?? { provider: name, processes: 0, successfulProcesses: 0 };
-      counts.processes++;
-      if ("status" in process.exit && process.exit.status === 0) counts.successfulProcesses++;
-      byProvider.set(id, counts);
-      if (process.userMs !== null && process.systemMs !== null) cpuMs = (cpuMs ?? 0) + process.userMs + process.systemMs;
-      if (process.maxRssKiB !== null) maxRssKiB = Math.max(maxRssKiB ?? 0, process.maxRssKiB);
-    }
-    await frame(3, Buffer.from(JSON.stringify({
-      code: result.exitCode ?? (result.signal ? 128 + result.signal : null),
-      ...(result.neverStarted && { neverStarted: true }),
-      ...(result.error && { error: result.error.slice(0, 4096) }),
-      processes: result.processes.length, cpuMs, maxRssKiB, provider: session.provider, byProvider: [...byProvider.values()], signal: result.signal,
-    })));
+    await frame(3, commandReceipt(result, session.provider));
     res.end();
   } finally { await input.return?.(); }
+}
+
+async function runShell(shell: EnvironmentShell, session: Session, record: EnvironmentRecord, argv: string[], signal: AbortSignal) {
+  const exit = new AbortController();
+  const runSignal = AbortSignal.any([signal, exit.signal]);
+  let bridge: ReturnType<typeof shellDispatch> | undefined;
+  let result: Awaited<ReturnType<Session["run"]>>;
+  try {
+    if (record.dispatch === true) bridge = shellDispatch(record.name, frame => writeOutput(shell.stdin, frame, runSignal), runSignal);
+    result = await session.run("/run/fabric-span/agent", [bridge ? "dev-terminal" : "terminal", ...argv, "/bin/sh", "-i"], {
+      cwd: "/workspace", signal: runSignal, ...(record.source && { env: workspaceGitEnv(record) }), stdin: shell.stdin,
+      onStdout: bytes => shell.output(1, bytes), onStderr: bytes => shell.output(2, bridge ? bridge.stderr(bytes) : bytes),
+    });
+  } finally {
+    exit.abort();
+    shell.stdin.destroy();
+    await bridge?.settled();
+  }
+  if (result.error && result.neverStarted) await shell.output(2, Buffer.from(`fabric: ${result.error}\n`));
+  return commandReceipt(result, session.provider);
 }
 
 export async function serveEnvironment(path: string, identity: string, signal: AbortSignal,
@@ -283,6 +325,8 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   let stopping = false;
   let stopResponse: ServerResponse | undefined;
   let activeCommands = 0;
+  let shell: EnvironmentShell | undefined;
+  let shellRun: Promise<void> | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const clearIdleTimer = () => {
     if (idleTimer !== undefined) clearTimeout(idleTimer);
@@ -300,10 +344,10 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   };
   const armIdleTimer = () => {
     clearIdleTimer();
-    if (record.idleTimeoutMs === undefined || stopping || signal.aborted || stop.signal.aborted) return;
+    if (record.idleTimeoutMs === undefined || stopping || signal.aborted || stop.signal.aborted || activeCommands || shell?.attached) return;
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
-      if (activeCommands === 0) beginStop();
+      if (activeCommands === 0 && !shell?.attached) beginStop();
     }, record.idleTimeoutMs);
     idleTimer.unref?.();
   };
@@ -325,7 +369,31 @@ export async function serveEnvironment(path: string, identity: string, signal: A
       }
       if (stopping || stop.signal.aborted) { res.writeHead(409).end(`Environment ${record.name} is stopping.`); return; }
       if (req.method === "GET" && req.url === "/ready") { res.end("ready"); return; }
+      if (req.method === "POST" && req.url === "/shell") {
+        const { argv, stdin } = await readCommand(req);
+        if (res.destroyed) return;
+        if (stopping) { res.writeHead(409).end(`Environment ${record.name} is stopping.`); return; }
+        if (shell?.attached) { res.writeHead(409).end(`A client is already attached to the shell for ${record.name}.`); return; }
+        if (activeCommands) { res.writeHead(409).end(`An environment command is active in ${record.name}.`); return; }
+        const rows = Number(argv[0]), columns = Number(argv[1]);
+        if (argv.length !== 3 || !argv[2] || ![rows, columns].every(value => Number.isInteger(value) && value >= 1 && value <= 65535)) {
+          throw new Error("Expected terminal rows, columns and TERM.");
+        }
+        const reattach = shell !== undefined;
+        const current = shell ??= new EnvironmentShell();
+        clearIdleTimer();
+        commandHeaders(res, session);
+        current.attach(res, stdin(), stop.signal, reattach ? [rows, columns] : undefined, () => {
+          if (shell === current) armIdleTimer();
+        });
+        if (!reattach) shellRun = runShell(current, session, record, argv, stop.signal).finally(() => {
+          shell = undefined;
+          if (current.attached) armIdleTimer();
+        }).then(receipt => current.finish(receipt)).catch(() => current.fail());
+        return;
+      }
       if (req.method !== "POST" || req.url !== "/exec") { res.writeHead(409).end(); return; }
+      if (shell) { res.writeHead(409).end(`The shell for ${record.name} is active. Exit the shell before running fabric env exec.`); return; }
       beginCommand();
       let commandSettled = false;
       const finishCommand = () => {
@@ -371,7 +439,7 @@ export async function serveEnvironment(path: string, identity: string, signal: A
     dropClients();
     // During provider loss, a concurrent stop can still join the cleanup and learn its outcome.
     try {
-      await session.close();
+      await session.close().finally(() => shellRun);
     } catch (error) { stopResponse?.writeHead(500).end(errText(error)); throw error; }
     finally {
       const closed = new Promise<void>(accept => server.close(() => accept()));
@@ -383,10 +451,13 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   }
 }
 
-export async function requestEnvironment(path: string, identity: string, action: "ready" | "stop" | "exec", signal: AbortSignal,
+export async function requestEnvironment(path: string, identity: string, action: "ready" | "stop" | "exec" | "shell", signal: AbortSignal,
   argv: readonly string[] = [], input?: NodeJS.ReadableStream, stdout: Writable = process.stdout, stderr: Writable = process.stderr, job?: JobContext) {
+  const isDetach = () => action === "shell" && signal.reason === shellDetached;
+  const detached = () => { job?.update({ state: "detached" }); return 0; };
+  if (isDetach()) return detached();
   signal.throwIfAborted();
-  const command = action === "exec" ? Buffer.from(JSON.stringify(argv) + "\n") : undefined;
+  const command = action === "exec" || action === "shell" ? Buffer.from(JSON.stringify(argv) + "\n") : undefined;
   if (command && command.length > maxCommandBytes) throw new Error("Environment command exceeds 1 MiB.");
   await using address = await runtimeAddress(path);
   const req = request({ method: action === "ready" ? "GET" : "POST", socketPath: address.path, path: "/" + action, agent: false,
@@ -403,7 +474,7 @@ export async function requestEnvironment(path: string, identity: string, action:
     input?.once("error", inputFailed);
     if (input) input.pipe(req); else req.end();
     const res = await response;
-    if (res.statusCode !== 200 || action !== "exec") {
+    if (res.statusCode !== 200 || !command) {
       refused = res.statusCode === 400 || res.statusCode === 403 || res.statusCode === 409;
       const chunks: Buffer[] = [];
       for await (const bytes of res) chunks.push(bytes);
@@ -438,9 +509,11 @@ export async function requestEnvironment(path: string, identity: string, action:
     if (!result || pending.length) throw new Error("Incomplete environment response.");
     return finishCommand(result, job);
   } catch (error) {
+    if (isDetach()) return detached();
     signal.throwIfAborted();
     if (error instanceof EnvironmentOutcomeUnknown) throw error;
-    if (action === "exec" && sent && !refused) {
+    if (command && refused) throw new EnvironmentRefused(errText(error), { cause: error });
+    if (command && sent) {
       throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${errText(error)}). Check for side effects before retrying.`, { cause: error });
     }
     if (action !== "stop" && disconnected(error)) {

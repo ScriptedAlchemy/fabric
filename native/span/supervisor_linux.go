@@ -653,6 +653,9 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	if n.Nr == nrExecveat && int32(n.Args[0]) != atFdcwd && !path.IsAbs(file) {
 		return local(ReasonExecAt)
 	}
+	if isDevTerminalHelper(tid, file) {
+		return local(ReasonAgent)
+	}
 	// An exec after setuid past RLIMIT_NPROC fails with EAGAIN before the open.
 	if flags, err := taskFlags(tid); err != nil || flags&pfNprocExceeded != 0 {
 		return local(ReasonNproc)
@@ -711,6 +714,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	if !allText(program, cwd) || !allText(argv...) || !allText(env...) {
 		return local(ReasonNotText)
 	}
+	env = remoteTerminalEnv(env)
 	if strings.HasPrefix(resolved, "/dev/shm/") || mentionsPath("/dev/shm", cwd, program, argv, env) {
 		return local(ReasonDevShm)
 	}

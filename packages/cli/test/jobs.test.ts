@@ -78,6 +78,21 @@ test("readers recognize an abandoned job even when another process holds its PID
   });
 });
 
+test("an attachment cannot claim to cancel the persistent shell", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-terminal-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  let id = "";
+  await store.track({ ...spec, terminal: "work" }, t.signal, async job => {
+    id = job.id;
+    assert.throws(() => store.cancel(id), /fabric env stop work/);
+    job.update({ state: "detached" });
+    return 0;
+  });
+  assert.equal(store.find(id).state, "detached");
+  assert.equal(store.find(id).exitCode, undefined);
+});
+
 test("a second CLI can inspect, read binary output and cancel only its selected live job", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-history-"));
   t.after(() => rm(home, { recursive: true, force: true }));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID, X509Certificate, createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -28,6 +28,7 @@ import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { guestSession, interruptedSession } from "../packages/cli/src/environment-session.ts";
 import { createEntry, entryPath } from "../packages/cli/src/environment-store.ts";
 import { openFleet } from "../packages/cli/src/fleet.ts";
+import { fleetAdmission } from "../packages/cli/src/fleet-admission.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { guestArchitecture } from "@fabric/contract";
 
@@ -76,6 +77,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       assert.ok(["fixture", "wait", "hold", "/bin/sh"].includes(command));
       if (command === "/bin/sh") assert.deepEqual(args, ["-c", "echo fixture"]);
       runs.push(command);
+      starts.emit("guest", command);
       if (command === "wait") {
         onEvent({ type: "booted" });
         await delay(5_000, undefined, { signal });
@@ -865,8 +867,8 @@ for (const accepted of [false, true]) {
 }
 
 for (const accepted of [false, true]) {
-  test(`fleet does not replay a direct guest after ${accepted ? "a lost run" : "an uncertain submission"}`, { timeout: 10_000 }, async t => {
-    const { seed, reader, member } = await enrollment(t, { allowGuestNetwork: true });
+  test(`fleet does not replay a direct project guest after ${accepted ? "a lost run" : "an uncertain submission"}`, { timeout: 10_000 }, async t => {
+    const { dir, seed, reader, member } = await enrollment(t, { allowGuestNetwork: true });
     const beta = await member("beta", ["guest-jobs"], {}, { allowGuestNetwork: true, cpus: 2 });
     const departing = Promise.withResolvers();
     let session;
@@ -875,9 +877,10 @@ for (const accepted of [false, true]) {
       if (!accepted) departing.resolve();
     });
     const fleet = pool(reader);
+    await using admission = await fleetAdmission(dir, await directory(t));
     await fleet.registry.refresh();
     const batch = fleet.schedule([guest("hold", undefined, { network: "direct" })], {
-      signal: t.signal,
+      signal: t.signal, admission,
       onEvent(_index, event) { if (accepted && event.type === "accepted") departing.resolve(); },
     });
     await departing.promise;
@@ -1048,6 +1051,37 @@ test("fleet scheduleMany notifies refusals and queue expiry while an accepted gu
   const results = await batch;
   assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, "done"], [1, "refused"], [2, "queued"]]);
   assert.deepEqual(notifications, [results[1], results[2], results[0]]);
+});
+
+test("project admission releases its turn while the accepted guest is still running", { skip: unixSocketUnavailable }, async t => {
+  const { dir, seed, authority } = await enrollment(t, { cpus: 2 });
+  await enrolledControl(t, dir, seed.address.url, { seed: seed.address, self: authority.self });
+  const [projectA, projectB] = [join(dir, "project-a"), join(dir, "project-b")];
+  await Promise.all([mkdir(projectA), mkdir(projectB)]);
+  await using fleet = await openFleet({ home: dir, roots: false, signal: t.signal });
+  const accepted = Promise.withResolvers();
+  const started = once(seed.starts, "guest");
+  const first = fleet.schedule({ command: ["hold"], size: {} }, {
+    signal: t.signal, project: projectA, onEvent(event) { if (event.type === "accepted") accepted.resolve(); },
+  });
+  try {
+    await Promise.race([Promise.all([accepted.promise, started]), first.then(() => assert.fail("Held guest finished before admission"))]);
+    const stop = new AbortController();
+    const waiting = fleet.schedule({ command: ["fixture"], size: { cpus: 2 } }, { signal: stop.signal, project: projectA });
+    try {
+      const second = await fleet.schedule({ command: ["fixture"], size: {} }, { signal: t.signal, project: projectB });
+      assert.equal(second.outcome.status, "done");
+      assert.equal(seed.server.active.size, 1);
+      assert.deepEqual(seed.runs, ["hold", "fixture"]);
+    } finally {
+      const reason = new Error("cancel the queued check");
+      stop.abort(reason);
+      await assert.rejects(waiting, error => error === reason);
+    }
+  } finally {
+    seed.release();
+  }
+  assert.equal((await first).outcome.status, "done");
 });
 
 test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {

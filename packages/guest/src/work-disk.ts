@@ -60,7 +60,17 @@ export async function releaseWorkDisk(disk: WorkDisk) {
   try {
     const owned = ownedDisks.get(disk);
     if (!owned) await rm(disk.path, { force: true });
-    else unlinkOwned(owned.path, owned);
+    else if (process.platform !== "darwin") unlinkOwned(owned.path, owned);
+    else {
+      const { path } = owned;
+      if (!sameIdentity(lstatSync(path, { bigint: true, throwIfNoEntry: false }), owned)) return;
+      // APFS reclaims the blocks on the last close, which can block mount lease renewal.
+      await using file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(error => {
+        if (sameIdentity(lstatSync(path, { bigint: true, throwIfNoEntry: false }), owned)) throw error;
+        return undefined;
+      });
+      if (file && sameIdentity(await file.stat({ bigint: true }), owned)) unlinkOwned(path, owned);
+    }
   }
   catch (error) { process.emitWarning(new Error(`Could not remove the work disk ${disk.path}`, { cause: error })); }
 }

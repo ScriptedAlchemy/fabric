@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { mainModule } from "./build-dir.ts";
-import { active, EnvironmentOutcomeUnknown, guestSession, interruptedSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
+import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, guestSession, interruptedSession, recoverSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
 import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import { shellTerminal } from "./environment-terminal.ts";
@@ -26,7 +26,9 @@ async function startSession(directory: string, record: EnvironmentRecord, signal
     await requestEnvironment(directory, record.id, "ready", signal);
     return;
   }
-  if (await interruptedSession(directory, record)) throw new Error(`The previous session was interrupted. Run fabric env stop ${record.name} to withdraw its workspace export before restarting.`);
+  if (await recoverSession(fabricHome(), directory, record, "start")) {
+    process.stderr.write(`fabric: Released the interrupted session for ${record.name}. Starting a fresh guest without replaying commands.\n`);
+  }
   signal.throwIfAborted();
   const child = fork(mainModule, ["env", "_serve", record.name, record.id], {
     stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true, execArgv: [],
@@ -87,9 +89,14 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" },
     base: { type: "string" }, placement: { type: "string" }, live: { type: "string" }, git: { type: "string", multiple: true }, fleet: { type: "boolean" },
     span: { type: "boolean" }, provider: { type: "string", multiple: true },
-    requires: { type: "string", multiple: true },
+    requires: { type: "string", multiple: true }, "allow-dispatch": { type: "boolean" },
     cpus: { type: "string" }, "memory-mib": { type: "string" }, "idle-timeout": { type: "string" }, network: { type: "string" },
   } });
+  if (dev && !positionals.length) {
+    const root = await projectDirectory(".");
+    const slug = basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 34);
+    positionals.push(`dev-${slug}-${createHash("sha256").update(root).digest("hex").slice(0, 9)}`);
+  }
   count(positionals, 1);
   if (values.span && values.fleet) throw new UsageError("Choose --fleet or --span.");
   if ([values.live, values.git, values.from].filter(v => v !== undefined).length > 1 ||
@@ -140,7 +147,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     placement, members, requires, source, provider, image: values.image ?? profile?.image, backend: values.backend,
     cpus: values.cpus === undefined ? profile?.cpus : Number(values.cpus),
     memoryMiB: values["memory-mib"] === undefined ? profile?.memoryMiB : Number(values["memory-mib"]),
-    idleTimeoutMs, ...(values.network !== undefined && { network: values.network }),
+    idleTimeoutMs, dispatch: values["allow-dispatch"], ...(values.network !== undefined && { network: values.network }),
   });
   if (previous) {
     for (const [key, value] of Object.entries(config)) {
@@ -278,8 +285,10 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
   const record = await readRecord(path).catch(notDispatched);
   if (expectedId && record.id !== expectedId) throw new Error("This environment has been replaced.");
   const workload = createHash("sha256").update(JSON.stringify([record.id, command])).digest("hex");
+  const interactive = action === "shell" && process.stdin.isTTY && process.stdout.isTTY;
   using store = await history().catch(notDispatched);
   return await store.track({
+    ...(interactive && { terminal: name }),
     program: basename(command[0]!), placement: record.provider ?? record.placement ?? "local provider", workload, network: record.network ?? "isolated",
     reason: `The command runs in named environment ${name} on its selected provider.`,
     requested: { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) },
@@ -290,17 +299,18 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
       if ((await readRecord(path)).id !== record.id) throw new Error("This environment has been replaced.");
       await startSession(path, record, job.signal);
     } catch (error) { notDispatched(error); }
-    using terminal = action === "shell" && process.stdin.isTTY && process.stdout.isTTY
+    using terminal = interactive
       ? shellTerminal(process.stdin, process.stdout, process.env.TERM || "xterm") : undefined;
     try {
-      const argv = terminal?.command ?? command;
       const verified = record.source?.kind === "git" && action === "exec"
-        ? (await import("./environment-check.ts")).workspaceCommand(record, [argv[0]!, ...argv.slice(1)]) : argv;
-      const code = await requestEnvironment(path, record.id, "exec", job.signal, verified,
+        ? (await import("./environment-check.ts")).workspaceCommand(record, [command[0]!, ...command.slice(1)]) : command;
+      const requestSignal = terminal ? AbortSignal.any([job.signal, terminal.signal]) : job.signal;
+      const code = await requestEnvironment(path, record.id, terminal ? "shell" : "exec", requestSignal, terminal?.argv ?? verified,
         terminal?.bytes ?? (stdin ? process.stdin : undefined), process.stdout, process.stderr, job);
       if (ticket !== undefined) writeSync(reportFd, environmentExecEnded + "\n");
       return code;
     } catch (error) {
+      if (error instanceof EnvironmentRefused) notDispatched(error);
       if (!(error instanceof EnvironmentOutcomeUnknown)) throw error;
       job.update({ state: "unknown", problem: error.message });
       writeSync(reportFd, `fabric: ${error.message}\n`);

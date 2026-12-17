@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, watch, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
-import { checkWorkDiskTools, defaultWorkDiskMiB, openWorkDisks, parseWorkDiskMiB, releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
+import { checkWorkDiskTools, defaultWorkDiskMiB, openWorkDisks, parseWorkDiskMiB, pinWorkDisk, releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 
 const MiB = 2 ** 20;
 const size = 32;
@@ -44,6 +44,29 @@ function bounded(directory, capacity) {
     return capacity - used;
   };
 }
+
+test("work disk release preserves a replacement and can be repeated on the original", {
+  skip: process.platform === "darwin" ? false : skip,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-release-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "disk.img");
+  const moved = join(directory, "moved.img");
+  const bytes = Buffer.alloc(4096, 1);
+  const disk = { path, bytes: bytes.length, filesystem: { madeBy: "guest" } };
+  await writeFile(path, bytes, { mode: 0o600 });
+  await (await pinWorkDisk(disk)).file.close();
+  // Linux unlinks immediately. On APFS a replacement can arrive while release opens the disk.
+  const pending = process.platform === "darwin" ? releaseWorkDisk(disk) : undefined;
+  renameSync(path, moved);
+  writeFileSync(path, "replacement");
+  await (pending ?? releaseWorkDisk(disk));
+  assert.equal(await readFile(path, "utf8"), "replacement");
+  assert.deepEqual(await readFile(moved), bytes);
+  await rename(moved, path);
+  await Promise.all([releaseWorkDisk(disk), releaseWorkDisk(disk)]);
+  assert.deepEqual(await readdir(directory), []);
+});
 
 test("a work disk is a private file with every block allocated and the ext4 filesystem its host names", { skip }, async t => {
   const { directory, disks } = await store(t);

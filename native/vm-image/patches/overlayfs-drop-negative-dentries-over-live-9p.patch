@@ -1,0 +1,57 @@
+Subject: [PATCH] overlayfs: Drop negative dentries over live 9p
+
+Uncached 9p discards negative dentries when the last reference is
+released. Overlayfs can cache a negative dentry of its own indefinitely
+because there is no backing dentry to inherit revalidation from. A name
+created on the server after a miss then remains absent from the overlay.
+
+Discard negative overlay dentries after an uncached 9p lower misses.
+Keep the ordinary lookup path for whiteouts and positive entries.
+
+---
+diff --git a/fs/overlayfs/namei.c b/fs/overlayfs/namei.c
+--- a/fs/overlayfs/namei.c
++++ b/fs/overlayfs/namei.c
+@@ -12,6 +12,7 @@
+ #include <linux/ratelimit.h>
+ #include <linux/mount.h>
+ #include <linux/exportfs.h>
++#include <linux/magic.h>
+ #include "overlayfs.h"
+ 
+ #include "../internal.h"	/* for vfs_path_lookup */
+@@ -1057,6 +1058,7 @@
+ 	unsigned int ctr = 0;
+ 	struct inode *inode = NULL;
+ 	bool upperopaque = false;
++	bool live_9p_miss = false;
+ 	char *upperredirect = NULL;
+ 	struct dentry *this;
+ 	unsigned int i;
+@@ -1141,8 +1143,12 @@
+ 		if (err)
+ 			goto out_put;
+ 
+-		if (!this)
++		if (!this) {
++			if (!d.stop && lower.dentry->d_sb->s_magic == V9FS_MAGIC &&
++			    !ovl_dentry_remote(lower.dentry))
++				live_9p_miss = true;
+ 			continue;
++		}
+ 
+ 		if ((uppermetacopy || d.metacopy) && !ofs->config.metacopy) {
+ 			dput(this);
+@@ -1357,6 +1363,12 @@
+ 	}
+ 
+ 	ovl_dentry_init_reval(dentry, upperdentry, OVL_I_E(inode));
++	if (!inode && live_9p_miss) {
++		/* The server can create this name without notifying overlayfs. */
++		spin_lock(&dentry->d_lock);
++		dentry->d_flags |= DCACHE_DONTCACHE;
++		spin_unlock(&dentry->d_lock);
++	}
+ 
+ 	revert_creds(old_cred);
+ 	if (origin_path) {

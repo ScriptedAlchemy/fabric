@@ -80,7 +80,7 @@ const synopsis = `Usage
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]
   fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL
-  fabric dev NAME [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]
+  fabric dev [NAME] [--allow-dispatch] [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]
   fabric submit [RUN OPTIONS] COMMAND [ARG ...]
   fabric submit --env-name NAME -- COMMAND [ARG ...]
   fabric submit --check NAME [--on PROVIDER] [--base REF] -- COMMAND [ARG ...]
@@ -125,7 +125,7 @@ const guides: Record<string, string> = {
   call: "Call an approved task using --pin or FABRIC_PIN. --from selects the release provider. The scheduler places the job. Pass task inputs after --, e.g. fabric call train -- --dataset exp-42. --dry-run reads metadata only. A real call runs trusted JavaScript as you. --project grants read-write access. --workspace uses an approved host workspace.",
   on: "Match all terms, separated by commas or spaces. Use arm, x64, linux, native, wasm, host=linux or host=macos. No files are shared unless requested. --project DIR shares DIR read-write. Use fabric run --on NAME to pin a provider.\nFor native macOS tools or CUDA, pass an approved --workspace NAME. Host commands have the provider user's permissions. CUDA checks Python 3 and the driver. With --image, Docker uses the provider's cached image and NVIDIA device 0.\nExamples\n  fabric on arm host=linux --cpus 4 -- uname -m\n  fabric on macos arm --workspace app -- xcodebuild -version\n  fabric on cuda --workspace train --image train:local -- python3 train.py",
 
-  dev: "On first use mount the current directory read-write, including hidden files, in a named environment. Pass --span for at least two members or --fleet for one. Use --provider twice or more to restrict a Span. Reconnect from the same directory with fabric dev NAME. Use --placement project alone to select providers from the project export in fabric.ts. Use fabric env stop NAME to release capacity. For linked worktrees use fabric env create NAME --git . instead.",
+  dev: "On first use mount the current directory read-write, including hidden files, in a named environment. Pass --span for at least two members or --fleet for one. Use --provider twice or more to restrict a Span. Omit NAME to reuse a name derived from this directory. Detach with Ctrl-] and run the same command to reattach. --allow-dispatch lets guest programs run private checks of this workspace across the enrolled fleet via fabric on TERMS -- COMMAND. Use --placement project alone to select providers from the project export in fabric.ts. Use fabric env stop NAME to release capacity. For linked worktrees use fabric env create NAME --git . instead.",
   submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. The submitting machine must remain online.",
   wait: "Wait for a submitted job by ID and return its exit status. Interrupting wait leaves the job running.",
   quiet: "Temporarily decline new jobs on this provider. Existing jobs continue. Example: fabric quiet 30m.",
@@ -141,7 +141,7 @@ const guides: Record<string, string> = {
   ps: "List recent and active jobs submitted from this Fabric home. A unique job ID prefix works with inspect, explain, cancel and logs.",
   top: "Show provider reservations and active jobs. Use --watch for live updates or --json for an active job list.",
   logs: "Read the first 1 MiB of combined stdout and stderr. Use last for the most recent job. Use --follow or -f to stream new bytes until the job ends or its log fills. With --json, encoding is utf8 or base64.",
-  cancel: "Request cancellation from the submitting process. Use fabric inspect JOB to confirm the outcome. Writes may already have occurred.",
+  cancel: "Request cancellation from the submitting process. For a persistent shell, use Ctrl-] to detach or fabric env stop NAME to stop the guest. Use fabric inspect JOB to confirm the outcome. Writes may already have occurred.",
   inspect: "Show the complete retained job, including placement, exit status, resources and any receipt.",
   explain: "Show where a job ran, why it ran there, what it used and why it failed. Use last for the most recent job.",
   storage: "Count disk blocks used in this Fabric home. Run fabric clean --dry-run to review eligible cache entries.",

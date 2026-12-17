@@ -18,6 +18,7 @@ import { declaredLinks, invalidateTransportSelection, selectTransports } from "@
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
 import { enrolledPool } from "./enrollment.ts";
+import { fleetAdmission } from "./fleet-admission.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
 import { recordReceipt, resolveGuestRequest } from "./run.ts";
 import type { RequestedGuest } from "./run.ts";
@@ -116,6 +117,7 @@ export async function batchCommand(args: string[], signal: AbortSignal) {
 type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["onRootTransfer"]>;
 interface FleetGuestOptions {
   signal: AbortSignal;
+  project?: string;
   mounts?: readonly Mount[];
   deadlineMs?: number;
   provider?: ProviderId;
@@ -258,7 +260,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, mounts, deadlineMs = 60_000, provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
+    { signal, project, mounts, deadlineMs = 60_000, provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
@@ -272,13 +274,16 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
       ...(workspaceOverlay && { workspaceOverlay }),
     }));
     const path = archive;
-    const scheduled = pool.schedule(guests, { signal, deadlineMs, ...(span && { span }),
-      ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
-      ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
-      ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
-      ...(onRootTransfer && { onRootTransfer }),
-      ...(onEvent && { onEvent }), ...(onStdin && { onStdin }), ...(onSettled && { onSettled }),
-    });
+    const scheduled = (async () => {
+      await using admission = project === undefined ? undefined : await fleetAdmission(fleetHome, project);
+      return await pool.schedule(guests, { signal, deadlineMs, ...(span && { span }), ...(admission && { admission }),
+        ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
+        ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
+        ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
+        ...(onRootTransfer && { onRootTransfer }),
+        ...(onEvent && { onEvent }), ...(onStdin && { onStdin }), ...(onSettled && { onSettled }),
+      });
+    })();
     pending.add(scheduled);
     try { return await scheduled; }
     finally { pending.delete(scheduled); }
@@ -400,6 +405,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
   const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineMs, onStdin,
+    ...(project && { project }),
     ...(needs?.backend && { backend: needs.backend }), ...(needs?.architecture && { requiredArchitecture: needs.architecture }),
     ...(workspaceOverlay && { backend: "native-vm" }),
     ...(pinned && { provider: pinned }), ...(allowedProviders && { providers: allowedProviders }),

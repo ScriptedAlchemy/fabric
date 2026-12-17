@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
 import { jobHighlights, localBaseline } from "./job-summary.ts";
 import type { Distribution } from "./job-summary.ts";
+import type { CheckVerification } from "./check-inputs.ts";
 import { UsageError } from "./usage.ts";
 
 const logLimit = 1024 * 1024;
@@ -30,6 +31,7 @@ function acknowledgeSubmission(id: string) {
 }
 
 export interface JobSpec {
+  terminal?: string;
   program: string;
   placement: string;
   reason: string;
@@ -47,6 +49,7 @@ export interface Job extends JobSpec {
   exitCode?: number;
   problem?: string;
   receipt?: unknown;
+  verification?: CheckVerification;
   clipped?: boolean;
   remoteProcesses?: number;
   distribution?: Distribution;
@@ -56,7 +59,7 @@ export interface Job extends JobSpec {
 
 // A PID can be reused after a crash. Keep the start identity private to live history rows.
 let ownStart: string | undefined;
-function processStart(pid: number) {
+export function processStart(pid: number) {
   if (pid === process.pid && ownStart) return ownStart;
   try {
     let start;
@@ -74,7 +77,7 @@ function processStart(pid: number) {
   } catch { return undefined; }
 }
 
-function ownerGone(pid: number, expected?: string) {
+export function ownerGone(pid: number, expected?: string) {
   try { process.kill(pid, 0); }
   catch (error) { return error instanceof Error && "code" in error && error.code === "ESRCH"; }
   const current = expected && processStart(pid);
@@ -178,6 +181,7 @@ export async function history(home = fabricHome()) {
     ...reader, prune,
     cancel(prefix: string) {
       const job = find(prefix);
+      if (job.terminal && job.finished === undefined) throw new UsageError(`This job attaches to a persistent shell. Use Ctrl-] to detach or fabric env stop ${job.terminal} to stop the guest.`);
       if (!db.prepare("UPDATE jobs SET cancelled=1 WHERE id=? AND finished IS NULL").run(job.id).changes) {
         throw new UsageError("That job has already ended.");
       }
@@ -271,7 +275,7 @@ export interface JobContext {
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals" | "verification">>): void;
 }
 
 function processSummary(host: NonNullable<Job["resources"]>[number]) {
@@ -344,6 +348,7 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       const elapsed = (job.finished ?? Date.now()) - job.started;
       console.log(`${job.program} on ${job.placement} · ${job.state} · ${elapsed} ms`);
       console.log(job.reason);
+      if (job.verification) console.log(`Check inputs: ${job.verification.status}`);
       for (const line of jobHighlights(job)) console.log(line);
       for (const host of job.resources ?? []) {
         const parts = [host.provider, host.backend, host.cpus && `${host.cpus} vCPU${host.cpus === 1 ? "" : "s"}`, host.memoryMiB && `${host.memoryMiB} MiB`,

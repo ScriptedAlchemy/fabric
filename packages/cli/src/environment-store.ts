@@ -28,6 +28,7 @@ export interface EnvironmentConfig {
   cpus?: number;
   memoryMiB?: number;
   idleTimeoutMs?: number;
+  dispatch?: true;
   network?: GuestNetwork;
 }
 
@@ -47,6 +48,10 @@ export function environmentName(value: unknown): string {
 export function parseConfig(value: unknown): EnvironmentConfig {
   if (!value || typeof value !== "object") throw new Error("Invalid environment configuration.");
   const config: EnvironmentConfig = {};
+  if ("dispatch" in value && value.dispatch !== undefined) {
+    if (value.dispatch !== true) throw new UsageError("Invalid environment dispatch option.");
+    config.dispatch = true;
+  }
   for (const key of ["image", "provider"] as const) {
     const v: unknown = Reflect.get(value, key);
     if (v === undefined) continue;

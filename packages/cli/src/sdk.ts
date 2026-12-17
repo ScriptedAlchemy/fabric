@@ -65,6 +65,7 @@ export interface EnvironmentOptions extends Cancellable {
   cpus?: number;
   memoryMiB?: number;
   idleTimeout?: string;
+  allowDispatch?: boolean;
   network?: GuestNetwork;
 }
 
@@ -196,8 +197,9 @@ export function createFabric(options: { home?: string; project?: string; manifes
     environmentName(name);
     const submit = (file: string, args: readonly string[] = [], io: CommandIO = {}) =>
       submission(["env", "exec", name, "--report-fd", "3", ...(io.stdin !== undefined ? ["--stdin"] : []), "--", ...command(file, args)], io);
-    const submitCheck = (file: string, args: readonly string[] = [], io: Omit<CommandIO, "stdin"> & { on?: string; base?: string; deadline?: string } = {}) =>
-      submission(["env", "check", name, "--report-fd", "3", ...flags({ on: io.on, base: io.base, deadline: io.deadline }),
+    const submitCheck = (file: string, args: readonly string[] = [], io: Omit<CommandIO, "stdin"> & { on?: string; base?: string; deadline?: string; requires?: readonly string[]; expect?: readonly string[] } = {}) =>
+      submission(["env", "check", name, "--report-fd", "3", ...flags({ on: io.on, base: io.base, deadline: io.deadline, requires: io.requires?.join(",") }),
+        ...(io.expect ?? []).map(value => "--expect=" + value),
         "--", ...command(file, args)], io);
     async function read(path: string, io: Cancellable = {}) {
       const result = await manage(["read", name, path], io);
@@ -301,7 +303,7 @@ export function createFabric(options: { home?: string; project?: string; manifes
         if (options.providers && !options.providers.length) throw new TypeError("Provide at least one provider or omit the list.");
         if (repos && !repos.length) throw new TypeError("Provide at least one Git directory.");
         const placement = options.placement === "project" ? ["--placement", "project"] : options.placement ? ["--" + options.placement] : [];
-        await manage(["create", name, ...placement,
+        await manage(["create", name, ...placement, ...(options.allowDispatch ? ["--allow-dispatch"] : []),
           ...(options.providers ?? []).flatMap(provider => ["--provider", provider]),
           ...(repos ?? []).flatMap(root => ["--git", root && resolve(project, root)]),
           ...flags({ requires: options.requires?.join(","), live: options.live && resolve(project, options.live), base: options.base, from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,

@@ -70,7 +70,7 @@ fabric dev app --placement project
 
 The plan's reason includes `Requires arm64, host=linux.` when `--placement project` applies the project placement. `--requires` and `placement.requires` describe guests only, so `macos` and `cuda` are refused there. Host workspaces always take an explicit `fabric on ... --workspace NAME`. [Project settings](project-commands.md#choose-providers-for-a-repository) covers the other fields of `fabric.ts`.
 
-A named environment accepts `--requires` with `--fleet` or `--span`. Every environment runs on the Span runtime, even with one member, and the native Span agent runs on ARM64 today. `fabric dev app --fleet --requires arm` works. `--requires x64` is refused with `Persistent native guests need ARM64. Use fabric on x64 for a one-shot job.` On an x86-64 provider, an environment without an image runs in the Wasm guest.
+A named environment accepts `--requires` with `--fleet` or `--span`. Every environment runs on the Span runtime, even with one member, and the native Span agent runs on ARM64 today. `fabric dev app --fleet --requires arm` works. Inside an environment created with `--allow-dispatch`, an interactive shell can run `fabric on arm host=linux -- COMMAND` as a [private check](environments.md#a-day-in-one-repository) with the same terms. `--requires x64` is refused with `Persistent native guests need ARM64. Use fabric on x64 for a one-shot job.` On an x86-64 provider, an environment without an image runs in the Wasm guest.
 
 ## When nothing matches
 
@@ -83,6 +83,8 @@ fabric: No ready guest provider matches arm64, host=linux. Check fabric status.
 1. Run `fabric status`. Each provider lists its architecture and backends, and an unavailable provider lists the reason, such as `quiet until 2026-12-17T15:30:00.000Z` or a native admission refusal.
 2. Run `fabric doctor` on the provider you expected to match. It reports whether the native VM can boot there.
 3. Drop a term the job does not need, or [enroll a machine](setup.md) that has it.
+
+Fleet project jobs from one Fabric home take turns. When several projects wait for the same provider, the eligible project that provider served least recently goes first. A refused attempt rejoins the queue after its cooldown. Jobs from another submitting home compete for capacity without this order.
 
 A provider in `fabric quiet` finishes its running jobs and declines new ones, so it never matches until its deadline passes or its operator runs `fabric quiet off`. Automatic placement skips it.
 

@@ -135,7 +135,14 @@ async function runEnvironmentLossRegression(t, loss) {
   assert.match(job.problem, /Check for side effects before retrying/);
 
   const recoveryProvider = loss === "provider" ? await startProvider() : provider;
-  await run(home, ["stop", name]);
+  try {
+    const recovered = await run(home, ["exec", name, "--", "cat", "witness"], undefined, t.signal);
+    assert.equal(recovered.toString(), expectedWitness);
+    const prior = await promisify(execFile)(process.execPath, [mainModule, "inspect", jobId, "--json"], { env, signal: t.signal });
+    assert.equal(JSON.parse(prior.stdout).state, "unknown");
+  } finally {
+    await run(home, ["stop", name]);
+  }
 
   assert.equal(await readFile(join(workspace, "witness"), "utf8"), expectedWitness);
   await assert.rejects(readFile(join(path, "owner")), { code: "ENOENT" });

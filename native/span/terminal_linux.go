@@ -16,6 +16,15 @@ type terminalSize struct {
 	rows, columns, x, y uint16
 }
 
+const (
+	terminalBytes byte = 1 + iota
+	terminalResize
+	terminalCheckStdout
+	terminalCheckStderr
+	terminalCheckExit
+	terminalFrameLimit = 64 << 10
+)
+
 func setTerminalSize(terminal *os.File, rows, columns uint16) error {
 	if rows == 0 || columns == 0 {
 		return errors.New("terminal rows and columns must be positive")
@@ -48,15 +57,15 @@ func openTerminal(rows, columns uint16) (*os.File, *os.File, error) {
 	return master, slave, nil
 }
 
-func terminalInput(input io.Reader, master *os.File) error {
+func terminalInput(input io.Reader, master *os.File, dev *devTerminal) error {
 	var header [5]byte
-	var data [65536]byte
+	var data [terminalFrameLimit]byte
 	for {
 		if _, err := io.ReadFull(input, header[:]); err != nil {
 			return err
 		}
 		switch header[0] {
-		case 1:
+		case terminalBytes:
 			n := binary.BigEndian.Uint32(header[1:])
 			if n == 0 || n > uint32(len(data)) {
 				return fmt.Errorf("invalid terminal input size %d", n)
@@ -69,10 +78,19 @@ func terminalInput(input io.Reader, master *os.File) error {
 			if _, err := master.Write(data[:n]); err != nil {
 				return err
 			}
-		case 2:
+		case terminalResize:
 			if err := setTerminalSize(master, binary.BigEndian.Uint16(header[1:3]), binary.BigEndian.Uint16(header[3:])); err != nil {
 				return err
 			}
+		case terminalCheckStdout, terminalCheckStderr, terminalCheckExit:
+			if dev == nil {
+				return errors.New("invalid terminal input frame")
+			}
+			payload, err := readDevTerminalReply(input, header, data[:])
+			if err != nil {
+				return err
+			}
+			dev.reply(header, payload)
 		default:
 			return errors.New("invalid terminal input frame")
 		}
@@ -112,7 +130,7 @@ func terminalOutput(output io.Writer, master, exited *os.File) error {
 	}
 }
 
-func terminal(args []string, input io.Reader, output io.Writer) (int, error) {
+func terminal(args []string, input io.Reader, output io.Writer, dev *devTerminal) (int, error) {
 	if len(args) < 4 {
 		return 2, errors.New("terminal requires rows, columns, TERM and a command")
 	}
@@ -139,6 +157,9 @@ func terminal(args []string, input io.Reader, output io.Writer) (int, error) {
 	cmd := exec.Command(args[3], args[4:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.Env = append(os.Environ(), "TERM="+args[2])
+	if dev != nil {
+		cmd.Env = append(cmd.Env, dev.environment()...)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0, Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		return 1, err
@@ -146,7 +167,7 @@ func terminal(args []string, input io.Reader, output io.Writer) (int, error) {
 	slave.Close()
 	inputFailed := make(chan error, 1)
 	go func() {
-		if err := terminalInput(input, master); err == io.EOF {
+		if err := terminalInput(input, master, dev); err == io.EOF {
 			cmd.Process.Signal(syscall.SIGHUP)
 		} else if !errors.Is(err, os.ErrClosed) && !errors.Is(err, syscall.EIO) {
 			inputFailed <- err
@@ -185,8 +206,18 @@ func terminal(args []string, input io.Reader, output io.Writer) (int, error) {
 	return 0, nil
 }
 
-func runTerminal(args []string) int {
-	code, err := terminal(args, os.Stdin, os.Stdout)
+func runTerminal(args []string, offersCheck bool) int {
+	var dev *devTerminal
+	if offersCheck {
+		var err error
+		dev, err = openDevTerminal(os.Stderr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fabric terminal:", err)
+			return 1
+		}
+		defer dev.close()
+	}
+	code, err := terminal(args, os.Stdin, os.Stdout, dev)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fabric terminal:", err)
 	}

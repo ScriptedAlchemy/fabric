@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 const usage = `usage: fabric-span member --name NAME [--cpus N] [--shared DIR [--work-disk]] [--user USER]`
@@ -15,6 +16,9 @@ func main() {
 	if execFn() == stubPath {
 		os.Exit(runStub())
 	}
+	if filepath.Base(os.Args[0]) == "fabric" {
+		os.Exit(runDevTerminalClient(os.Args[1:]))
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -24,7 +28,9 @@ func main() {
 	case "member":
 		os.Exit(runMember(args))
 	case "terminal":
-		os.Exit(runTerminal(args))
+		os.Exit(runTerminal(args, false))
+	case "dev-terminal":
+		os.Exit(runTerminal(args, true))
 	case "__launch":
 		os.Exit(runLauncher())
 	case "__start":

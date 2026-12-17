@@ -9,7 +9,7 @@ import test from "node:test";
 import type { TestContext } from "node:test";
 import { serveAgent } from "../src/agent-tools.ts";
 import { mainModule } from "../src/build-dir.ts";
-import { serveEnvironment } from "../src/environment-session.ts";
+import { requestEnvironment, serveEnvironment } from "../src/environment-session.ts";
 import { requireLock } from "../src/environment-store.ts";
 import { ActorOutcomeUnknown, createFabric } from "../src/sdk.ts";
 import { claimActorDispatch, openActor } from "../src/sdk-actor.ts";
@@ -242,6 +242,44 @@ test("SDK actor recovery cannot race a disconnected guest command's last effect"
   } finally {
     stop.abort();
     finish.resolve();
+    session.abort();
+    await serving;
+  }
+});
+
+test("an active shell refuses an actor before dispatch and releases its reservation", { skip: unixSocketUnavailable }, async t => {
+  const home = await scratch(t);
+  await using fabric = createFabric({ home });
+  await fabric.environments.create("worker");
+  const [record] = await fabric.environments.list();
+  assert.ok(record);
+  const path = join(home, "environments", "environment-worker");
+  const ready = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const session = new AbortController();
+  const serving = serveEnvironment(path, record.id, session.signal, async () => ({
+    async run(_file, _argv, io) {
+      assert.ok(io?.signal);
+      started.resolve();
+      await once(io.signal, "abort");
+      throw io.signal.reason;
+    },
+    async close() {},
+  }), ready.resolve);
+  try {
+    await Promise.race([ready.promise, serving]);
+    const shell = requestEnvironment(path, record.id, "shell", session.signal, ["24", "80", "xterm"], new PassThrough());
+    await Promise.race([started.promise, shell]);
+    const actor = await fabric.actor("worker", { environment: "worker", command: ["worker"], initialState: 0 });
+    try {
+      await assert.rejects(actor.call(1, { id: "busy" }), error =>
+        error instanceof Error && !(error instanceof ActorOutcomeUnknown) && /shell.*active/.test(error.message));
+      assert.deepEqual(await actor.status(), { state: 0, pending: null });
+    } finally {
+      session.abort();
+      await shell.catch(() => {});
+    }
+  } finally {
     session.abort();
     await serving;
   }

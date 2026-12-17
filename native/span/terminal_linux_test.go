@@ -21,7 +21,7 @@ func TestTerminal(t *testing.T) {
 	go func() {
 		code, err := terminal([]string{"17", "43", "xterm", "/bin/sh", "-ec",
 			"test -t 0; test -t 1; test -t 2; stty size; read answer; stty size; trap 'exit 23' INT; printf 'got %s %s\\n' \"$answer\" \"$TERM\"; read next || :",
-		}, in, output)
+		}, in, output, nil)
 		output.CloseWithError(err)
 		exited <- code
 	}()
@@ -77,7 +77,7 @@ func TestInvalidTerminalInput(t *testing.T) {
 		{2, 0, 0, 0, 80},
 		{2, 0, 24, 0, 0},
 	} {
-		if err := terminalInput(bytes.NewReader(frame), master); err == nil || err == io.EOF {
+		if err := terminalInput(bytes.NewReader(frame), master, nil); err == nil || err == io.EOF {
 			t.Errorf("accepted malformed terminal input %v", frame)
 		}
 	}

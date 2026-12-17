@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { Transform } from "node:stream";
 import type { ReadStream, WriteStream } from "node:tty";
 
+export const shellDetached = new Error("Environment shell detached.");
+
 function dimensions(output: WriteStream) {
   const dimension = (value: number) => Math.max(1, Math.min(value, 65535));
   return [dimension(output.rows || 24), dimension(output.columns || 80)] as const;
@@ -19,21 +21,29 @@ export function* frames(kind: number, bytes: Uint8Array) {
   }
 }
 
+export function terminalResize(rows: number, columns: number) {
+  const frame = Buffer.alloc(5);
+  frame[0] = 2;
+  frame.writeUInt16BE(rows, 1);
+  frame.writeUInt16BE(columns, 3);
+  return frame;
+}
+
 export function shellTerminal(input: ReadStream, output: WriteStream, term: string) {
+  const detach = new AbortController();
   const bytes = new Transform({
     transform(chunk: Buffer, _encoding, done) {
-      for (const frame of frames(1, chunk)) this.push(frame);
+      const escape = chunk.indexOf(0x1d);
+      if (!detach.signal.aborted) {
+        for (const frame of frames(1, escape < 0 ? chunk : chunk.subarray(0, escape))) this.push(frame);
+        if (escape >= 0) detach.abort(shellDetached);
+      }
       done();
     },
   });
   const resize = () => {
-    if (bytes.destroyed || bytes.writableEnded) return;
-    const [rows, columns] = dimensions(output);
-    const frame = Buffer.alloc(5);
-    frame[0] = 2;
-    frame.writeUInt16BE(rows, 1);
-    frame.writeUInt16BE(columns, 3);
-    bytes.push(frame);
+    if (bytes.destroyed || bytes.writableEnded || detach.signal.aborted) return;
+    bytes.push(terminalResize(...dimensions(output)));
   };
   const [rows, columns] = dimensions(output);
   const wasRaw = input.isRaw;
@@ -58,7 +68,8 @@ export function shellTerminal(input: ReadStream, output: WriteStream, term: stri
   const terminal = setup.move();
   return {
     bytes,
-    command: ["/run/fabric-span/agent", "terminal", String(rows), String(columns), term, "/bin/sh", "-i"],
+    argv: [String(rows), String(columns), term],
+    signal: detach.signal,
     [Symbol.dispose]() { terminal.dispose(); },
   };
 }

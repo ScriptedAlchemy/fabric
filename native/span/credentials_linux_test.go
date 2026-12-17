@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ func TestPlacementCredentialsPreserveGroupsThroughWireLimit(t *testing.T) {
 
 // TestMain lets startAs run this test binary in its __start role.
 func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "fabric" {
+		os.Exit(runDevTerminalClient(os.Args[1:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "__start" {
 		os.Exit(runStart())
 	}

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -94,6 +95,16 @@ test("dev reuses the two selected guests, targets an exact member and sees live 
   assert.equal(JSON.parse((await run("env", "list", "--json")).stdout)[0].runningOn, undefined);
   await run("env", "remove", "pair");
   assert.equal(await readFile(join(cwd, "input"), "utf8"), "edit\n");
+  const automatic = await run("dev", "--backend", "wasm", "--", "cat", "/proc/sys/kernel/random/boot_id");
+  const [record] = JSON.parse((await run("env", "list", "--json")).stdout);
+  assert.match(record.name, /^dev-.*-[a-f0-9]{9}$/);
+  try {
+    const again = await run("dev", "--", "cat", "/proc/sys/kernel/random/boot_id");
+    assert.equal(again.stdout, automatic.stdout);
+    assert.equal((await run("env", "path", record.name)).stdout.trim(), cwd);
+  } finally {
+    await run("env", "stop", record.name);
+  }
 });
 
 test("a detached native check runs beside an open shell and drops writes, deletions and new files", {
@@ -127,10 +138,33 @@ test("a detached native check runs beside an open shell and drops writes, deleti
     assert.equal(result.state, "succeeded");
     assert.equal((await run("logs", id)).stdout, "original\nchanged\n");
     assert.equal(await readFile(join(cwd, "input"), "utf8"), "original\n");
-    const second = await env.check("sh", ["-ec", "test ! -e added; cat input remove"], { on: "fleet-2" });
+    const digest = createHash("sha256").update("original\n").digest("hex");
+    const second = await env.check("sh", ["-ec", "test ! -e added; cat input remove"], {
+      requires: ["native"], expect: ["input=" + digest],
+    });
     assert.equal(second.exitCode, 0, second.diagnostics);
     assert.ok(second.id);
     assert.equal(second.stdout.toString(), "original\noriginal\n");
+    assert.equal((await client.inspect(second.id)).verification.status, "verified");
+    let outputSoFar = "";
+    const probe = await env.check("sh", ["-ec", `
+      rm remove
+      test ! -e late
+      echo observed
+      while [ "$(cat input)" = original ]; do sleep .05; done
+      test ! -e remove
+      cat late
+    `], {
+      on: "fleet-2",
+      async onStdout(bytes) {
+        outputSoFar += bytes.toString();
+        if (outputSoFar !== "observed\n") return;
+        await writeFile(join(cwd, "late"), "found\n");
+        await writeFile(join(cwd, "input"), "go\n");
+      },
+    });
+    assert.equal(probe.exitCode, 0, probe.diagnostics);
+    assert.equal(probe.stdout.toString(), "observed\nfound\n");
     shell.stdin.end("cat remove; exit\n");
     assert.equal(await text(shell.stdout), "original\n");
     assert.equal((await closed)[0], 0, await errors);
