@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, test } from "@rstest/core";
 import { createInstance } from "@module-federation/enhanced/runtime";
 import { adoptFrom, createFabric, loadFrom } from "@fabric/cli/sdk";
@@ -354,6 +356,32 @@ test.skipIf(Boolean(unixSocketUnavailable))("cancelling provider discovery leave
 });
 
 const unavailable = kernelMissing || unixSocketUnavailable;
+test.skipIf(Boolean(unavailable))("a peer's check policy selects the guest jobs from the changed paths", skipReason(unavailable), async () => {
+  const { stdout } = await promisify(execFile)(process.execPath, ["demos/consumer/checks.mjs"], {
+    env: { ...process.env, UNKERNEL_BUILD_DIR: remoteBuild().path },
+  });
+  assert.match(stdout, /Loaded \.\/checks from fleet-2 [a-f0-9]{64}/);
+  const [narrow, shared] = stdout.split("packages/client/src/span.ts => stdin, relay");
+  assert.match(narrow, /PASS stdin on fleet-1/);
+  assert.doesNotMatch(narrow, /PASS relay/);
+  assert.match(shared, /PASS stdin on fleet-1/);
+  assert.match(shared, /PASS relay on fleet-2/);
+});
+
+test.skipIf(Boolean(unavailable))("a consumer can route a pinned expose locally and call the provider's own instance", skipReason(unavailable), async () => {
+  const demo = (...args) => promisify(execFile)(process.execPath, ["demos/consumer/peer.mjs", ...args], {
+    env: { ...process.env, UNKERNEL_BUILD_DIR: remoteBuild().path },
+  });
+  const { stdout } = await demo();
+  assert.match(stdout, /Consumer hook resolved team\/counter to \.\/counter/);
+  assert.match(stdout, /Second connection to fleet-2 read 7\. Local count stayed at 3\./);
+  await assert.rejects(demo("team/summary"), error => {
+    assert.match(error.stderr, /This consumer only loads team\/counter/);
+    assert.doesNotMatch(error.stdout, /ran in the consumer|Second connection/);
+    return true;
+  });
+});
+
 test.skipIf(Boolean(unavailable))("an enrolled provider name resolves a pinned release without a manifest URL", skipReason(unavailable), async t => {
   const { directory, digest } = await resealed(t);
   const prior = { home: process.env.FABRIC_HOME, dir: process.env.UNKERNEL_BUILD_DIR };

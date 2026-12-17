@@ -9,6 +9,7 @@ export interface CommandIO {
   stdin?: string | Uint8Array;
   onStdout?: OutputSink;
   onStderr?: OutputSink;
+  onReport?: (bytes: Uint8Array) => void;
   signal?: AbortSignal;
 }
 
@@ -67,12 +68,14 @@ export async function executeCli(args: readonly string[], home: string, io: Comm
   child.stdin.end(input);
   let firstLine = "";
   let id: string | undefined;
-  const identify = onId ? (bytes: Uint8Array) => {
-    if (id || firstLine.length >= 256) return;
-    firstLine += Buffer.from(bytes.subarray(0, 256 - firstLine.length)).toString("utf8");
-    id = /^fabric: job ([0-9a-f-]{36}) /.exec(firstLine)?.[1];
-    if (id) onId(id);
-  } : undefined;
+  const identify = (bytes: Uint8Array) => {
+    if (!id && firstLine.length < 256) {
+      firstLine += Buffer.from(bytes.subarray(0, 256 - firstLine.length)).toString("utf8");
+      id = /^fabric: job ([0-9a-f-]{36}) /.exec(firstLine)?.[1];
+      if (id) onId?.(id);
+    }
+    io.onReport?.(bytes);
+  };
   const reports = child.stdio[3] as Readable;
   const streams = [
     consume(child.stdout, io.onStdout, signal),

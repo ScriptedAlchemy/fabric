@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
-import { resolveProjectProfile } from "../src/project-profile.ts";
+import { projectConfig, resolveProjectProfile } from "../src/project-profile.ts";
+import { parseGuestArguments, parseRunArgs } from "../src/run.ts";
+import { parseRunPlan } from "../src/sdk-task-plan.ts";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "fabric-plan-"));
@@ -61,6 +63,126 @@ test("project plans select a toolchain without pulling images or executing proje
   assert.deepEqual(await readdir(root), ["project"]);
 });
 
+test("mounting only the files keeps a task independent of checkout settings and tool inference", async t => {
+  const { cwd, cli, plan } = await fixture(t);
+  const config = join(cwd, "fabric.ts");
+  await writeFile(config, `export const project = {
+  image: "team:local",
+  cpus: 64,
+} as const;
+`);
+  const profiles = plan("run", "--project", ".", "npm", "test");
+  assert.equal(profiles.filesystem, "team:local");
+  assert.equal(profiles.requested.cpus, 64);
+  const command = ["--no-profile", "--project", ".", "--requires", "wasm", "--", "npm", "test"];
+  const plain = plan("run", ...command);
+  assert.equal(plain.filesystem, "stock Linux");
+  assert.equal(plain.requested.cpus, undefined);
+  assert.equal(plain.files[0].at, "/workspace");
+  await writeFile(config, "export const project = { image: process.env.IMAGE };");
+  assert.deepEqual(plan("run", ...command), plain);
+  assert.equal(cli("run", "--no-profile", "--placement", "project", "npm").status, 2);
+  assert.equal(cli("prepare", "--no-profile", "--project", ".", "npm").status, 2);
+});
+
+test("only a project that can select an image defers the platform requirement", () => {
+  const platform = "linux/arm64";
+  const command = parseRunArgs(["--preset", "fleet", "--platform", platform, "node"]);
+  assert.equal(command.architecture, "arm64");
+  assert.equal(command.project, ".");
+  for (const flags of [["--no-project"], ["--preset", "portable", "--project", "."], ["--"]]) {
+    assert.throws(() => parseRunArgs(["--platform", platform, ...flags, "node"]), /--platform selects/);
+  }
+  assert.throws(() => parseGuestArguments({ platform }, "fleet", ["node"]), /--platform selects/);
+  assert.throws(() => parseRunArgs(["--root", "", "--platform", platform, "sh"]), /--root needs/);
+  assert.throws(() => parseRunArgs(["--platform", "arm64", "node"]), /--platform needs/);
+});
+
+test("run and prepare validate --platform against the effective project image", async t => {
+  const { cwd, cli, plan } = await fixture(t);
+  const flags = ["--preset", "fleet", "--project", ".", "--platform", "linux/arm64", "--network", "isolated"];
+  const image = "sha256:" + "a".repeat(64);
+  const path = join(cwd, "fabric.ts");
+  await writeFile(path, `export const project = {
+  image: ${JSON.stringify(image)},
+  cpus: 2,
+  memoryMiB: 1024,
+  prepare: ["npm", "install", "--offline"],
+} as const;
+`);
+  for (const action of ["run", "prepare"]) {
+    const configured = plan(action, ...flags, "node");
+    assert.equal(configured.filesystem, image);
+    assert.deepEqual(configured.requested, { cpus: 2, memoryMiB: 1024 });
+    assert.equal(configured.network, "isolated");
+    assert.doesNotMatch(JSON.stringify(configured), /--offline/);
+  }
+  await rm(path);
+  await writeFile(join(cwd, "package.json"), "{}");
+  for (const action of ["run", "prepare"]) assert.equal(plan(action, ...flags, "node").filesystem, "node:24-bookworm");
+  await writeFile(path, `export const project = {
+  prepare: ["sh", "install"],
+} as const;
+`);
+  for (const action of ["run", "prepare"]) {
+    const refused = cli(action, ...flags, "sh");
+    assert.equal(refused.status, 2);
+    assert.match(refused.stderr, /--platform selects the platform/);
+  }
+});
+
+test("project placement is opt-in and preserves the selected providers in run and prepare plans", async t => {
+  const { root, cwd, plan, cli } = await fixture(t);
+  const select = ["--placement", "project"];
+  const missing = cli("run", ...select, "node");
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /placement in fabric\.ts/);
+  const members = ["beta", "SHA256:" + "a".repeat(64)];
+  for (const [placement, mode, target, providers] of [
+    ["fleet", "fleet", "fleet"], [{ on: "alpha" }, "fleet", "alpha"], [{ span: members }, "span", "span", members],
+  ]) {
+    const placementSource = JSON.stringify(placement);
+    await writeFile(join(cwd, "fabric.ts"), `export const project = {
+  placement: ${placementSource},
+  prepare: ["npm", "ci"],
+} as const;
+`);
+    assert.deepEqual((await projectConfig(cwd)).placement, placement);
+    for (const action of ["run", "prepare"]) {
+      const local = plan(action, "node");
+      assert.deepEqual([local.mode, local.placement, local.members, local.network], ["local", "local", undefined, "isolated"]);
+      const chosen = plan(action, ...select, "--platform", "linux/arm64", "node");
+      assert.deepEqual(parseRunPlan(JSON.stringify(chosen)), chosen);
+      assert.deepEqual([chosen.mode, chosen.placement, chosen.members, chosen.network], [mode, target, providers, "isolated"]);
+      assert.deepEqual(chosen.files, local.files);
+    }
+  }
+  const pinned = plan("run", "--on", "override", "node");
+  assert.deepEqual([pinned.mode, pinned.placement, pinned.members], ["fleet", "override", undefined]);
+  assert.deepEqual(await readdir(root), ["project"]);
+});
+
+test("project placement refuses conflicting or missing project access and ambiguous provider selections", async t => {
+  const { cwd } = await fixture(t);
+  const select = (...args) => parseRunArgs(["--placement", "project", ...args, "node"]);
+  for (const flags of [["--on", "alpha"], ["--preset", "fleet"], ["--local"], ["--auto"], ["--distributed"]]) {
+    assert.throws(() => select(...flags), /Choose one/);
+  }
+  assert.throws(() => select("--no-project"), /needs a project/);
+  assert.throws(() => select("--"), /--project .*--no-project/);
+  assert.throws(() => select("--project", ".", "--mount", ".:/work"), /live local directory mount/);
+  assert.throws(() => parseRunArgs(["--placement", "other", "node"]), /--placement project/);
+  for (const placement of [null, "auto", {}, { on: "" }, { on: "bad name" }, { on: "alpha", network: "direct" },
+    { on: "alpha", span: ["alpha", "beta"] }, { span: ["alpha"] }, { span: ["alpha", "alpha"] },
+    { span: ["alpha", 2] }, { span: ["alpha", "SHA256:bad"] }]) {
+    await writeFile(join(cwd, "fabric.ts"), `export const project = {
+  placement: ${JSON.stringify(placement)},
+} as const;
+`);
+    await assert.rejects(projectConfig(cwd), /fabric\.ts placement/);
+  }
+});
+
 test("prepare chooses the declared package manager or a unique lockfile and keeps its cache for later runs", async t => {
   const { cwd, plan } = await fixture(t);
   const prepare = () => resolveProjectProfile(cwd, ["node"], "prepare", false);
@@ -97,23 +219,33 @@ test("preparation uses locked Rust sources and a project-local Go module cache",
 
 test("project configuration refuses repeated keys, unsupported fields and links", async t => {
   const { cwd, root } = await fixture(t);
-  const path = join(cwd, "fabric.json");
+  const path = join(cwd, "fabric.ts");
   const resolve = () => resolveProjectProfile(cwd, ["sh"], "run", false);
-  for (const json of ['{"cpus":1,"cpus":2}', '{"prepare":[]}', '{"cpus":0}', '{"memoryMiB":63}', '{"image":"a b"}']) {
-    await writeFile(path, json);
-    await assert.rejects(resolve(), /fabric\.json/);
+  for (const source of [
+    "export const project = { cpus: 1, cpus: 2 } as const;",
+    "export const project = { prepare: [] } as const;",
+    "export const project = { cpus: 0 } as const;",
+    "export const project = { memoryMiB: 63 } as const;",
+    'export const project = { image: "a b" } as const;',
+  ]) {
+    await writeFile(path, source);
+    await assert.rejects(resolve(), /fabric\.ts/);
   }
   await rm(path);
-  await writeFile(join(root, "outside"), '{"image":"outside"}');
+  await writeFile(join(root, "outside"), 'export const project = { image: "outside" } as const;');
   await symlink(join(root, "outside"), path);
-  await assert.rejects(resolve(), /fabric\.json/);
+  await assert.rejects(resolve(), /fabric\.ts/);
 });
 
 test("project configuration is inert until prepare, and CLI resources override the project", async t => {
   const { cwd, plan, cli } = await fixture(t);
-  await writeFile(join(cwd, "fabric.json"), JSON.stringify({
-    image: "team:dev", cpus: 3, memoryMiB: 768, prepare: ["sh", "-ec", "touch private-preparation"],
-  }));
+  await writeFile(join(cwd, "fabric.ts"), `export const project = {
+  image: "team:dev",
+  cpus: 3,
+  memoryMiB: 768,
+  prepare: ["sh", "-ec", "touch private-preparation"],
+} as const;
+`);
   const run = plan("run", "--cpus", "2", "npm", "test");
   assert.equal(run.filesystem, "team:dev");
   assert.deepEqual(run.requested, { cpus: 2, memoryMiB: 768 });
@@ -124,9 +256,9 @@ test("project configuration is inert until prepare, and CLI resources override t
   assert.equal(prepare.network, "isolated");
   assert.equal(prepare.filesystem, "team:dev");
   assert.doesNotMatch(JSON.stringify([run, prepare]), /private-preparation/);
-  assert.deepEqual(await readdir(cwd), ["fabric.json"]);
-  await writeFile(join(cwd, "fabric.json"), '{"network":"direct"}');
+  assert.deepEqual(await readdir(cwd), ["fabric.ts"]);
+  await writeFile(join(cwd, "fabric.ts"), 'export const project = { network: "direct" } as const;');
   const refused = cli("run", "npm", "test");
   assert.equal(refused.status, 2);
-  assert.match(refused.stderr, /fabric\.json/);
+  assert.match(refused.stderr, /fabric\.ts/);
 });

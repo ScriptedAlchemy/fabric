@@ -57,6 +57,7 @@ const guestJobFields = [
   "mounts",
   "workspaceChanges",
   "workspaceEdits",
+  "workspaceOverlay",
   "root",
   "architecture",
 ] as const;
@@ -406,6 +407,15 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     const architecture = guestArchitectureAt(record.architecture, child(path, "architecture"));
     if (!architecture.ok) return architecture;
     job.architecture = architecture.value;
+  }
+  if (Object.hasOwn(record, "workspaceOverlay")) {
+    const lower = job.mounts?.length === 1 ? job.mounts[0] : undefined;
+    if (record.workspaceOverlay !== true || !(job.root || job.architecture || job.backend === "native-vm") || job.workspaceChanges ||
+        lower?.at !== "/workspace" || lower.mode !== "ro" || lower.snapshot !== undefined) {
+      return fail(child(path, "workspaceOverlay"), "invalid-value",
+        "A workspace overlay is true on a native-vm job with one live read-only /workspace mount and no workspace changes.");
+    }
+    job.workspaceOverlay = true;
   }
   return ok(job);
 }

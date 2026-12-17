@@ -39,6 +39,7 @@ export interface GuestExecutionJob {
   network?: GuestJob["network"];
   workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: GuestJob["workspaceChanges"];
+  workspaceOverlay?: GuestJob["workspaceOverlay"];
   root?: { image: string };
   /** The native VM's disk, allocated before the job was admitted. The adapter that boots the VM takes it over. */
   workDisk?: WorkDisk;
@@ -111,6 +112,7 @@ interface WorkspaceStream {
 }
 
 export interface JobMembership {
+  admissionRefusal?(): string | undefined;
   route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
   /** The member a grant names. `peer` is the caller's TLS identity when it presented one. */
   authorize(peer: ProviderId | undefined, token: string, scope: JobScope): ProviderId | Promise<ProviderId>;
@@ -420,9 +422,10 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   function admit(id: JobId, scope: JobScope, member: ProviderId,
     requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
     cpuLimit = maxJobCpus) {
-    if (busy()) {
+    const reason = membership.admissionRefusal?.();
+    if (reason || busy()) {
       retry();
-      throw failure(429, "Busy", `This provider runs ${config.concurrency} job(s) at a time`);
+      throw failure(429, "Busy", reason ?? `This provider runs ${config.concurrency} job(s) at a time`);
     }
 
     const available = freeCores();
@@ -589,7 +592,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       return async (cpus, context, send, root, workDisk, span) => {
         send({ type: "accepted", job: id, provider: self });
         span?.admitted();
-        const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }), ...(backend && { backend }), ...(mounts && { mounts }),
+        const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
+          ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }), ...(workDisk && { workDisk }) },
           { ...context, ...(span && { span: true as const }), onEvent: event => {
             if (event.type === "output" && (event.stream === "stdout" || event.stream === "stderr") && event.data instanceof Uint8Array) {
@@ -711,6 +715,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       if (roster && (!spans || !roster.jobs.some(entry => entry.job === id && entry.provider === self))) {
         throw bad("The Span member job does not match this provider");
       }
+      if (roster && job.isolation === "guest" && job.workspaceOverlay) throw bad("A Span member cannot use a workspace overlay");
       const scope: JobScope = kind === "workspace" ? "workspace-commands" : "guest-jobs";
       if (scope === "workspace-commands" ? !workspaceStream : !(startGuest && guestBackends && guestBackend)) {
         throw failure(404, "NotFound", `This provider does not run ${kind} jobs`);

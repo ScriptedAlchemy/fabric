@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, mkdtempDisposable, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -53,8 +53,8 @@ test("SDK returns live binary guest output, recorded logs and ordered task resul
   assert.equal((await fabric.jobs()).length, 4);
 });
 
-function codingAgent(home, name) {
-  const child = spawn(process.execPath, [mainModule, "agent", "--environment", name], { env: { ...process.env, FABRIC_HOME: home } });
+function codingAgent(home, ...args) {
+  const child = spawn(process.execPath, [mainModule, "agent", ...args], { env: { ...process.env, FABRIC_HOME: home } });
   const closed = once(child, "close"), stderr = text(child.stderr);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let id = 0;
@@ -72,6 +72,7 @@ function codingAgent(home, name) {
       await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
       child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
     },
+    list: () => request("tools/list", {}),
     async call(name, args = {}) {
       const result = await request("tools/call", { name, arguments: args });
       const message = result.content[0].text;
@@ -92,7 +93,7 @@ test("the MCP CLI and actors use one named guest, preserve stopped files and for
   await using fabric = createFabric({ home: fleet.home });
   const env = await fabric.environments.create("counts", { backend: "wasm", cpus: 1, memoryMiB: 256 });
   try {
-    await using agent = codingAgent(fleet.home, env.name);
+    await using agent = codingAgent(fleet.home, "--environment", env.name);
     await agent.initialize();
     await agent.call("fabric_write", { path: "note", text: "hello" });
     assert.equal(await agent.call("fabric_read", { path: "note" }), "hello");
@@ -131,4 +132,61 @@ test("the MCP CLI and actors use one named guest, preserve stopped files and for
       } finally { await fork.remove(); }
     } finally { await fabric.environments.removeSnapshot("original"); }
   } finally { await env.stop(); await env.remove(); }
+});
+
+test("provider startup publishes task tools with explicit project and host grants", {
+  skip: unixSocketUnavailable || needsFederationBuild,
+}, async t => {
+  await using root = await mkdtempDisposable(join(tmpdir(), "fabric-publish-"));
+  const options = ["--workspace", "app=" + root.path, "--work-disk-mib", "256"];
+  const platform = process.platform === "darwin" ? "macos" : "linux";
+  await writeFile(join(root.path, "fabric.ts"), 'export const project = { image: "team:local", cpus: 64 };');
+  await writeFile(join(root.path, "marker"), "read from the granted directory");
+  for (const [name, spec, argv] of [
+    ["hello", { requires: ["wasm"] }, ["printf", "hello"]],
+    ["project", { files: "project", requires: ["wasm"] }, ["cat", "marker"]],
+    ["host", { execution: "workspace", requires: [platform] }, ["/bin/cat", "marker"]],
+  ]) {
+    const file = join(root.path, name + ".ts");
+    await writeFile(file, `export const task = ${JSON.stringify({ name: "repo." + name, ...spec })};
+      export function run() { return ${JSON.stringify(argv)}; }`);
+    options.push("--publish-task", file);
+  }
+  const named = join(root.path, "named.ts");
+  await writeFile(named, `export const task = {name: "repo.tag", requires: ["wasm"],
+    inputs: { label: "string", count: "integer", verbose: "boolean" }};
+    export function run({ label, count, verbose }) {
+      return ["printf", "%s", verbose ? label + (count + 1) : "quiet"];
+    }`);
+  options.push("--publish-task", named);
+  await using fleet = await startLoopbackFleet(t.signal, options);
+  const releases = join(fleet.home, "releases");
+  const [digest] = await readdir(releases);
+  const { publisher } = JSON.parse(await readFile(join(releases, digest, "artifact-manifest.json"), "utf8"));
+  const pin = publisher + "@" + digest;
+  await using agent = codingAgent(fleet.home, "--pin", pin);
+  await agent.initialize();
+  const { tools } = await agent.list();
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ["fabric_job", "fabric_jobs", "repo.hello", "repo.tag"]);
+  assert.deepEqual(tools.find(tool => tool.name === "repo.tag").inputSchema, {
+    type: "object", properties: { label: { type: "string" }, count: { type: "integer" }, verbose: { type: "boolean" } },
+    required: ["count", "label", "verbose"], additionalProperties: false,
+  });
+  const job = JSON.parse(await agent.call("repo.hello"));
+  assert.equal(job.stdout, "hello");
+  assert.ok(job.id);
+  assert.deepEqual(JSON.parse(await agent.call("fabric_jobs")).map(row => row.id), [job.id]);
+  const input = { label: "--project", count: 3, verbose: true };
+  await assert.rejects(agent.call("repo.tag", { ...input, count: "3" }), /Expected --count/);
+  const tag = JSON.parse(await agent.call("repo.tag", input));
+  assert.equal(tag.stdout, "--project4");
+  const cli = (...args) => fleet.run(["call", "repo.tag", "--pin", pin, "--", ...args]);
+  await assert.rejects(cli("--count", "1", "--count", "2"), /exactly once/);
+  await assert.rejects(cli("--label", "test", "--count", "1.5"), /Expected --count/);
+  assert.equal((await cli("--label", "tag", "--count", "9", "--verbose", "false")).stdout, "quiet");
+  for (const [name, grant, value] of [["repo.project", "--project", root.path], ["repo.host", "--workspace", "app"]]) {
+    const result = await fleet.run(["call", name, "--pin", pin, grant, value]);
+    assert.equal(result.stdout, "read from the granted directory");
+    assert.match(result.stderr, /fabric: job [0-9a-f-]{36} /);
+  }
 });

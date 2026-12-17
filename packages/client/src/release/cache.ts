@@ -189,11 +189,10 @@ async function prepareExecutable(release: CachedRelease, file: ArtifactManifest[
   return bytes;
 }
 
-export async function cacheRelease(source: string | ReleaseFileSource, options: CacheReleaseOptions): Promise<CachedRelease> {
+export async function verifiedManifest(source: string | ReleaseFileSource, options: Pick<CacheReleaseOptions, "pins" | "signal">) {
   const { signal } = options;
   signal?.throwIfAborted();
   if (typeof source !== "string") pinFor(options.pins, source.digest);
-  await ensurePrivate(options.cache);
   const manifestBytes = await readSource(source, "artifact-manifest.json", undefined, signal);
   const text = new TextDecoder().decode(manifestBytes);
   const digestResult = parseSha256(sha256(manifestBytes));
@@ -208,16 +207,23 @@ export async function cacheRelease(source: string | ReleaseFileSource, options: 
   if (parsed.value.publisher !== pin.publisher) {
     throw new ReleaseRefused("untrusted-publisher", { message: "The release publisher is not the pinned publisher for this digest" });
   }
-  options.prepare?.(parsed.value);
+  return { manifest: parsed.value, digest, manifestBytes };
+}
+
+export async function cacheRelease(source: string | ReleaseFileSource, options: CacheReleaseOptions): Promise<CachedRelease> {
+  const { signal } = options;
+  const { manifest, digest, manifestBytes } = await verifiedManifest(source, options);
+  await ensurePrivate(options.cache);
+  options.prepare?.(manifest);
 
   const directory = join(options.cache, digest);
   const release: CachedRelease = {
     digest,
     name: releaseNameFor(digest),
-    publisher: parsed.value.publisher,
+    publisher: manifest.publisher,
     directory,
     source,
-    manifest: parsed.value,
+    manifest,
     manifestUrl: pathToFileURL(join(directory, "mf-manifest.json")).href,
   };
   return serializePreparation(join(await realpath(options.cache), digest), signal, async () => {
@@ -227,7 +233,7 @@ export async function cacheRelease(source: string | ReleaseFileSource, options: 
       return undefined;
     });
     if (cachedManifest === undefined) planned.push({ path: "artifact-manifest.json", bytes: manifestBytes });
-    const federationFile = parsed.value.files.find(file => file.path === "mf-manifest.json");
+    const federationFile = manifest.files.find(file => file.path === "mf-manifest.json");
     if (federationFile === undefined) {
       throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "The federation manifest is missing from the artifact manifest" });
     }
@@ -236,8 +242,8 @@ export async function cacheRelease(source: string | ReleaseFileSource, options: 
     if (federation === undefined) {
       throw new ReleaseRefused("invalid-manifest", { path: "mf-manifest.json", message: "mf-manifest.json is not a Module Federation manifest" });
     }
-    const listed = new Set(parsed.value.files.map((file) => file.path));
-    for (const capability of Object.values(parsed.value.capabilities)) {
+    const listed = new Set(manifest.files.map((file) => file.path));
+    for (const capability of Object.values(manifest.capabilities)) {
       if (capability === undefined) continue;
       if (!federation.exposes.some((expose) => expose.path === capability.expose)) {
         throw new ReleaseRefused("missing-expose", {
@@ -255,7 +261,7 @@ export async function cacheRelease(source: string | ReleaseFileSource, options: 
       }
     }
 
-    for (const file of parsed.value.files) {
+    for (const file of manifest.files) {
       if (isExecutable(file.path)) await prepareExecutable(release, file, planned, signal);
     }
 

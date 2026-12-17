@@ -1,5 +1,7 @@
 # Module Federation consumer
 
+From a built Fabric checkout, try [publishing a task with its inputs and requirements](../../docs/remote-tasks.md#try-it-on-one-machine), [selecting tests with a published policy](../../docs/operators/federated-checks.md) or [calling a service on an enrolled provider](../../docs/module-federation.md#keep-state-locally-or-on-a-provider). The standalone project below loads the Linux runtime over HTTP.
+
 This project builds a Node app and a browser page that both import
 `unkernel_remote/machine`. The machine remote supplies the Linux kernel and
 guest runtime over HTTP. Each app boots a guest on the machine running it,

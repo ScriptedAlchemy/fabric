@@ -41,6 +41,10 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
     { ...spawn, uid: 0, gid: 0xffffffff, groups: [10, 0xffffffff], umask: 0o777,
       rlimits: [{ resource: 15, soft: 0, hard: null }, { resource: 0, soft: 0, hard: Number.MAX_SAFE_INTEGER }] },
     { ...spawn, uid: 0, gid: 0, groups: [], umask: 0, rlimits: [] },
+    { ...spawn, target: "fleet-b" }, { ...spawn, target: "b", stdin: "eof-pipe", uid: 1000 },
+    { t: "capacity", remote: 0, running: 0, routed: 0, members: [] },
+    { t: "capacity", remote: 40, running: 3, routed: 9, members: ["fleet-b", "fleet-c", "fleet-b"] },
+    { t: "capacity", remote: 63, running: 0, routed: 0, members: Array.from({ length: 63 }, (_, index) => `m${index}`) },
   ]) assert.deepEqual(parse(frame), frame);
   for (const frame of [
     { t: "credit", id: "", fd: 0, bytes: 1 },
@@ -63,6 +67,13 @@ test("span parses strict stream controls and preserves spawn credentials", () =>
     { ...spawn, rlimits: [{ resource: 0, soft: -1, hard: 1 }] },
     { ...spawn, rlimits: [{ resource: 0, soft: 0, hard: 1, extra: 0 }] },
     { ...spawn, rlimits: [{ resource: 0, soft: 0, hard: Number.MAX_SAFE_INTEGER + 1 }] },
+    // A pin names one member. A root command runs in the origin and has none.
+    { ...spawn, target: "" }, { ...spawn, target: null }, { ...spawn, target: 7 }, { ...spawn, target: ["b"] }, { ...spawn, target: "b\0" },
+    { ...rootSpawn, supervise: true, target: "b" },
+    { t: "capacity", remote: 1, running: 0, routed: 0 },
+    { t: "capacity", remote: 1, running: 0, routed: 0, members: "b" }, { t: "capacity", remote: 1, running: 0, routed: 0, members: [""] },
+    { t: "capacity", remote: 1, running: 0, routed: 0, members: [7] }, { t: "capacity", remote: 1, running: 0, routed: 0, members: [null] },
+    { t: "capacity", remote: 64, running: 0, routed: 0, members: Array.from({ length: 64 }, (_, index) => `m${index}`) },
   ]) assert.throws(() => parse(frame), /Invalid span frame/);
 });
 

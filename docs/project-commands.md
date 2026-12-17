@@ -22,10 +22,52 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 | `fabric run --preset fleet sh check.sh` | A provider with compatible capacity, possibly this one. |
 | `fabric run --distributed sh check.sh` | A [Span](span.md) across ready providers. Requires at least two. Eligible child processes can run on other members. |
 | `fabric run --auto sh check.sh` | Decide from this project's recent job history and current offers. |
+| `fabric run --requires arm,host=linux sh check.sh` | A ready provider that matches every [requirement term](placement.md#requirement-terms). |
+
+`fabric on arm -- COMMAND` takes the same terms without mounting the project. If no ready provider matches, the command stops before sharing anything. [Choose a machine](placement.md) lists the terms and what to check when nothing matches.
 
 A distributed command starts once. A single process sees its own guest's CPUs. To give the scheduler parallel work, run independent commands concurrently in the script. Use `--cpus` and `--memory-mib` to set each guest's size. [Sizing and backend limits](reference.md#four-presets) apply. Use `fabric span --provider NAME` with explicit exports to limit the set of members.
 
 With `--auto`, Fabric first needs a successful local result. If the most recent matching run has an unknown or lost outcome, the next automatic run stays local. Check the earlier run for side effects before submitting another command. On a later invocation it checks available slots, CPU, guest RAM budget, memory headroom and backends. It can try distribution across the compatible providers and share the project with them. An incompatible or busy member can sit out. It compares elapsed times including startup from up to five recent runs of each kind, using successful results. The key covers the project path, command, arguments, requested resources, guest options, image reference and network choice. It does not fingerprint your source tree or the contents behind a mutable tag. After a failed distributed attempt or one without remote work it stays local until you explicitly try distribution again. No command is repeated for calibration. Use `fabric explain JOB` to see the decision.
+
+Use `fabric run --project . --no-profile -- COMMAND` to mount the directory without reading `fabric.ts` or inferring a toolchain image. Choose the runtime explicitly if the stock guest lacks your tools. [Remote tasks](remote-tasks.md) use this mode when granted project files.
+
+## Choose providers for a repository
+
+Most repositories need no configuration. Fabric infers a toolchain from the program and a package manager from the lockfile. To share defaults, put `fabric.ts` in the project root. This example chooses a two-member Span.
+
+```ts
+export const project = {
+  image: "node:24-bookworm",
+  cpus: 2,
+  memoryMiB: 2048,
+  prepare: ["npm", "ci"],
+  placement: { span: ["alpha", "beta"] },
+};
+```
+
+Fabric reads `export const project` without running the module or loading its imports. Write literal values directly in the object. Computed keys, variables, spreads, repeated keys and unknown settings are refused. You can use `as const` or `satisfies`. No build or package install is needed. To migrate an existing settings object, put `export const project =` before it in `fabric.ts` and remove the old settings file. Fabric reads only `fabric.ts` for these defaults.
+
+The image and size apply automatically. Explicit command flags win. Only `fabric prepare` runs the preparation command. The file cannot enable outbound networking. A [published task](remote-tasks.md) in the same file declares its own requirements.
+
+Pass `--placement project` to select providers from the file. Choose one of these values for `placement`.
+
+| Value | Where the command runs |
+| --- | --- |
+| `"fleet"` | One available provider |
+| `{ on: "beta" }` | One named provider |
+| `{ span: ["alpha", "beta"] }` | A Span with at least two distinct providers |
+| `{ requires: ["arm", "host=linux"] }` | One provider that [matches these terms](placement.md#keep-the-requirement-with-the-project) |
+
+```sh
+fabric run --dry-run --placement project npm test
+fabric prepare --dry-run --placement project npm
+fabric dev app --placement project
+```
+
+Check the proposed providers and mounts before giving access. To install Linux dependencies into the project, review install scripts and remove `--dry-run` from the preparation command. If downloads are required, add `--network direct` before the tool name. For repeated work in a private copy, install dependencies from its [environment shell](environments.md#work-on-a-pr).
+
+On a busy provider, run `fabric quiet 30m` to decline new work from every submitter. Running jobs continue. Automatic and requirement placement skip a quiet provider, and `fabric status` lists it as unavailable with its deadline. A Span or `--on` that names it is refused. Use `fabric quiet status` to see the deadline or `fabric quiet off` to accept new jobs. Fleet ranking considers cached images, free capacity and measured host CPU when available. Admission still belongs to the provider.
 
 ## Choose a toolchain and network
 
@@ -44,6 +86,14 @@ Guests default to `--network isolated`, with only loopback networking. `--networ
 For a stock local project command, omitting placement with `--network direct` selects the portable Wasm guest and keeps the project mount. Use `--local` or `--preset local` for a local native guest (a stock guest falls back to Wasm when native is unavailable), or pass `--image` or `--root`. A project command that infers a Node or Python image keeps that image; for example, `fabric run --network direct npm install` runs the Node image in the local native VM. To supply your own tools in the stock guest with direct networking, use `--preset portable --project . --network direct`. Provider communication and image pulls use the host network independently.
 
 ## Follow a job
+
+```sh
+id=$(fabric submit --preset fleet sh check.sh)
+fabric logs "$id" --follow
+fabric wait "$id"
+```
+
+The ID confirms that the submitter recorded the job. Keep the submitting machine online. Closing this terminal after receiving the ID leaves the job running. Interrupting `wait` only stops waiting. `fabric wait ID --json` prints the final record. A confirmed exit normally returns the program's code. Missing exit confirmation or failed cleanup after a zero exit returns 125. The job record retains a confirmed guest exit even if cleanup failed. Check the record to distinguish a guest exit of 125 from an unknown outcome. Use `fabric cancel ID` to request cancellation. Inspect uncertain effects before resubmitting.
 
 A project run prints its job ID on the report stream, normally stderr. In a terminal, Fabric summarizes the receipt. Use `fabric inspect JOB` for the full record. Redirect stderr or pass `--report-fd` to capture the JSON receipt.
 

@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  MAX_PUBLISHED_CAPABILITIES_PER_RELEASE,
-  MAX_PUBLISHED_RELEASES,
-  parseProviderCapabilities,
-  parsePublishedReleases,
-} from "../src/capabilities.ts";
-import { providerCapabilities, publisherId } from "./fixtures.ts";
+import { MAX_PUBLISHED_CAPABILITIES_PER_RELEASE, MAX_PUBLISHED_RELEASES } from "../src/capabilities.ts";
+import { parseArtifactManifest, parseArtifactTask, parseProviderCapabilities, parsePublishedReleases } from "../src/index.ts";
+import { artifactManifest, providerCapabilities, publisherId } from "./fixtures.ts";
 
 const digest = "d".repeat(64);
 const secondDigest = "e".repeat(64);
@@ -20,6 +16,66 @@ const release = {
   artifactManifest: digest,
   capabilities,
 };
+
+test("task requirements survive sealing and advertisement independently of the source", () => {
+  const task = {
+    description: "Run tests in the project", requires: ["arm", "host=linux"], cpus: 2, memoryMiB: 1024,
+    image: "localhost:5000/node:24", files: "project", execution: "span",
+  };
+  const expected = structuredClone(task);
+  const entries = { ...capabilities, test: { expose: "./test", contract: 1, task } };
+  const descriptor = parseArtifactTask(task);
+  const manifest = parseArtifactManifest({ ...artifactManifest, capabilities: entries });
+  const provider = parseProviderCapabilities({ ...providerCapabilities, publishedReleases: [{ ...release, capabilities: entries }] });
+  assert.ok(descriptor.ok && manifest.ok && provider.ok);
+  task.requires[0] = "x64";
+  task.cpus = 8;
+  assert.deepEqual({ ...descriptor.value }, expected);
+  assert.deepEqual({ ...manifest.value.capabilities.test?.task }, expected);
+  const advertised = provider.value.publishedReleases![0]!.capabilities;
+  assert.deepEqual({ ...advertised.test?.task }, expected);
+  assert.equal(Object.hasOwn(advertised["acme.tools"]!, "task"), false);
+  for (const valid of [{}, { inputs: { dataset: "string", count: "integer", clean: "boolean" } }, { execution: "guest" }, { execution: "workspace", requires: ["cuda"] }, { memoryMiB: 64 }]) {
+    assert.equal(parseArtifactTask(valid).ok, true);
+  }
+});
+
+test("invalid task fields are rejected at their own path in both release formats", () => {
+  const invalid: readonly [unknown, string][] = [
+    [{ inputs: {} }, ".inputs"], [{ inputs: { foo: "path" } }, ".inputs.foo"],
+    [{ inputs: { constructor: "string" } }, ".inputs.constructor"], [{ inputs: { "-x": "integer" } }, ".inputs.-x"],
+    [null, ""], [{ description: " " }, ".description"], [{ description: "x".repeat(513) }, ".description"],
+    [{ description: "\x1b[31m" }, ".description"], [{ requires: [] }, ".requires"],
+    [{ requires: Array(17).fill("arm") }, ".requires"], [{ requires: ["host="] }, ".requires[0]"],
+    [{ requires: ["arm", "a".repeat(65)] }, ".requires[1]"], [{ requires: ["--image"] }, ".requires[0]"],
+    [{ requires: ["arm,linux"] }, ".requires[0]"], [{ requires: ["arm", null] }, ".requires[1]"],
+    [{ cpus: 0 }, ".cpus"], [{ memoryMiB: 63 }, ".memoryMiB"], [{ cpus: 1.5 }, ".cpus"],
+    [{ memoryMiB: Number.MAX_SAFE_INTEGER + 1 }, ".memoryMiB"], [{ image: "bad name" }, ".image"],
+    [{ image: "--privileged" }, ".image"], [{ execution: "local" }, ".execution"], [{ files: "/tmp" }, ".files"],
+    [{ network: "direct" }, ".network"], [{ command: "sh" }, ".command"], [{ env: {} }, ".env"],
+  ];
+  for (const [task, suffix] of invalid) {
+    const entries = { test: { expose: "./test", contract: 1, task } };
+    for (const [result, path] of [
+      [parseArtifactTask(task), "$"],
+      [parseArtifactManifest({ ...artifactManifest, capabilities: entries }), "$.capabilities.test.task"],
+      [parsePublishedReleases([{ ...release, capabilities: entries }]), "$[0].capabilities.test.task"],
+    ] as const) {
+      assert.equal(result.ok, false, JSON.stringify(task));
+      if (!result.ok) assert.equal(result.error.path, path + suffix);
+    }
+  }
+});
+
+test("task metadata counts toward the published release byte limit", () => {
+  const advertise = (description: string) => parsePublishedReleases([{ ...release, capabilities: Object.fromEntries(
+    Array.from({ length: 22 }, (_, i) => [`job${i}`, { expose: "./test", contract: 1, task: { description } }]),
+  ) }]);
+  assert.equal(advertise("a".repeat(512)).ok, true);
+  const tooLarge = advertise("界".repeat(512));
+  assert.equal(tooLarge.ok, false);
+  if (!tooLarge.ok) assert.equal(tooLarge.error.path, "$");
+});
 
 test("parsePublishedReleases accepts sealed release summaries and preserves capability bindings", () => {
   const result = parsePublishedReleases([release]);

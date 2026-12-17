@@ -401,3 +401,25 @@ test("workspace change collection requires an isolated root and disjoint relativ
     assert.equal(parseJob(invalid).ok, false);
   }
 });
+
+test("a workspace overlay is true on a native job over one live read-only /workspace mount", () => {
+  const lower = { export: "checkout", at: "/workspace", mode: "ro" } as const;
+  const job = { isolation: "guest", where: { kind: "any" }, command: "npm", backend: "native-vm", cwd: "/workspace",
+    mounts: [lower], workspaceOverlay: true } as const;
+  const parsed = parseJob(job);
+  assert.ok(parsed.ok && parsed.value.isolation === "guest" && parsed.value.workspaceOverlay === true);
+  const root = { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 };
+  const { backend: _, ...unpinned } = job;
+  const { mounts: __, ...unmounted } = job;
+  assert.ok(parseJob({ ...unpinned, root }).ok);
+  assert.ok(parseJob({ ...unpinned, architecture: "arm64" }).ok);
+  for (const workspaceOverlay of [false, null, 1, "true", {}]) {
+    errorAt(parseJob({ ...job, workspaceOverlay }), "$.workspaceOverlay");
+  }
+  for (const invalid of [unpinned, { ...job, backend: "wasm" }, { ...unpinned, where: { kind: "here" } }, unmounted,
+    { ...job, mounts: [] }, { ...job, mounts: [{ ...lower, mode: "rw" }] }, { ...job, mounts: [{ ...lower, at: "/src" }] },
+    { ...job, mounts: [{ ...lower, snapshot: "c6fb5e40-8292-4c45-8f08-e2467f71cd16" }] }, { ...job, mounts: [lower, { export: "out", at: "/out", mode: "rw" }] },
+    { ...job, root, mounts: [{ export: "results", at: "/out", mode: "rw" }], workspaceChanges: ["src"] }]) {
+    errorAt(parseJob(invalid), "$.workspaceOverlay");
+  }
+});

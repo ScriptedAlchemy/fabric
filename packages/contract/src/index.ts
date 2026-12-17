@@ -46,6 +46,7 @@ export {
 export {
   parseArtifactManifest,
   parseArtifactManifestJson,
+  parseArtifactTask,
   parseCapabilityDescriptor,
   parseCapabilityDescriptorJson,
   parseOffer,
@@ -66,6 +67,7 @@ export type {
   ArtifactCapability,
   ArtifactFile,
   ArtifactManifest,
+  ArtifactTask,
   Backend,
   BackendCost,
   BackendKind,

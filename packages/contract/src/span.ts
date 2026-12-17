@@ -12,12 +12,14 @@ export interface SpanHello {
 
 /**
  * A process to start. The root command carries `supervise` and no `root`. Every other spawn names in `root` the id of
- * the root command it descends from, so the hub credits it to that command and ends it with that command.
+ * the root command it descends from, so the hub credits it to that command and ends it with that command. `target` is the
+ * name of the one member its origin pinned it to with FABRIC_SPAN_TARGET: the hub places it there or nowhere.
  */
 export interface SpanSpawn {
   t: "spawn";
   id: string;
   root?: string;
+  target?: string;
   path: string;
   argv: string[];
   env: string[];
@@ -126,8 +128,9 @@ export type SpanAgentFrame = SpanHello | SpanSpawn
    * What the other members offer the origin: their vCPUs, and the processes they run, summed. A member counts its last
    * reading plus the processes the hub sent it that the reading cannot show. `routed` is how many of the origin's spawns
    * the hub had received when it built the frame. `running` counts all of them, so the origin adds only its later spawns.
+   * `members` is the names those members advertised, which the origin matches FABRIC_SPAN_TARGET against.
    */
-  | { t: "capacity"; remote: number; running: number; routed: number }
+  | { t: "capacity"; remote: number; running: number; routed: number; members: string[] }
   /**
    * A member's reading of its own guest, the runnable tasks it shows. `started` is how many of the spawns the hub sent it,
    * in the order it received them, had started or failed to start when it took the reading. Members other than the origin
@@ -155,6 +158,8 @@ export type SpanFrame = SpanAgentFrame
 const text = (value: unknown): value is string => typeof value === "string" && !value.includes("\0");
 const nonempty = (value: unknown): value is string => text(value) && value.length > 0;
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(text);
+/** A span has at most 64 members, and the frame names all but the origin. */
+const memberNames = (value: unknown): value is string[] => Array.isArray(value) && value.length < 64 && value.every(nonempty);
 const integer = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 const measurement = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -187,9 +192,10 @@ function control(value: unknown): SpanFrame | undefined {
     return;
   }
   if (t === "capacity") {
-    const remote = record.remote, running = record.running, routed = record.routed;
-    if (only("remote", "running", "routed") && integer(remote, 0) && integer(running, 0) && integer(routed, 0)) {
-      return { t, remote, running, routed };
+    const remote = record.remote, running = record.running, routed = record.routed, members = record.members;
+    if (only("remote", "running", "routed", "members") && integer(remote, 0) && integer(running, 0) && integer(routed, 0) &&
+        memberNames(members)) {
+      return { t, remote, running, routed, members };
     }
     return;
   }
@@ -215,16 +221,16 @@ function control(value: unknown): SpanFrame | undefined {
       return;
     }
     case "spawn": {
-      const { root, path, argv, env, cwd, stdin, supervise, uid, gid, groups, umask, rlimits } = record;
+      const { root, target, path, argv, env, cwd, stdin, supervise, uid, gid, groups, umask, rlimits } = record;
       if (stdin !== "null-device" && stdin !== "stream" && stdin !== "eof-pipe") return;
-      if (only("id", "root", "path", "argv", "env", "cwd", "stdin", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
-          (supervise === true ? root === undefined : processId(root)) &&
+      if (only("id", "root", "target", "path", "argv", "env", "cwd", "stdin", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
+          (supervise === true ? root === undefined && target === undefined : processId(root)) && (target === undefined || nonempty(target)) &&
           (stdin === "null-device" || (stdin === "stream" ? supervise === true : supervise === undefined)) &&
           strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && (cwd.startsWith("/") || (supervise === true && cwd === "")) &&
           (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
           (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
           (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {
-        return { t, id, ...(processId(root) && { root }), path, argv, env, cwd, stdin, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
+        return { t, id, ...(processId(root) && { root }), ...(target !== undefined && { target }), path, argv, env, cwd, stdin, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
           ...(gid !== undefined && { gid }), ...(groups !== undefined && { groups }), ...(umask !== undefined && { umask }),
           ...(rlimits !== undefined && { rlimits }) };
       }

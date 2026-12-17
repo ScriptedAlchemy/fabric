@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,12 +29,17 @@ type Hello struct {
 // Each member counts its own last reading plus the processes the hub sent it that the reading cannot show. Routed is how
 // many of the origin's spawn frames the hub had received when it built the frame, and all of them are in Running or have
 // exited, so the origin counts only the spawns it sent after those. The hub sends it when the span starts and again each
-// time a member reports a new reading.
+// time a member reports a new reading. Members is the names the other members advertised, which FABRIC_SPAN_TARGET is
+// matched against.
 type Capacity struct {
-	Remote  int `json:"remote"`
-	Running int `json:"running"`
-	Routed  int `json:"routed"`
+	Remote  int      `json:"remote"`
+	Running int      `json:"running"`
+	Routed  int      `json:"routed"`
+	Members []string `json:"members"`
 }
+
+// maxMembers is the most members a span has, the origin included.
+const maxMembers = 64
 
 // Load is a member's reading of its own guest: the runnable tasks it shows. Started is how many of the spawns the hub sent
 // it, counted in the order it received them, had started or failed to start when it took the reading, so the reading
@@ -54,10 +60,12 @@ const (
 
 // Spawn starts a process. For the root command, marked by Supervise, Env lists overrides of the member's own
 // environment and an empty Cwd is the member's own directory. Otherwise Env and Cwd are exact, and Root is the id of
-// the root command the process descends from.
+// the root command the process descends from. Target is the name of the one member FABRIC_SPAN_TARGET pinned the process
+// to: the hub places it there or nowhere, and that member starts it only under that name.
 type Spawn struct {
 	ID        string    `json:"id"`
 	Root      string    `json:"root,omitempty"`
+	Target    string    `json:"target,omitempty"`
 	Path      string    `json:"path"`
 	Argv      []string  `json:"argv"`
 	Env       []string  `json:"env"`
@@ -196,9 +204,9 @@ func decodeInto[T Frame](line []byte) (Frame, error) {
 
 var shapes = map[string]shape{
 	"hello":     {[]string{"member", "cpus", "kernel", "arch"}, nil, []string{"cpus"}, decodeInto[Hello]},
-	"capacity":  {[]string{"remote", "running", "routed"}, nil, []string{"remote", "running", "routed"}, decodeInto[Capacity]},
+	"capacity":  {[]string{"remote", "running", "routed", "members"}, nil, []string{"remote", "running", "routed"}, decodeInto[Capacity]},
 	"load":      {[]string{"running", "started"}, nil, []string{"running", "started"}, decodeInto[Load]},
-	"spawn":     {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, []string{"uid", "gid", "umask"}, decodeInto[Spawn]},
+	"spawn":     {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "target", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, []string{"uid", "gid", "umask"}, decodeInto[Spawn]},
 	"in-end":    {[]string{"id"}, nil, nil, decodeInto[InEnd]},
 	"signal":    {[]string{"id", "signal"}, nil, []string{"signal"}, decodeInto[Signal]},
 	"exit":      {[]string{"id"}, []string{"status", "signal", "error", "neverStarted", "lost"}, []string{"status", "signal"}, decodeInto[Exit]},
@@ -356,6 +364,9 @@ func spawnFitsWire(s Spawn, byteLimit, nodeLimit int) bool {
 	if s.Root != "" {
 		nodes++
 	}
+	if s.Target != "" {
+		nodes++
+	}
 	if s.Supervise {
 		nodes++
 	}
@@ -414,6 +425,9 @@ func Decode(line []byte) (Frame, error) {
 		if raw, present := fields[name]; present && !bytes.Equal(raw, []byte("true")) {
 			return nil, fmt.Errorf("%s frame %s must be true when present", t, name)
 		}
+	}
+	if raw, present := fields["target"]; present && bytes.Equal(raw, []byte(`""`)) {
+		return nil, fmt.Errorf("%s frame has an empty target", t)
 	}
 	if err := duplicateKey(line); err != nil {
 		return nil, fmt.Errorf("%s frame: %w", t, err)
@@ -475,6 +489,9 @@ func validate(f Frame) error {
 		if v.Remote < 0 || v.Running < 0 || v.Routed < 0 {
 			return fmt.Errorf("negative remote capacity, load or routed count")
 		}
+		if len(v.Members) >= maxMembers || slices.Contains(v.Members, "") {
+			return fmt.Errorf("capacity names an empty member or too many members")
+		}
 	case Load:
 		if v.Running < 0 || v.Started < 0 {
 			return fmt.Errorf("negative load or started count")
@@ -487,6 +504,9 @@ func validate(f Frame) error {
 		// A root command has no root; every other process names the one it descends from.
 		if v.Supervise == (v.Root != "") {
 			return fmt.Errorf("root must be set exactly when supervise is not")
+		}
+		if v.Supervise && v.Target != "" {
+			return fmt.Errorf("a root command has no target")
 		}
 		if !(v.Stdin == StdinNull || (v.Supervise && v.Stdin == StdinStream) || (!v.Supervise && v.Stdin == StdinEOF)) {
 			return fmt.Errorf("invalid stdin mode %q for this spawn", v.Stdin)

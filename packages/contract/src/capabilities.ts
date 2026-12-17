@@ -27,12 +27,14 @@ import {
   onlyFields,
   optionalStringField,
   recordAt,
+  stringArrayAt,
   stringAt,
   textWithoutNulAt,
 } from "./validation.ts";
 import type {
   ArtifactCapability,
   ArtifactManifest,
+  ArtifactTask,
   Backend,
   CapabilityDescriptor,
   CapabilityVerb,
@@ -87,10 +89,86 @@ function parseUnavailable(value: unknown, path: string): ParseResult<ProviderCap
   return ok(result);
 }
 
+export function parseArtifactTask(value: unknown): ParseResult<ArtifactTask> {
+  const data = checkJsonData(value);
+  return data.ok ? artifactTaskAt(data.value, "$") : data;
+}
+
+function artifactTaskAt(value: unknown, path: string): ParseResult<ArtifactTask> {
+  const record = recordAt(value, path);
+  if (!record.ok) return record;
+  const fields = record.value;
+  const unexpected = onlyFields(fields, ["description", "inputs", "requires", "cpus", "memoryMiB", "image", "files", "execution"], path);
+  if (unexpected) return unexpected;
+  const task: { -readonly [K in keyof ArtifactTask]: ArtifactTask[K] } = {};
+  if (Object.hasOwn(fields, "description")) {
+    const at = child(path, "description");
+    const description = stringAt(fields.description, at, true, 512);
+    if (!description.ok) return description;
+    if (!description.value.trim() || /\p{Cc}/u.test(description.value)) {
+      return fail(at, "invalid-value", "Expected a description without control characters.");
+    }
+    task.description = description.value;
+  }
+  if (Object.hasOwn(fields, "inputs")) {
+    const at = child(path, "inputs");
+    const spec = recordAt(fields.inputs, at);
+    if (!spec.ok) return spec;
+    const keys = Object.keys(spec.value).sort();
+    if (!keys.length || keys.length > 32) return fail(at, "invalid-value", "Expected 1 to 32 named inputs.");
+    const inputs: Record<string, "string" | "integer" | "boolean"> = {};
+    for (const key of keys) {
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(key) || Object.hasOwn(Object.prototype, key)) {
+        return fail(child(at, key), "invalid-value", "Expected an input name such as dataset.");
+      }
+      const type = literalAt(spec.value[key], ["string", "integer", "boolean"], child(at, key));
+      if (!type.ok) return type;
+      inputs[key] = type.value;
+    }
+    task.inputs = inputs;
+  }
+  if (Object.hasOwn(fields, "requires")) {
+    const at = child(path, "requires");
+    const requires = stringArrayAt(fields.requires, at);
+    if (!requires.ok) return requires;
+    if (!requires.value.length || requires.value.length > 16) return fail(at, "invalid-value", "Expected 1 to 16 requirement terms.");
+    for (const [index, term] of requires.value.entries()) {
+      if (term.length > 64 || !/^[A-Za-z][A-Za-z0-9_-]*(?:=[A-Za-z0-9][A-Za-z0-9_-]*)?$/.test(term)) {
+        return fail(child(at, index), "invalid-value", "Expected a requirement term such as arm or host=linux.");
+      }
+    }
+    task.requires = requires.value;
+  }
+  for (const key of ["cpus", "memoryMiB"] as const) {
+    if (!Object.hasOwn(fields, key)) continue;
+    const count = numberAt(fields[key], child(path, key), { integer: true, minimum: key === "cpus" ? 1 : 64 });
+    if (!count.ok) return count;
+    task[key] = count.value;
+  }
+  if (Object.hasOwn(fields, "image")) {
+    const at = child(path, "image");
+    const image = stringAt(fields.image, at, true, 512);
+    if (!image.ok) return image;
+    if (/^-|[\s\p{Cc}]/u.test(image.value)) return fail(at, "invalid-value", "Expected an image reference.");
+    task.image = image.value;
+  }
+  if (Object.hasOwn(fields, "files")) {
+    const files = literalAt(fields.files, ["project"], child(path, "files"));
+    if (!files.ok) return files;
+    task.files = files.value;
+  }
+  if (Object.hasOwn(fields, "execution")) {
+    const execution = literalAt(fields.execution, ["guest", "workspace", "span"], child(path, "execution"));
+    if (!execution.ok) return execution;
+    task.execution = execution.value;
+  }
+  return ok(nullPrototype(task));
+}
+
 function parseArtifactCapabilityAt(value: unknown, path: string): ParseResult<ArtifactCapability> {
   const capability = recordAt(value, path);
   if (!capability.ok) return capability;
-  const unexpectedCapability = onlyFields(capability.value, ["expose", "contract"], path);
+  const unexpectedCapability = onlyFields(capability.value, ["expose", "contract", "task"], path);
   if (unexpectedCapability) return unexpectedCapability;
   const expose = requiredAt(capability.value, "expose", path, (item, at) => textWithoutNulAt(item, at, true));
   if (!expose.ok) return expose;
@@ -103,7 +181,10 @@ function parseArtifactCapabilityAt(value: unknown, path: string): ParseResult<Ar
   }
   const contract = requiredAt(capability.value, "contract", path, (item, at) => numberAt(item, at, { integer: true, minimum: 1 }));
   if (!contract.ok) return contract;
-  return ok(nullPrototype({ expose: expose.value, contract: contract.value }));
+  const mapping = { expose: expose.value, contract: contract.value };
+  if (!Object.hasOwn(capability.value, "task")) return ok(nullPrototype(mapping));
+  const task = artifactTaskAt(capability.value.task, child(path, "task"));
+  return task.ok ? ok(nullPrototype({ ...mapping, task: task.value })) : task;
 }
 
 function parseArtifactCapabilities(value: unknown, path: string): ParseResult<ArtifactManifest["capabilities"]> {

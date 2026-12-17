@@ -23,6 +23,36 @@ async function scratch(t: TestContext) {
   return path;
 }
 
+test("an explicitly empty provider list cannot broaden a Span to the fleet", async t => {
+  await using fabric = createFabric({ home: await scratch(t) });
+  await assert.rejects(fabric.environments.create("pair", { placement: "span", providers: [] }), /at least one provider/);
+  assert.deepEqual(await fabric.environments.list(), []);
+});
+
+test("SDK plans, copies and live environments opt into the same project placement", async t => {
+  const project = await scratch(t);
+  await using fabric = createFabric({ home: await scratch(t), project });
+  await writeFile(join(project, "fabric.ts"), `
+    throw new Error("evaluated");
+    export const project = { placement: { span: ["alpha", "beta"] }, cpus: 3 };
+  `);
+  const plan = await fabric.plan("echo", [], { placement: "project" });
+  assert.deepEqual(plan.members, ["alpha", "beta"]);
+  await assert.rejects(fabric.environments.create("conflict", { live: ".", placement: "project", on: "alpha" }),
+    /Use --placement project alone/);
+  await fabric.environments.create("pair", { live: ".", placement: "project", cpus: 2 });
+  const [pair] = await fabric.environments.list();
+  assert.equal(pair?.placement, "span");
+  assert.deepEqual(pair.members, plan.members);
+  assert.equal(pair.cpus, 2);
+  assert.equal(plan.requested.cpus, 3);
+  await fabric.environments.create("copy", { from: ".", placement: "project" });
+  const copy = (await fabric.environments.list()).find(env => env.name === "copy");
+  assert.equal(copy?.placement, "span");
+  assert.deepEqual(copy.members, plan.members);
+  assert.equal(copy.cpus, 3);
+});
+
 test("an actor serializes calls, recognizes finished requests and blocks ambiguous side effects across clients", async t => {
   const home = await scratch(t);
   const definition: ActorDefinition = { environment: "counter", command: ["count"], initialState: 0 };

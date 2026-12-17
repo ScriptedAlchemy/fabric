@@ -40,7 +40,7 @@ test("concurrent publications reserve an export name until initialization finish
   const refused = results.find(result => result.status === "rejected");
   assert.equal(refused?.reason.status, 409);
   assert.equal(files.list().length, 1);
-  assert.equal(files.unpublish(publication.name), true);
+  assert.equal(await files.withdraw(publication.name), true);
   assert.equal((await files.publish(publication)).name, publication.name);
 });
 
@@ -314,8 +314,7 @@ test("cancelling publication after a partial copy removes its tree without start
   assert.equal(await readFile(join(publication.directory, "input"), "utf8"), "source");
 });
 
-// A lost peer session releases its mounts from an abort listener. A rejection there reaches the process rather than
-// a caller, which would end the provider; the mount is gone either way, so the failure stays with it.
+// A lost peer session releases its mounts from an abort listener. Withdrawal reports failures from that release.
 test("a native retirement that fails on a lost session does not end the provider", async t => {
   const { Readable } = await import("node:stream");
   const { rootCertificates, TLSSocket } = await import("node:tls");
@@ -368,7 +367,10 @@ test("a native retirement that fails on a lost session does not end the provider
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(retirements, 1, "the exporter asked the engine to retire the mount");
     assert.equal(retains, 1, "the session's retain was released");
-    assert.deepEqual(escaped, [], "the refused retirement stayed with the mount");
+    assert.deepEqual(escaped, [], "the refused retirement did not escape the listener");
+    await assert.rejects(files.withdraw("fixtures"), { status: 500 });
+    await assert.rejects(files.withdraw("fixtures"), { status: 500 });
+    await assert.rejects(files.publish({ name: "fixtures", directory, mode: "ro", allow: "enrolled", ttlMs: 60_000 }), { status: 409 });
   } finally {
     process.off("unhandledRejection", record);
     process.off("uncaughtException", record);

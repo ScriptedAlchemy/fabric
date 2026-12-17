@@ -7,8 +7,8 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { mainModule } from "./build-dir.ts";
-import { active, EnvironmentOutcomeUnknown, guestSession, interruptedSession, requestEnvironment, serveEnvironment, stopSession } from "./environment-session.ts";
-import { catalogLock, createEntry, entries, entryPath, operationLock, parseConfig, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
+import { active, EnvironmentOutcomeUnknown, guestSession, interruptedSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
+import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import { shellTerminal } from "./environment-terminal.ts";
 import { writeOutput } from "./output.ts";
@@ -82,6 +82,92 @@ async function worker(path: string, id: string, signal: AbortSignal) {
   return 0;
 }
 
+async function createEnvironment(args: string[], directory: string, signal: AbortSignal, dev = false) {
+  const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+    from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" },
+    base: { type: "string" }, placement: { type: "string" }, live: { type: "string" }, git: { type: "string", multiple: true }, fleet: { type: "boolean" },
+    span: { type: "boolean" }, provider: { type: "string", multiple: true },
+    requires: { type: "string", multiple: true },
+    cpus: { type: "string" }, "memory-mib": { type: "string" }, "idle-timeout": { type: "string" }, network: { type: "string" },
+  } });
+  count(positionals, 1);
+  if (values.span && values.fleet) throw new UsageError("Choose --fleet or --span.");
+  if ([values.live, values.git, values.from].filter(v => v !== undefined).length > 1 ||
+      values.live === "" || values.from === "" || values.git?.includes("")) {
+    throw new UsageError("Choose one workspace source: --live DIR, --git DIR (repeatable) or --from DIR.");
+  }
+  for (const flag of ["cpus", "memory-mib"] as const) {
+    const value = values[flag];
+    if (value !== undefined && !/^\d+$/.test(value)) throw new UsageError(`--${flag} needs a whole number.`);
+  }
+  const idleTimeoutMs = values["idle-timeout"] === undefined ? undefined : duration("idle-timeout", values["idle-timeout"]);
+  const from = values.from === undefined ? undefined : await projectDirectory(values.from).catch(error => {
+    if (error instanceof UsageError || error.code === "ENOENT" || error.code === "ENOTDIR") {
+      throw new UsageError("--from needs an existing project directory separate from your home and Fabric state. Omit --from for an empty workspace.");
+    }
+    throw error;
+  });
+  if (values.base !== undefined && !values.git) throw new UsageError("--base requires --git on creation.");
+  const git = values.git && await Promise.all(values.git.map(root => projectDirectory(root)));
+  const path = entryPath(directory, positionals[0]!);
+  if (dev && (values.from !== undefined || git || values.live !== undefined)) {
+    throw new UsageError("fabric dev opens the current directory. Use fabric env create for other sources.");
+  }
+  const live = dev ? "." : values.live;
+  const previous = dev && await present(path) ? await readRecord(path) : undefined;
+  const project = live ? await projectDirectory(live) : git?.length === 1 ? git[0] : from;
+  if (previous && (previous.source?.kind !== "live" || await workspaceDirectory(path) !== project)) {
+    throw new UsageError(`Environment ${previous.name} belongs to another workspace. Choose a different name.`);
+  }
+  const source = git ? { kind: "git", roots: git.length === 1 ? ["."] : git.map(root => basename(root)), base: values.base } :
+    live ? previous?.source ?? await liveSource(directory, live) : undefined;
+  const profile = project && (!previous || values.placement !== undefined)
+    ? await (await import("./project-profile.ts")).projectConfig(project) : undefined;
+  let placement = values.span ? "span" : values.fleet ? "fleet" : undefined;
+  let provider = values.on, members = values.provider, requires = values.requires;
+  if (values.placement !== undefined) {
+    if (values.placement !== "project" || placement || provider !== undefined || members || requires) {
+      throw new UsageError("Use --placement project alone or choose providers explicitly.");
+    }
+    const where = profile?.placement;
+    if (!where) throw new UsageError("--placement project needs a single project with placement in fabric.ts.");
+    if (where === "fleet") placement = "fleet";
+    else if ("on" in where) provider = where.on;
+    else if ("requires" in where) requires = where.requires;
+    else { placement = "span"; members = [...where.span]; }
+  }
+  const config = parseConfig({
+    placement, members, requires, source, provider, image: values.image ?? profile?.image, backend: values.backend,
+    cpus: values.cpus === undefined ? profile?.cpus : Number(values.cpus),
+    memoryMiB: values["memory-mib"] === undefined ? profile?.memoryMiB : Number(values["memory-mib"]),
+    idleTimeoutMs, ...(values.network !== undefined && { network: values.network }),
+  });
+  if (previous) {
+    for (const [key, value] of Object.entries(config)) {
+      if (JSON.stringify(Reflect.get(previous, key)) !== JSON.stringify(value)) {
+        throw new UsageError(`Environment ${previous.name} already has a different ${key}. Check fabric env list or reopen it without options.`);
+      }
+    }
+    return previous;
+  }
+  return createEntry(path, "environment", config, signal, git ?? from);
+}
+
+export async function developmentCommand(args: string[], signal: AbortSignal) {
+  const boundary = args.indexOf("--");
+  const command = boundary < 0 ? [] : args.slice(boundary + 1);
+  if (boundary >= 0 && !command[0]) throw new UsageError("Pass a command after -- or omit -- for a shell.");
+  const directory = await registry(fabricHome());
+  let record: EnvironmentRecord;
+  {
+    using catalog = await catalogLock(directory, signal);
+    await reclaimStaging(directory);
+    record = await createEnvironment(boundary < 0 ? args : args.slice(0, boundary), directory, signal, true);
+  }
+  process.stderr.write(`fabric: ${record.name} shares ${process.cwd()} read-write, including hidden files. Run fabric env stop ${record.name} to release capacity.\n`);
+  return environmentCommand(command.length ? ["exec", record.name, "--", ...command] : ["shell", record.name], signal, record.id);
+}
+
 async function manage(action: string, args: string[], directory: string, signal: AbortSignal) {
   if (action === "list") {
     const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
@@ -89,34 +175,16 @@ async function manage(action: string, args: string[], directory: string, signal:
       const folder = entryPath(directory, record.name);
       const state = record.kind === "snapshot" ? "snapshot" : active(folder) ? "running" :
         await interruptedSession(folder, record) ? "interrupted" : "stopped";
-      return { ...record, state };
+      const runningOn = state === "running" ? await runningProviders(folder, record) : undefined;
+      return { ...record, state, runningOn };
     }));
     if (values.json) console.log(JSON.stringify(rows));
-    else for (const row of rows) console.log(row.name, row.state, row.provider ?? "local provider", row.image ?? "stock guest");
+    else for (const row of rows) console.log(row.name, row.state, row.runningOn?.join(", ") ?? row.provider ?? row.placement ?? "local provider", row.image ?? "stock guest",
+      row.source?.kind === "live" ? `live ${row.source.directory}` : row.source?.kind === "git" ? "private Git" : "private");
     return;
   }
   if (action === "create") {
-    const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
-      from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" },
-      cpus: { type: "string" }, "memory-mib": { type: "string" }, "idle-timeout": { type: "string" }, network: { type: "string" },
-    } });
-    count(positionals, 1);
-    for (const flag of ["cpus", "memory-mib"] as const) {
-      const value = values[flag];
-      if (value !== undefined && !/^\d+$/.test(value)) throw new UsageError(`--${flag} needs a whole number.`);
-    }
-    const idleTimeoutMs = values["idle-timeout"] === undefined ? undefined : duration("idle-timeout", values["idle-timeout"]);
-    const from = values.from === undefined ? undefined : await projectDirectory(values.from).catch(error => {
-      if (error instanceof UsageError || error.code === "ENOENT" || error.code === "ENOTDIR") {
-        throw new UsageError("--from needs an existing project directory separate from your home and Fabric state. Omit --from for an empty workspace.");
-      }
-      throw error;
-    });
-    await createEntry(entryPath(directory, positionals[0]!), "environment", parseConfig({
-      image: values.image, backend: values.backend, provider: values.on, cpus: values.cpus === undefined ? undefined : Number(values.cpus),
-      memoryMiB: values["memory-mib"] === undefined ? undefined : Number(values["memory-mib"]),
-      idleTimeoutMs, ...(values.network !== undefined && { network: values.network }),
-    }), signal, from);
+    await createEnvironment(args, directory, signal);
     return;
   }
   const pair = ["snapshot", "fork", "read", "write"].includes(action);
@@ -127,6 +195,9 @@ async function manage(action: string, args: string[], directory: string, signal:
   using changing = ["snapshot", "remove"].includes(action)
     ? requireLock(join(path, "operation.sqlite"), `An operation is in progress for ${record.name}.`) : undefined;
   switch (action) {
+    case "path":
+      console.log(await workspaceDirectory(path));
+      return;
     case "start":
     case "resume":
       return startSession(path, record, signal);
@@ -140,13 +211,16 @@ async function manage(action: string, args: string[], directory: string, signal:
     case "write": {
       if (!snapshot && active(path)) throw new UsageError(`Stop ${record.name} first with fabric env stop ${record.name}.`);
       if (!snapshot && await interruptedSession(path, record)) throw new Error(`Run fabric env stop ${record.name} to withdraw its earlier workspace export.`);
+      if (action === "remove" || action === "remove-snapshot") return removeEntry(path, record);
+      if (record.source?.kind === "live" && action === "snapshot") {
+        throw new UsageError("A live directory stays on its owner. Use --git for an independent branch.");
+      }
       const workspace = await workspaceDirectory(path);
       if (action === "read") {
         const file = await open(await workspaceFile(workspace, args[1]!, false), constants.O_RDONLY | constants.O_NOFOLLOW);
         try { for await (const bytes of file.createReadStream()) await writeOutput(process.stdout, bytes, signal); }
         finally { await file.close(); }
       } else if (action === "write") await writeWorkspaceFile(workspace, record.id, args[1]!, process.stdin, signal);
-      else if (action === "remove" || action === "remove-snapshot") await removeEntry(path, record);
       else {
         const kind = action === "fork" ? "environment" : "snapshot";
         await createEntry(entryPath(directory, args[1]!, kind), kind, record, signal, workspace);
@@ -157,14 +231,15 @@ async function manage(action: string, args: string[], directory: string, signal:
   }
 }
 
-export async function environmentCommand(args: string[], signal: AbortSignal): Promise<number> {
+export async function environmentCommand(args: string[], signal: AbortSignal, expectedId?: string): Promise<number> {
   const [action, ...rest] = args;
   if (!action || action === "--help") { console.log(environmentUsage); return 0; }
-  if (!["_serve", "create", "list", "exec", "shell", "start", "resume", "stop", "read", "write", "snapshot", "fork", "remove", "remove-snapshot"].includes(action)) {
+  if (!["_serve", "create", "list", "exec", "shell", "check", "path", "start", "resume", "stop", "read", "write", "snapshot", "fork", "remove", "remove-snapshot"].includes(action)) {
     throw new UsageError(`Unknown environment command ${action}.\n${environmentUsage}`);
   }
   if (!rest.length && action !== "list") throw new UsageError(environmentUsage);
   const directory = await registry(fabricHome());
+  if (action === "check") return (await import("./environment-check.ts")).checkEnvironment(directory, rest, signal);
   if (action === "_serve") {
     count(rest, 2);
     return worker(entryPath(directory, rest[0]!), rest[1]!, signal);
@@ -201,10 +276,11 @@ export async function environmentCommand(args: string[], signal: AbortSignal): P
   }
   if (ticket !== undefined) await claimActorDispatch(fabricHome(), ticket);
   const record = await readRecord(path).catch(notDispatched);
+  if (expectedId && record.id !== expectedId) throw new Error("This environment has been replaced.");
   const workload = createHash("sha256").update(JSON.stringify([record.id, command])).digest("hex");
   using store = await history().catch(notDispatched);
   return await store.track({
-    program: basename(command[0]!), placement: record.provider ?? "local provider", workload, network: record.network ?? "isolated",
+    program: basename(command[0]!), placement: record.provider ?? record.placement ?? "local provider", workload, network: record.network ?? "isolated",
     reason: `The command runs in named environment ${name} on its selected provider.`,
     requested: { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) },
   }, signal, async job => {
@@ -217,7 +293,10 @@ export async function environmentCommand(args: string[], signal: AbortSignal): P
     using terminal = action === "shell" && process.stdin.isTTY && process.stdout.isTTY
       ? shellTerminal(process.stdin, process.stdout, process.env.TERM || "xterm") : undefined;
     try {
-      const code = await requestEnvironment(path, record.id, "exec", job.signal, terminal?.command ?? command,
+      const argv = terminal?.command ?? command;
+      const verified = record.source?.kind === "git" && action === "exec"
+        ? (await import("./environment-check.ts")).workspaceCommand(record, [argv[0]!, ...argv.slice(1)]) : argv;
+      const code = await requestEnvironment(path, record.id, "exec", job.signal, verified,
         terminal?.bytes ?? (stdin ? process.stdin : undefined), process.stdout, process.stderr, job);
       if (ticket !== undefined) writeSync(reportFd, environmentExecEnded + "\n");
       return code;

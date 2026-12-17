@@ -1,6 +1,94 @@
 # Named guest environments
 
-An environment keeps a Linux guest running between commands. The submitting machine stores the workspace under its private `FABRIC_HOME`. The chosen provider gets a writable export of that copy while the guest runs.
+An environment keeps a Linux guest running between commands. Your submitting machine owns the files and the guest session. Keep it online. Start with a running [Fabric provider](setup.md).
+
+Pick the workspace by where you want edits to land.
+
+| Workspace | Create it with | Edits land in |
+| --- | --- | --- |
+| Live checkout | `fabric dev feature --fleet` | The directory you ran it from |
+| Private Git branch | `fabric env create pr-a --git . --base origin/main --fleet --image IMAGE` | A copy under your Fabric home on this machine. `fabric env path pr-a` prints it. |
+| Private copy of a directory | `fabric env create build --from .` | A copy under your Fabric home on this machine |
+| Empty | `fabric env create dev` | A new directory under your Fabric home on this machine |
+
+Every environment runs on the Span runtime, even with one member. The native Span agent runs on ARM64 providers today, so a native environment guest needs an ARM64 provider. On an x86-64 provider an environment without an image runs in the Wasm guest. Add `--requires arm` with `--fleet` or `--span` to pick by [requirement terms](placement.md#requirement-terms). For a one-shot job on x86-64, use `fabric on x64 -- COMMAND`.
+
+## Work in a checkout
+
+From the project root, open a shell on one available provider.
+
+```sh
+fabric dev feature --fleet --idle-timeout 10m
+```
+
+This gives the selected guest **read-write access to the entire current directory**, including hidden files, credentials in the tree, Git metadata and ignored files. Only share trusted projects with trusted providers. Changes show up in your editor immediately. Keep host and guest package installations separate when they need different platforms. Use [a private Git workspace](#work-on-a-pr) for a linked worktree or a Linux dependency installation that could overwrite host files.
+
+Type `exit` to leave the shell. Reopen it from the same directory with `fabric dev feature`. To run one command, use `fabric dev feature -- sh check.sh`. The first invocation saves the image and resource settings read from [`fabric.ts`](project-commands.md#choose-providers-for-a-repository). Pass `--placement project` to apply and save its placement. Reopening the environment reuses the saved settings. From another directory on the same machine, use `fabric env shell feature`. To register without starting, use `fabric env create feature --live . --fleet`.
+
+- `fabric env list` shows live paths, private workspaces and the provider names for running sessions. Use `fabric explain JOB` to see which providers actually completed processes for a command. `fabric env path feature` prints the owner's path.
+- `fabric env stop feature` releases the guest. The next command boots a fresh one with the same files. Open terminals, background processes, guest RAM and temporary files end at stop. Provider runtime limits still apply while the guest is busy.
+- `fabric env remove feature` after stop forgets a live directory and leaves every source file in place. Removal of a **private** workspace deletes that workspace, including unpublished edits.
+
+There are **no automatic workspace snapshots**. A live environment uses the existing directory. A private Git import stores one working tree and the selected history. Image caches, guest work disks, logs and files your tools install still use space. Check `fabric storage` and preview cleanup with `fabric clean --dry-run`.
+
+Budget **8 GiB per active native VM** by default. Each provider allocates its work disk in full before boot and releases it at shutdown. One native shell and two concurrent native checks reserve 24 GiB in total. A two-member native Span and one native check also reserve 24 GiB across the providers. Size this per provider with `--work-disk-mib` on `fabric up`, `fabric join` or service installation. A smaller disk must still fit the guest's temporary files and all changes made by the check. Stop idle sessions or set `--idle-timeout` to release their disks.
+
+## Run checks while a shell is open
+
+From a second terminal on the submitting machine, run a command against the environment's files. The environment can be running or stopped.
+
+```sh
+fabric env check feature -- sh check.sh
+id=$(fabric submit --check feature --on beta -- sh check.sh)
+fabric logs "$id" --follow
+fabric wait "$id"
+```
+
+Each check gets a separate native VM. Its lower layer reads the live workspace through a read-only export. Changes, including deletes and new files, go to a disposable layer on that guest's work disk. A write can copy a whole changed file into that layer. Save any output you need to stdout or stderr. The source stays live, so hold off on edits during a reproducible run. Use a separate private branch for stable input. A check can still have external effects if you have enabled networking.
+
+A check on a Span uses one provider from the configured set. With no provider list it can use the fleet. Use `--on beta` to give another enrolled provider read access to the **whole workspace**, including hidden and ignored files in a live directory, even if it is outside your Span. A check needs capacity alongside the running shell. Pass `--deadline 2m` to bound admission. Use `fabric submit --env-name feature -- sh build.sh` when you need the command's file writes to persist. That command queues behind an open shell.
+
+## Use several machines
+
+```sh
+fabric dev pair --span --provider alpha --provider beta
+```
+
+Inside the guest, run your project commands as usual. Span places eligible child processes. For a command that must run on one member, use an external executable with its full path.
+
+```sh
+FABRIC_SPAN_TARGET=beta /bin/sh ./build.sh </dev/null
+```
+
+The name must identify one current member. A missing, ambiguous or incompatible target fails the exec. Shell builtins and in-process applets bypass exec. Give the program a closed input stream and avoid inherited extra file descriptors. Only the origin routes execs. When the script moves to beta, its children run on beta too. Set the variable for one command to avoid pinning later commands in the origin shell. [Placement details](../native/span/README.md#pinning-a-process-to-a-member)
+
+Omit the provider list to select compatible available members at startup. Span needs at least two. Each has its own kernel, RAM, loopback and device access. Keep SQLite clients, local sockets and processes that share memory on one member. Use `--fleet` for a single automatically placed guest, `--on alpha` to pin the whole session, or `--requires arm,host=linux` with `--fleet` or `--span` to accept only matching providers. The running session stays put until stopped. Run an independent project with its own placement from the submitting machine. No guest needs enrollment keys. Guests have no physical GPUs and Span creates no distributed training group. Run CUDA work in a [host workspace](placement.md#cuda).
+
+## Work on a PR
+
+For a linked Git worktree, import it once. Pick a Linux image containing Git, a shell and the project tools. Replace the image and comparison branch below as appropriate.
+
+```sh
+fabric env create pr-a --git . --base origin/main --fleet --image node:24-bookworm
+fabric env exec pr-a -- git status --short
+fabric env shell pr-a
+```
+
+The import preserves the checked-out branch or detached HEAD, unpublished commits, upstream, named base, staged content, local edits and unignored untracked files. It omits ignored files, other refs, stashes, host Git configuration, remotes and hooks. **Review what you import.** Tracked files and history can contain secrets. Untracked .env files, .npmrc and node_modules are refused. Keep the source still during import. Resolve conflicts and finish merges or rebases first. Submodules, nested repositories and sparse checkouts are unsupported. Repository-local filters such as Git LFS may need setup in the image.
+
+Use one name per PR. Repeat `--git ../sibling` to keep several independent repositories side by side under their directory names. The same `--base` must exist in every repository. A single source occupies `/workspace`. Install dependencies inside the new workspace, granting `--network direct` at creation only if needed.
+
+`exec` and `check` verify Git in the guest before starting your command. When a base is set they also verify its merge base with HEAD. Fabric sets Git’s `safe.directory` for the declared workspace roots in guest processes so differing user IDs work. Host Git configuration stays unchanged. A dirty tree remains dirty. Commands that compare commits see committed changes only. Check test counts and selected packages before treating a zero exit as evidence.
+
+After committing in a trusted private workspace, bring that commit back to a new local branch for review. This leaves the current host checkout in place.
+
+```sh
+fabric env stop pr-a
+git fetch --no-tags "$(fabric env path pr-a)" HEAD:refs/heads/review-pr-a
+git log -1 review-pr-a
+```
+
+For several repositories, append the relevant repository directory to the path and run the fetch in its corresponding host repository. Uncommitted files stay in the private workspace. To start a dependent PR at a local commit without publishing, create a separate Git worktree from the review branch and import that worktree. Remove the environment only after recovering everything you need.
 
 ## Run a first command
 
@@ -40,7 +128,7 @@ fabric env exec build --stdin -- cat < package.json
 fabric env stop build
 ```
 
-`--from` copies the directory, including hidden files. Check the contents before sharing them with the provider. Keep the source unchanged until creation finishes. Edits in the guest stay in the copy. Omit `--from` for an empty workspace and `--on` for the enrolled provider on the submitting machine.
+`--from` copies the directory, including hidden files. Check the contents before sharing them with the provider. Keep the source unchanged until creation finishes. As with a live directory or a single Git repository, Fabric reads the image and resource defaults from `fabric.ts`. Pass `--placement project` to save the declared provider choice. With multiple Git repositories, choose providers explicitly. Edits in the guest stay in the copy. Omit all source flags for an empty workspace. Omit all placement flags for the enrolled provider on the submitting machine.
 
 Choose `--backend wasm` or `--backend native-vm` to require a backend. A custom image needs the native backend, a supported ARM64 provider and Docker on the submitting machine. An interactive shell also needs `/bin/sh` in the image. Use `--cpus` and `--memory-mib` to request a guest size at creation. Wasm guests take at most 2048 MiB.
 
@@ -64,7 +152,7 @@ fabric env exec experiment -- npm test
 fabric env list --json
 ```
 
-Stop the environment before taking a snapshot. It captures the workspace and guest configuration, including the image, backend, size, network and idle timeout. Each fork gets its own writable copy. Copies retain symlinks, hard links and file modes and use filesystem clones when available. The image reference is saved as supplied. Pin it by digest to keep the same toolchain across starts and forks.
+Snapshots are explicit and available for private workspaces only. Stop the environment before taking a snapshot. It captures the workspace and guest configuration, including the image, backend, size, network and idle timeout. Each fork gets its own writable copy. Copies retain symlinks, hard links and file modes and use filesystem clones when available. The image reference is saved as supplied. Pin it by digest to keep the same toolchain across starts and forks.
 
 ```sh
 fabric env stop experiment

@@ -37,12 +37,13 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. Speed exits 3 when it could make no measurement.
 The report gives the reason for a skip.`;
 
-const jobCommands = ["ps", "top", "logs", "inspect", "explain", "cancel"];
+const jobCommands = ["ps", "top", "logs", "inspect", "explain", "cancel", "wait"];
 
 const onboardingHelp = `Usage: fabric [--help] [COMMAND]
 
 First guest
   fabric run --no-project uname -sm   run Linux without sharing files
+  fabric on arm -- uname -sm          choose a native ARM64 guest
   fabric logs last                    read the saved output
   fabric explain last                 see where it ran
 
@@ -61,6 +62,7 @@ Set up providers
   fabric status                       show enrolled providers
 
 Reuse a guest
+  fabric dev NAME --span              open a live shell across ready machines
   fabric env create dev               create a workspace
   fabric env exec dev -- COMMAND      the first exec starts the guest
   fabric env shell dev                open a shell in it
@@ -71,8 +73,19 @@ Explore
 `;
 
 const synopsis = `Usage
-  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME] [--project DIR | --no-project] [--network isolated|direct] COMMAND [ARG ...]
-  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME] [--image REF] [--network isolated|direct] TOOL
+  fabric build [--wasm] [--json] [TASK_FILE ...]
+  fabric tasks [--pin PUBLISHER@DIGEST] [--from NAME] [--json]
+  fabric call TASK [--pin PUBLISHER@DIGEST] [--from NAME] [--project DIR | --workspace NAME] [--dry-run [--json]] [-- ARG ...]
+  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
+  fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]
+  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL
+  fabric dev NAME [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]
+  fabric submit [RUN OPTIONS] COMMAND [ARG ...]
+  fabric submit --env-name NAME -- COMMAND [ARG ...]
+  fabric submit --check NAME [--on PROVIDER] [--base REF] -- COMMAND [ARG ...]
+  fabric wait JOB [--json]
+  fabric quiet DURATION|status|off
   fabric init [--name NAME] [--listen IPv4:PORT]
   fabric add HOST [--name NAME] [--release DIR]
   fabric add --invite-file FILE [--name NAME] [--listen IPv4:PORT]
@@ -82,6 +95,7 @@ const synopsis = `Usage
   fabric status [--json]
   fabric dashboard
   fabric agent [--project DIR | --environment NAME]
+  fabric agent --pin PUBLISHER@DIGEST [--project DIR | --workspace NAME]
 ${environmentUsage}
   fabric storage [--json]
   fabric clean [--dry-run] [--budget-mib N] [--older-than-days N] [--json]
@@ -106,15 +120,24 @@ ${serviceUsage}
   fabric --help`;
 
 const guides: Record<string, string> = {
-  prepare: "Install Linux project dependencies in a guest. This writes to your project and can run install scripts. Review fabric prepare --dry-run npm first. Enable outbound access explicitly with --network direct; any remote provider must opt in with --allow-guest-network.",
+  build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
+  tasks: "List static task metadata from enrolled providers without executing task JavaScript. Supply a trusted release pin via --pin or FABRIC_PIN.",
+  call: "Call an approved task using --pin or FABRIC_PIN. --from selects the release provider. The scheduler places the job. Pass task inputs after --, e.g. fabric call train -- --dataset exp-42. --dry-run reads metadata only. A real call runs trusted JavaScript as you. --project grants read-write access. --workspace uses an approved host workspace.",
+  on: "Match all terms, separated by commas or spaces. Use arm, x64, linux, native, wasm, host=linux or host=macos. No files are shared unless requested. --project DIR shares DIR read-write. Use fabric run --on NAME to pin a provider.\nFor native macOS tools or CUDA, pass an approved --workspace NAME. Host commands have the provider user's permissions. CUDA checks Python 3 and the driver. With --image, Docker uses the provider's cached image and NVIDIA device 0.\nExamples\n  fabric on arm host=linux --cpus 4 -- uname -m\n  fabric on macos arm --workspace app -- xcodebuild -version\n  fabric on cuda --workspace train --image train:local -- python3 train.py",
+
+  dev: "On first use mount the current directory read-write, including hidden files, in a named environment. Pass --span for at least two members or --fleet for one. Use --provider twice or more to restrict a Span. Reconnect from the same directory with fabric dev NAME. Use --placement project alone to select providers from the project export in fabric.ts. Use fabric env stop NAME to release capacity. For linked worktrees use fabric env create NAME --git . instead.",
+  submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. The submitting machine must remain online.",
+  wait: "Wait for a submitted job by ID and return its exit status. Interrupting wait leaves the job running.",
+  quiet: "Temporarily decline new jobs on this provider. Existing jobs continue. Example: fabric quiet 30m.",
+  prepare: "Install Linux project dependencies in a guest. This writes to your project and can run install scripts. Review fabric prepare --dry-run npm first. Set project.prepare in fabric.ts to choose the command. Use --placement project to opt into its provider selection. Enable outbound access explicitly with --network direct; any remote provider must opt in with --allow-guest-network.",
   init: "Start this machine as the seed using your per-user service manager. Use fabric status to see its capacity.",
   add: "Use fabric add HOST with a trusted SSH alias. For LAN discovery run fabric add --available on the new machine, then fabric discover here. Verify its ID before pairing. Guest access is separate from host workspace permission.",
   discover: "Show LAN announcements, including machines waiting to pair. Use fabric status to see enrolled machines.",
   status: "Show current provider capacity, guest backends and trusted host workspaces. Use fabric doctor for this machine's runtime checks.",
   dashboard: "Open the private loopback URL it prints. Keep the token in the URL private. Press Ctrl-C to stop.",
-  env: "Create a named guest workspace with fabric env create dev --from .\nRun fabric env exec dev -- sh check.sh or fabric env shell dev. Commands reuse the guest.\nStop it before taking a snapshot or removing it. Resume boots a new guest with the same workspace.",
+  env: "Use --live DIR for direct edits or --git DIR for a private branch. With one --from, --live or --git directory, use --placement project alone to select providers from fabric.ts. Use env check NAME for private test writes on a native guest.\nCreate a named guest workspace with fabric env create dev --from .\nRun fabric env exec dev -- sh check.sh or fabric env shell dev. Commands reuse the guest.\nStop it before taking a snapshot or removing it. Resume boots a new guest with the same workspace.",
   shell: "Run trusted commands as the provider's host user. For an isolated terminal use fabric env shell NAME.",
-  agent: "Serve coding tools over MCP on stdin and stdout. Use --environment NAME for scoped guest files or --project DIR for a live writable project.",
+  agent: "Serve coding tools over MCP on stdin and stdout. Use --environment NAME for scoped guest files or --project DIR for a live writable project. With --pin, serve the approved remote tasks instead of general commands. Only grant files or a workspace at startup.",
   ps: "List recent and active jobs submitted from this Fabric home. A unique job ID prefix works with inspect, explain, cancel and logs.",
   top: "Show provider reservations and active jobs. Use --watch for live updates or --json for an active job list.",
   logs: "Read the first 1 MiB of combined stdout and stderr. Use last for the most recent job. Use --follow or -f to stream new bytes until the job ends or its log fills. With --json, encoding is utf8 or base64.",
@@ -126,6 +149,9 @@ const guides: Record<string, string> = {
 };
 
 const notes = `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.
+Set defaults in fabric.ts with export const project = { cpus: 2, placement: "fleet" }.
+Use --placement project to apply the provider choice from fabric.ts.
+Use --no-profile to skip project settings and toolchain inference. It cannot be combined with --placement project.
 Use --dry-run to see placement, networking and writable mounts without starting a guest or pulling an image.
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
 Networking defaults to isolated. --network direct lets a guest reach networks accessible to its host; a native direct guest gets a NAT interface, default route and resolver in its private overlay.
@@ -354,7 +380,7 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(onboardingHelp);
     return 0;
   }
-  const commands = ["run", "prepare", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  const commands = ["build", "tasks", "call", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (topic === "all" && args.length === 1) {
@@ -373,6 +399,17 @@ async function main([command, ...args]: string[]) {
     (await import("./src/setup.ts")).setupCommand(command, args, signal).catch(usageFromArguments));
   if (command === "agent") return withJobSignals(async signal =>
     (await import("./src/agent-tools.ts")).agentCommand(args, signal).catch(usageFromArguments));
+  if (command === "build") return withJobSignals(async signal =>
+    (await import("./src/task-build.ts")).buildTasks(args, signal).catch(usageFromArguments));
+  if (command === "tasks" || command === "call") return withJobSignals(async signal =>
+    (await import("./src/task-command.ts")).remoteTasks(command, args, signal).catch(usageFromArguments));
+  if (command === "on") return withJobSignals(async signal =>
+    (await import("./src/on.ts")).onCommand(args, signal).catch(usageFromArguments));
+  if (command === "dev") return withJobSignals(async signal =>
+    (await import("./src/environments.ts")).developmentCommand(args, signal).catch(usageFromArguments));
+  if (command === "submit") return withJobSignals(async signal =>
+    (await import("./src/submit.ts")).submitCommand(args, signal).catch(usageFromArguments));
+  if (command === "quiet") return (await import("./src/quiet.ts")).quietCommand(args).catch(usageFromArguments);
   if (command === "env") return withJobSignals(async signal =>
     (await import("./src/environments.ts")).environmentCommand(args, signal).catch(usageFromArguments));
   if (command === "discover") return (await import("./src/status.ts")).discoverCommand(args).catch(usageFromArguments);
@@ -407,6 +444,10 @@ async function main([command, ...args]: string[]) {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  process.stderr.write(`fabric: ${error instanceof Error ? error.message : String(error)}\n`);
+  const problem = error instanceof Error ? error.message : String(error);
+  if (process.connected && process.send && process.env.FABRIC_SUBMIT_TOKEN) {
+    process.send({ token: process.env.FABRIC_SUBMIT_TOKEN, problem }, () => {});
+  }
+  process.stderr.write(`fabric: ${problem}\n`);
   process.exitCode = error instanceof UsageError ? 2 : 1;
 }

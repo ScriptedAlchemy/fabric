@@ -84,6 +84,7 @@ A browser or Rsbuild consumer builds against the `web/` manifest instead. [Consu
 
 ## Go further
 
+- [Load modules that another provider publishes](../module-federation.md).
 - [Keep state across calls with application services](application-services.md).
 - [Add CPUs and restore snapshots](cpu-and-snapshots.md).
 - [Publish services and startup snapshots](../../demos/services/README.md).

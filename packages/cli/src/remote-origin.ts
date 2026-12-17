@@ -1,5 +1,9 @@
+import { createPeerApplicationHost } from "@fabric/application/peer";
+import type { ApplicationHost } from "@fabric/application";
 import type { AdoptOptions, FabricRemoteGate } from "@fabric/client";
 import { untilAbort } from "@fabric/client/abort";
+import { verifiedManifest } from "@fabric/client/release/cache";
+import type { ReleasePin } from "@fabric/client/release/cache";
 import { peerRelease } from "@fabric/client/release/peer";
 import { ReleaseRefused } from "@fabric/client/release/refusal";
 import type { ProviderId } from "@fabric/contract";
@@ -14,13 +18,13 @@ export async function adoptFrom(gate: FabricRemoteGate, from: string, digest: st
   { home = fabricHome(), ...options }: AdoptOptions & { home?: string } = {}) {
   const { signal } = options;
   const membership = await untilAbort(() => discoverMembership(home), signal);
-  const machine = releaseProvider(membership, from);
+  const machine = namedProvider(membership, from);
   return adoptProviderRelease(gate, membership, machine.id, digest, { home, ...options });
 }
 
 type Membership = Awaited<ReturnType<typeof discoverMembership>>;
 
-export function releaseProvider({ registry }: Membership, from: string) {
+export function namedProvider({ registry }: Membership, from: string) {
   const matches = registry.list().map(machineStatus).filter(machine => machine.name === from || machine.id === from);
   const machine = matches[0];
   if (!machine) throw new Error(`No ready provider named ${JSON.stringify(from)}. Check fabric status or use the provider ID.`);
@@ -29,16 +33,48 @@ export function releaseProvider({ registry }: Membership, from: string) {
   return machine;
 }
 
-export async function adoptProviderRelease(gate: FabricRemoteGate, { registry, self }: Membership,
-  provider: ProviderId, digest: string, { home, ...options }: AdoptOptions & { home: string }) {
-  const { signal } = options;
+async function outboundPeer({ registry, self }: Membership, provider: ProviderId, home: string, signal?: AbortSignal) {
   const target = registry.target(provider);
-  if (!target) throw new Error("The provider left before the release could be read.");
+  if (!target) throw new Error("The provider left before the connection could open.");
   const key = await untilAbort(() => providerIdentity(home), signal);
   if (key.id !== self.id) throw new Error("Local provider identity changed.");
+  signal?.throwIfAborted();
   const sessions = new PeerSessions({ key, localLinks: declaredLinks(self), admit: async () => false, async handle() { return { error: 1 }; } });
+  return { sessions, target };
+}
+
+export async function connectApplicationHost(from: string, id: string,
+  { home = fabricHome(), signal }: { home?: string; signal?: AbortSignal } = {}): Promise<ApplicationHost & AsyncDisposable> {
+  const membership = await untilAbort(() => discoverMembership(home), signal);
+  const peer = await outboundPeer(membership, namedProvider(membership, from).id, home, signal);
   try {
-    signal?.throwIfAborted();
+    const host = await createPeerApplicationHost({ ...peer, id, ...(signal && { signal }) });
+    const dispose = async () => {
+      try { await host.dispose(); }
+      finally { peer.sessions.close(); }
+    };
+    return { ...host, dispose, [Symbol.asyncDispose]: dispose };
+  } catch (error) {
+    peer.sessions.close();
+    throw error;
+  }
+}
+
+export async function providerManifest(membership: Membership, provider: ProviderId, home: string, pin: ReleasePin, signal: AbortSignal) {
+  const { sessions, target } = await outboundPeer(membership, provider, home, signal);
+  try {
+    const source = peerRelease(sessions, target, pin.artifactManifest);
+    return (await verifiedManifest(source, { pins: [pin], signal })).manifest;
+  } finally {
+    sessions.close();
+  }
+}
+
+export async function adoptProviderRelease(gate: FabricRemoteGate, membership: Membership,
+  provider: ProviderId, digest: string, { home, ...options }: AdoptOptions & { home: string }) {
+  const { sessions, target } = await outboundPeer(membership, provider, home, options.signal);
+  try {
+    options.signal?.throwIfAborted();
     return await gate.adopt(peerRelease(sessions, target, digest), options);
   } finally {
     sessions.close();

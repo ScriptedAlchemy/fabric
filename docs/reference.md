@@ -15,6 +15,14 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
 | `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
 
+`fabric on TERMS` and `fabric run --requires` select a fleet provider by architecture, backend and host OS. Set the same terms in `fabric.ts` with a static `project` declaration and pass `--placement project`.
+
+```ts
+export const project = { placement: { requires: ["arm", "host=linux"] } };
+```
+
+[Choose a machine](placement.md#requirement-terms) lists the terms.
+
 Walkthroughs: [local and portable guests](operators/local-guests.md) · [images and roots](operators/images-and-roots.md) · [fleet run and batch](operators/fleet-jobs.md) · [workspace shell](operators/workspace-shell.md)
 
 <details>

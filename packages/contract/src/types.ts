@@ -108,6 +108,8 @@ export interface GuestJob extends JobCommon {
   readonly root?: GuestRoot;
   readonly workspaceEdits?: readonly { readonly path: string; readonly base64: string }[];
   readonly workspaceChanges?: readonly string[];
+  /** Mounts a writable overlay over the job's one read-only /workspace export. Its writes stay on the VM's work disk. */
+  readonly workspaceOverlay?: true;
   /** Runs the job in a native VM on a provider of this instruction set. A root's programs run only on their own. */
   readonly architecture?: GuestArchitecture;
 }
@@ -394,9 +396,21 @@ export interface ArtifactFile {
   readonly bytes: number;
 }
 
+export interface ArtifactTask {
+  readonly inputs?: Readonly<Record<string, "string" | "integer" | "boolean">>;
+  readonly description?: string;
+  readonly requires?: readonly string[];
+  readonly cpus?: number;
+  readonly memoryMiB?: number;
+  readonly image?: string;
+  readonly files?: "project";
+  readonly execution?: "guest" | "workspace" | "span";
+}
+
 export interface ArtifactCapability {
   readonly expose: string;
   readonly contract: number;
+  readonly task?: ArtifactTask;
 }
 
 export interface ArtifactManifest {

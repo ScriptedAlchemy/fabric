@@ -1,14 +1,14 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseArtifactManifestJson, parsePublisherId, parseSha256, releaseNameFor } from "@fabric/contract";
-import type { ArtifactManifest, ReleaseName, Sha256 } from "@fabric/contract";
+import { parseArtifactManifest, parseArtifactManifestJson, parseSha256, releaseNameFor } from "@fabric/contract";
+import type { ArtifactCapability, ArtifactManifest, ReleaseName, Sha256 } from "@fabric/contract";
 import { readReleaseBytes, releaseFiles, sha256, RELEASE_NAME_PLACEHOLDER } from "./bytes.ts";
 import { readFederationManifest } from "./federation-manifest.ts";
 import { ReleaseRefused } from "./refusal.ts";
 
 export interface SealRequest {
   readonly publisher: string;
-  readonly capabilities: Readonly<Record<string, { readonly expose: string; readonly contract: number }>>;
+  readonly capabilities: Readonly<Record<string, ArtifactCapability>>;
   readonly kernels: readonly string[];
 }
 
@@ -19,27 +19,10 @@ export interface SealedRelease {
   readonly bytes: Uint8Array;
 }
 
-function manifestText(request: SealRequest, files: readonly { path: string; sha256: string; bytes: number }[]): string {
-  const capabilities: Record<string, { expose: string; contract: number }> = {};
-  for (const id of Object.keys(request.capabilities).sort()) {
-    const capability = request.capabilities[id];
-    if (capability === undefined) continue;
-    capabilities[id] = { expose: capability.expose, contract: capability.contract };
-  }
-  return JSON.stringify({
-    schema: 1,
-    publisher: request.publisher,
-    files: [...files].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0),
-    capabilities,
-    kernels: [...request.kernels].sort(),
-  });
-}
-
 export async function sealRelease(directory: string, request: SealRequest): Promise<SealedRelease> {
-  const publisher = parsePublisherId(request.publisher);
-  if (!publisher.ok) {
-    throw new ReleaseRefused("invalid-manifest", { path: "$.publisher", message: publisher.error.message });
-  }
+  const metadata = parseArtifactManifest({ ...request, schema: 1, files: [] });
+  if (!metadata.ok) throw new ReleaseRefused("invalid-manifest", { path: metadata.error.path, message: metadata.error.message });
+  const { capabilities, kernels } = metadata.value;
   const files: { path: string; sha256: string; bytes: number }[] = [];
   for (const path of await releaseFiles(directory)) {
     const bytes = await readReleaseBytes(directory, path);
@@ -58,12 +41,16 @@ export async function sealRelease(directory: string, request: SealRequest): Prom
     }
     files.push({ path, sha256: sha256(bytes), bytes: bytes.byteLength });
   }
-  const text = manifestText({ ...request, publisher: publisher.value }, files);
+  const text = JSON.stringify({
+    ...metadata.value, files,
+    capabilities: Object.fromEntries(Object.keys(capabilities).sort().map(id => [id, capabilities[id]])),
+    kernels: [...kernels].sort(),
+  });
   const parsed = parseArtifactManifestJson(text);
   if (!parsed.ok) throw new ReleaseRefused("invalid-manifest", { path: parsed.error.path, message: parsed.error.message });
-  const digest = parseSha256(sha256(new TextEncoder().encode(text)));
-  if (!digest.ok) throw new ReleaseRefused("invalid-manifest", { message: digest.error.message });
   const body = new TextEncoder().encode(text);
+  const digest = parseSha256(sha256(body));
+  if (!digest.ok) throw new ReleaseRefused("invalid-manifest", { message: digest.error.message });
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, "artifact-manifest.json"), body);
   return { digest: digest.value, name: releaseNameFor(digest.value), manifest: parsed.value, bytes: body };

@@ -84,6 +84,7 @@ export async function statusCommand(args: string[], activeJobs = false) {
       else {
         console.log(m.name, m.architecture, m.backends.join(", "), capacitySummary(m),
           `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free · ${m.maxSeconds}s job limit` +
+          ` · host ${m.platform === "darwin" ? "macos" : m.platform}` +
           (m.directNetworking ? " · direct network approved" : "") +
           (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
         for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");

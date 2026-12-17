@@ -51,6 +51,7 @@ import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
+import { quietState } from "./quiet.ts";
 import { discoverMembership, localControl, locator } from "./enrollment.ts";
 import { publicationIdHeader, validPublicationId } from "./share.ts";
 
@@ -138,7 +139,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
       ...(onStdin && { onStdin }),
       ...(job.input !== undefined && { input: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
       ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
-      ...(job.root && { root: job.root }),
+      ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(job.root && { root: job.root }),
       ...(env !== undefined && { env }), ...(job.cwd !== undefined && { cwd: job.cwd }), ...(job.user !== undefined && { user: job.user }),
     });
     const image = parseSha256(result.backend.nativeLinuxImage);
@@ -185,8 +186,8 @@ export async function localExportControl(request: IncomingMessage, response: Ser
       }
     } else {
       const name = decodeURIComponent(path.slice(conditional ? "/publications/".length : "/exports/".length));
-      const removed = files.unpublish(name, publicationId);
-      membershipResponse(response, removed ? 200 : 404, { removed });
+      const removed = await files.withdraw(name, publicationId);
+      if (!response.destroyed) membershipResponse(response, removed ? 200 : 404, { removed });
     }
   } catch (error) {
     if (!response.headersSent && !response.destroyed) {
@@ -335,7 +336,14 @@ async function launch({ command, args, home }: Launch) {
       rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
       probes = await listenRdmaProbes(rdma.helper, rdma.floorMiB, stop.signal);
     }
-    if (values["publish-release"]?.length) artifacts = await publishPeerReleases(values["publish-release"], liveMembers);
+    const releases = [...values["publish-release"] ?? []];
+    if (values["publish-task"]?.length) {
+      const { buildTaskRelease } = await import("./task-build.ts");
+      const built = await buildTaskRelease(values["publish-task"], home, false, stop.signal);
+      releases.push(built.directory);
+      console.error(`Built ${built.tasks.join(", ")}. Consumer pin: export FABRIC_PIN=${built.pin}`);
+    }
+    if (releases.length) artifacts = await publishPeerReleases(releases, liveMembers);
     const sessions = new PeerSessions({ key: identity, localLinks, provider: id,
       async handle(session, frame, body, signal) {
         if (frame.operation === peerOperation.application) {
@@ -450,6 +458,7 @@ async function launch({ command, args, home }: Launch) {
     const sampleCpu = hostCpuSampler();
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
+      admissionRefusal: () => quietState(home)?.reason,
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
       offer: () => {
         const hostCpuPercent = sampleCpu();

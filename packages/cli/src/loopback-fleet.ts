@@ -64,12 +64,12 @@ export async function startLoopbackFleet(signal: AbortSignal, providerArgs: stri
       if (!children.has(caller)) throw new Error("Unknown loopback caller " + caller);
       return execute(process.execPath, [bin, ...args], { env: env(caller), signal, maxBuffer: 32 * 1024 * 1024 });
     },
-    async join(name: string) {
+    async join(name: string, options: readonly string[] = []) {
       if (!/^fleet-(?:[2-9]|[1-9]\d+)$/.test(name) || children.has(name)) throw new Error(`Invalid or duplicate loopback provider ${name}`);
       const path = join(directory, `${name}.invite`);
       try {
         await execute(process.execPath, [bin, "invite", "--out", path], { env: env(seed), signal });
-        await launch(name, ["join", "--invite-file", path]);
+        await launch(name, ["join", "--invite-file", path, ...options]);
       } finally { await rm(path, { force: true }); }
     },
     [Symbol.asyncDispose]: close,

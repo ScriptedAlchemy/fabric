@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { constants } from "node:fs";
-import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readlink, rename, rm, symlink, utimes } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rename, rm, symlink, utimes } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,11 +11,20 @@ import type { GuestNetwork } from "@fabric/contract";
 import { wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { privateDirectory, privateRead, privateWrite } from "@fabric/provider/provider-identity";
 import { parseNetworkOption, UsageError } from "./usage.ts";
+import { projectDirectory } from "./project.ts";
+import { requirements } from "./requirements.ts";
+
+type Source = { kind: "live"; directory: string; dev: string; ino: string } |
+  { kind: "git"; roots: string[]; base?: string };
 
 export interface EnvironmentConfig {
   image?: string;
   backend?: "wasm" | "native-vm";
   provider?: string;
+  placement?: "fleet" | "span";
+  members?: readonly string[];
+  requires?: readonly string[];
+  source?: Source;
   cpus?: number;
   memoryMiB?: number;
   idleTimeoutMs?: number;
@@ -45,9 +54,52 @@ export function parseConfig(value: unknown): EnvironmentConfig {
     config[key] = v;
   }
   if ("network" in value) config.network = parseNetworkOption(value.network);
-  const backend: unknown = Reflect.get(value, "backend");
+  if ("placement" in value && value.placement !== undefined) {
+    if (config.provider || (value.placement !== "fleet" && value.placement !== "span")) {
+      throw new UsageError("Choose one of --on, --fleet or --span.");
+    }
+    config.placement = value.placement;
+  }
+  if ("members" in value && value.members !== undefined) {
+    const names = value.members;
+    if (config.placement !== "span" || !Array.isArray(names) || names.length < 2 ||
+        !names.every(name => typeof name === "string" && name && !/[\s\0]/.test(name)) ||
+        new Set(names).size !== names.length) {
+      throw new UsageError("Use --span with at least two distinct --provider names, or omit --provider.");
+    }
+    config.members = names;
+  }
+  if ("source" in value && value.source !== undefined) {
+    const s = value.source;
+    if (!s || typeof s !== "object" || !("kind" in s)) throw new UsageError("Invalid workspace source.");
+    if (s.kind === "live" && "directory" in s && typeof s.directory === "string" && isAbsolute(s.directory) &&
+        "dev" in s && typeof s.dev === "string" && "ino" in s && typeof s.ino === "string") {
+      config.source = { kind: "live", directory: s.directory, dev: s.dev, ino: s.ino };
+    } else if (s.kind === "git" && "roots" in s && Array.isArray(s.roots) && s.roots.length &&
+        s.roots.every(root => typeof root === "string" && root && !root.includes("/") && root !== ".." && root !== "*" && !root.includes("\0"))) {
+      const base = "base" in s ? s.base : undefined;
+      if (base !== undefined && (typeof base !== "string" || !base || base.startsWith("-") || /[\s\0]/.test(base))) {
+        throw new UsageError("Use a branch or tag name for --base.");
+      }
+      config.source = { kind: "git", roots: s.roots, ...(base && { base }) };
+    } else throw new UsageError("Invalid workspace source.");
+  }
+  const terms: unknown = Reflect.get(value, "requires");
+  if (terms !== undefined) {
+    if (!Array.isArray(terms) || !terms.every(term => typeof term === "string") || config.provider) {
+      throw new UsageError("Use --requires with --span or --fleet, without --on.");
+    }
+    const needs = requirements(terms);
+    if (needs.architecture === "amd64") throw new UsageError("Persistent native guests need ARM64. Use fabric on x64 for a one-shot job.");
+    config.placement ??= "fleet";
+    config.requires = needs.terms;
+    if (needs.backend) config.backend = needs.backend;
+  }
+  const specified: unknown = Reflect.get(value, "backend");
+  const backend = specified === undefined ? config.backend : specified;
   if (backend !== undefined) {
     if (backend !== "wasm" && backend !== "native-vm") throw new UsageError("Use --backend wasm or native-vm.");
+    if (config.backend && config.backend !== backend) throw new UsageError("The selected backend conflicts with --requires.");
     if (backend === "wasm" && config.image) throw new UsageError("An environment with an image needs the native-vm backend.");
     config.backend = backend;
   }
@@ -68,6 +120,18 @@ export function parseConfig(value: unknown): EnvironmentConfig {
     config.idleTimeoutMs = idleTimeoutMs;
   }
   return config;
+}
+
+// The export reports the submitting user's uid, which can differ from the guest's. Scope trust to the selected Git roots.
+export function workspaceGitEnv({ source }: EnvironmentRecord) {
+  if (!source) return {};
+  const roots = source.kind === "git" ? source.roots : ["."];
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(roots.length) };
+  for (const [index, root] of roots.entries()) {
+    env[`GIT_CONFIG_KEY_${index}`] = "safe.directory";
+    env[`GIT_CONFIG_VALUE_${index}`] = root === "." ? "/workspace" : "/workspace/" + root;
+  }
+  return env;
 }
 
 function checkGuestSize(config: EnvironmentConfig) {
@@ -116,9 +180,9 @@ export async function readRecord(path: string): Promise<EnvironmentRecord> {
   return { name: environmentName(name), kind, id: value.id, ...parseConfig(value) };
 }
 
-export function lock(path: string, timeout = 0) {
+export function lock(path: string, timeout = 0, mode: "read" | "write" | "exclusive" = "write") {
   const db = new DatabaseSync(path, { timeout });
-  try { db.exec("BEGIN IMMEDIATE"); }
+  try { db.exec(mode === "read" ? "BEGIN; SELECT count(*) FROM sqlite_master" : mode === "exclusive" ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE"); }
   catch (error) {
     db.close();
     if (error instanceof Error && "errcode" in error && (Number(error.errcode) & 255) === 5) return;
@@ -206,13 +270,15 @@ async function discardStaging(path: string) {
 }
 
 export async function removeEntry(path: string, record: EnvironmentRecord) {
+  using exclusive = lock(join(path, "checks.sqlite"), 0, "exclusive");
+  if (!exclusive) throw new UsageError(`A check is still reading ${record.name}. Wait for it before removing the environment.`);
   // An interrupted removal must never leave a partly deleted workspace under a usable name.
   const staging = join(dirname(path), ".deleting-" + record.id);
   await rename(path, staging);
   await discardStaging(staging);
 }
 
-export async function createEntry(path: string, kind: EnvironmentRecord["kind"], config: EnvironmentConfig, signal: AbortSignal, from?: string) {
+export async function createEntry(path: string, kind: EnvironmentRecord["kind"], config: EnvironmentConfig, signal: AbortSignal, from?: string | readonly string[]) {
   const name = environmentName(basename(path).slice(kind.length + 1));
   if (await present(path)) throw new UsageError(`${kind === "environment" ? "An environment" : "A snapshot"} named ${name} already exists.`);
   const record = { format: 1, id: randomUUID(), kind, name, ...parseConfig(config) };
@@ -222,9 +288,12 @@ export async function createEntry(path: string, kind: EnvironmentRecord["kind"],
   try {
     await privateWrite(join(staging, "environment.json"), JSON.stringify(record), true);
     const work = join(staging, "workspace");
-    if (from) {
+    if (from && typeof from !== "string") {
+      const { importGitWorkspace } = await import("./git-workspace.ts");
+      await importGitWorkspace(from, work, signal, record.source?.kind === "git" ? record.source.base : undefined);
+    } else if (from) {
       await copyWorkspace(from, work, signal);
-    } else await mkdir(work, { mode: 0o700 });
+    } else if (record.source?.kind !== "live") await mkdir(work, { mode: 0o700 });
     signal.throwIfAborted();
     await rename(staging, path);
     return record;
@@ -262,7 +331,42 @@ export function safeWorkspacePath(path: string) {
   return path.split("/");
 }
 
+function contains(parent: string, child: string) {
+  const part = relative(parent, child);
+  return part !== ".." && !part.startsWith(".." + sep) && !isAbsolute(part);
+}
+
+export async function liveSource(directory: string, root: string): Promise<Source> {
+  const resolved = await projectDirectory(root);
+  const info = await lstat(resolved, { bigint: true });
+  for (const { name, source } of await entries(directory)) {
+    if (source?.kind === "live" && (contains(source.directory, resolved) || contains(resolved, source.directory) ||
+        (source.dev === String(info.dev) && source.ino === String(info.ino)))) {
+      throw new UsageError(`This directory overlaps live environment ${name}. Reuse it or choose an independent Git workspace.`);
+    }
+  }
+  await checkLiveGit(resolved);
+  return { kind: "live", directory: resolved, dev: String(info.dev), ino: String(info.ino) };
+}
+
+async function checkLiveGit(resolved: string) {
+  const git = await present(join(resolved, ".git"));
+  if (git && !git.isDirectory()) {
+    throw new UsageError("This checkout uses an external Git directory. Use --git instead of --live to import its branch and local edits.");
+  }
+}
+
 export async function workspaceDirectory(path: string) {
+  const { source } = await readRecord(path);
+  if (source?.kind === "live") {
+    const info = await lstat(source.directory, { bigint: true });
+    if (!info.isDirectory() || String(info.dev) !== source.dev || String(info.ino) !== source.ino ||
+        await realpath(source.directory) !== source.directory || await projectDirectory(source.directory) !== source.directory) {
+      throw new UsageError("The live project directory was replaced. Refusing to share it.");
+    }
+    await checkLiveGit(source.directory);
+    return source.directory;
+  }
   const workspace = join(path, "workspace");
   if (!(await present(workspace))?.isDirectory()) throw new Error(`Missing or invalid workspace at ${workspace}. Workspace symlinks are refused.`);
   return workspace;

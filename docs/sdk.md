@@ -2,6 +2,44 @@
 
 Install the [Fabric release](../README.md#install) in your Node project. The SDK uses the same Fabric home, enrollment, guest images and job history as the CLI. Run it from the machine that owns the project. Give `createFabric` a `project` or `home` path to change either default.
 
+To use code from an enrolled provider, [load a published module](module-federation.md) with `fabric.capabilities.load()` or [connect to a service](module-federation.md#choose-where-the-code-runs) with `connectApplicationHost()`. The [affected tests tutorial](operators/federated-checks.md) combines a published policy with guest jobs.
+
+## Control a published task
+
+Use the publisher and digest from a [reviewed task release](remote-tasks.md). The following client accepts a greeting, supplies a default argument and checks the CPU request before Fabric starts the job.
+
+```ts
+import { createFabric } from "@fabric/cli/sdk";
+
+const [publisher, artifactManifest] = (process.env.FABRIC_PIN ?? "").split("@");
+if (!publisher || !artifactManifest) throw new Error("Set FABRIC_PIN first.");
+await using fabric = createFabric({
+  releases: {
+    pins: [{ publisher, artifactManifest }],
+    beforeCall({ name, args, task }) {
+      if (name !== "repo.greet" || task.execution === "workspace") {
+        throw new Error("Task outside this client's policy.");
+      }
+      if (Array.isArray(args) && !args.length) return ["team"];
+    },
+    beforeDispatch({ resources }) {
+      if ((resources.cpus ?? 1) > 2) throw new Error("CPU budget exceeded.");
+    },
+  },
+});
+
+console.log(await fabric.tasks());
+const result = await fabric.call("repo.greet");
+console.log(result.origin.providerName, result.resources, result.stdout.toString());
+if (result.id) console.log(await fabric.inspect(result.id));
+```
+
+`tasks({ from })` verifies each advertised task against a pinned manifest without evaluating JavaScript. Omit `from` to list all approved sources. The release provider in `result.origin` supplies the code. The job receipt identifies the machine that executed the command.
+
+`beforeCall` runs after checking the inputs and file grants, before loading the task. Return replacement arguments, return nothing to keep them, or throw to refuse. `beforeDispatch` receives a copy of the generated command and resolved resources after the module runs. Throw to stop the job. Both hooks can be async and apply only to this client’s `call` method. The hooks do not sandbox JavaScript or set policy for other clients.
+
+Pass a string array for a positional task or an object for declared inputs. For example, the [training task](remote-tasks.md#give-a-coding-agent-a-named-tool) accepts `fabric.call("train", { dataset: "experiment-42", epochs: 5 }, { workspace: "training" })` on a client pinned to that release and allowed to run it. Grant a project with `{ project: "." }` only when the task requests one. Each call requires its own grant even if the client has a default project.
+
 ## Run a command
 
 ```ts
@@ -51,7 +89,7 @@ console.log(result.exitCode, (await fabric.inspect(await job.id)).placement);
 
 Pass an `AbortSignal` as `signal` or call `job.cancel()` to cancel a submission. The local result rejects. A second client sharing the home can request cancellation with `fabric.cancel(id)`. Inspect the job to see its final state. Client disposal cancels outstanding submissions and closes owned sessions. Named environments and saved actors persist across clients.
 
-The project is mounted read-write at `/workspace` by default. Pass `project: false` to omit it. Choose `"local"`, `"fleet"`, `"distributed"`, `"auto"` or `{ on: name }` for placement. `"portable"` starts a local Wasm guest with the stock filesystem and takes an explicit project directory to mount files. Set `network: "isolated"` (the default) or `"direct"`. Direct networking lets a guest reach networks accessible to its provider's host and works in local, portable, fleet, distributed, image and root runs. A native direct guest gets a NAT interface, default route and resolver in its private overlay. Placement `"auto"` cannot be combined with `"direct"`. Fleet placement uses only providers that advertise direct networking, named and distributed placements require every selected provider to advertise it, and an operator enables that advertisement with `--allow-guest-network`. A provider without approval refuses a direct job before reserving it, allocating a work disk or booting. Job history records the requested network and guest receipts include it. These commands run in Linux guests. Host workspace commands require the separate `fabric shell` interface and its enrollment scope.
+The project is mounted read-write at `/workspace` by default. Pass `project: false` to omit it. Pass `placement: "project"` to use the [placement in `fabric.ts`](project-commands.md#choose-providers-for-a-repository), or choose `"local"`, `"fleet"`, `"distributed"`, `"auto"` or `{ on: name }` explicitly. Pass `requires: ["arm", "host=linux"]` to accept only providers that match those [requirement terms](placement.md#requirement-terms). `"portable"` starts a local Wasm guest with the stock filesystem and takes an explicit project directory to mount files. Set `network: "isolated"` (the default) or `"direct"`. Direct networking lets a guest reach networks accessible to its provider's host and works in local, portable, fleet, distributed, image and root runs. A native direct guest gets a NAT interface, default route and resolver in its private overlay. Placement `"auto"` cannot be combined with `"direct"`. Fleet placement uses only providers that advertise direct networking, named and distributed placements require every selected provider to advertise it, and an operator enables that advertisement with `--allow-guest-network`. A provider without approval refuses a direct job before reserving it, allocating a work disk or booting. Job history records the requested network and guest receipts include it. These commands run in Linux guests. Host workspace commands use `fabric shell` or [`fabric on ... --workspace NAME`](placement.md#run-macos-tools-or-cuda-on-a-host) and require separate approval.
 
 Pass `stdin` as a string or byte array. The SDK copies the bytes at submission. Output callbacks receive bytes as the CLI delivers them, including bytes beyond the capture limit, and can return promises to apply backpressure. If a peer job stops at its deadline while output is still waiting for the submitter, the provider can discard that output and report the undelivered bytes in the job receipt or loss reason. The result captures the first 1 MiB of each output stream and diagnostics separately. Check `clipped` before parsing captured output. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same retained history as the CLI without creating a database. Logs contain combined raw output, capped at 1 MiB per retained job.
 
@@ -110,7 +148,9 @@ await fabric.environments.removeSnapshot("before-edit");
 await env.remove();
 ```
 
-`create` copies the selected source into an owned workspace and accepts `idleTimeout` (a duration such as `"10m"`) and `network: "isolated" | "direct"` as well as placement, image, backend and size options. Direct networking requires the selected provider to advertise it with `--allow-guest-network`. `fabric.environments.list()` returns environments and snapshots with their IDs, configuration and current state. `fabric.environments.get(name)` reconnects by name. `exec` starts a stopped environment and later commands reuse the running guest. Use `env.submit` to get a job ID before the command finishes. Stopping retains the workspace. If a session is `interrupted`, call `env.stop()` to release its workspace export.
+Use `{ live: ".", placement: "fleet" }` to work directly in the project or `{ git: ".", base: "origin/main", image: "node:24-bookworm" }` for a [private branch](environments.md#work-on-a-pr). For several repositories, pass an array to `git`. For Span, pass `placement: "span"` and optionally `providers: ["alpha", "beta"]`. Use `await env.check("npm", ["test"], { on: "beta" })` to discard writes in a separate native guest, or `env.submitCheck` to get the job ID first. With a single `from`, `live` or `git` directory, `await fabric.environments.create("app", { live: ".", placement: "project" })` saves the placement from `fabric.ts` when it creates the environment.
+
+With `from`, `create` copies the selected source into an owned workspace and accepts `idleTimeout` (a duration such as `"10m"`) and `network: "isolated" | "direct"` as well as placement, image, backend and size options. Direct networking requires the selected provider to advertise it with `--allow-guest-network`. `fabric.environments.list()` returns environments and snapshots with their IDs, configuration and current state. `fabric.environments.get(name)` reconnects by name. `exec` starts a stopped environment and later commands reuse the running guest. Use `env.submit` to get a job ID before the command finishes. Stopping retains the workspace. If a session is `interrupted`, call `env.stop()` to release its workspace export.
 
 Stop the environment before using its file methods, taking a snapshot or removing it. Paths are relative to the workspace. Parent directories must exist and paths cannot cross symlinks. `files.write(path, data)` takes text or bytes. `files.read(path)` returns a Buffer and `files.readText(path)` rejects invalid UTF-8. Both read up to 1 MiB. Use `files.stream(path, sink)` for larger files. Environment and file methods accept `{ signal }` in their options. If a change is interrupted, check the listing or the file contents before trying again.
 
@@ -140,6 +180,8 @@ Reconnect with `await fabric.actor("count")` and read `await counter.status()`. 
 
 ## Coding agents
 
+For named tools from a trusted release, configure the MCP client to start `fabric agent --pin PUBLISHER@DIGEST`. [Task mode](remote-tasks.md#give-a-coding-agent-a-named-tool) generates tool schemas from the release and omits the general command tool.
+
 Point an MCP client’s stdio configuration at your installed Fabric executable and project directory.
 
 ```json
@@ -155,4 +197,4 @@ Point an MCP client’s stdio configuration at your installed Fabric executable 
 
 `fabric_run` takes `command`, an optional `args` array and optional UTF-8 `stdin`. It starts a guest with read-write access to the chosen project and returns stdout, stderr, diagnostics and the job ID. Each displayed output stream is capped at 64 KiB. `fabric_jobs` lists retained jobs from this session, including work in progress. `fabric_job` takes a full job ID from that list and returns its state and up to 64 KiB from the tail of the retained combined output. The retained output is the first 1 MiB of the job's output. Use these tools to check for effects after cancelling a request.
 
-Pass `--environment NAME` to scope the agent to an existing environment. While stopped, `fabric_read` takes a relative `path` and `fabric_write` takes `path` and UTF-8 `text`. The first `fabric_run` starts the environment. Use guest commands for files while it runs, or stop it through the CLI or SDK to resume using the file tools. Disconnecting cancels pending calls and leaves the environment available.
+Pass `--environment NAME` to scope the agent to an existing environment. While stopped, `fabric_read` takes a relative `path` and `fabric_write` takes `path` and UTF-8 `text`. The first `fabric_run` starts the environment. `fabric_check` takes a command and optional arguments and runs beside it with private writes in a separate native guest. Use guest commands for files while it runs, or stop it through the CLI or SDK to resume using the file tools. Disconnecting cancels pending calls and leaves the environment available.

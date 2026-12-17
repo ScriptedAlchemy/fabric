@@ -9,6 +9,7 @@ import { fabricRemotes, ReleaseRefused } from "@fabric/client";
 import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { cacheRelease, readReleaseFile } from "@fabric/client/release/cache";
 import { sealRelease } from "@fabric/client/release/seal";
+import { parseArtifactManifestJson } from "@fabric/contract";
 
 const publisher = `SHA256:${"c".repeat(64)}`;
 const otherPublisher = `SHA256:${"d".repeat(64)}`;
@@ -57,6 +58,28 @@ async function seal(directory) {
     kernels: [createHash("sha256").update(marker).digest("hex")],
   });
 }
+
+test("a release pin covers task requirements and is independent of field order", async t => {
+  const { directory } = await tree(t);
+  const run = { expose: "./run", contract: 1 };
+  const sealTask = task => sealRelease(directory, {
+    publisher, capabilities: { "fabric.run": { ...run, task } }, kernels: [],
+  });
+  const task = { requires: ["arm", "host=linux"], cpus: 2, execution: "guest" };
+  const first = sealTask(task);
+  task.requires[0] = "x64";
+  const sealed = await first;
+  const parsed = parseArtifactManifestJson(await readFile(join(directory, "artifact-manifest.json"), "utf8"));
+  assert.ok(parsed.ok);
+  const reordered = { execution: "guest", cpus: 2, requires: ["arm", "host=linux"] };
+  assert.deepEqual({ ...parsed.value.capabilities["fabric.run"].task }, reordered);
+  assert.equal((await sealTask(reordered)).digest, sealed.digest);
+  assert.notEqual((await sealTask(task)).digest, sealed.digest);
+  await assert.rejects(sealTask({ ...task, env: undefined }), { kind: "invalid-manifest", path: "$.capabilities.fabric.run.task.env" });
+  await assert.rejects(sealRelease(directory, {
+    publisher, capabilities: { "fabric.run": { ...run, cpus: 1 } }, kernels: [],
+  }), { kind: "invalid-manifest", path: "$.capabilities.fabric.run.cpus" });
+});
 
 test("sealing is stable and the cache stamps the digest into executable bytes", async (t) => {
   const { directory, chunk } = await tree(t);

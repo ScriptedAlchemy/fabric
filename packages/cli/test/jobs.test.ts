@@ -172,6 +172,24 @@ test("logs and explain resolve positional last to the newest job without changin
   assert.match(absent.stderr, /No matching job/);
 });
 
+test("wait reports failed cleanup even when the guest confirmed exit zero", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-cleanup-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using db = await history(home);
+  await assert.rejects(db.track(spec, t.signal, async job => {
+    job.exited(0);
+    throw new Error("Export withdrawal failed");
+  }), /withdrawal failed/);
+  const [job] = db.list();
+  assert.equal(job!.state, "failed");
+  assert.equal(job!.exitCode, 0);
+  const waited = spawnSync(process.execPath, [mainModule, "wait", job!.id], {
+    env: { ...process.env, FABRIC_HOME: home }, encoding: "utf8",
+  });
+  assert.equal(waited.status, 125);
+  assert.match(waited.stderr, /Export withdrawal failed/);
+});
+
 test("failed jobs retain their code and announce clipped logs without changing the delivered bytes", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-log-"));
   t.after(() => rm(home, { recursive: true, force: true }));

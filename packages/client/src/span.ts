@@ -474,17 +474,20 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   /**
-   * What the other members offer the origin: their vCPUs, and the processes they run. A member runs what it last reported
-   * and what the hub sent it that no report counts yet. `routed` tells the origin which of its spawns that includes.
+   * What the other members offer the origin: their vCPUs, the processes they run and the names they advertised. A member
+   * runs what it last reported and what the hub sent it that no report counts yet. `routed` tells the origin which of its
+   * spawns that includes.
    */
   function capacity(): SpanFrame {
     let remote = 0, running = 0;
+    const names: string[] = [];
     for (const peer of members.values()) {
       if (peer === origin) continue;
       remote += peer.hello!.cpus;
       running += peer.running + peer.unreported.size;
+      names.push(peer.hello!.member);
     }
-    return { t: "capacity", remote, running, routed };
+    return { t: "capacity", remote, running, routed, members: names };
   }
 
   function deliver(member: Member, frame: SpanFrame) {
@@ -534,12 +537,22 @@ export function startSpan(options: SpanOptions): Span {
         relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
       }
-      // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent it
-      // since. A burst may take a member past its vCPUs; its kernel shares them.
+      const peers = [...members.values()].filter(peer => peer !== origin);
       let target: Member | undefined;
-      const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
-      for (const peer of members.values()) {
-        if (peer !== origin && (!target || free(peer) > free(target))) target = peer;
+      if (frame.target !== undefined) {
+        // A pinned process runs on the one other member that advertised the name, or nowhere. The origin checked the name
+        // against the same list, so a mismatch here is never answered by another member.
+        const named = peers.filter(peer => peer.hello!.member === frame.target);
+        if (named.length !== 1) {
+          relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
+          return;
+        }
+        target = named[0]!;
+      } else {
+        // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent
+        // it since. A burst may take a member past its vCPUs; its kernel shares them.
+        const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
+        for (const peer of peers) if (!target || free(peer) > free(target)) target = peer;
       }
       if (!target) throw new Error("spawn without another member");
       void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, message(error)); });

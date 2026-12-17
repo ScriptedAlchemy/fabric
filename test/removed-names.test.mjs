@@ -9,6 +9,7 @@ import test from "node:test";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { patterns, exceptions } = JSON.parse(readFileSync(new URL("./removed-names.json", import.meta.url), "utf8"));
 const retired = Object.entries(patterns).map(([name, pattern]) => ({ name, matcher: new RegExp(pattern) }));
+const projectSettings = retired.find(rule => rule.name === "project-settings-file");
 
 function publicFiles() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
@@ -16,7 +17,8 @@ function publicFiles() {
     { cwd: root, env, encoding: "utf8" }).split("\0"))].filter(path =>
     !path.startsWith("lab/") && !path.startsWith("demos/cluster/results/") &&
     (/\.md$/i.test(path) || path === "package.json" || path === "rsbuild.config.mjs" ||
-      /^(?:scripts|demos|packages)\//.test(path)) &&
+      /^(?:scripts|demos|packages)\//.test(path) || /^test\/.*\.[cm]?[jt]s$/.test(path) ||
+      projectSettings.matcher.test(path)) &&
     existsSync(resolve(root, path)));
 }
 
@@ -40,8 +42,9 @@ test("removed public names stay removed", () => {
     `${path}\0${name}`, new RegExp(line),
   ]));
   for (const path of publicFiles()) {
+    const checks = path.startsWith("test/") ? [projectSettings] : retired;
     const report = (text, number) => {
-      for (const { name, matcher } of retired) {
+      for (const { name, matcher } of checks) {
         if (matcher.test(text) && !accepted.get(`${path}\0${name}`)?.test(text)) {
           hits.push(`${path}:${number} ${name}`);
         }

@@ -82,3 +82,4 @@ Press Ctrl-C in the terminal running `fabric open` to stop it. Guests in the tab
 - `node demos/browser/smoke.mjs` checks the page, a fleet job, a workspace command and the token refusal on loopback providers. [Browser demo](../../demos/browser/README.md)
 - [Own a browser guest with an Effect scope](../../packages/client/README.md#use-a-browser-guest-from-effect).
 - [Load the same remote from your own Module Federation host](node-and-federation.md).
+- [See which Fabric code a page loads and what a browser skips when it loads a release](../module-federation.md).

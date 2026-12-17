@@ -1,6 +1,6 @@
 # Fabric operator guides
 
-Each guide shows one way to run work with Fabric, with the commands a developer typed and the output the machines printed. Each guide's opening names the hosts, the date and the Fabric commit of its session. Find the row that matches what you want to do.
+Each guide shows one way to run work with Fabric. The field reports identify the hosts and checkout used for the recorded runs. The local demos explain how to reproduce the examples from a built checkout.
 
 | You want to | Guide | Command or call | Pick it over Span when |
 | --- | --- | --- | --- |
@@ -15,6 +15,7 @@ Each guide shows one way to run work with Fabric, with the commands a developer 
 | Give guests a live directory or a fixed snapshot of one | [Shares and snapshots](share-and-snapshots.md) | `fabric share` | |
 | Run Linux in a browser tab | [Browser](browser.md) | `fabric open` | You want a page, not a terminal |
 | Call Linux from a Node program | [Node and Module Federation](node-and-federation.md) | `loadNodeRemote()` | Your program decides what runs |
+| Load a repository's test policy on demand | [Federated checks](federated-checks.md) | `node demos/consumer/checks.mjs` | Several tools need to share the same rules for choosing jobs |
 | Keep service state across calls | [Application services](application-services.md) | `createApplicationFabric()` | A later call needs an earlier call's memory |
 | Add CPUs to a running guest and restore snapshots | [CPU online and snapshots](cpu-and-snapshots.md) | `onlineCpu()` | One guest must grow or resume |
 | Map one memory region into several processes | [Shared memory](shared-memory.md) | `npm run demo:shared-memory` | Everything that maps it runs on one machine |

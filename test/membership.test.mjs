@@ -25,6 +25,8 @@ import { computeMembership } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
+import { guestSession, interruptedSession } from "../packages/cli/src/environment-session.ts";
+import { createEntry, entryPath } from "../packages/cli/src/environment-store.ts";
 import { openFleet } from "../packages/cli/src/fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { guestArchitecture } from "@fabric/contract";
@@ -964,6 +966,28 @@ async function enrolledControl(t, home, origin, access, onRequest = () => {}) {
   socket.listen(join(home, "control.sock"));
   await once(socket, "listening", { signal: t.signal });
 }
+
+test("environment startup refuses an incompatible pin or Span before publishing its workspace", {
+  skip: unixSocketUnavailable,
+}, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  await member("beta", ["guest-jobs"], {}, { allowGuestNetwork: true });
+  const requests = [];
+  await enrolledControl(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, (request, response) => {
+    requests.push(request.url);
+    response.writeHead(404).end();
+  });
+  const pinned = entryPath(dir, "pinned");
+  const single = await createEntry(pinned, "environment", { provider: "seed", network: "direct" }, t.signal);
+  await assert.rejects(guestSession(dir, pinned, single, t.signal), /Direct networking needs provider approval for environment provider seed/);
+  assert.equal(await interruptedSession(pinned, single), false);
+
+  const spanned = entryPath(dir, "spanned");
+  const span = await createEntry(spanned, "environment", { placement: "span", members: ["seed", "beta"], network: "direct" }, t.signal);
+  await assert.rejects(guestSession(dir, spanned, span, t.signal), /Provider seed cannot admit spanned/);
+  assert.equal(await interruptedSession(spanned, span), false);
+  assert.deepEqual(requests, []);
+});
 
 async function installedFabric(t, home, origin, access, onRequest) {
   await enrolledControl(t, home, origin, access, onRequest);

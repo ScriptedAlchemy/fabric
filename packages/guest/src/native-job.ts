@@ -75,6 +75,8 @@ interface ProbeOptions {
 interface PayloadOptions {
   workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: readonly string[];
+  /** Writes over the job's one read-only /workspace mount land on the VM's work disk, never on the mount. */
+  workspaceOverlay?: true;
   env?: Record<string, JobBytes>;
   /** A path in the job's root. */
   cwd?: JobBytes;
@@ -353,11 +355,14 @@ function bytes(value: JobBytes, label: string) {
 
 const rootSerial = "fabric-root";
 
-export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits, network }: PayloadOptions = {}, mounts: readonly JobMount[] = [],
+export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits, workspaceOverlay, network }: PayloadOptions = {}, mounts: readonly JobMount[] = [],
   work?: Pick<WorkDisk, "bytes" | "filesystem">) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
   if (network !== undefined && network !== "isolated" && network !== "direct") throw new TypeError("network must be \"isolated\" or \"direct\"");
+  if (workspaceOverlay !== undefined && (workspaceOverlay !== true || workspaceChanges || workspaceEdits)) {
+    throw new TypeError("workspaceOverlay must be true and excludes workspace changes and edits");
+  }
   const path = root ? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" : "/bin";
   const environment = Object.entries({ PATH: path, ...env }).map(([key, value]) => {
     if (!key || key.includes("=")) throw new TypeError("Invalid environment variable name");
@@ -370,6 +375,7 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
     ...(work && { work: { serial: workDiskSerial, bytes: work.bytes, bytesPerInode: workDiskBytesPerInode, ...work.filesystem } }),
     ...(workspaceEdits && { workspaceEdits }),
     ...(workspaceChanges && { workspaceChanges }),
+    ...(workspaceOverlay && { workspaceOverlay }),
     ...(network === "direct" && { network }),
   }));
 }
@@ -570,6 +576,10 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     return { fs, path: guest, tag: `fabric.export${index}`, readOnly, ...(immutable && { immutable: true as const }) };
   });
   const ports = exports.map(({ tag }) => tag);
+  const lower = [...mounts, ...exports];
+  if (options.workspaceOverlay && (lower.length !== 1 || lower[0]!.path !== "/workspace" || !lower[0]!.readOnly || "immutable" in lower[0]!)) {
+    throw new TypeError("A workspace overlay needs exactly one live read-only mount at /workspace");
+  }
   const attached = await validateDisks([
     ...(options.root ? [{ host: options.root.image, serial: rootSerial, readOnly: true }] : []), ...options.disks ?? []]);
   jobPayload(command, args, options);

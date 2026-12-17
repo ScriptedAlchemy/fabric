@@ -152,7 +152,7 @@ function fit(job: GuestJob, view: ReadyProviderView, offer: Offer, imageOnly?: (
 export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderView[],
   reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
-  return providers.flatMap(view => {
+  const ranked = providers.flatMap(view => {
     const { id } = view.capabilities;
     if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
     const reservations = reserved.filter(reservation => reservation.provider === id);
@@ -168,7 +168,22 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
     return resources.why === undefined ? [{ view, offer, ...resources }] : [];
   }).sort((a, b) => Number(holdsRoot(job, b.offer)) - Number(holdsRoot(job, a.offer)) ||
     b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
-    b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id))[0];
+    b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id));
+  const first = ranked[0];
+  if (first?.offer.hostCpuPercent === undefined) return first;
+  let preferred = first;
+  let busy = first.offer.hostCpuPercent;
+  const cached = holdsRoot(job, preferred.offer);
+  // Compare observed use within the same cache tier. With no sample from the capacity winner, keep that choice.
+  for (const candidate of ranked.slice(1)) {
+    if (holdsRoot(job, candidate.offer) !== cached) break;
+    const sample = candidate.offer.hostCpuPercent;
+    if (sample !== undefined && sample < busy) {
+      preferred = candidate;
+      busy = sample;
+    }
+  }
+  return preferred;
 }
 
 const placeholder = parseJobId("00000000-0000-4000-8000-000000000000");

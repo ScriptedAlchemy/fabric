@@ -54,7 +54,9 @@ func TestSpawnWireBudget(t *testing.T) {
 		}
 		return n
 	}
-	for _, s := range []Spawn{base, credentials, root} {
+	pinned := base
+	pinned.Target = "b"
+	for _, s := range []Spawn{base, credentials, root, pinned} {
 		line := Encode(s)
 		var value any
 		if err := json.Unmarshal(line, &value); err != nil {
@@ -116,8 +118,10 @@ func TestControlIntegerVectorsAgreeWithTheTypeScriptCodec(t *testing.T) {
 func TestFrameRoundTrip(t *testing.T) {
 	frames := []Frame{
 		Hello{Member: "a", CPUs: 5, Kernel: "6.12.120", Arch: "aarch64"},
-		Capacity{Remote: 3, Running: 2, Routed: 5},
+		Capacity{Remote: 3, Running: 2, Routed: 5, Members: []string{"b", "c"}},
+		Capacity{Members: []string{}},
 		Load{Running: 7, Started: 3},
+		Spawn{ID: wireProcessID, Root: wireOtherID, Target: "b", Path: "/bin/sh", Argv: []string{"sh"}, Env: []string{"FABRIC_SPAN_TARGET=b"}, Cwd: "/", Stdin: StdinNull},
 		Spawn{ID: wireProcessID, Root: wireOtherID, Path: "/bin/sh", Argv: []string{"sh", "-c", "exit 3"}, Env: []string{}, Cwd: "/", Stdin: StdinEOF},
 		Spawn{ID: wireProcessID, Path: "/bin/sh", Argv: []string{}, Env: []string{"A=1"}, Cwd: "/work", Stdin: StdinStream, Supervise: true},
 		Spawn{ID: wireProcessID, Path: "sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "", Stdin: StdinNull, Supervise: true},
@@ -149,9 +153,13 @@ func TestFrameRoundTrip(t *testing.T) {
 
 func TestFrameWireShape(t *testing.T) {
 	cases := map[string]Frame{
-		`{"t":"hello","member":"a","cpus":5,"kernel":"k","arch":"aarch64"}`: Hello{"a", 5, "k", "aarch64"},
-		`{"t":"capacity","remote":3,"running":2,"routed":5}`:                Capacity{Remote: 3, Running: 2, Routed: 5},
-		`{"t":"load","running":7,"started":3}`:                              Load{Running: 7, Started: 3},
+		`{"t":"hello","member":"a","cpus":5,"kernel":"k","arch":"aarch64"}`:  Hello{"a", 5, "k", "aarch64"},
+		`{"t":"capacity","remote":3,"running":2,"routed":5,"members":["b"]}`: Capacity{Remote: 3, Running: 2, Routed: 5, Members: []string{"b"}},
+		// A frame built without names still carries the list every decoder requires.
+		`{"t":"capacity","remote":3,"running":0,"routed":0,"members":[]}`: Capacity{Remote: 3, Members: []string{}},
+		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","root":"fedcba98-7654-3210-0123-456789abcdef","target":"b","path":"/x","argv":["x"],"env":[],"cwd":"/","stdin":"null-device"}`: Spawn{
+			ID: wireProcessID, Root: wireOtherID, Target: "b", Path: "/x", Argv: []string{"x"}, Env: []string{}, Cwd: "/", Stdin: StdinNull},
+		`{"t":"load","running":7,"started":3}`: Load{Running: 7, Started: 3},
 		`{"t":"spawn","id":"00112233-4455-6677-8899-aabbccddeeff","path":"/bin/sh","argv":["sh"],"env":[],"cwd":"/","stdin":"stream","supervise":true}`: Spawn{ID: wireProcessID, Path: "/bin/sh", Argv: []string{"sh"}, Env: []string{}, Cwd: "/", Stdin: StdinStream, Supervise: true},
 		`{"t":"exit","id":"00112233-4455-6677-8899-aabbccddeeff","status":0}`:                                                                           Exit{ID: wireProcessID, Status: ptr(0)},
 		`{"t":"credit","id":"00112233-4455-6677-8899-aabbccddeeff","fd":0,"bytes":1048576}`:                                                             Credit{ID: wireProcessID, FD: 0, Bytes: 1 << 20},

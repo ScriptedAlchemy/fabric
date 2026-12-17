@@ -2,7 +2,7 @@
 
 **Run Linux builds and tests on your own machines from one terminal.** Fabric runs a project command locally by default. Choose a machine by name or use a Span to spread eligible child processes across several machines. Each machine runs its own Linux guest.
 
-[First run](#first-run) · [Add a second machine](#add-a-second-machine) · [Run a project](#run-a-project) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
+[First run](#first-run) · [Add a second machine](#add-a-second-machine) · [Run a project](#run-a-project) · [Everyday development](#everyday-development) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Module Federation](docs/module-federation.md) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
 
 ## First run
 
@@ -25,7 +25,7 @@ fabric run --dry-run ls -a
 fabric run ls -a
 ```
 
-To keep files between commands in a separate workspace, [create a named environment](docs/environments.md).
+After [enrollment](docs/setup.md), use [`fabric dev feature --fleet`](docs/environments.md#work-in-a-checkout) to work directly in this checkout. For a linked worktree, [import a private branch](docs/environments.md#work-on-a-pr). Run [independent checks](docs/environments.md#run-checks-while-a-shell-is-open) without copying the whole tree for every test.
 
 ## Add a second machine
 
@@ -70,7 +70,64 @@ fabric dashboard
 
 The first command previews access. The second lists the project on beta. The third starts a shell on the Span origin and asks the other guest to list the same files. Replace the shell command with `sh check.sh` to run your own script. Use `--local` to stay on this machine, `--no-project` to omit the directory, or `--auto` to choose from observed runs. For example, `fabric run npm test` selects a Node image and needs Docker, a native guest and dependencies prepared for Linux. A [trusted host shell](docs/operators/workspace-shell.md) needs separate approval.
 
-[Jobs and cleanup](docs/project-commands.md) · [Persistent environments](docs/environments.md) · [TypeScript and coding agents](docs/sdk.md) · [Module Federation and the dashboard](docs/federated-control.md)
+[Jobs and cleanup](docs/project-commands.md) · [Persistent environments](docs/environments.md) · [TypeScript and coding agents](docs/sdk.md) · [Module Federation](docs/module-federation.md) · [The dashboard](docs/federated-control.md)
+
+## Everyday development
+
+Pick the row that matches the task. Each command runs from your project directory after [enrollment](docs/setup.md), and the last column says where the guest's writes end up.
+
+| To | Run | Writes go to |
+| --- | --- | --- |
+| Run one command against this checkout | `fabric run npm test` | Your checkout, live at `/workspace` |
+| Keep a Linux shell open in this checkout | `fabric dev feature --fleet` | Your checkout. Your editor sees them at once. |
+| Work on a PR without touching your checkout | `fabric env create pr-a --git . --base origin/main --fleet --image node:24-bookworm` | A private copy under your Fabric home. Fetch commits back with `git fetch`. |
+| Test while that shell stays open | `fabric env check feature -- sh check.sh` | A throwaway layer on the check's guest, gone when it exits |
+| Start a long job and close the terminal | `id=$(fabric submit --preset fleet sh check.sh)`, then `fabric wait "$id"` | Your checkout |
+| Run in an ARM64 guest on a Linux host | `fabric on arm host=linux -- uname -sm` | This command mounts no project files |
+| Use macOS tools | `fabric on macos --workspace app -- xcodebuild -version` | The provider's approved worktree |
+| Use a Linux provider's GPU | `fabric on cuda --workspace train --image train:local -- python3 train.py` | The provider's approved worktree, mounted in its local Docker image |
+| Spread one script's heavy jobs over machines | `fabric run --distributed sh check.sh` | Your checkout |
+| Run each build in its own copy | `fabric groups plan.json --image IMAGE --workspace . --out out` | `out`, only after every group succeeds |
+
+Keep repository settings and federated tasks in one `fabric.ts`. Fabric reads the optional `project` export without executing the module.
+
+```ts
+export const project = { cpus: 2, placement: "fleet" };
+```
+
+`fabric run npm test` requests two CPUs locally. Use `fabric run --placement project npm test` to let the fleet choose a provider. The same file can export `task` and `run` for a [published command](docs/remote-tasks.md) with its own requirements.
+
+Live development and independent checks take no automatic workspace snapshots. Each active native VM reserves an 8 GiB work disk on its provider by default. Files in guest scratch disappear when it stops.
+
+You don't need to watch the machines. An uncertain command is never replayed, so check its effects before you run it again. `--idle-timeout 10m` releases an idle environment, and `fabric quiet 30m` makes a busy provider decline new work while its running jobs finish. `fabric clean --dry-run` lists the caches and abandoned scratch it can reclaim.
+
+- [Environments](docs/environments.md) covers live and private workspaces, checks, stop, resume and removal.
+- [Project commands](docs/project-commands.md) covers `submit`, `wait`, `logs`, `cancel` and disk cleanup.
+- [Choose a machine](docs/placement.md) covers requirement terms, what to do when nothing matches, host workspaces and CUDA.
+
+## Share a tool through Module Federation
+
+Declare a command, its inputs and the machines it needs in the same [`fabric.ts` file](docs/remote-tasks.md) that holds optional [`project` defaults](#everyday-development). Add `--publish-task ./fabric.ts` to provider startup. Fabric bundles the remote outside the repository. On a paired machine, set the printed pin to inspect and call the task, or expose it as a named MCP tool.
+
+```sh
+fabric tasks
+fabric call repo.greet -- Zack
+fabric agent --pin "$FABRIC_PIN"
+```
+
+Review the release before trusting the pin. Its JavaScript runs with your permissions when you call it.
+
+A repo can publish its test-selection rules once. Your editor, CI runner and agents can load the same approved version on demand without installing the repo's tooling in each project. You still choose where the tests run.
+
+Try these examples from a [built checkout](docs/reference.md#build-from-source). Each starts two temporary providers on this computer.
+
+| Try | What to look for |
+| --- | --- |
+| [`node demos/consumer/tasks.mjs`](docs/remote-tasks.md#try-it-on-one-machine) | A peer supplies an artifact verifier. A guest checks a file and detects a later edit. Add `--wasm` for portable Rspack. |
+| [`node demos/consumer/checks.mjs`](docs/operators/federated-checks.md) | One changed script selects one Linux check. A shared change selects two. Each guest receives only its script. |
+| [`node demos/consumer/peer.mjs`](docs/module-federation.md#keep-state-locally-or-on-a-provider) | A runtime plugin routes a module request. The consumer keeps one counter locally and calls a separate counter on the publisher. |
+
+See [how to publish a release and hook into module loading](docs/module-federation.md). Only load code you trust to run with your Node process's permissions.
 
 ## A shell on two machines
 
@@ -262,6 +319,10 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 
 | Read | For |
 | --- | --- |
+| [Project commands](docs/project-commands.md) | Run, submit, follow, cancel and clean up jobs |
+| [Environments](docs/environments.md) | Live checkouts, private PR branches, checks beside an open shell |
+| [Choose a machine](docs/placement.md) | Architecture and host requirements, macOS tools and CUDA |
+| [Module Federation](docs/module-federation.md) | Publish a tool, route module requests or call a service on a provider |
 | [A day with Fabric](docs/day-to-day.md) | Real projects on two machines, command by command |
 | [Span](docs/span.md) | How a span places processes, shares files and reports what ran where |
 | [Tour](docs/tour.md) | Every mode on one machine in ten minutes |

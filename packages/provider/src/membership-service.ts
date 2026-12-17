@@ -32,14 +32,16 @@ interface MembershipOptions {
   readonly address: () => ProviderAddress;
   readonly capabilities: () => ProviderCapabilities;
   readonly offer: () => Offer;
+  readonly admissionRefusal?: () => string | undefined;
   readonly hostSample?: () => Promise<ReturnType<typeof membershipWire.hostSample>>;
   readonly authority: MemberStore | undefined;
   readonly localScopes?: LocalMemberScopes;
   readonly verify: (token: string, scope: GrantScope) => ProviderId | Promise<ProviderId>;
 }
 
-export function computeMembership({ id, address, capabilities, offer, hostSample, authority, localScopes, verify }: MembershipOptions): JobMembership {
+export function computeMembership({ id, address, capabilities, offer, admissionRefusal, hostSample, authority, localScopes, verify }: MembershipOptions): JobMembership {
   return {
+    ...(admissionRefusal && { admissionRefusal }),
     async authorize(peer, token, scope) {
       if (scope !== "workspace-commands") return verify(token, scope);
       if (!token) throw new MembershipError(401, "A grant is required");
@@ -59,7 +61,14 @@ export function computeMembership({ id, address, capabilities, offer, hostSample
       let result: unknown;
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
-        result = { capabilities: capabilities(), offer: offer() };
+        const why = admissionRefusal?.();
+        if (why) {
+          const { backends, unavailable, nativeAdmissionRefusal, ...provider } = capabilities();
+          result = {
+            capabilities: { ...provider, backends: [], unavailable: [...unavailable, ...backends.map(({ kind }) => ({ kind, why }))] },
+            offer: { ...offer(), freeCores: 0, freeSlots: 0 },
+          };
+        } else result = { capabilities: capabilities(), offer: offer() };
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();

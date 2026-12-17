@@ -16,6 +16,19 @@ import { UsageError } from "./usage.ts";
 const logLimit = 1024 * 1024;
 const week = 7 * 86400_000;
 
+/** fabric submit sets this in the child it forks. The child's first tracked job acknowledges it over IPC. */
+export const submitTokenVariable = "FABRIC_SUBMIT_TOKEN";
+export interface SubmitRegistration { type: "fabric-submit-registered"; token: string; id: string }
+
+function acknowledgeSubmission(id: string) {
+  const token = process.env[submitTokenVariable];
+  if (token === undefined) return;
+  delete process.env[submitTokenVariable];
+  if (process.send && process.connected) {
+    process.send({ type: "fabric-submit-registered", token, id } satisfies SubmitRegistration, () => {});
+  }
+}
+
 export interface JobSpec {
   program: string;
   placement: string;
@@ -183,9 +196,11 @@ export async function history(home = fabricHome()) {
       const append = db.prepare("UPDATE jobs SET output=CAST(output || ? AS BLOB) WHERE id=?");
       db.prepare("INSERT INTO jobs(id,owner,started,details) VALUES (?,?,?,?)")
         .run(job.id, process.pid, job.started, details());
+      acknowledgeSubmission(job.id);
       let remaining = logLimit;
       let pending = 0;
       let exitCode: number | undefined;
+      let executionFailed = false;
       const buffer = Buffer.allocUnsafe(64 * 1024);
       function flush() {
         if (pending) append.run(buffer.subarray(0, pending), job.id);
@@ -222,6 +237,7 @@ export async function history(home = fabricHome()) {
           update(fields) { Object.assign(job, fields); update(); },
         });
       } catch (error) {
+        executionFailed = true;
         job.problem = error instanceof Error ? error.message : String(error);
         throw error;
       } finally {
@@ -232,7 +248,7 @@ export async function history(home = fabricHome()) {
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
         } else if (exitCode !== undefined) {
           job.exitCode = exitCode;
-          job.state = exitCode ? "failed" : "succeeded";
+          job.state = exitCode || executionFailed ? "failed" : "succeeded";
         } else if (job.state === "starting") {
           job.state = "refused";
         } else if (job.state === "admitted" || job.state === "running") {
@@ -273,6 +289,7 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
   } });
   if (values.follow && (command !== "logs" || values.json)) throw new UsageError("Use fabric logs JOB --follow without --json.");
   if (values.watch && (command !== "top" || values.json)) throw new UsageError("Use fabric top --watch without --json.");
+  if (command === "wait") return waitForJob(positionals, !!values.json, signal);
   const listing = command === "ps" || command === "top";
   if (positionals.length !== (listing ? 0 : 1)) throw new UsageError(`Use fabric ${command}${listing ? "" : " JOB"} [--json].`);
   const requestedId = positionals[0]!;
@@ -340,4 +357,24 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
     }
   }
   return 0;
+}
+
+const jobFailure = 125;
+
+async function waitForJob(positionals: string[], json: boolean, signal: AbortSignal) {
+  if (positionals.length !== 1 || positionals[0] === "last") throw new UsageError("Use fabric wait JOB [--json] with the ID fabric submit printed.");
+  using store = await readHistory(fabricHome());
+  if (!store) throw new UsageError("No matching job.");
+  let job = store.find(positionals[0]!);
+  while (job.finished === undefined) {
+    await delay(200, undefined, { signal });
+    job = store.find(job.id);
+  }
+  const confirmed = job.exitCode !== undefined && (job.state === "succeeded" || job.state === "failed");
+  const afterExit = job.state === "failed" && job.exitCode === 0;
+  if (json) console.log(JSON.stringify(job));
+  else if (afterExit) console.error(`fabric: job ${job.id} failed after the guest exited successfully. ${job.problem ?? ""}`);
+  else if (!confirmed) console.error(`fabric: job ${job.id} ${job.state} without a guest exit status.${job.problem ? " " + job.problem : ""}`);
+  else if (job.exitCode) console.error(`fabric: job ${job.id} exited ${job.exitCode}. Check fabric logs ${job.id.slice(0, 12)}.`);
+  return confirmed && !afterExit ? job.exitCode! : jobFailure;
 }

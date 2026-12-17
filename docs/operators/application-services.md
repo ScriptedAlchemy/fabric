@@ -1,6 +1,6 @@
 # Keep service state across calls
 
-`@fabric/application` opens long-lived JavaScript services from verified Module Federation releases and keeps their state in the host process between calls. Use a service when a later call needs what an earlier call left in memory. Pick a [provider job](fleet-jobs.md) or [Span](../span.md) when the work is a Linux command, because each job boots a fresh guest and keeps nothing. The output below came from `node-alpha` on December 14, 2026, at Fabric `ab02611f`.
+`@fabric/application` opens long-lived JavaScript services from verified Module Federation releases and keeps their state in the host process between calls. Use a service when a later call needs what an earlier call left in memory. Pick a [provider job](fleet-jobs.md) for a Linux command or a [Span](../span.md) to distribute eligible child processes. The first three examples ran on `node-alpha` on December 14, 2026, at Fabric `ab02611f`.
 
 ## A job keeps nothing
 
@@ -75,10 +75,40 @@ Application fabric passed: local objects, worker calls, HTTP loopback reattachme
 
 All three hosts ran on one machine, so this checks composition and lifetime. It is not a multi-machine result. [What each check proves](../../demos/application/README.md)
 
+## Call a service on an enrolled provider
+
+Run `node demos/consumer/peer.mjs` in a built checkout. It starts two temporary providers on one computer. Only `fleet-2` publishes the counter and starts an application host. The final line shows that a second client can read the service's state.
+
+```text
+Second connection to fleet-2 read 7. Local count stayed at 3.
+```
+
+To use this pattern in your own program, give the provider [a host module](../../demos/consumer/peer.mjs) with `--application-host MODULE`. Its `startPeerApplication` chooses the releases, resources and caller IDs that the host accepts. Each approved caller can use every operation on that host. A provider can serve a release without granting access to a running service.
+
+Here is the client side for the demo's `counters` host. Supply the trusted release digest as `artifactManifest`. Both clients use the caller's enrolled Fabric home.
+
+```js
+import { connectApplicationHost } from "@fabric/cli/sdk";
+
+await using owner = await connectApplicationHost("fleet-2", "counters");
+await owner.create({
+  name: "visits", capability: "demo.counter", contractVersion: 1,
+  release: artifactManifest, resources: { state: "state" },
+});
+try {
+  await owner.invoke("visits", "add", 7);
+  await using reader = await connectApplicationHost("fleet-2", "counters");
+  console.log(await reader.invoke("visits", "read", null));
+} finally {
+  await owner.close("visits");
+}
+```
+
+`await using` closes each client connection. The explicit `close` ends the named service. Keep a service running when several clients should reuse a resource, such as a loaded model. Send small requests and results. Each request and reply must fit in 64 KiB. [Enrolled peers](../../packages/application/README.md#enrolled-peers)
+
 ## Limits
 
 - A service lives as long as its host process, and nothing restores it after a crash. Fabric never replays a lost call. This session did not exercise either case. [Ownership and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)
-- A provider can host services for its approved peers with `--application-host MODULE`. This session did not run it. [Enrolled peers](../../packages/application/README.md#enrolled-peers)
 - A service runs a pinned release's code with the full authority of its host process.
 
 `app.dispose()` closes the services that coordinator created, dependents first, and `handle.detach()` ends only an observer. [Ownership, cancellation and cleanup](../../packages/application/README.md#ownership-cancellation-and-cleanup)

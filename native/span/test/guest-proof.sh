@@ -101,6 +101,42 @@ expect signal '[ "$(cat signal.out)" = "signaled 15" ] && [ "$(tally signal b sp
 hub enoent -- /bin/sh -c "FABRIC_SPAN=local $PROOF wait-status FABRIC_SPAN=remote -- $DIR/missing"
 expect enoent 'grep -q "^start-error 2 " enoent.out && [ "$(tally enoent b spawned)" = 0 ]' "$(cat enoent.out)"
 
+# FABRIC_SPAN_TARGET names one member. The origin is idle here, so load alone keeps every exec on member a: a process on
+# member b is the pin's doing. A name that is no member's, stdin that cannot be carried and a descriptor the member
+# could not open each fail the exec with a line on stderr, and the command runs on neither member.
+hub target -- /bin/sh -c 'FABRIC_SPAN_TARGET=b /bin/sh -c "exit 42" < /dev/null; echo "rc=$?"'
+expect target '[ "$(cat target.out)" = rc=42 ] && [ "$(tally target b spawned)" = 1 ]' "$(cat target.out) member-b=$(tally target b spawned)"
+hub target-origin -- /bin/sh -c 'FABRIC_SPAN=remote FABRIC_SPAN_TARGET=a /bin/sh -c "exit 43" < /dev/null; echo "rc=$?"'
+expect target-origin '[ "$(cat target-origin.out)" = rc=43 ] && [ "$(tally target-origin b spawned)" = 0 ]' \
+  "$(cat target-origin.out) member-b=$(tally target-origin b spawned)"
+hub target-output -- /bin/sh -c "FABRIC_SPAN_TARGET=b /bin/cat $DIR/work.sh < /dev/null | /bin/sha256sum"
+expect target-output '[ "$(cut -d" " -f1 target-output.out)" = "$(sha256sum < work.sh | cut -d" " -f1)" ] && [ "$(tally target-output b spawned)" = 1 ]' \
+  "member-b=$(tally target-output b spawned)"
+hub target-unknown -- /bin/sh -c "FABRIC_SPAN_TARGET=nobody /bin/touch $DIR/target-unknown.ran < /dev/null; echo \"rc=\$?\""
+expect target-unknown '[ "$(cat target-unknown.out)" = rc=126 ] && [ ! -e target-unknown.ran ] && [ "$(tally target-unknown b spawned)" = 0 ] &&
+  grep -q "^fabric-span: FABRIC_SPAN_TARGET=nobody: no span member has that name; the members are a, b$" target-unknown.err' \
+  "$(cat target-unknown.out) $(grep FABRIC_SPAN_TARGET target-unknown.err)"
+hub target-alone --members 1 -- /bin/sh -c "FABRIC_SPAN_TARGET=b /bin/touch $DIR/target-alone.ran < /dev/null; echo \"rc=\$?\""
+expect target-alone '[ "$(cat target-alone.out)" = rc=126 ] && [ ! -e target-alone.ran ] &&
+  grep -q "^fabric-span: FABRIC_SPAN_TARGET=b: no span member has that name; the members are a$" target-alone.err' \
+  "$(cat target-alone.out) $(grep FABRIC_SPAN_TARGET target-alone.err)"
+hub target-stdin -- /bin/sh -c "/bin/cat $DIR/work.sh | FABRIC_SPAN_TARGET=b /bin/touch $DIR/target-stdin.ran; echo \"rc=\$?\""
+expect target-stdin '[ "$(cat target-stdin.out)" = rc=126 ] && [ ! -e target-stdin.ran ] && [ "$(tally target-stdin b spawned)" = 0 ] &&
+  grep -q "^fabric-span: FABRIC_SPAN_TARGET=b: /bin/touch cannot run on that member: its stdin is neither /dev/null nor a pipe at end of file" target-stdin.err' \
+  "$(cat target-stdin.out) $(grep FABRIC_SPAN_TARGET target-stdin.err)"
+hub target-fd3 -- /bin/sh -c "exec 3> fd3.pinned; FABRIC_SPAN_TARGET=b /bin/touch $DIR/target-fd3.ran < /dev/null; echo \"rc=\$?\""
+expect target-fd3 '[ "$(cat target-fd3.out)" = rc=126 ] && [ ! -e target-fd3.ran ] && [ "$(tally target-fd3 b spawned)" = 0 ] &&
+  grep -q "^fabric-span: FABRIC_SPAN_TARGET=b: /bin/touch cannot run on that member: it inherits a descriptor above 2" target-fd3.err' \
+  "$(cat target-fd3.out) $(grep FABRIC_SPAN_TARGET target-fd3.err)"
+# BusyBox can run touch without exec. Use a distinct executable name so the shell must search PATH and issue execve.
+printf '%s\n' '#!/bin/sh' 'exec /bin/touch "$1"' > span-mark
+chmod +x span-mark
+hub target-found -- /bin/sh -c "PATH=$DIR/absent:/nowhere:$DIR FABRIC_SPAN_TARGET=b span-mark $DIR/target-found.ran < /dev/null"
+expect target-found '[ -e target-found.ran ] && [ "$(tally target-found b spawned)" = 1 ]' "member-b=$(tally target-found b spawned)"
+hub target-path -- /bin/sh -c "PATH=$DIR/absent:/nowhere:$DIR FABRIC_SPAN_TARGET=nobody span-mark $DIR/target-path.ran < /dev/null; echo \"rc=\$?\""
+expect target-path '[ ! -e target-path.ran ] && ! grep -qx rc=0 target-path.out && [ "$(grep -c "^fabric-span: FABRIC_SPAN_TARGET=nobody" target-path.err)" = 1 ]' \
+  "$(cat target-path.out) refusals=$(grep -c '^fabric-span: FABRIC_SPAN_TARGET=nobody' target-path.err)"
+
 head -c 8388608 /dev/urandom > in
 local_sum=$(sha256sum < in | cut -d' ' -f1)
 hub stdin -- /bin/sh -c "/bin/cat $DIR/in | FABRIC_SPAN=remote /bin/sha256sum"
@@ -218,7 +254,7 @@ expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 
 
 # A member stops when its hub goes, and ends a descendant in its own session that holds the root's output.
 stophang_root=00112233-4455-6677-8899-aabbccddeeff
-( printf '%s\n' '{"t":"capacity","remote":0,"running":0,"routed":0}'
+( printf '%s\n' '{"t":"capacity","remote":0,"running":0,"routed":0,"members":[]}'
   printf '{"t":"spawn","id":"%s","path":"/bin/sh","argv":["sh","-c","setsid /bin/sleep 30 & echo started > stophang.ready"],"env":[],"cwd":"","stdin":"null-device","supervise":true}\n' "$stophang_root"
   /bin/sleep 2 ) | "$SPAN" member --name a > stophang.out 2> stophang.err
 sleep30() { for f in /proc/[0-9]*/cmdline; do [ "$(tr '\0' ' ' < "$f" 2>/dev/null)" = "/bin/sleep 30 " ] && { f=${f%/cmdline}; echo "${f#/proc/}"; }; done; }

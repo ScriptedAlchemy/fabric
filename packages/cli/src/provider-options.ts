@@ -13,6 +13,7 @@ export const providerFlagOptions = {
   "fabric-name": { type: "string" },
   name: { type: "string" },
   listen: { type: "string" },
+  "publish-task": { type: "string", multiple: true },
   "publish-release": { type: "string", multiple: true },
   "application-host": { type: "string" },
   workspace: { type: "string", multiple: true },

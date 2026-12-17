@@ -31,7 +31,8 @@ type member struct {
 	mu       sync.Mutex
 	routes   map[string]route
 	procs    map[*proc]struct{}
-	capacity int // vCPUs of the other members, from the last capacity frame
+	capacity int      // vCPUs of the other members, from the last capacity frame
+	peers    []string // the names the other members advertised, from the last capacity frame
 	// remoteRunning is the processes on the other members that the frame counted, by their readings and by what the hub
 	// had sent them since.
 	remoteRunning int
@@ -67,7 +68,8 @@ func (t *tally) String() string {
 	reasons := []string{}
 	for r, n := range t.decisions {
 		reasons = append(reasons, fmt.Sprintf("%s:%d", r, n))
-		if r != ReasonBusy && r != ReasonOptIn {
+		// A refused exec ran nowhere: its count is in the reasons, and it is neither local nor remote.
+		if r != ReasonBusy && r != ReasonOptIn && r != ReasonTarget && r != ReasonTargetRefused {
 			local += n
 		}
 	}
@@ -145,13 +147,25 @@ func (m *member) handle(f Frame) {
 	switch v := f.(type) {
 	case Capacity:
 		m.mu.Lock()
-		m.capacity, m.remoteRunning = v.Remote, v.Running
+		m.capacity, m.remoteRunning, m.peers = v.Remote, v.Running, v.Members
 		// The frame counts the first v.Routed spawns this member sent. The rest are in no frame yet.
 		if m.sup != nil {
 			m.sup.acknowledge(v.Routed)
 		}
 		m.mu.Unlock()
 	case Spawn:
+		if v.Target != "" && v.Target != m.name {
+			// The hub pins a process by the name its origin gave. Under any other name it must not run here.
+			m.mu.Lock()
+			m.spawns++
+			m.tally.spawned++
+			m.startReports()
+			m.mu.Unlock()
+			exit := exitError(v.ID, fmt.Errorf("member %s was sent a process pinned to %s", m.name, v.Target))
+			exit.NeverStarted = true
+			m.toHub.push(exit)
+			return
+		}
 		m.mu.Lock()
 		m.enqueue(v)
 		if !v.Supervise {

@@ -1,9 +1,16 @@
 import { addAbortListener } from "node:events";
+import { resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import type { ArtifactTask } from "@fabric/contract";
+import { decodeJsonText, parseWorkspaceName } from "@fabric/contract";
+import { fabricHome } from "@fabric/provider/provider-identity";
 import { writeOutput } from "./output.ts";
+import { taskArguments, validateTask } from "./remote-task.ts";
+import { executeCli } from "./sdk-process.ts";
 import { createFabric } from "./sdk.ts";
 import type { FabricClient } from "./sdk.ts";
+import { describeTask, parseTaskPin } from "./task-command.ts";
 import { UsageError } from "./usage.ts";
 
 const textField = { type: "string" };
@@ -13,6 +20,10 @@ const schema = (properties: Record<string, unknown>, required: string[]) =>
 const run = {
   name: "fabric_run", description: "Execute a Linux guest program with optional UTF-8 stdin in the configured project or named environment.",
   inputSchema: schema({ command: textField, args: list, stdin: textField }, ["command"]),
+};
+const check = {
+  name: "fabric_check", description: "Run alongside the named environment in a native guest. Read live source and discard all file changes on exit.",
+  inputSchema: schema({ command: textField, args: list }, ["command"]),
 };
 const jobs = {
   name: "fabric_jobs", description: "List retained jobs submitted by this session, including running or cancelled jobs.",
@@ -55,9 +66,42 @@ async function* messages(input: Readable) {
   if (size) yield Buffer.concat(parts, size).toString("utf8");
 }
 
-export async function serveAgent(client: FabricClient, input: Readable, output: Writable, signal: AbortSignal, environment?: string) {
-  const env = environment === undefined ? undefined : client.environments.get(environment);
-  const tools = env ? [run, jobs, inspect, ...files] : [run, jobs, inspect];
+interface PinnedAgent {
+  home: string;
+  pin: string;
+  project?: string;
+  workspace?: string;
+}
+
+export async function serveAgent(client: FabricClient, input: Readable, output: Writable, signal: AbortSignal, target?: string | PinnedAgent) {
+  const env = typeof target === "string" ? client.environments.get(target) : undefined;
+  const pinned = typeof target === "object" ? target : undefined;
+  const tools = pinned ? [jobs, inspect] : env ? [run, check, jobs, inspect, ...files] : [run, jobs, inspect];
+  const commands = new Map<string, { prefix: string[]; inputs: ArtifactTask["inputs"] }>();
+  if (pinned) {
+    const reserved = new Set([run, check, jobs, inspect, ...files].map(tool => tool.name));
+    for (const ad of await client.tasks({ signal })) {
+      if (`${ad.publisher}@${ad.artifactManifest}` !== pinned.pin) continue;
+      const { name, task } = ad;
+      if (reserved.has(name)) throw new UsageError(`Task name ${name} is reserved by the agent.`);
+      if (commands.has(name)) continue;
+      validateTask(task);
+      const grant: string[] = [];
+      if (task.files) {
+        if (!pinned.project) continue;
+        grant.push("--project", pinned.project);
+      } else if (task.execution === "workspace") {
+        if (!pinned.workspace) continue;
+        grant.push("--workspace", pinned.workspace);
+      }
+      const { inputs } = task;
+      const inputSchema = inputs
+        ? schema(Object.fromEntries(Object.entries(inputs).map(([key, type]) => [key, { type }])), Object.keys(inputs))
+        : schema({ args: list }, []);
+      commands.set(name, { prefix: ["call", name, "--pin", pinned.pin, "--report-fd", "3", ...grant, "--"], inputs });
+      tools.push({ name, description: describeTask(ad), inputSchema });
+    }
+  }
   const owned = new Set<string>();
   const pending = new Map<Id, AbortController>();
   const work = new Set<Promise<void>>();
@@ -77,13 +121,24 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
     for (const key of Object.keys(args)) {
       if (!Object.hasOwn(descriptor.inputSchema.properties, key)) throw new Error(`Unexpected argument ${key}.`);
     }
-    if (name === run.name) {
-      const file = stringArg(args.command, "command"), argv = args.args === undefined ? [] : args.args;
+    const command = commands.get(name);
+    if (command || name === run.name || name === check.name) {
+      const argv = command?.inputs
+        ? Object.entries(taskArguments(command.inputs, args)).flatMap(([key, value]) => ["--" + key, String(value)])
+        : args.args === undefined ? [] : args.args;
       if (!Array.isArray(argv) || !argv.every(item => typeof item === "string")) throw new Error("Expected a string array in args.");
-      const job = (env ?? client).submit(file, argv, { signal, ...(args.stdin !== undefined && { stdin: stringArg(args.stdin, "stdin") }) });
-      // A cancelled tool call may never return its response. Keep its job inspectable.
-      job.id.then(id => owned.add(id), () => {});
-      const result = await job.result;
+      let result;
+      if (command && pinned) {
+        // Task JavaScript can write to stdout. Only MCP messages belong on the agent's stdout.
+        result = await executeCli([...command.prefix, ...argv], pinned.home, { signal }, id => owned.add(id));
+      } else {
+        const file = stringArg(args.command, "command");
+        const job = env && name === check.name ? env.submitCheck(file, argv, { signal }) :
+          (env ?? client).submit(file, argv, { signal, ...(args.stdin !== undefined && { stdin: stringArg(args.stdin, "stdin") }) });
+        // A cancelled tool call may never return its response. Keep its job inspectable.
+        job.id.then(id => owned.add(id), () => {});
+        result = await job.result;
+      }
       const cap = 64 * 1024;
       const diagnostics = Buffer.from(result.diagnostics);
       const reply = { id: result.id, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.subarray(0, cap).toString(),
@@ -114,9 +169,9 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
     throw new Error("Unknown tool.");
   }
   async function dispatch(raw: string) {
-    let value: unknown;
-    try { value = JSON.parse(raw); }
-    catch { await write({ id: null, error: { code: -32700, message: "Invalid JSON." } }); return; }
+    const message = decodeJsonText(raw);
+    if (!message.ok) { await write({ id: null, error: { code: -32700, message: "Invalid JSON." } }); return; }
+    const value: unknown = message.value;
     if (!object(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string") {
       await write({ id: null, error: { code: -32600, message: "Invalid request." } }); return;
     }
@@ -171,9 +226,20 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
 }
 
 export async function agentCommand(args: string[], signal: AbortSignal) {
-  const { values } = parseArgs({ args, options: { project: { type: "string" }, environment: { type: "string" } } });
-  if (values.project !== undefined && values.environment !== undefined) throw new UsageError("Choose --project DIR or --environment NAME.");
-  await using client = createFabric(values.project === undefined ? {} : { project: values.project });
-  await serveAgent(client, process.stdin, process.stdout, signal, values.environment);
+  const { values: { environment, pin, project, workspace } } = parseArgs({ args, options: {
+    project: { type: "string" }, environment: { type: "string" }, pin: { type: "string" }, workspace: { type: "string" },
+  } });
+  if (project !== undefined && environment !== undefined) throw new UsageError("Choose --project DIR or --environment NAME.");
+  if (workspace !== undefined && (pin === undefined || project !== undefined || !parseWorkspaceName(workspace).ok)) {
+    throw new UsageError("Use --workspace NAME with --pin and without --project.");
+  }
+  if (pin !== undefined && (environment !== undefined || project === "")) {
+    throw new UsageError("Use fabric agent --pin PUBLISHER@DIGEST [--project DIR | --workspace NAME].");
+  }
+  const home = fabricHome();
+  await using client = createFabric({ home, ...(project !== undefined && { project }),
+    ...(pin !== undefined && { releases: { pins: [parseTaskPin(pin)] } }) });
+  await serveAgent(client, process.stdin, process.stdout, signal, pin === undefined ? environment :
+    { home, pin, ...(project && { project: resolve(project) }), ...(workspace && { workspace }) });
   return 0;
 }

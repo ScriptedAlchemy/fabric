@@ -11,9 +11,9 @@ export function parseNetworkOption(value: unknown): GuestNetwork {
 
 export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
 
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]
+export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]
   fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]
+  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]
   fabric ls
   fabric route PROVIDER
   fabric approve PROVIDER_ID --workspace-commands
@@ -60,8 +60,10 @@ export function reportDescriptor(value: string | undefined) {
   return fd;
 }
 
-export const environmentUsage = `  fabric env create NAME [--from DIR] [--backend wasm|native-vm] [--image REF] [--on PROVIDER] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
+export const environmentUsage = `  fabric env create NAME [--from DIR | --live DIR | --git DIR ... [--base REF]] [--backend wasm|native-vm] [--image REF] [--on PROVIDER | --fleet | --span [--provider NAME]... | --placement project] [--requires LIST] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
   fabric env exec NAME [--stdin] [--report-fd FD] -- COMMAND [ARG ...]
+  fabric env check NAME [--on PROVIDER] [--base REF] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric env path NAME
   fabric env shell NAME
   fabric env list [--json]
   fabric env start|resume|stop|remove NAME

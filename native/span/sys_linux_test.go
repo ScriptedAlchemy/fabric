@@ -129,7 +129,7 @@ func TestExecVectorPreservesBytesAndFirstPreference(t *testing.T) {
 func TestNoPeerContinuesExecWithoutReadingItsArgs(t *testing.T) {
 	s := &supervisor{m: &member{cpus: 1}}
 	tid := syscall.Gettid()
-	redirect, decision, tgid := s.decide(-1, &seccompNotif{Pid: uint32(tid), Nr: nrExecve}, tid, "root")
+	redirect, decision, tgid, _ := s.decide(-1, &seccompNotif{Pid: uint32(tid), Nr: nrExecve}, tid, "root")
 	if redirect != nil || decision != (Decision{Local, ReasonNoRemoteSlot}) || tgid != os.Getpid() || !countsAsLoad(decision.Reason) {
 		t.Fatalf("no-peer continuation: redirect %v, decision %+v, tgid %d", redirect, decision, tgid)
 	}

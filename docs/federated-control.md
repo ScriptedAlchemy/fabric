@@ -75,7 +75,7 @@ const remote = await loadNodeRemote<typeof import("unkernel_remote/control")>(
 
 ## Load a release by provider name
 
-[Pair a machine](setup.md#find-a-machine-on-the-lan) first. A provider publishes a sealed directory with `fabric up --publish-release DIR` or `fabric join --publish-release DIR`. Look up its name or full ID in `(await control.status()).machines` or `fabric status --json`. LAN announcements supply address hints only. The seed controls enrollment, grants and revocation.
+[Use code another machine publishes](module-federation.md) walks through the whole flow from a sealed release to a consumer, with demos you can run on one computer. [Pair a machine](setup.md#find-a-machine-on-the-lan) first. A provider publishes a sealed directory with `fabric up --publish-release DIR` or `fabric join --publish-release DIR`. Look up its name or full ID in `(await control.status()).machines` or `fabric status --json`. LAN announcements supply address hints only. The seed controls enrollment, grants and revocation.
 
 Obtain the publisher ID and SHA-256 of `artifact-manifest.json` through a trusted channel. A provider can serve another publisher’s code. Its TLS identity proves which machine answered. The digest pins the code that may run in your Node process.
 

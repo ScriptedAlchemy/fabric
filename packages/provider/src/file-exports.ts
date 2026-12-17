@@ -188,10 +188,12 @@ export async function createFileExports(options: {
     closeScope: Awaited<ReturnType<typeof createFilesystemOperations>>["closeScope"];
     openRoot: Awaited<ReturnType<typeof createFilesystemOperations>>["openRoot"];
     close(): Promise<void>;
+    releaseFailure?: { reason: unknown };
   };
+  type Retirement = { readonly entry: LiveExport; readonly drained: Promise<void> };
   const published = new Map<ExportName, LiveExport>();
   const publishing = new Map<ExportName, { result: Promise<PublishedExport>; publicationId: string | undefined }>();
-  const retiring = new Set<Promise<void>>();
+  const retiring = new Map<ExportName, Retirement>();
   const contains = (parent: string, path: string) => {
     const suffix = relative(parent, path);
     return !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`);
@@ -231,31 +233,42 @@ export async function createFileExports(options: {
     return id;
   }
 
-  /**
-   * Release a mount without waiting for it. Every caller here is a listener or a failure path, where a rejection
-   * would reach the process rather than a caller and end the provider. The mount's binding and stream are gone
-   * either way; what a failure costs is the report, and any native descriptor the engine has yet to reap.
-   */
+  /** Release a mount from a listener or failure path. Publication withdrawal reports any cleanup failure. */
   function abandon(binding: MountScope | Binding, reason?: unknown) {
     void release(binding, reason).catch(() => {});
   }
 
   function release(binding: MountScope | Binding, reason?: unknown) {
-    return binding.closing ??= Promise.resolve().then(async () => {
-      binding.stop.abort(reason);
-      binding.lease?.close();
+    if (binding.closing) return binding.closing;
+    let leaseFailure: { reason: unknown } | undefined;
+    const released = binding.closing = Promise.resolve().then(async () => {
       const remote = "owner" in binding ? binding : undefined;
-      if (remote) {
-        remote.owner.pageCount -= remote.pages.size;
-        remote.pages.clear();
-      }
-      await Promise.allSettled(binding.pending);
-      try { await Promise.all([binding.export?.closeScope(binding.scope), remote?.endNative?.()]); }
-      finally {
-        remote?.endStream();
+      try {
+        if (remote) {
+          remote.owner.pageCount -= remote.pages.size;
+          remote.pages.clear();
+        }
+        await Promise.allSettled(binding.pending);
+        const results = await Promise.allSettled([
+          binding.export?.closeScope(binding.scope),
+          Promise.resolve().then(remote?.endNative),
+        ]);
+        const failed = results.find(result => result.status === "rejected");
+        if (failed) throw failed.reason;
+        if (leaseFailure) throw leaseFailure.reason;
+      } finally {
         bindings.delete(binding);
+        remote?.endStream();
       }
+    }).catch(error => {
+      if (binding.export) binding.export.releaseFailure ??= { reason: error };
+      throw error;
     });
+    // Close the lease before returning so a native peer cannot admit another operation while JS drains.
+    try { binding.lease?.close(reason instanceof Error ? reason : undefined); }
+    catch (error) { leaseFailure = { reason: error }; }
+    binding.stop.abort(reason);
+    return released;
   }
 
   async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void) {
@@ -276,6 +289,7 @@ export async function createFileExports(options: {
     }
     checkGrantDeadline();
     if (!issued) throw invalid();
+    binding.export = entry;
     const lease = await leases.bind(recipient, binding.stop.signal, renew).catch(error => {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
@@ -293,7 +307,6 @@ export async function createFileExports(options: {
     };
     check();
     checkGrantDeadline();
-    binding.export = entry;
     lease.signal.addEventListener("abort", () => abandon(binding, lease.signal.reason), { once: true });
     const access = { scope: binding.scope, mode: issued.mode, check };
     return { entry, lease, check, access };
@@ -409,7 +422,7 @@ export async function createFileExports(options: {
         bindings.add(binding);
         const opening = bind(session, stream, body, state, binding);
         binding.pending.add(opening);
-        try { await opening; }
+        try { await opening; binding.stop.signal.throwIfAborted(); }
         catch (error) { abandon(binding, error); state.mounts.delete(stream); throw error; }
         finally { binding.pending.delete(opening); }
         return { body: reply(null) };
@@ -482,6 +495,43 @@ export async function createFileExports(options: {
     }
   }
 
+  function retire(name: string, expected?: ServerResponse | string): Retirement | undefined {
+    const parsed = parseExportName(name);
+    if (!parsed.ok) return;
+    const key = parsed.value;
+    const previous = retiring.get(key);
+    const entry = previous?.entry ?? published.get(key);
+    if (!entry) {
+      if (typeof expected === "string" && publishing.get(key)?.publicationId === expected) {
+        throw new MembershipError(409, `Export ${name} is still being published`);
+      }
+      return;
+    }
+    const owner = typeof expected === "string" ? entry.publicationId : entry.hold;
+    if (expected !== undefined && owner !== expected) return;
+    if (previous) return previous;
+
+    const drain = Promise.withResolvers<void>();
+    const retirement = { entry, drained: drain.promise };
+    retiring.set(key, retirement);
+    published.delete(key);
+    for (const [token, grant] of grants) if (grant.export === key) grants.delete(token);
+    const reason = new Error("The mount export was withdrawn");
+    const mounts = [...bindings].filter(binding => binding.export === entry);
+    const released = mounts.map(binding => release(binding, reason));
+    void Promise.allSettled(released).then(async () => {
+      await entry.close();
+      if (entry.releaseFailure) throw entry.releaseFailure.reason;
+    }).then(drain.resolve, error => {
+      const message = error instanceof Error ? error.message : String(error);
+      drain.reject(new MembershipError(500, `Could not retire export ${name}: ${message}`));
+    });
+    // A failed drain leaves the name reserved and matching retries see the same failure.
+    void drain.promise.then(() => retiring.delete(key), () => {});
+    entry.hold?.end();
+    return retirement;
+  }
+
   return {
     handlePeer,
     async openLocal(grant: MountGrant, signal: AbortSignal) {
@@ -496,6 +546,7 @@ export async function createFileExports(options: {
       try {
         const { entry, access } = await opening;
         signal.throwIfAborted();
+        binding.stop.signal.throwIfAborted();
         return {
           async execute(command: unknown) {
             if (binding.closing) throw filesystemAccessError(403, "Mount is closed");
@@ -534,6 +585,9 @@ export async function createFileExports(options: {
       const parsed = parseFilePublication(value);
       const publication: FilePublication = parsed.allow.kind === "enrolled" ? parsed
         : { ...parsed, allow: { kind: "providers", ids: [...new Set([options.exporter, ...parsed.allow.ids])] } };
+      if (retiring.has(publication.name)) {
+        throw new MembershipError(409, `Export ${publication.name} is still being retired`);
+      }
       if (published.has(publication.name) || publishing.has(publication.name)) {
         throw new MembershipError(409, `Export ${publication.name} is already published`);
       }
@@ -582,26 +636,13 @@ export async function createFileExports(options: {
     },
 
     unpublish(name: string, expected?: ServerResponse | string) {
-      const parsed = parseExportName(name);
-      if (!parsed.ok) return false;
-      const entry = published.get(parsed.value);
-      if (!entry) {
-        if (typeof expected === "string" && publishing.get(parsed.value)?.publicationId === expected) {
-          throw new MembershipError(409, `Export ${name} is still being published`);
-        }
-        return false;
-      }
-      const owner = typeof expected === "string" ? entry.publicationId : entry.hold;
-      if (expected !== undefined && owner !== expected) return false;
-      published.delete(parsed.value);
-      for (const [scope, grant] of grants) if (grant.export === parsed.value) grants.delete(scope);
-      entry.hold?.end();
-      const removed = [...bindings].filter(binding => binding.export === entry);
-      for (const binding of removed) binding.lease?.close(new Error("The mount export was withdrawn"));
-      const closed = Promise.allSettled(removed.map(binding => release(binding)))
-        .then(() => entry.close()).catch(() => {});
-      retiring.add(closed);
-      void closed.then(() => retiring.delete(closed));
+      return retire(name, expected) !== undefined;
+    },
+
+    async withdraw(name: string, publicationId?: string) {
+      const retirement = retire(name, publicationId);
+      if (!retirement) return false;
+      await retirement.drained;
       return true;
     },
 
@@ -609,11 +650,10 @@ export async function createFileExports(options: {
       closing = true;
       shutdown.abort(new Error("The file exports are shutting down"));
       grants.clear();
+      for (const name of published.keys()) retire(name);
       leases.close();
-      const names = [...published.keys()];
-      for (const name of names) this.unpublish(name);
       await Promise.allSettled([...publishing.values()].map(({ result }) => result));
-      await Promise.all(retiring);
+      await Promise.allSettled([...retiring.values()].map(({ drained }) => drained));
       await Promise.all([...bindings].map(binding => release(binding)));
     },
 

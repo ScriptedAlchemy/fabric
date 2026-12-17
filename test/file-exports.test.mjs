@@ -593,7 +593,7 @@ for (const action of ["unpublish", "close"]) {
     await reading.promise;
     if (action === "close") await fabric.files.close();
     else {
-      assert.equal(fabric.files.unpublish("fixtures"), true);
+      assert.equal(await fabric.files.withdraw("fixtures"), true);
       await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: "enrolled", ttlMs: 60_000 });
     }
     resume.resolve();

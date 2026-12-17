@@ -79,6 +79,7 @@ func (spec workSpec) guestFormats() (bool, error) {
 type job struct {
 	WorkspaceEdits   []workspaceEdit `json:"workspaceEdits"`
 	WorkspaceChanges []string        `json:"workspaceChanges"`
+	WorkspaceOverlay json.RawMessage `json:"workspaceOverlay"`
 	Argv             [][]byte        `json:"argv"`
 	Env              [][]byte        `json:"env"`
 	Cwd              []byte          `json:"cwd"`
@@ -606,6 +607,21 @@ func attach(mounts []mount) ([]func(), error) {
 	return attached, nil
 }
 
+func unmountGuestPath(path string) {
+	var err error
+	for attempt := 0; attempt < 200; attempt++ {
+		if err = syscall.Unmount(path, 0); err != syscall.EBUSY {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		logf("unmount %s: %v", path, err)
+		_ = syscall.Unmount(path, syscall.MNT_DETACH)
+		syscall.Sync()
+	}
+}
+
 // detach flushes the job's writes to the host before the exit is reported.
 func detach(mounts []mount, bridges []func()) {
 	if len(mounts) == 0 {
@@ -613,18 +629,7 @@ func detach(mounts []mount, bridges []func()) {
 	}
 	syscall.Sync()
 	for i := len(mounts) - 1; i >= 0; i-- {
-		var err error
-		for attempt := 0; attempt < 200; attempt++ {
-			if err = syscall.Unmount(mounts[i].Path, 0); err != syscall.EBUSY {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		if err != nil {
-			logf("unmount %s: %v", mounts[i].Path, err)
-			_ = syscall.Unmount(mounts[i].Path, syscall.MNT_DETACH)
-			syscall.Sync()
-		}
+		unmountGuestPath(mounts[i].Path)
 		if bridges[i] != nil {
 			bridges[i]()
 		}
@@ -741,6 +746,11 @@ func run(control *port, work job) {
 			return
 		}
 	}
+	overlay, err := checkWorkspaceOverlay(work)
+	if err != nil {
+		fail("job", err)
+		return
+	}
 	if work.Network != "" && work.Network != "direct" {
 		fail("job", fmt.Errorf("unknown network %q", work.Network))
 		return
@@ -752,6 +762,20 @@ func run(control *port, work job) {
 	if err := prepareWork(*work.Work); err != nil {
 		fail("work", err)
 		return
+	}
+	overlayDirectory := -1
+	closeOverlayDirectory := func() {
+		if overlayDirectory >= 0 {
+			_ = syscall.Close(overlayDirectory)
+			overlayDirectory = -1
+		}
+	}
+	defer closeOverlayDirectory()
+	if overlay {
+		if overlayDirectory, err = openWorkspaceOverlay(); err != nil {
+			fail("workspace-overlay", err)
+			return
+		}
 	}
 	var rootMs *float64
 	entering := time.Now()
@@ -771,9 +795,13 @@ func run(control *port, work job) {
 	}
 	attached, err := attach(work.Mounts)
 	var output *os.File
+	overlaid := false
 	release := sync.OnceFunc(func() {
 		if output != nil {
 			output.Close()
+		}
+		if overlaid {
+			unmountGuestPath(workspaceDirectory)
 		}
 		detach(work.Mounts[:len(attached)], attached)
 	})
@@ -782,6 +810,16 @@ func run(control *port, work job) {
 		release()
 		fail("mount", err)
 		return
+	}
+	if overlay {
+		err = mountWorkspaceOverlay(overlayDirectory)
+		closeOverlayDirectory()
+		if err != nil {
+			release()
+			fail("workspace-overlay", err)
+			return
+		}
+		overlaid = true
 	}
 	if len(work.WorkspaceEdits) > 0 {
 		root, err := openWorkspaceDirectory(workspaceDirectory)

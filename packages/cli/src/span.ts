@@ -61,7 +61,7 @@ export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: 
   await pool.registry.refresh();
   const views = pool.registry.list();
   const ready = views.filter((view): view is ReadyProviderView => view.state === "ready" &&
-    (names.length > 0 || !architecture || view.capabilities.architecture === architecture));
+    (names.length > 0 || view.capabilities.backends.length > 0 && (!architecture || view.capabilities.architecture === architecture)));
   const matching = (name: string) => {
     const matches = ready.filter(view => view.capabilities.name === name || view.capabilities.id === name);
     if (!matches.length) throw new UsageError(`No ready provider named ${name}.`);
@@ -102,6 +102,7 @@ async function readAgent() {
 export async function prepareSpanMembers(selected: readonly ReadyProviderView[], backend: Backend | undefined, agent?: Uint8Array) {
   const wasmOnly = new Set<ProviderId>();
   for (const { capabilities: { id, name, backends, architecture } } of selected) {
+    if (!backends.length) throw new UsageError(`Provider ${name} does not offer any guest backends. Check fabric status.`);
     if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
     if (architecture !== "arm64" || !backends.some(offer => offer.kind === "native-vm")) {
       if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} runs ${guestPlatform(architecture)}.`);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -92,6 +92,34 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const help = call("--help");
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /fabric run/);
+
+  const taskSource = join(directory, "author");
+  mkdirSync(taskSource);
+  writeFileSync(join(taskSource, "fabric.ts"), `export const project = {
+    cpus: 3,
+    placement: { requires: ["arm"] },
+  } as const;
+
+  export const task = { name: "demo.test", requires: ["wasm"] };
+  export function run(args: string[]) { return ["echo", ...args]; }`);
+  const built = call("build", "--json", join(taskSource, "fabric.ts"));
+  assert.equal(built.status, 0, built.stderr);
+  const { directory: release, tasks } = JSON.parse(built.stdout);
+  assert.deepEqual(tasks, ["demo.test"]);
+  const sealed = JSON.parse(readFileSync(join(release, "artifact-manifest.json"), "utf8"));
+  assert.deepEqual(sealed.capabilities["demo.test"].task, { requires: ["wasm"] });
+  assert.deepEqual(readdirSync(taskSource), ["fabric.ts"]);
+
+  const planned = call("run", "--project", taskSource, "--placement", "project",
+    "--dry-run", "--json", "--", "echo", "packed project");
+  assert.equal(planned.status, 0, planned.stderr + planned.stdout);
+  const plan = JSON.parse(planned.stdout);
+  assert.equal(plan.program, "echo");
+  assert.equal(plan.filesystem, "stock Linux");
+  assert.deepEqual(plan.requested, { cpus: 3 });
+  assert.equal(plan.mode, "fleet");
+  assert.equal(plan.placement, "fleet");
+  assert.match(plan.reason, /Requires arm64/);
 
   const doctor = call("doctor");
   assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout);

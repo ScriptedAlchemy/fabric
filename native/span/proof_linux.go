@@ -143,6 +143,12 @@ func runHubLocal(args []string) int {
 						hm.to.push(Exit{ID: v.ID, Error: &msg, NeverStarted: true})
 						return
 					}
+					if v.Target != "" && v.Target != members[1].name {
+						// The origin resolved the name against the members it was told of, so this is a hub it disagrees with.
+						sig := int(syscall.SIGKILL)
+						hm.to.push(Exit{ID: v.ID, Signal: &sig, Lost: true})
+						return
+					}
 					mu.Lock()
 					owner[v.ID] = members[1]
 					routed++
@@ -159,7 +165,7 @@ func runHubLocal(args []string) int {
 								running++ // sent to the member, and not yet in its reading
 							}
 						}
-						members[0].to.push(Capacity{Remote: members[1].cpus, Running: running, Routed: routed})
+						members[0].to.push(Capacity{Remote: members[1].cpus, Running: running, Routed: routed, Members: []string{members[1].name}})
 						mu.Unlock()
 					}
 				case Credit:
@@ -214,12 +220,12 @@ func runHubLocal(args []string) int {
 	for _, hm := range members {
 		hellos = append(hellos, <-hm.hello)
 	}
-	remote := 0
+	remote, peers := 0, []string{}
 	if len(hellos) == 2 {
-		remote = hellos[1].CPUs
+		remote, peers = hellos[1].CPUs, []string{hellos[1].Member}
 	}
 	origin := members[0]
-	origin.to.push(Capacity{Remote: remote})
+	origin.to.push(Capacity{Remote: remote, Members: peers})
 	stdin := StdinStream
 	if placedStdin(os.Getpid()) == StdinNull {
 		stdin = StdinNull

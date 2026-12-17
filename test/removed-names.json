@@ -1,5 +1,6 @@
 {
   "patterns": {
+    "project-settings-file": "(?<![\\w.-])fabric\\\\?[.]json(?![\\w.-])",
     "scripts/federation-smoke.mjs": "(?<![\\w.-])scripts/federation-smoke\\.mjs(?![\\w.-])",
     "scripts/release-smoke.mjs": "(?<![\\w.-])scripts/release-smoke\\.mjs(?![\\w.-])",
     "test:federation": "(?<![\\w:-])test:federation(?![\\w:-])",

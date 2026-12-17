@@ -500,12 +500,22 @@ func (s *supervisor) watch(listener int, root string) {
 
 func (s *supervisor) answer(listener int, n *seccompNotif, root string) {
 	tid := int(n.Pid)
-	r, d, _ := s.decide(listener, n, tid, root)
+	r, d, _, refused := s.decide(listener, n, tid, root)
 	m := s.m
-	m.mu.Lock()
-	m.tally.decisions[d.Reason]++
-	m.mu.Unlock()
+	reason := d.Reason
 	resp := seccompResp{ID: n.ID, Flags: notifFlagContinue}
+	if d.Where == Refused {
+		// The exec fails in its caller as one the kernel refused, after a line that says why. Nothing was written to the
+		// caller's memory, and the task must still be the one that asked.
+		reason = ReasonTargetRefused
+		resp = seccompResp{ID: n.ID, Error: -int32(syscall.EPERM)}
+		if ioctlPtr(listener, ioctlNotifIDValid, unsafe.Pointer(&n.ID)) == 0 {
+			tellTask(tid, refused)
+		}
+	}
+	m.mu.Lock()
+	m.tally.decisions[reason]++
+	m.mu.Unlock()
 	if e := ioctlPtr(listener, ioctlNotifSend, unsafe.Pointer(&resp)); e != 0 && r != nil {
 		// A fatal signal ended the caller before the exec was continued. Its memory is no longer its own to write.
 		m.mu.Lock()
@@ -514,14 +524,50 @@ func (s *supervisor) answer(listener int, n *seccompNotif, root string) {
 	}
 }
 
+// tellTask writes one line to a task's stderr. It never waits: a full pipe, or a descriptor that cannot be opened again,
+// loses the line.
+func tellTask(tid int, line string) {
+	fd, err := syscall.Open("/proc/"+strconv.Itoa(tid)+"/fd/2",
+		syscall.O_WRONLY|syscall.O_APPEND|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	syscall.Write(fd, []byte(line+"\n"))
+	syscall.Close(fd)
+}
+
+// taskFile is the path this process reads a task's file by. A relative name is the task's own, from its directory.
+func taskFile(tid int, file string) string {
+	task := "/proc/" + strconv.Itoa(tid)
+	if path.IsAbs(file) {
+		return task + "/root" + file
+	}
+	return task + "/cwd/" + file
+}
+
+// runnableFile reports a regular file with an execute bit. Without one the kernel fails the exec itself.
+func runnableFile(full string) bool {
+	var st syscall.Stat_t
+	return syscall.Stat(full, &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Mode&0o111 != 0
+}
+
 // decide gathers the facts for one exec and, for a remote placement, writes the stub path into the caller.
-// It returns as soon as a gathered fact keeps the exec local.
-func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string) (*redirect, Decision, int) {
+// It returns as soon as a gathered fact keeps the exec local, or refuses one that FABRIC_SPAN_TARGET pinned to another
+// member. The last result is the line a refused exec's caller reads.
+func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string) (*redirect, Decision, int, string) {
 	began := time.Now()
 	m := s.m
 	facts := ExecFacts{StubPathLen: len(stubPath), CPUs: m.cpus}
 	tgid, err := taskStatusField(tid, "Tgid")
-	local := func(r Reason) (*redirect, Decision, int) { facts.Blocked = r; return nil, Place(facts), tgid }
+	var target, file string
+	var peers []string
+	settled := func(d Decision) (*redirect, Decision, int, string) {
+		if d.Where != Refused {
+			return nil, d, tgid, ""
+		}
+		return nil, d, tgid, refusal(target, file, d.Reason, m.name, peers)
+	}
+	local := func(r Reason) (*redirect, Decision, int, string) { facts.Blocked = r; return settled(Place(facts)) }
 	if err != nil {
 		return local(ReasonUnreadable)
 	}
@@ -546,23 +592,18 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		m.mu.Unlock()
 		return local(ReasonAgent)
 	}
-	// Without a peer, continue the original syscall without reading its arguments
-	// or descriptors. The kernel still checks the exec, exactly as on the host.
-	if m.capacity <= 0 {
-		m.mu.Unlock()
-		return local(ReasonNoRemoteSlot)
-	}
+	alone := m.capacity <= 0
+	peers = m.peers
 	m.mu.Unlock()
 	pathArg, argvArg, envArg := n.Args[0], n.Args[1], n.Args[2]
 	if n.Nr == nrExecveat {
-		// Flags alone are enough to rule these out; no need to read the path.
-		if n.Args[4] != 0 {
-			return local(ReasonExecAt)
-		}
 		pathArg, argvArg, envArg = n.Args[1], n.Args[2], n.Args[3]
 	}
 	mem, err := openTaskMemory(tid)
 	if err != nil {
+		if alone {
+			return local(ReasonNoRemoteSlot)
+		}
 		return local(ReasonUnreadable)
 	}
 	r := &redirect{tid: tid, tgid: tgid, mem: mem, addr: pathArg, began: began}
@@ -573,9 +614,39 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		}
 	}()
 	pageSize := os.Getpagesize()
-	file, err := newExecMemory(mem, pageSize).cString(pathArg)
-	if err != nil {
-		return local(ReasonUnreadable)
+	// The environment comes first. A FABRIC_SPAN_TARGET in it turns every fact that would keep the exec here into a refusal.
+	env, envErr := newExecMemory(mem, pageSize).stringArray(envArg)
+	if envErr != nil {
+		return nil, Decision{Refused, ReasonUnreadable}, tgid, "fabric-span: cannot determine the target from this exec's environment"
+	}
+	target = targetFromEnv(env)
+	facts.Pin = resolvePin(target, m.name, peers)
+	pinned := facts.Pin != PinNone
+	if pinned {
+		if file, err = newExecMemory(mem, pageSize).cString(pathArg); err != nil {
+			return local(ReasonUnreadable)
+		}
+		named := n.Nr != nrExecveat || n.Args[4] == 0 && (int32(n.Args[0]) == atFdcwd || path.IsAbs(file))
+		if named && !runnableFile(taskFile(tid, file)) {
+			// The kernel fails this exec itself, so it runs nowhere and a caller that searches PATH moves on unremarked.
+			facts.Pin = PinNone
+		} else if facts.Pin != PinRemote {
+			return settled(Place(facts))
+		}
+	}
+	// Without a peer, continue the original syscall without reading its arguments or descriptors. The kernel still
+	// checks the exec, exactly as on the host.
+	if alone {
+		return local(ReasonNoRemoteSlot)
+	}
+	// Flags alone are enough to rule these out; no need to read the path.
+	if n.Nr == nrExecveat && n.Args[4] != 0 {
+		return local(ReasonExecAt)
+	}
+	if !pinned {
+		if file, err = newExecMemory(mem, pageSize).cString(pathArg); err != nil {
+			return local(ReasonUnreadable)
+		}
 	}
 	// Every execveat flag fails the stub's exec, or answers for the stub file, before the kernel opens it: unknown flags
 	// give EINVAL on 6.12, AT_EXECVE_CHECK returns after the open on 7.3, and AT_SYMLINK_NOFOLLOW judges the wrong file.
@@ -587,13 +658,11 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		return local(ReasonNproc)
 	}
 	facts.PathLen = len(file)
-	env, err := newExecMemory(mem, pageSize).stringArray(envArg)
-	if err != nil {
-		return local(ReasonUnreadable)
-	}
-	facts.Preference = preferenceFromEnv(env)
-	if facts.Preference == PreferLocal {
-		return local(ReasonOptOut)
+	if facts.Pin == PinNone {
+		facts.Preference = preferenceFromEnv(env)
+		if facts.Preference == PreferLocal {
+			return local(ReasonOptOut)
+		}
 	}
 	facts.StdinTTY = stdinIsTerminal(tid)
 	facts.InheritsDescriptor = inheritsDescriptor(tid)
@@ -609,12 +678,16 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	r.family = execFamily(s.familySeed, file, argvMem, argvArg)
 	hint := costHintFromEnv(env)
 	facts.Declared = s.declares(hint, env, func() (string, bool) { return startCostEntry(tgid) })
-	s.refreshLoad(time.Now(), readRunnable)
-	m.mu.Lock()
-	d, _ := s.place(facts, tgid, r.family, hint, true)
-	m.mu.Unlock()
-	if d.Where == Local {
-		return nil, d, tgid
+	// A pinned exec goes to its member whatever the load, and takes no part in the cost model's probes.
+	d := Decision{Remote, ReasonTarget}
+	if facts.Pin != PinRemote {
+		s.refreshLoad(time.Now(), readRunnable)
+		m.mu.Lock()
+		d, _ = s.place(facts, tgid, r.family, hint, true)
+		m.mu.Unlock()
+		if d.Where == Local {
+			return nil, d, tgid, ""
+		}
 	}
 	program, resolved, ok := s.program(tid, file)
 	if !ok {
@@ -658,6 +731,9 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	r.spawn.Path, r.spawn.Argv, r.spawn.Env, r.spawn.Cwd = program, argv, env, cwd
 	r.spawn.Stdin = stdin
 	r.spawn.Root = root
+	if facts.Pin == PinRemote {
+		r.spawn.Target = target
+	}
 	// A stub gets its process ID when it connects. Reserve the same number of bytes before rewriting the exec.
 	wire := r.spawn
 	wire.ID = zeroProcessID
@@ -676,10 +752,12 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	}
 	// Another inspection may have taken the available capacity. Commit the final load
 	// decision and its reservation under one lock, before continuing the syscall.
-	d, r.probe = s.place(facts, tgid, r.family, hint, false)
-	if d.Where == Local {
-		syscall.Close(r.pidfd)
-		return nil, d, tgid
+	if facts.Pin != PinRemote {
+		d, r.probe = s.place(facts, tgid, r.family, hint, false)
+		if d.Where == Local {
+			syscall.Close(r.pidfd)
+			return nil, d, tgid, ""
+		}
 	}
 	r.saved = make([]byte, len(stubPath)+1)
 	if _, err := mem.ReadAt(r.saved, int64(pathArg)); err != nil {
@@ -698,7 +776,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	s.rewritten[tid] = r
 	s.countRedirect(r, tgid, facts, d)
 	r.watch = s.onExit(r.pidfd, false, func() { s.drop(r) })
-	return r, d, tgid
+	return r, d, tgid, ""
 }
 
 // declares reports whether an exec with this hint starts a heavy job, under the floor the measured overhead sets now.
@@ -728,7 +806,7 @@ func (s *supervisor) countRedirect(r *redirect, tgid int, facts ExecFacts, d Dec
 	delete(s.kept, tgid) // a process that was not tracked still stops counting here
 	if r.probe {
 		s.costs.startProbe(r.family)
-	} else if facts.Preference == PreferAny && d.Reason != ReasonDeclaredRemote {
+	} else if facts.Preference == PreferAny && d.Reason != ReasonDeclaredRemote && d.Reason != ReasonTarget {
 		s.costs.update(r.family, func(c *familyCost) { c.warm = true })
 	}
 }
@@ -841,11 +919,8 @@ func (s *supervisor) program(tid int, file string) (string, string, bool) {
 	} else if strings.HasPrefix(path.Clean(file), "/proc/") {
 		return "", "", false
 	}
-	full := task + "/root" + file
-	if !path.IsAbs(file) {
-		full = task + "/cwd/" + file
-	}
-	if syscall.Stat(full, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0o111 == 0 {
+	full := taskFile(tid, file)
+	if !runnableFile(full) {
 		return "", "", false
 	}
 	f, err := os.Open(full)
@@ -923,7 +998,9 @@ type stubLink struct {
 	began    time.Time
 	probe    bool
 	declared bool
-	seq      int // the number the hub counts the spawn by, from pushSpawn
+	pid      int    // the stub's process
+	target   string // the member FABRIC_SPAN_TARGET pinned the process to, or ""
+	seq      int    // the number the hub counts the spawn by, from pushSpawn
 	stats    Stats
 	statsAt  time.Time
 }
@@ -939,7 +1016,18 @@ func (l *stubLink) deliver(f Frame) {
 		l.toStub.push(f)
 	case Exit:
 		m := l.s.m
+		refused := ""
 		m.mu.Lock()
+		if l.target != "" && v.Error != nil {
+			// A process that did not start is one its stub runs here. A pinned one runs on its member or nowhere, so its
+			// stub ends as a command that could not be run, after a line that says why.
+			if l.s.stubs[l.pid] {
+				refused = "fabric-span: FABRIC_SPAN_TARGET=" + l.target + ": the process did not start on that member: " + *v.Error
+			}
+			status := 126
+			v = Exit{ID: v.ID, Status: &status}
+			f = v
+		}
 		if !l.exited {
 			l.exited = true
 			l.s.pending--
@@ -960,6 +1048,9 @@ func (l *stubLink) deliver(f Frame) {
 			delete(m.routes, l.id)
 		}
 		m.mu.Unlock()
+		if refused != "" {
+			tellTask(l.pid, refused)
+		}
 		l.toStub.push(f)
 		l.toStub.close()
 	}
@@ -980,7 +1071,8 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 	delete(s.started, pid)
 	s.forget(r.watch)
 	r.spawn.ID = newProcessID()
-	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame](), family: r.family, began: r.began, probe: r.probe, declared: r.declared}
+	link := &stubLink{s: s, id: r.spawn.ID, toStub: newOutbox[Frame](), family: r.family, began: r.began, probe: r.probe, declared: r.declared,
+		pid: pid, target: r.spawn.Target}
 	s.stubs[pid] = true
 	m.routes[link.id] = link
 	m.tally.redirected++

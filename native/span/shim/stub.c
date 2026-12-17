@@ -175,7 +175,7 @@ static struct control parse_control(const char *line, size_t len) {
             shim_json_true(&j);
             f.lost = true;
         }
-        else if (!strcmp(key, "root") || !strcmp(key, "cwd") || !strcmp(key, "stdin") ||
+        else if (!strcmp(key, "root") || !strcmp(key, "target") || !strcmp(key, "cwd") || !strcmp(key, "stdin") ||
                  !strcmp(key, "uid") || !strcmp(key, "gid") || !strcmp(key, "groups") ||
                  !strcmp(key, "umask") || !strcmp(key, "rlimits") || !strcmp(key, "userMs") ||
                  !strcmp(key, "systemMs") || !strcmp(key, "elapsedMs") || !strcmp(key, "maxRssKiB")) {

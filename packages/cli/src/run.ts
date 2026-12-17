@@ -16,7 +16,8 @@ import type { JobContext } from "./jobs.ts";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { projectDirectory } from "./project.ts";
-import { resolveProjectProfile } from "./project-profile.ts";
+import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
+import { requirements } from "./requirements.ts";
 import { duration, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
 import { writeOutput } from "./output.ts";
 
@@ -35,12 +36,14 @@ export const guestOptions = {
 const runOptions = {
   ...guestOptions,
   preset: { type: "string" }, local: { type: "boolean" }, distributed: { type: "boolean" }, on: { type: "string" },
+  placement: { type: "string" }, "no-profile": { type: "boolean" },
+  requires: { type: "string", multiple: true },
   auto: { type: "boolean" }, "dry-run": { type: "boolean" }, json: { type: "boolean" }, network: { type: "string" }, project: { type: "string" }, "no-project": { type: "boolean" },
   "report-fd": { type: "string" }, user: { type: "string" }, timeout: { type: "string" },
   stdin: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } as const;
 
-export function parseRunArgs(args: string[]) {
+function splitRunArgs(args: string[]) {
   let at = 0;
   for (; at < args.length; at++) {
     const token = args[at]!;
@@ -49,34 +52,47 @@ export function parseRunArgs(args: string[]) {
     if (option?.[1].type === "string") at++;
   }
   const separator = args[at] === "--";
-  const command = args.slice(at + Number(separator));
+  return { flags: args.slice(0, at), command: args.slice(at + Number(separator)), separator };
+}
+
+type RunArguments = string[] | { flags: string[]; command: string[] };
+
+export function parseRunArgs(args: RunArguments) {
+  const { flags: options, command, separator } = Array.isArray(args) ? splitRunArgs(args) : { ...args, separator: true };
   let flags;
   try {
-    flags = parseArgs({ args: args.slice(0, at), options: runOptions }).values;
+    flags = parseArgs({ args: options, options: runOptions }).values;
   } catch (error) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
   if (flags.help) return { help: true } as const;
-  if ([flags.auto, flags.preset, flags.local, flags.distributed, flags.on].filter(v => v !== undefined).length > 1) {
-    throw new UsageError("Choose one of --auto, --local, --distributed, --on NAME or --preset.");
+  const placements = [flags.auto, flags.preset, flags.local, flags.distributed, flags.on, flags.placement, flags.preset === "fleet" ? undefined : flags.requires].filter(v => v !== undefined);
+  if (placements.length > 1) {
+    throw new UsageError("Choose one of --auto, --local, --distributed, --on NAME, --preset, --requires or --placement project.");
   }
+  if (flags.placement !== undefined && flags.placement !== "project") throw new UsageError("Use --placement project to select providers from fabric.ts.");
+  const useProjectPlacement = flags.placement === "project";
   if (flags.auto && (flags.mount || flags.deadline || flags.network === "direct")) throw new UsageError("Use explicit placement with --mount, --deadline or direct networking.");
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
   const network = parseNetworkOption(flags.network);
-  const preset = flags.preset ?? (flags.on || flags.distributed ? "fleet" : "local");
+  const needs = flags.requires && requirements(flags.requires);
+  const preset = flags.preset ?? (flags.on || flags.distributed || useProjectPlacement || needs ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
-  const parsed = parseGuestArguments(flags, preset, command);
+  const implicitProject = Array.isArray(args) && !flags.project && command.length > 0 && !flags["no-project"] && !flags.mount && preset !== "portable";
+  const project = flags.project ?? (implicitProject && !separator ? "." : undefined);
+  const profile = !!project && preset !== "portable" && !flags["no-profile"];
+  if (flags["no-profile"] && (!project || useProjectPlacement)) {
+    throw new UsageError("Use --no-profile with a project directory and without --placement project.");
+  }
+  const parsed = parseGuestArguments(flags, preset, command, profile);
   if (flags.network !== undefined) parsed.request.network = network;
   const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
-  let project = flags.project;
-  if (!project && command.length && !flags["no-project"] && !flags.mount && preset !== "portable") {
-    if (separator) {
-      throw new UsageError("Before --, pass --project . to share this directory read-write or --no-project to run without it.");
-    }
-    project = ".";
+  if (implicitProject && separator) {
+    throw new UsageError("Before --, pass --project . to share this directory read-write or --no-project to run without it.");
   }
+  if (useProjectPlacement && !project) throw new UsageError("--placement project needs a project directory. Pass --project DIR.");
   if (project) {
     if ([...parsed.mounts.map(m => m.at), ...parsed.localMounts.map(m => m.guest)].some(at => at === "/workspace" || at.startsWith("/workspace/"))) {
       throw new UsageError("The project already occupies /workspace.");
@@ -85,7 +101,7 @@ export function parseRunArgs(args: string[]) {
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
   }
   return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!flags.distributed, target: flags.on,
-    implicitPlacement: !flags.preset && !flags.local && !flags.on && !flags.distributed && !flags.auto,
+    implicitPlacement: placements.length === 0, useProjectPlacement, profile, needs,
     defaultDeadline: flags.deadline === undefined,
     stdin: flags.stdin, reportFd, ...parsed } as const;
 }
@@ -94,7 +110,9 @@ type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] ex
   & { user?: string; timeout?: string };
 export type RequestedGuest = Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] };
 
-export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portable" | "fleet", [file, ...argv]: string[]) {
+const platformNeedsRuntime = "--platform selects the platform of an --image or --root.";
+
+export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portable" | "fleet", [file, ...argv]: string[], projectImagePending = false) {
   const mounts = [];
   const localMounts = [];
   for (const argument of flags.mount ?? []) {
@@ -116,6 +134,7 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
     throw new UsageError("A live local directory mount needs --preset local. Fleet jobs mount Fabric exports by name.");
   }
   const { root, image, cwd, user } = flags;
+  if (root === "") throw new UsageError("--root needs an archive path.");
   if (image !== undefined && (!image || /[\s\0]/.test(image))) throw new UsageError("--image needs a Docker image reference.");
   if (root !== undefined && image !== undefined) throw new UsageError("Choose either --image or --root.");
   if (root !== undefined || image !== undefined) {
@@ -123,7 +142,7 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
   }
   let architecture: GuestArchitecture | undefined;
   if (flags.platform !== undefined) {
-    if (root === undefined && image === undefined) throw new UsageError("--platform selects the platform of an --image or --root.");
+    if (root === undefined && image === undefined && !projectImagePending) throw new UsageError(platformNeedsRuntime);
     const parsed = parseGuestPlatform(flags.platform);
     if (!parsed.ok) throw new UsageError("--platform needs linux/ARCH, such as linux/arm64 or linux/amd64.");
     architecture = parsed.value;
@@ -181,25 +200,28 @@ export async function resolveGuestRequest(requested: RequestedGuest, source: { r
   return { request, image, container };
 }
 
-export async function run(args: string[], cancelled: AbortSignal, help: () => void, action: "run" | "prepare" = "run") {
+export async function run(args: RunArguments, cancelled: AbortSignal, help: () => void, action: "run" | "prepare" = "run") {
   let options = parseRunArgs(args);
   if (options.help) {
     help();
     return 0;
   }
   const original = options.request.command;
-  if (action === "prepare" && (!options.project || original?.length !== 1 || options.distributed || options.auto || options.preset === "portable")) {
+  if (action === "prepare" && (!options.profile || !options.project || original?.length !== 1 || options.distributed || options.auto || options.preset === "portable")) {
     throw new UsageError("Use fabric prepare [--project DIR] [--on NAME] TOOL with a single project tool, such as npm.");
   }
   let program = basename(original?.[0] ?? "image");
   let projectReason: string | undefined;
+  let members: string[] | undefined;
   if (options.project) {
     const directory = await projectDirectory(options.project);
     if (options.preset === "local") options.localMounts.at(-1)!.host = directory;
     options = { ...options, project: directory };
-    if (original && options.preset !== "portable") {
-      const explicitRuntime = options.image !== undefined || options.request.root !== undefined;
-      const profile = await resolveProjectProfile(directory, original, action, explicitRuntime);
+    const explicitRuntime = options.image !== undefined || options.request.root !== undefined;
+    const profile = original && options.profile
+      ? await resolveProjectProfile(directory, original, action, explicitRuntime) : undefined;
+    if (profile) {
+      if (options.architecture && !explicitRuntime && !profile.image) throw new UsageError(platformNeedsRuntime);
       if (profile.image) options = { ...options, image: profile.image };
       options.request.command = profile.argv;
       if (profile.env) options.request.env = { ...profile.env, ...options.request.env };
@@ -208,8 +230,24 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
       if (profile.memoryMiB !== undefined) options.request.size.memoryMiB ??= profile.memoryMiB;
       projectReason = profile.reason;
     }
+    if (options.useProjectPlacement) {
+      const { placement } = profile ?? await projectConfig(directory);
+      if (!placement) throw new UsageError("--placement project needs a placement in fabric.ts.");
+      if (placement !== "fleet" && "on" in placement) options = { ...options, target: placement.on };
+      else if (placement !== "fleet" && "requires" in placement) options = { ...options, needs: requirements(placement.requires) };
+      else if (placement !== "fleet") {
+        members = placement.span;
+        options = { ...options, distributed: true };
+      }
+    }
     if (options.image && options.defaultDeadline) options = { ...options, deadlineMs: 900_000 };
   }
+  const { needs } = options;
+  if (needs?.architecture && options.architecture && needs.architecture !== options.architecture) {
+    throw new UsageError("The requested architecture conflicts with --platform.");
+  }
+  if (needs?.backend === "wasm" && (options.image || options.request.root)) throw new UsageError("A guest image needs native execution.");
+  if (needs?.architecture) options = { ...options, architecture: needs.architecture };
   if (options.implicitPlacement && options.network === "direct" && !options.image && !options.request.root &&
       options.localMounts.length === (options.project ? 1 : 0)) {
     options = { ...options, preset: "portable", localMounts: [] };
@@ -220,7 +258,8 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
   const workload = createHash("sha256").update(JSON.stringify([options.project, work, options.image, options.architecture, options.network])).digest("hex");
   let reason = options.target ? "Pinned to the requested provider." : options.distributed ? "Distributed execution requested for eligible child processes."
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
-  let members: string[] | undefined;
+  if (options.useProjectPlacement) reason += " Using placement from fabric.ts.";
+  if (needs) reason += ` Requires ${needs.terms.join(", ")}.`;
   if (options.auto) {
     const { automaticPlacement } = await import("./placement.ts");
     using previous = await readHistory(fabricHome());
@@ -246,7 +285,8 @@ export async function run(args: string[], cancelled: AbortSignal, help: () => vo
     if (options.json) console.log(JSON.stringify({ program, mode, placement, ...(members && { members }), reason, filesystem, files,
       network, requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true } satisfies RunPlan));
     else {
-      console.log(`${program} · ${mode} guest${options.target ? " on " + options.target : ""} · ${filesystem}`);
+      const providers = options.target ?? members?.join(", ");
+      console.log(`${program} · ${mode} guest${providers ? " on " + providers : ""} · ${filesystem}`);
       console.log(reason);
       console.log(`${cpus ?? (options.preset === "fleet" ? 1 : "available")} CPUs · ${memoryMiB ?? "up to 2048"} MiB per guest · ${network} network`);
       for (const file of files) console.log(`${file.source} → ${file.at} (${file.mode === "ro" ? "read-only" : "read-write"})`);
@@ -339,7 +379,8 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[]) 
     signal.throwIfAborted();
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      return await runFleet(requested, reference, architecture, io, { compact, mounts, deadlineMs, target: options.target, distributed: options.distributed, ...(members && { members }), project: options.project, stdin: !!options.stdin, job });
+      return await runFleet(requested, reference, architecture, io, { compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
+        ...(members && { members }), ...(options.needs && { needs: options.needs }), project: options.project, stdin: !!options.stdin, job });
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);

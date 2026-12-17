@@ -23,6 +23,8 @@ import { recordReceipt, resolveGuestRequest } from "./run.ts";
 import type { RequestedGuest } from "./run.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { duration, UsageError } from "./usage.ts";
+import { matchesRequirements } from "./requirements.ts";
+import type { Requirements } from "./requirements.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
 
@@ -119,6 +121,7 @@ interface FleetGuestOptions {
   provider?: ProviderId;
   providers?: ReadonlySet<ProviderId>;
   backend?: GuestJob["backend"];
+  requiredArchitecture?: GuestArchitecture;
   onRootTransfer?: FleetRootTransfer;
   onEvent?: (event: JobEvent) => void | Promise<void>;
   onStdin?: GuestIo["onStdin"];
@@ -128,6 +131,7 @@ interface FleetGuestOptions {
 type FleetGuestRequest = Omit<GuestRequest, "root"> & {
   readonly workspaceEdits?: GuestJob["workspaceEdits"];
   readonly workspaceChanges?: readonly string[];
+  readonly workspaceOverlay?: GuestJob["workspaceOverlay"];
   readonly provider?: ProviderId;
   readonly mounts?: readonly Mount[];
 };
@@ -254,16 +258,18 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, mounts, deadlineMs = 60_000, provider, providers, backend, onRootTransfer, onEvent, onStdin, onSettled, span }:
+    { signal, mounts, deadlineMs = 60_000, provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
-    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, provider: target = provider, mounts: mounted = mounts, network }): GuestJob => ({
-      ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(architecture && { architecture }),
+    const guestArch = architecture ?? requiredArchitecture;
+    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, workspaceOverlay, provider: target = provider, mounts: mounted = mounts, network }): GuestJob => ({
+      ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(guestArch && { architecture: guestArch }),
       ...(network !== undefined && { network }),
       ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
       ...(target && { where: { kind: "provider", id: target } }), ...(backend && { backend }),
       ...(mounted?.length && { mounts: mounted }), ...(workspaceEdits && { workspaceEdits }), ...(workspaceChanges && { workspaceChanges }),
+      ...(workspaceOverlay && { workspaceOverlay }),
     }));
     const path = archive;
     const scheduled = pool.schedule(guests, { signal, deadlineMs, ...(span && { span }),
@@ -282,7 +288,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     [Symbol.asyncDispose]() {
       closing = true;
       return closed ??= Promise.allSettled([...pending]).then(() => roots.disposeAsync());
-    }, async schedule(request: Omit<GuestRequest, "root">,
+    }, async schedule(request: FleetGuestRequest,
     { onEvent, onStdin, ...options }: FleetGuestOptions) {
     const [job] = await scheduleMany([request], { ...options,
       ...(onEvent && { onEvent: (_index, event) => onEvent(event) }),
@@ -324,23 +330,34 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { compact = false, mounts, deadlineMs, project, target, distributed, members, stdin, job: tracking }: {
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, needs, stdin, job: tracking }: {
     compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
-    distributed: boolean; members?: readonly string[]; stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
+    distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; needs?: Requirements; stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
   await using fleet = await openFleet({ signal, roots });
-  const span = target || distributed || project || network === "direct" ? await import("./span.ts") : undefined;
-  let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, architecture);
-  let networkProviders: ReadonlySet<ProviderId> | undefined;
+  const span = target || distributed || project || network === "direct" || needs ? await import("./span.ts") : undefined;
+  let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture);
+  let allowedProviders: ReadonlySet<ProviderId> | undefined;
+  if (needs) {
+    selected = selected!.filter(view => matchesRequirements(needs, view.capabilities));
+    if (!selected.length) throw new UsageError(`No ready guest provider matches ${needs.terms.join(", ")}. Check fabric status.`);
+    allowedProviders = new Set(selected.map(view => view.capabilities.id));
+  }
   if (network === "direct") {
     const explicit = !!(target || distributed || members);
     selected = selectDirectNetworkingProviders(selected ?? [], network, explicit,
       target ? `provider ${target}` : "the selected Span members");
-    if (!explicit) networkProviders = new Set(selected.map(view => view.capabilities.id));
+    if (!explicit) allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   if (distributed && selected!.length < 2) throw new UsageError("--distributed needs two ready providers. Check fabric status.");
+  if (workspaceOverlay) {
+    if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
+    selected = selected!.filter(runsNative);
+    if (!selected.length) throw new UsageError("A private check needs a native VM provider. Check fabric status or pass --on PROVIDER.");
+    allowedProviders = new Set(selected.map(view => view.capabilities.id));
+  }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
   let request: GuestRequest, image: ContainerImageReceipt | undefined;
   if (reference !== undefined) {
@@ -352,7 +369,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     request = (await resolveGuestRequest(requested, undefined, signal)).request;
     if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
   }
-  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id) : undefined;
+  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, undefined, workspaceOverlay ? "ro" : "rw") : undefined;
   if (publication) mounts = [...mounts, publication.mount];
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
@@ -382,8 +399,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await fleet.schedule(request, { signal, mounts, deadlineMs, onStdin,
-    ...(pinned && { provider: pinned }), ...(networkProviders && { providers: networkProviders }),
+  const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineMs, onStdin,
+    ...(needs?.backend && { backend: needs.backend }), ...(needs?.architecture && { requiredArchitecture: needs.architecture }),
+    ...(workspaceOverlay && { backend: "native-vm" }),
+    ...(pinned && { provider: pinned }), ...(allowedProviders && { providers: allowedProviders }),
     onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));

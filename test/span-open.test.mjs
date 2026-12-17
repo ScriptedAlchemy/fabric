@@ -206,12 +206,16 @@ const count = "n=0; for p in /proc/[0-9]*; do [ \"$(cat \"$p/comm\" 2>/dev/null)
   "case \"$(cut -d \" \" -f3 \"$p/stat\" 2>/dev/null)\" in \"\"|Z) ;; *) n=$((n + 1)) ;; esac; done; echo \"$n\"";
 
 test("a span that names no providers takes the ready ones in name order, whatever order discovery listed them", async () => {
-  const view = (id, name, state = "ready") => ({ state, capabilities: { id, name, architecture: "arm64" } });
+  const view = (id, name, state = "ready", backends = [{ kind: "wasm" }]) =>
+    ({ state, capabilities: { id, name, architecture: "arm64", backends } });
   // Discovery lists a provider when its probe answers, so this order changes from run to run.
-  const listed = [view("B", "fleet-2"), view("Z", "fleet-1"), view("A", "fleet-1"), view("C", "fleet-0", "unreachable")];
+  const listed = [view("B", "fleet-2"), view("Z", "fleet-1"), view("A", "fleet-1"), view("C", "fleet-0", "unreachable"),
+    view("D", "quiet", "ready", [])];
   const pool = { registry: { refresh: async () => {}, list: () => listed } };
   const ids = async (...selection) => (await selectSpanProviders({ pool }, ...selection)).map(({ capabilities }) => capabilities.id);
   assert.deepEqual(await ids(), ["A", "Z", "B"]);
+  const quiet = await selectSpanProviders({ pool }, ["quiet"]);
+  await assert.rejects(prepareSpanMembers(quiet, undefined, new Uint8Array(1)), /quiet does not offer/);
   assert.deepEqual(await ids(["B", "A"]), ["B", "A"], "named providers keep the caller's order");
 });
 

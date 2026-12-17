@@ -11,6 +11,8 @@ import { openControl } from "./exposes/control.ts";
 import { history } from "./jobs.ts";
 import { openActor } from "./sdk-actor.ts";
 import type { ActorDefinition } from "./sdk-actor.ts";
+import { taskCommand } from "./remote-task.ts";
+import type { TaskCallOptions, TaskArguments } from "./remote-task.ts";
 import { discoverCapabilities } from "./sdk-capabilities.ts";
 import type { CapabilityLoadOptions, FabricReleaseOptions } from "./sdk-capabilities.ts";
 import { executeCli, successful } from "./sdk-process.ts";
@@ -25,10 +27,13 @@ export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 export type { RunPlan } from "./sdk-task-plan.ts";
 export type { OpenSpan } from "./exposes/span.ts";
 export type { CapabilityAdvertisement, CapabilityLoadOptions, CapabilityOrigin, FabricReleaseOptions, LoadedCapability } from "./sdk-capabilities.ts";
+export type { BeforeTaskCall, BeforeDispatch, TaskArguments, TaskCallOptions, RemoteTask } from "./remote-task.ts";
+export type { ArtifactTask } from "@fabric/contract";
 export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase">;
 
 export interface GuestCommandOptions extends CommandIO {
-  placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | { on: string };
+  requires?: readonly string[];
+  placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | "project" | { on: string };
   network?: GuestNetwork;
   project?: string | false;
   image?: string;
@@ -47,7 +52,13 @@ type Cancellable = Pick<CommandIO, "signal">;
 export type PlanOptions = Omit<GuestCommandOptions, Exclude<keyof CommandIO, "signal">>;
 
 export interface EnvironmentOptions extends Cancellable {
+  requires?: readonly string[];
   from?: string;
+  live?: string;
+  git?: string | readonly string[];
+  base?: string;
+  placement?: "fleet" | "span" | "project";
+  providers?: readonly string[];
   image?: string;
   backend?: "wasm" | "native-vm";
   on?: string;
@@ -59,6 +70,7 @@ export interface EnvironmentOptions extends Cancellable {
 
 export interface EnvironmentInfo extends EnvironmentRecord {
   state: "stopped" | "running" | "interrupted" | "snapshot";
+  runningOn?: readonly string[];
 }
 
 export interface TaskMapOptions extends Cancellable {
@@ -92,7 +104,11 @@ function environmentInfo(row: unknown): EnvironmentInfo {
   if (row && typeof row === "object" && "id" in row && typeof row.id === "string" && "name" in row &&
       "kind" in row && "state" in row && (row.kind === "snapshot" && row.state === "snapshot" ||
         row.kind === "environment" && (row.state === "stopped" || row.state === "running" || row.state === "interrupted"))) {
-    return { id: row.id, name: environmentName(row.name), kind: row.kind, state: row.state, ...parseConfig(row) };
+    const runningOn = "runningOn" in row ? row.runningOn : undefined;
+    if (runningOn !== undefined && (!Array.isArray(runningOn) || !runningOn.every(name => typeof name === "string"))) {
+      throw new Error("Invalid providers in environment listing.");
+    }
+    return { id: row.id, name: environmentName(row.name), kind: row.kind, state: row.state, ...parseConfig(row), ...(runningOn && { runningOn }) };
   }
   throw new Error("Invalid environment listing from the Fabric CLI.");
 }
@@ -100,11 +116,12 @@ function environmentInfo(row: unknown): EnvironmentInfo {
 function runFlags(options: GuestCommandOptions, project: string) {
   const { placement, env, stdin } = options;
   const where = typeof placement === "object" ? ["--on", placement.on]
+    : placement === "project" ? ["--placement", "project"]
     : placement === "fleet" || placement === "portable" ? ["--preset", placement]
     : placement ? [`--${placement}`] : [];
   const workspace = options.project === false || placement === "portable" && options.project === undefined ? ["--no-project"]
     : ["--project", resolve(project, options.project ?? ".")];
-  return [...where, ...workspace, ...flags({ network: options.network, image: options.image, root: options.root, cpus: options.cpus,
+  return [...where, ...workspace, ...flags({ requires: options.requires?.join(","), network: options.network, image: options.image, root: options.root, cpus: options.cpus,
     "memory-mib": options.memoryMiB, cwd: options.cwd, timeout: options.timeout, deadline: options.deadline }),
     ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
     ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
@@ -114,6 +131,7 @@ export function createFabric(options: { home?: string; project?: string; manifes
   const home = resolve(options.home ?? fabricHome()), project = resolve(options.project ?? ".");
   const source = String(options.manifestUrl ?? manifestUrl());
   const capabilities = discoverCapabilities(home, options.releases);
+  const { beforeCall, beforeDispatch } = options.releases ?? {};
   const lifetime = new AbortController();
   const active = new Set<Promise<unknown>>();
   const sessions = new Set<OpenSpan>();
@@ -144,6 +162,22 @@ export function createFabric(options: { home?: string; project?: string; manifes
   function run(file: string, args: readonly string[] = [], options: GuestCommandOptions = {}) {
     return submit(file, args, options).result;
   }
+  async function call(name: string, args: TaskArguments, io: TaskCallOptions) {
+    const signal = io.signal ? AbortSignal.any([io.signal, lifetime.signal]) : lifetime.signal;
+    const { match, argv, resources } = await taskCommand(capabilities, name, args, io, signal, beforeCall, beforeDispatch);
+    signal.throwIfAborted();
+    const { execution, requires, image, cpus, memoryMiB } = resources;
+    const output = { signal, ...(io.onReport && { onReport: io.onReport }),
+      ...(io.onStdout && { onStdout: io.onStdout }), ...(io.onStderr && { onStderr: io.onStderr }) };
+    const argsForJob = execution === "workspace"
+      ? ["on", ...requires!, ...flags({ workspace: io.workspace, image, cpus, "report-fd": 3 }), "--"]
+      : ["run", ...(io.project ? ["--no-profile"] : []), ...runFlags({
+        project: io.project ?? false, placement: execution === "span" ? "distributed" : "fleet",
+        ...(requires && { requires }), ...(image && { image }), ...(cpus && { cpus }), ...(memoryMiB && { memoryMiB }),
+      }, project)];
+    const result = await cli([...argsForJob, ...argv], output);
+    return { ...result, origin: match, resources };
+  }
   async function plan(flags: readonly string[], argv: readonly string[], { signal }: Cancellable = {}): Promise<RunPlan> {
     const result = successful(await cli(["run", "--dry-run", "--json", ...flags, ...argv], signal ? { signal } : {}));
     if (result.clipped.stdout) throw new Error("Run plan exceeds 1 MiB.");
@@ -162,13 +196,17 @@ export function createFabric(options: { home?: string; project?: string; manifes
     environmentName(name);
     const submit = (file: string, args: readonly string[] = [], io: CommandIO = {}) =>
       submission(["env", "exec", name, "--report-fd", "3", ...(io.stdin !== undefined ? ["--stdin"] : []), "--", ...command(file, args)], io);
+    const submitCheck = (file: string, args: readonly string[] = [], io: Omit<CommandIO, "stdin"> & { on?: string; base?: string; deadline?: string } = {}) =>
+      submission(["env", "check", name, "--report-fd", "3", ...flags({ on: io.on, base: io.base, deadline: io.deadline }),
+        "--", ...command(file, args)], io);
     async function read(path: string, io: Cancellable = {}) {
       const result = await manage(["read", name, path], io);
       if (result.clipped.stdout) throw new Error("File exceeds 1 MiB. Use files.stream() to read all its bytes.");
       return result.stdout;
     }
     return {
-      name, submit,
+      name, submit, submitCheck,
+      check(...args: Parameters<typeof submitCheck>) { return submitCheck(...args).result; },
       exec(file: string, args: readonly string[] = [], io: CommandIO = {}) {
         return submit(file, args, io).result;
       },
@@ -200,6 +238,12 @@ export function createFabric(options: { home?: string; project?: string; manifes
   return {
     ...openControl({ home }),
     run, submit, close,
+    tasks({ from, signal }: CapabilityLoadOptions = {}) {
+      return retain(capabilities.tasks(from, signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal));
+    },
+    call(name: string, args: TaskArguments = [], options: TaskCallOptions = {}) {
+      return retain(call(name, args, { ...options, ...(options.project && { project: resolve(project, options.project) }) }));
+    },
     plan(file: string, args: readonly string[] = [], options: PlanOptions = {}) {
       return plan(runFlags(options, project), command(file, args), options);
     },
@@ -253,7 +297,14 @@ export function createFabric(options: { home?: string; project?: string; manifes
       },
       async create(name: string, options: EnvironmentOptions = {}) {
         const env = environment(name);
-        await manage(["create", name, ...flags({ from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,
+        const repos = typeof options.git === "string" ? [options.git] : options.git;
+        if (options.providers && !options.providers.length) throw new TypeError("Provide at least one provider or omit the list.");
+        if (repos && !repos.length) throw new TypeError("Provide at least one Git directory.");
+        const placement = options.placement === "project" ? ["--placement", "project"] : options.placement ? ["--" + options.placement] : [];
+        await manage(["create", name, ...placement,
+          ...(options.providers ?? []).flatMap(provider => ["--provider", provider]),
+          ...(repos ?? []).flatMap(root => ["--git", root && resolve(project, root)]),
+          ...flags({ requires: options.requires?.join(","), live: options.live && resolve(project, options.live), base: options.base, from: options.from && resolve(project, options.from), image: options.image, backend: options.backend,
           on: options.on, network: options.network, cpus: options.cpus, "memory-mib": options.memoryMiB, "idle-timeout": options.idleTimeout })], options);
         return env;
       },
@@ -348,4 +399,4 @@ export function createFabric(options: { home?: string; project?: string; manifes
 
 export type FabricClient = ReturnType<typeof createFabric>;
 
-export { adoptFrom, loadFrom, type LoadFromOptions } from "./remote-origin.ts";
+export { adoptFrom, connectApplicationHost, loadFrom, type LoadFromOptions } from "./remote-origin.ts";

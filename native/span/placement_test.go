@@ -334,3 +334,110 @@ func TestPlaceKeepsADeclaredJobLocalWithoutAPeerAndLetsTheFixedRulesDecideFirst(
 		})
 	}
 }
+
+// FABRIC_SPAN_TARGET names one member by the name it advertised. The origin runs an exec that names it, and every other
+// outcome is the named member or a refusal: nothing a pin names runs on a member it did not name.
+func TestTargetNamesExactlyOneMember(t *testing.T) {
+	for _, c := range []struct {
+		target, self string
+		peers        []string
+		want         Pin
+	}{
+		{"", "a", []string{"b"}, PinNone},
+		{"a", "a", []string{"b", "c"}, PinLocal},
+		{"a", "a", nil, PinLocal},
+		{"b", "a", []string{"b", "c"}, PinRemote},
+		{"c", "a", []string{"b", "c"}, PinRemote},
+		{"d", "a", []string{"b", "c"}, PinUnknown},
+		{"b", "a", nil, PinUnknown},
+		{"B", "a", []string{"b"}, PinUnknown},
+		{"b", "a", []string{"b", "c", "b"}, PinAmbiguous},
+		{"a", "a", []string{"a"}, PinAmbiguous},
+	} {
+		if got := resolvePin(c.target, c.self, c.peers); got != c.want {
+			t.Errorf("resolvePin(%q, %q, %q) = %d, want %d", c.target, c.self, c.peers, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		env  []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"FABRIC_SPAN=remote", "FABRIC_SPAN_TARGET=b", "FABRIC_SPAN_TARGET=c"}, "b"},
+		{[]string{"FABRIC_SPAN_TARGET=", "FABRIC_SPAN_TARGET=c"}, ""},
+		{[]string{"FABRIC_SPAN_TARGETS=b", "XFABRIC_SPAN_TARGET=b"}, ""},
+	} {
+		if got := targetFromEnv(c.env); got != c.want {
+			t.Errorf("targetFromEnv(%q) = %q, want %q", c.env, got, c.want)
+		}
+	}
+}
+
+func TestPlacePinned(t *testing.T) {
+	// An idle origin with loaded peers keeps every unpinned exec, so a remote decision here is the pin's alone.
+	idle := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 2, Running: 0, RemoteCapacity: 3, RemoteRunning: 9, Cost: cpuBurstCost}
+	if got := Place(idle); got != (Decision{Local, ReasonFreeCPU}) {
+		t.Fatalf("the unpinned control went %+v", got)
+	}
+	with := func(pin Pin, edit func(*ExecFacts)) ExecFacts {
+		f := idle
+		f.Pin = pin
+		if edit != nil {
+			edit(&f)
+		}
+		return f
+	}
+	for _, c := range []struct {
+		name  string
+		facts ExecFacts
+		want  Decision
+	}{
+		{"another member, whatever the load", with(PinRemote, nil), Decision{Remote, ReasonTarget}},
+		{"another member with FABRIC_SPAN=local", with(PinRemote, func(f *ExecFacts) { f.Preference = PreferLocal }), Decision{Remote, ReasonTarget}},
+		{"another member from a pipeline", with(PinRemote, func(f *ExecFacts) { f.StdioPipe = true }), Decision{Remote, ReasonTarget}},
+		{"another member as a declared heavy job", with(PinRemote, func(f *ExecFacts) { f.Declared = true }), Decision{Remote, ReasonTarget}},
+		{"this member on a busy origin", with(PinLocal, func(f *ExecFacts) { f.Running = 9; f.RemoteRunning = 0 }), Decision{Local, ReasonTargetLocal}},
+		{"this member with FABRIC_SPAN=remote", with(PinLocal, func(f *ExecFacts) { f.Preference = PreferRemote }), Decision{Local, ReasonTargetLocal}},
+		{"no member", with(PinUnknown, nil), Decision{Refused, ReasonTargetUnknown}},
+		{"no member and no peer", with(PinUnknown, func(f *ExecFacts) { f.RemoteCapacity = 0 }), Decision{Refused, ReasonTargetUnknown}},
+		{"two members", with(PinAmbiguous, nil), Decision{Refused, ReasonTargetAmbiguous}},
+		{"a terminal on stdin", with(PinRemote, func(f *ExecFacts) { f.StdinTTY = true }), Decision{Refused, ReasonTTY}},
+		{"an inherited descriptor", with(PinRemote, func(f *ExecFacts) { f.InheritsDescriptor = true }), Decision{Refused, ReasonInherited}},
+		{"a path shorter than the stub's", with(PinRemote, func(f *ExecFacts) { f.PathLen = 2 }), Decision{Refused, ReasonShortPath}},
+		{"stdin that cannot be carried", with(PinRemote, func(f *ExecFacts) { f.Blocked = ReasonStdin }), Decision{Refused, ReasonStdin}},
+		{"a frame past the wire limit", with(PinRemote, func(f *ExecFacts) { f.Blocked = ReasonWireLimit }), Decision{Refused, ReasonWireLimit}},
+	} {
+		if got := Place(c.facts); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+		if got := Place(c.facts); countsAsLoad(got.Reason) {
+			t.Errorf("%s: a pinned exec counts as load kept here by %s", c.name, got.Reason)
+		}
+	}
+	// A pinned exec spends no probe budget and leaves the cost model as it was.
+	var p placementCosts
+	if d, probe := p.decide(with(PinRemote, nil), 7, costHint{}, true); d != (Decision{Remote, ReasonTarget}) || probe || len(p.families) != 0 {
+		t.Fatalf("the cost model took part in a pin: %+v, probe %v, %d families", d, probe, len(p.families))
+	}
+}
+
+func TestRefusalNamesTheTargetAndTheCause(t *testing.T) {
+	peers := []string{"gx10-b", "acer"}
+	for _, c := range []struct {
+		reason Reason
+		want   string
+	}{
+		{ReasonTargetUnknown, "fabric-span: FABRIC_SPAN_TARGET=nope: no span member has that name; the members are gx10-a, gx10-b, acer"},
+		{ReasonTargetAmbiguous, "fabric-span: FABRIC_SPAN_TARGET=nope: more than one span member has that name"},
+		{ReasonTTY, "fabric-span: FABRIC_SPAN_TARGET=nope: /bin/make cannot run on that member: its stdin is a terminal; redirect it from /dev/null"},
+		{ReasonInherited, "fabric-span: FABRIC_SPAN_TARGET=nope: /bin/make cannot run on that member: it inherits a descriptor above 2 that the member cannot open"},
+		{Reason("later-rule"), "fabric-span: FABRIC_SPAN_TARGET=nope: /bin/make cannot run on that member: later-rule"},
+	} {
+		if got := refusal("nope", "/bin/make", c.reason, "gx10-a", peers); got != c.want {
+			t.Errorf("%s: %q, want %q", c.reason, got, c.want)
+		}
+	}
+	if peers[0] != "gx10-b" || len(peers) != 2 {
+		t.Fatalf("the refusal changed the member list: %q", peers)
+	}
+}

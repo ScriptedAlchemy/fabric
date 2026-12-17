@@ -1,10 +1,28 @@
 import { defineConfig } from "@rslib/core";
+import { readFileSync } from "node:fs";
 
 import { published as packages } from "./scripts/package-scope.mjs";
 
 function preserveRuntimeUrls(config) {
   config.module.parser ??= {};
   config.module.parser.javascript = { ...config.module.parser.javascript, importMeta: false, url: false };
+}
+
+// npm omits the wasm32 binding on native hosts. Carry only its pinned install plan in the CLI.
+function portableCompilerLock() {
+  const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  const binding = "@rspack/binding-wasm32-wasi";
+  const selected = { "": { dependencies: { [binding]: packages["node_modules/" + binding].version } } };
+  function include(name) {
+    const key = "node_modules/" + name;
+    if (selected[key]) return;
+    const { version, integrity, resolved, dependencies } = packages[key];
+    if (!integrity || !resolved) throw new Error("Missing compiler dependency pin for " + name);
+    selected[key] = { version, integrity, resolved, dependencies };
+    for (const child of Object.keys(dependencies ?? {})) include(child);
+  }
+  include(binding);
+  return { lockfileVersion: 3, packages: selected };
 }
 
 export default defineConfig({
@@ -33,7 +51,8 @@ export default defineConfig({
     },
   }, {
     id: "command",
-    source: { entry: { main: "./packages/cli/command.ts" } },
+    source: { entry: { main: "./packages/cli/command.ts" },
+      define: { __FABRIC_WASI_LOCK__: JSON.stringify(portableCompilerLock()) } },
     format: "esm",
     syntax: "esnext",
     autoExtension: false,

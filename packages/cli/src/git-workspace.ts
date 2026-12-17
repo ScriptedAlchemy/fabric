@@ -1,0 +1,173 @@
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, readlink, realpath, symlink, utimes } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { UsageError } from "./usage.ts";
+
+interface GitOptions {
+  input?: string;
+  /** Exit status 1 is the answer "no", returned as an empty string. */
+  optional?: boolean;
+  /** Read the user's own configuration, which names their ignore file. */
+  userConfig?: boolean;
+  alternates?: string;
+}
+
+const fixed = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.logAllRefUpdates=false"];
+
+function git(cwd: string, args: readonly string[], signal: AbortSignal, options: GitOptions = {}) {
+  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+  for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) env[name] = value;
+  if (!options.userConfig) Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
+  if (options.alternates) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(options.alternates);
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile("git", [...fixed, ...args], { cwd, env, signal, maxBuffer: Infinity }, (error, stdout, stderr) => {
+      if (!error || options.optional && error.code === 1) resolve(error ? "" : stdout);
+      else if (signal.aborted) reject(signal.reason);
+      else reject(new Error(`git ${args[0]} failed for ${cwd}: ${stderr.trim().split("\n")[0] || error.message}`));
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(options.input ?? "");
+  });
+}
+
+function list(output: string, source: string) {
+  if (output.includes("\uFFFD")) throw new UsageError(`${source} has a file name that is not UTF-8.`);
+  return output.split("\0").filter(Boolean);
+}
+
+/** Everything the import reads from a source's Git state, compared again at the end to catch a moving source. */
+async function snapshot(source: string, base: string | undefined, signal: AbortSignal) {
+  const name = async (revision: string) =>
+    (await git(source, ["rev-parse", "-q", "--verify", "--symbolic-full-name", "--end-of-options", revision], signal, { optional: true })).trim();
+  const commit = async (revision: string) =>
+    (await git(source, ["rev-parse", "-q", "--verify", "--end-of-options", revision + "^{commit}"], signal, { optional: true })).trim();
+  const branch = (await git(source, ["symbolic-ref", "-q", "HEAD"], signal, { optional: true })).trim();
+  const head = await commit("HEAD");
+  const upstream = branch && head ? await name("@{upstream}") : "";
+  const baseRef = base === undefined ? "" : await name(base);
+  return {
+    branch, head, upstream, baseRef,
+    targets: [upstream && await commit(upstream), baseRef && await commit(baseRef)],
+    index: list(await git(source, ["ls-files", "-v", "-s", "-z"], signal), source),
+    untracked: list(await git(source, ["ls-files", "-o", "--exclude-standard", "-z"], signal, { userConfig: true }), source),
+  };
+}
+
+async function copyFiles(source: string, root: string, paths: Iterable<string>, tracked: boolean, signal: AbortSignal) {
+  // Git never follows a symlink to reach a path, so a file below one is deleted as far as the index knows.
+  const direct = new Map<string, boolean>();
+  for (const path of paths) {
+    signal.throwIfAborted();
+    const from = join(source, path), to = join(root, path), folder = dirname(from);
+    if (!direct.has(folder)) direct.set(folder, await realpath(folder).catch(() => undefined) === folder);
+    if (!direct.get(folder)) {
+      if (tracked) continue;
+      throw new Error(`Source changed while importing ${from}. Retry with a quiescent workspace.`);
+    }
+    const before = await lstat(from, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      // A tracked file may be deleted in the working tree. An untracked one was just listed.
+      if (!tracked || error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    });
+    if (!before || before.isDirectory()) continue;
+    await mkdir(dirname(to), { recursive: true });
+    if (before.isSymbolicLink()) await symlink(await readlink(from), to);
+    else if (before.isFile()) {
+      await copyFile(from, to, constants.COPYFILE_FICLONE);
+      await chmod(to, Number(before.mode & 0o777n));
+      await utimes(to, Number(before.atimeNs) / 1e9, Number(before.mtimeNs) / 1e9);
+    } else throw new UsageError(`Cannot import special file ${from} into an environment.`);
+    const after = await lstat(from, { bigint: true });
+    if (before.ino !== after.ino || before.dev !== after.dev || before.ctimeNs !== after.ctimeNs) {
+      throw new Error(`Source changed while importing ${from}. Retry with a quiescent workspace.`);
+    }
+  }
+}
+
+const sensitive = /(^|\/)(node_modules|\.npmrc|\.env(\.[^/]*)?)(\/|$)/;
+
+async function importWorktree(source: string, root: string, base: string | undefined, signal: AbortSignal) {
+  const [gitDirectory, commonDirectory, top, format] = (await git(source,
+    ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel", "--show-object-format"], signal)).split("\n");
+  if (!gitDirectory || !commonDirectory || !format || !top || top !== await realpath(source)) {
+    throw new UsageError(`${source} is not the root of a Git working tree.`);
+  }
+  for (const state of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"]) {
+    if (await lstat(join(gitDirectory, state)).catch(() => undefined)) {
+      throw new UsageError(`${source} has a merge, rebase, cherry-pick, revert or bisect in progress. Finish or abort it before importing.`);
+    }
+  }
+  const named = base === undefined || !base.startsWith("-") &&
+    await git(source, ["check-ref-format", "--allow-onelevel", base], signal).then(() => true, () => false);
+  signal.throwIfAborted();
+  if (!named) throw new UsageError("--base needs the name of a branch or tag.");
+
+  const first = await snapshot(source, base, signal);
+  if (!first.branch && !first.head) throw new UsageError(`${source} has no usable HEAD.`);
+  if (base !== undefined && (!/^refs\/(heads|remotes|tags)\//.test(first.baseRef) || !first.targets[1])) {
+    throw new UsageError(`${source} has no branch or tag named ${base} that names a commit.`);
+  }
+  const entries = first.index.map(line => {
+    const [, tag, mode, oid, stage, path] = /^(\S) (\d+) ([0-9a-f]+) (\d)\t([^]+)$/.exec(line) ?? [];
+    if (!tag || !oid || !path) throw new Error(`git ls-files printed an index entry for ${source} that Fabric cannot read.`);
+    if (stage !== "0") throw new UsageError(`${source} has unmerged paths. Resolve them before importing.`);
+    if (mode === "160000") throw new UsageError(`${source} has a submodule at ${path}. Fabric cannot import submodules.`);
+    if (tag.toUpperCase() === "S") throw new UsageError(`${source} is a sparse checkout. Fabric cannot import files Git skips.`);
+    return { oid, path, info: line.slice(2) };
+  });
+  for (const path of first.untracked) {
+    if (path.endsWith("/")) throw new UsageError(`${source} has a nested repository at ${path}. Fabric cannot import nested repositories.`);
+    if (sensitive.test(path)) throw new UsageError(`${source} has the untracked file ${path}. Exclude it with an ignore rule or move it outside the tree before importing.`);
+  }
+
+  await mkdir(root, { mode: 0o700 });
+  await git(root, ["init", "-q", "--template=", "--object-format=" + format], signal);
+  const wanted = new Set([first.head && (first.branch || "HEAD"), first.upstream, first.baseRef].filter(Boolean));
+  if (wanted.size) {
+    await git(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules", "--update-head-ok",
+      "--", top, ...[...wanted].map(ref => ref === "HEAD" ? ref : `+${ref}:${ref}`)], signal);
+  }
+  await git(root, first.branch ? ["symbolic-ref", "HEAD", first.branch] : ["update-ref", "--no-deref", "HEAD", first.head], signal);
+  if (first.upstream) {
+    // The upstream is a ref of this repository now. No remote is configured, so nothing here can reach the network.
+    const section = "branch." + first.branch.replace(/^refs\/heads\//, "");
+    await git(root, ["config", section + ".remote", "."], signal);
+    await git(root, ["config", section + ".merge", first.upstream], signal);
+  }
+
+  // Staged blobs are reachable from no ref. Pack the ones the fetch left behind straight into the new repository.
+  if (entries.length) {
+    const missing = (await git(root, ["cat-file", "--batch-check"], signal, { input: [...new Set(entries.map(entry => entry.oid))].join("\n") + "\n" }))
+      .split("\n").filter(line => line.endsWith(" missing")).map(line => line.slice(0, -8));
+    if (missing.length) {
+      await git(root, ["pack-objects", "-q", join(root, ".git", "objects", "pack", "pack")], signal,
+        { input: missing.join("\n") + "\n", alternates: join(commonDirectory, "objects") });
+    }
+    await git(root, ["update-index", "-z", "--index-info"], signal, { input: entries.map(entry => entry.info + "\0").join("") });
+  }
+
+  await copyFiles(top, root, entries.map(entry => entry.path), true, signal);
+  await copyFiles(top, root, first.untracked, false, signal);
+  if (JSON.stringify(await snapshot(source, base, signal)) !== JSON.stringify(first)) {
+    throw new Error(`Source changed while importing ${source}. Retry with a quiescent workspace.`);
+  }
+}
+
+/**
+ * Builds a self-contained Git repository at `destination` from each source working tree: its branch or detached HEAD
+ * with that commit's history, its index, and its tracked and unignored files as they are on disk. The branch's upstream
+ * and `base`, a branch or tag every source must have, keep their names and bring their history. Other branches and tags
+ * stay behind. One source becomes `destination` itself; several become directories under it named after their sources.
+ * Nothing is written to a source.
+ */
+export async function importGitWorkspace(sources: readonly string[], destination: string, signal: AbortSignal, base?: string): Promise<void> {
+  const [only] = sources;
+  if (only === undefined) throw new UsageError("Name at least one Git working tree to import.");
+  if (sources.length === 1) return importWorktree(only, destination, base, signal);
+  const names = sources.map(source => basename(source));
+  // Compared without case, because a case-insensitive filesystem would merge the two.
+  const repeated = names.find((name, index) => !name || names.findIndex(other => other.toLowerCase() === name.toLowerCase()) !== index);
+  if (repeated !== undefined) throw new UsageError(`Two working trees are named ${repeated}. Import working trees with distinct directory names.`);
+  await mkdir(destination, { mode: 0o700 });
+  for (const source of sources) await importWorktree(source, join(destination, basename(source)), base, signal);
+}

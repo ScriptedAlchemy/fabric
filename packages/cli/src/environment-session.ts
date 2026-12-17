@@ -13,7 +13,7 @@ import { privateWrite } from "@fabric/provider/provider-identity";
 import { validPublicationId, withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
 import { assertDirectNetworkingConsent } from "./fleet.ts";
-import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory } from "./environment-store.ts";
+import { lock, present, readRecord, requireLock, runtimeAddress, workspaceDirectory, workspaceGitEnv } from "./environment-store.ts";
 import { frames } from "./environment-terminal.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import type { JobContext } from "./jobs.ts";
@@ -45,7 +45,16 @@ async function sessionOwner(path: string, record: EnvironmentRecord) {
   const raw = field(decoded.value, "scratch");
   const scratch = parseSpanScratch(raw, record.id);
   if (!scratch && (raw !== undefined || !publicationId)) throw invalid();
-  return { info, scratch, publicationId };
+  const names = field(decoded.value, "providers");
+  const providers = Array.isArray(names) && names.every(name => typeof name === "string") ? names : undefined;
+  return { info, scratch, publicationId, providers };
+}
+
+export async function runningProviders(path: string, record: EnvironmentRecord) {
+  const owner = await sessionOwner(path, record).catch(error => {
+    if (field(error, "code") !== "ENOENT") throw error;
+  });
+  return owner?.providers;
 }
 
 export async function interruptedSession(path: string, record: EnvironmentRecord) {
@@ -109,33 +118,55 @@ export async function guestSession(home: string, path: string, record: Environme
   const workspace = await workspaceDirectory(path);
   const { registry, self } = await discoverMembership(home);
   signal.throwIfAborted();
-  const target = record.provider ?? self.id;
-  const matches = registry.list().filter(view => view.state === "ready" && (view.capabilities.id === target || view.capabilities.name === target));
-  const chosen = matches[0];
-  if (chosen?.state !== "ready") throw new Error(`No ready provider named ${target}. Check fabric status before starting ${record.name}.`);
-  if (matches.length !== 1) throw new Error(`Multiple ready providers are named ${target}. Choose a provider by ID with --on when creating an environment.`);
-  if (record.network === "direct") {
-    assertDirectNetworkingConsent([chosen], record.provider ? `environment provider ${record.provider}` : "the local provider");
-  }
-  const id = chosen.capabilities.id;
   const resources = new AsyncDisposableStack();
   try {
+    let image = record.image;
+    let memoryMiB = record.memoryMiB;
+    let chosen: readonly import("@fabric/contract").ReadyProviderView[];
+    if (record.placement) {
+      const { placeEnvironment } = await import("./environment-placement.ts");
+      let placement = placeEnvironment(record, registry.list());
+      if (image !== undefined) {
+        const { inspectContainerImage, prepareImageArchive } = await import("./container-image.ts");
+        const inspected = await inspectContainerImage(image, "linux/arm64", signal);
+        const archive = resources.use(await prepareImageArchive(inspected, signal, home));
+        image = inspected.identity;
+        await registry.refresh();
+        placement = placeEnvironment(record, registry.list(), archive.root);
+      }
+      chosen = placement.providers;
+      memoryMiB = placement.memoryMiB;
+    } else {
+      const target = record.provider ?? self.id;
+      const matches = registry.list().filter(view => view.state === "ready" && (view.capabilities.id === target || view.capabilities.name === target));
+      const selected = matches[0];
+      if (selected?.state !== "ready") throw new Error(`No ready provider named ${target}. Check fabric status before starting ${record.name}.`);
+      if (matches.length !== 1) throw new Error(`Multiple ready providers are named ${target}. Choose a provider by ID with --on when creating an environment.`);
+      if (record.network === "direct") {
+        assertDirectNetworkingConsent([selected], record.provider ? `environment provider ${record.provider}` : "the local provider");
+      }
+      const { placeEnvironment } = await import("./environment-placement.ts");
+      placeEnvironment(record, [selected]);
+      chosen = [selected];
+    }
+    signal.throwIfAborted();
+    const providers = chosen.map(view => view.capabilities.id);
     const name = "env-" + record.id;
     const owner = join(path, "owner");
-    const session = { id: record.id, publicationId: randomUUID() };
+    const session = { id: record.id, publicationId: randomUUID(), providers: chosen.map(view => view.capabilities.name) };
     await privateWrite(owner, JSON.stringify(session), true);
-    const publication = await projectExport(home, workspace, [id], name, session.publicationId).catch(error => {
+    const publication = await projectExport(home, workspace, providers, name, session.publicationId).catch(error => {
       throw new Error(`Could not publish the workspace for ${record.name}. ${errText(error)} Run fabric env stop ${record.name} before retrying.`, { cause: error });
     });
     resources.defer(() => withdrawWorkspace(home, path, record, () => publication[Symbol.asyncDispose]()));
     signal.throwIfAborted();
-    const span = resources.use(await openSpan({ home, providers: [id], mounts: [publication.mount], signal,
-      ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }),
+    const span = resources.use(await openSpan({ home, providers, mounts: [publication.mount], signal,
+      ...(record.cpus && { cpus: record.cpus }), ...(memoryMiB && { memoryMiB }),
       ...(record.backend && { backend: record.backend }), ...(record.network && { network: record.network }),
-      ...(record.image && { image: record.image, deadlineMs: 900_000 }) }, {
+      ...(image && { image, deadlineMs: 900_000 }) }, {
       id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
-    return { run: span.run, ended: span.ended(), provider: chosen.capabilities.name, close: () => resources.disposeAsync() };
+    return { run: span.run, ended: span.ended(), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
   } catch (error) { await resources.disposeAsync(); throw error; }
 }
 
@@ -163,12 +194,19 @@ function finishCommand(bytes: Buffer, job?: JobContext) {
     job?.update({ receipt: value });
     throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${error}). Check for side effects before retrying.`);
   }
-  job?.update({ receipt: value, ...(error && { problem: error }) });
+  const resources = "byProvider" in value && Array.isArray(value.byProvider) ? value.byProvider.map(entry => {
+    const provider = field(entry, "provider"), processes = field(entry, "processes"), successfulProcesses = field(entry, "successfulProcesses");
+    if (typeof provider !== "string" || typeof processes !== "number" || !Number.isSafeInteger(processes) ||
+        typeof successfulProcesses !== "number" || !Number.isSafeInteger(successfulProcesses) ||
+        successfulProcesses < 0 || successfulProcesses > processes) throw new Error("Invalid environment process counts.");
+    return { provider, processes, successfulProcesses };
+  }) : undefined;
+  job?.update({ receipt: value, ...(resources && { resources }), ...(error && { problem: error }) });
   job?.exited(value.code);
   return value.code;
 }
 
-async function runRequest(req: IncomingMessage, res: ServerResponse, session: Session, signal: AbortSignal) {
+async function runRequest(req: IncomingMessage, res: ServerResponse, session: Session, signal: AbortSignal, record: EnvironmentRecord) {
   const input = req.iterator({ destroyOnReturn: false });
   const chunks: Buffer[] = [];
   let rest: Buffer | undefined, total = 0;
@@ -207,11 +245,17 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
   res.writeHead(200, { "Content-Type": "application/octet-stream", ...(session.provider && { "x-fabric-provider": encodeURIComponent(session.provider) }) });
   res.flushHeaders();
   try {
-    const result = await session.run(argv[0], argv.slice(1), { cwd: "/workspace", signal: runSignal,
+    const result = await session.run(argv[0], argv.slice(1), { cwd: "/workspace", signal: runSignal, ...(record.source && { env: workspaceGitEnv(record) }),
       ...(req.headers["x-fabric-stdin"] === "1" && { stdin: stdin() }), onStdout: b => frame(1, b), onStderr: b => frame(2, b) });
     if (result.error && result.neverStarted) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
     let cpuMs: number | null = null, maxRssKiB: number | null = null;
+    const byProvider = new Map<string, { provider: string; processes: number; successfulProcesses: number }>();
     for (const process of result.processes) {
+      const { id, name } = process.provider;
+      const counts = byProvider.get(id) ?? { provider: name, processes: 0, successfulProcesses: 0 };
+      counts.processes++;
+      if ("status" in process.exit && process.exit.status === 0) counts.successfulProcesses++;
+      byProvider.set(id, counts);
       if (process.userMs !== null && process.systemMs !== null) cpuMs = (cpuMs ?? 0) + process.userMs + process.systemMs;
       if (process.maxRssKiB !== null) maxRssKiB = Math.max(maxRssKiB ?? 0, process.maxRssKiB);
     }
@@ -219,7 +263,7 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
       code: result.exitCode ?? (result.signal ? 128 + result.signal : null),
       ...(result.neverStarted && { neverStarted: true }),
       ...(result.error && { error: result.error.slice(0, 4096) }),
-      processes: result.processes.length, cpuMs, maxRssKiB, provider: session.provider, signal: result.signal,
+      processes: result.processes.length, cpuMs, maxRssKiB, provider: session.provider, byProvider: [...byProvider.values()], signal: result.signal,
     })));
     res.end();
   } finally { await input.return?.(); }
@@ -292,7 +336,7 @@ export async function serveEnvironment(path: string, identity: string, signal: A
       res.once("finish", finishCommand);
       res.once("close", finishCommand);
       try {
-        await runRequest(req, res, session, stop.signal);
+        await runRequest(req, res, session, stop.signal, record);
       } catch (error) {
         if (res.headersSent) res.destroy();
         else res.writeHead(400).end(errText(error));

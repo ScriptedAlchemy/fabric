@@ -1,22 +1,28 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
+import { rootCertificates, TLSSocket } from "node:tls";
+import { parseMountGrantJson } from "@fabric/contract";
+import { certificateIdentity } from "@fabric/contract/membership-tls";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { localExportControl } from "../src/membership.ts";
 import { projectExport } from "../src/project.ts";
 import { publicationIdHeader, publishExport, unshareCommand, withdrawExport } from "../src/share.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
-const exporter = "SHA256:" + "1".repeat(64);
+const certificate = rootCertificates[0];
+const exporter = certificateIdentity(certificate);
 const name = "project-known";
 
 async function fixture(t, handle = localExportControl) {
-  const root = await mkdtemp(join(tmpdir(), "fep-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fep-")));
   const home = join(root, "home"), one = join(root, "one"), two = join(root, "two");
   t.after(() => rm(root, { recursive: true, force: true }));
   await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(one), mkdir(two)]);
@@ -65,6 +71,85 @@ test("conditional withdrawal requires the recorded publication ID and confirms m
   assert.equal(await withdrawExport(home, name, publicationId), true);
   assert.deepEqual(files.list(), []);
   assert.equal(await withdrawExport(home, name, publicationId), false);
+});
+
+test("overlapping withdrawals wait for a writer after its publication connection closes", { skip: unixSocketUnavailable }, async t => {
+  const publicationId = randomUUID();
+  const ownerClosed = Promise.withResolvers();
+  const bothDeleting = Promise.withResolvers();
+  const deleting = [];
+  const { home, one, two, files } = await fixture(t, (request, response, files) => {
+    if (request.method === "POST" && request.headers[publicationIdHeader] === publicationId) {
+      response.once("close", ownerClosed.resolve);
+    }
+    const handled = localExportControl(request, response, files);
+    if (request.method === "DELETE" && request.headers[publicationIdHeader] === publicationId) {
+      deleting.push(response);
+      if (deleting.length === 2) bothDeleting.resolve();
+    }
+    return handled;
+  });
+  const publication = { name, directory: one, mode: "rw", allow: "enrolled", ttlMs: 60_000 };
+  const { response } = await publishExport(home, publication, publicationId);
+  const request = Object.assign(Readable.from([Buffer.from(JSON.stringify({
+    audience: exporter, export: name, job: randomUUID(), mode: "rw",
+  }))]), { method: "POST", headers: {}, socket: Object.assign(Object.create(TLSSocket.prototype), {
+    getProtocol: () => "TLSv1.3", getPeerCertificate: () => ({ raw: Buffer.from(certificate) }),
+  }) });
+  let grant;
+  await files.route(request, {
+    writeHead(status) { assert.equal(status, 200); },
+    end(body) {
+      const result = parseMountGrantJson(body.toString());
+      assert.ok(result.ok);
+      grant = result.value;
+    },
+  }, "/v1/files/grants");
+  const mount = await files.openLocal(grant, t.signal);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const target = join(one, "old-writer");
+  const hostMkdir = fs.mkdir;
+  const mocked = t.mock.method(fs, "mkdir", async (path, options) => {
+    if (path === target) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return hostMkdir(path, options);
+  });
+  syncBuiltinESMExports();
+  const writing = mount.execute({ op: "mkdir", args: ["/old-writer", 0o755] });
+  const writeResult = Promise.allSettled([writing]);
+  let withdrawals;
+  try {
+    await Promise.race([entered.promise, writing.then(() => assert.fail("The writer did not enter mkdir"))]);
+    response.destroy();
+    await ownerClosed.promise;
+    assert.deepEqual(files.list(), []);
+    await assert.rejects(mount.execute({ op: "mkdir", args: ["/late", 0o755] }), { code: "EACCES" });
+    withdrawals = Promise.allSettled([withdrawExport(home, name, publicationId), withdrawExport(home, name, publicationId)]);
+    await bothDeleting.promise;
+    assert.equal(await withdrawExport(home, name, randomUUID()), false);
+    const replacement = { ...publication, directory: two };
+    await assert.rejects(publishExport(home, replacement), /still being retired/);
+    const other = await publishExport(home, { ...replacement, name: "unrelated" });
+    assert.equal(await withdrawExport(home, other.published.name), true);
+    assert.ok(deleting.every(response => !response.headersSent), "neither DELETE may finish while the old writer is held");
+
+    resume.resolve();
+    assert.deepEqual(await withdrawals, [{ status: "fulfilled", value: true }, { status: "fulfilled", value: true }]);
+    await writing;
+    assert.ok((await stat(target)).isDirectory());
+    assert.equal((await publishExport(home, replacement)).published.name, name);
+    assert.equal(await withdrawExport(home, name, publicationId), false);
+    assert.equal(await withdrawExport(home, name), true);
+  } finally {
+    resume.resolve();
+    await writeResult;
+    await withdrawals;
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("an unknown publication route cannot confirm withdrawal or trigger name-only cleanup", { skip: unixSocketUnavailable }, async t => {

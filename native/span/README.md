@@ -44,11 +44,13 @@ The proof builds the agent a second time with the `spanproof` tag into `span-pro
 Two frame kinds share the member's stdin and stdout, in the order they were written. The frames are in `frame.go` and follow the shared brief and its 2026-12-09 addendum: `hello`, `capacity`, `load`, `spawn`, `in`, `in-end`, `out`, `signal`, `exit`, `stats`, `credit` and `closed`. Every frame but `in` and `out` is one JSON object on a line, at most 4 MiB including its newline. An `in` or `out` frame is a 22-byte binary header, holding a 16-byte process ID, a stream identifier and a payload length, followed by 1 to 65,536 raw bytes. Nothing is base64. A redirected `spawn` may carry the caller's `uid`, `gid`, `groups`, `umask` and `rlimits`. A missing, null, unknown or invalid field is a protocol error, and the member exits with status 2. For the root command's `spawn`, `env` lists overrides applied in order over the member's own environment, an empty `cwd` is the member's own directory, and a bare `path` is found on the resulting `PATH`. Every other `spawn` carries the exact environment and an absolute directory. The stub and the supervisor use the same frames on their socket. A `stats` frame
 includes `elapsedMs` from process start confirmation to wait completion.
 
-`capacity` goes from the hub to the origin. It carries `remote`, the vCPUs of the other members, `running`, the processes they run, and `routed`, how many of the origin's `spawn` frames the hub had received when it built the frame. For each member the hub counts the member's last reading plus the spawns it sent that the reading cannot show, and `running` is the sum. The hub sends it when every member has said hello and again each time a member reports a new reading. `load` goes from a member that is not the origin to the hub and carries `running`, the runnable tasks that member's guest shows, and `started`, how many of the spawns the hub sent it, counted in the order it received them, had started or failed to start when it took the reading. A member sends it at most every 100 ms, only when `running` or `started` changed, and only while it runs a process for the origin or last reported a nonzero reading. Every field of both frames is required, the origin never sends `load`, and a member cannot report more starts than the hub sent.
+`capacity` goes from the hub to the origin. It carries `remote`, the vCPUs of the other members, `running`, the processes they run, `routed`, how many of the origin's `spawn` frames the hub had received when it built the frame, and `members`, the names the other members advertised in `hello`. For each member the hub counts the member's last reading plus the spawns it sent that the reading cannot show, and `running` is the sum. The hub sends it when every member has said hello and again each time a member reports a new reading. `load` goes from a member that is not the origin to the hub and carries `running`, the runnable tasks that member's guest shows, and `started`, how many of the spawns the hub sent it, counted in the order it received them, had started or failed to start when it took the reading. A member sends it at most every 100 ms, only when `running` or `started` changed, and only while it runs a process for the origin or last reported a nonzero reading. Every field of both frames is required, the origin never sends `load`, and a member cannot report more starts than the hub sent.
 
 Every top-level integer field of every frame is an integer from 0 to 2^53-1 in any spelling of it, so `1.0` and `1e0` are 1, and a field that appears twice anywhere in a frame refuses it. `native/span/testdata/load-frames.json` holds the vectors that `frame_test.go` and `packages/contract/test/span.test.ts` both read. Integers nested in `groups` and `rlimits` keep their own decoding.
 
 Every `spawn` but the root command's names in `root` the id of the root command it descends from, and the root command's carries none. Each root command has its own exec filter and listener, so the supervisor knows which root an exec belongs to. The hub uses `root` to credit a placed process to its command and to end it with that command.
+
+A `spawn` that `FABRIC_SPAN_TARGET` pinned carries the member's name in `target`. The hub places it on the one other member that advertised that name and answers any other name with a `lost` kill. A member refuses a `spawn` whose `target` is not its own name.
 
 Each `spawn` names an input mode in `stdin`. Only a root command can take `stream` input. A root without input gets `null-device`. The other member opens `/dev/null` for a placed `null-device` exec or gives an `eof-pipe` exec the read end of a pipe with no writer.
 
@@ -82,8 +84,8 @@ An exec stays local when any of these hold:
 - its executable resolves inside, or its path, argv, environment or working directory mentions, `/dev/shm` or, in a native member, `/span-local`. When placement would send the exec to another member, the supervisor keeps it local and counts `dev-shm` or `local-scratch`;
 - `FABRIC_SPAN=local` is the first `FABRIC_SPAN` entry in the environment the exec passes on.
 
-Without remote capacity the supervisor continues the original syscall before reading its arguments or
-descriptors and reports `no-remote-slot`. With a peer, an explicit `FABRIC_SPAN=local` skips descriptor
+Without remote capacity the supervisor reads only the exec's environment, for `FABRIC_SPAN_TARGET`, and
+continues the original syscall before reading its arguments or descriptors and reports `no-remote-slot`. With a peer, an explicit `FABRIC_SPAN=local` skips descriptor
 inspection and is not counted by load. The supervisor reads argument and environment vectors in page
 batches and does not reuse their bytes across exec notifications.
 
@@ -157,6 +159,30 @@ the output pipeline, load and cost checks and still requires a peer and eligible
 process. `FABRIC_SPAN=local` keeps the process here without counting it toward load.
 A `cpu` hint is the CPU estimate in the comparison above, and it only matters once the
 origin's running count fills its vCPUs. `io` keeps a process local under any load.
+
+### Pinning a process to a member
+
+`FABRIC_SPAN_TARGET=NAME command < /dev/null` runs `command` on the member that advertised `NAME`, from a
+shell in the origin. The name is the one in the member's `hello`. `fabric span` gives each member its
+provider's name. It must match exactly one member, so two providers that share a name cannot be pinned. The first `FABRIC_SPAN_TARGET` entry in the environment the exec
+passes on decides, and an empty value pins nothing. A pin decides before load, cost, `FABRIC_SPAN` and
+`FABRIC_SPAN_COST`, and it uses only the members and exports the span already has.
+
+- The origin's own name keeps the process in the origin without inspecting its descriptors. The supervisor counts `target-local`.
+- One other member's name sends the process there whatever the load. The supervisor counts `target`.
+- Any other outcome fails the exec in its caller with `EPERM`, which a shell reports as status 126, after one line on the caller's stderr that starts `fabric-span: FABRIC_SPAN_TARGET=NAME:`. The command runs on no member. The supervisor counts `target-refused`.
+
+An exec is refused when no member or more than one member has the name, and when any fact in the list above
+would keep it local: stdin that is not `/dev/null` or a drained pipe, an inherited descriptor above 2, a
+terminal, a path shorter than `/.s`, `/dev/shm` or `/span-local`, credentials or a frame the wire cannot
+carry. An output pipe does not refuse it, as with `FABRIC_SPAN=remote`. A pinned process whose member
+could not start it ends with status 126 and the member's error on stderr. Its stub does not run it in the
+origin. A pinned process lost with its member dies by `SIGKILL` and is not placed again.
+
+A path that names no executable file is left to the kernel, so a shell that tries each `PATH` directory
+reads one refusal, at the program it finds. The pin stays in the environment the process passes on. On
+another member that changes nothing, because only the origin places execs. In the origin every later exec
+of the shell that exported it is pinned too.
 
 ### Declared heavy jobs
 

@@ -40,7 +40,9 @@ async function dashboard({ onTestFinished }: TestContext, replies: Record<string
     document.getElementById("auto").checked = false
     window.fetch = path => frameElement.request(path)
   </script><script>`);
+  const loaded = new Promise<void>(resolve => frame.addEventListener("load", () => resolve(), { once: true }));
   document.body.append(frame);
+  await loaded;
   await expect.element(page.getByTitle("Fabric dashboard")).toBeVisible();
   const find = (id: string) => frame.contentDocument!.getElementById(id)!;
   const ready = () => expect.poll(() => (find("refresh") as HTMLButtonElement | null)?.disabled).toBe(false);
