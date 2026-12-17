@@ -82,7 +82,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   const opened = Promise.withResolvers<OpenSpan>();
   const start = async () => {
     await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native });
-    const initial = await selectSpanProviders(fleet, names, explicit);
+    const initial = await selectSpanProviders(fleet, names, explicit, signal);
     // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
     const selected = selectDirectNetworkingProviders(initial, network, true,
       names?.length ? `span provider ${names.join(", ")}` : "the selected Span members");

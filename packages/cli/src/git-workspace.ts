@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readlink, realpath, symlink, utimes } from "node:fs/promises";
@@ -30,6 +31,16 @@ function git(cwd: string, args: readonly string[], signal: AbortSignal, options:
     child.stdin?.on("error", () => {});
     child.stdin?.end(options.input ?? "");
   });
+}
+
+export async function worktreeIdentity(root: string, signal: AbortSignal) {
+  const file = await lstat(join(root, ".git"), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!file?.isFile()) return;
+  const head = await git(root, ["rev-parse", "-q", "--verify", "HEAD"], signal, { optional: true });
+  const branch = await git(root, ["symbolic-ref", "-q", "HEAD"], signal, { optional: true });
+  return createHash("sha256").update([root, file.dev, file.ino, file.birthtimeNs, head, branch].join("\0")).digest("hex");
 }
 
 function list(output: string, source: string) {

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-const usage = `usage: fabric-span member --name NAME [--cpus N] [--shared DIR [--work-disk]] [--user USER]`
+const usage = `usage: fabric-span member --name NAME [--cpus N] [--shared DIR] [--work-disk] [--user USER]`
 
 // proofCommands are the test-only roles of the proof build, which the spanproof tag adds.
 var proofCommands map[string]func([]string) int

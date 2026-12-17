@@ -118,6 +118,7 @@ type FleetRootTransfer = NonNullable<NonNullable<Parameters<EnrolledProviderPool
 interface FleetGuestOptions {
   signal: AbortSignal;
   project?: string;
+  localExports?: ReadonlySet<Mount["export"]>;
   mounts?: readonly Mount[];
   deadlineMs?: number;
   provider?: ProviderId;
@@ -260,7 +261,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, project, mounts, deadlineMs = 60_000, provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
+    { signal, project, localExports, mounts, deadlineMs = 60_000, provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
@@ -276,7 +277,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     const path = archive;
     const scheduled = (async () => {
       await using admission = project === undefined ? undefined : await fleetAdmission(fleetHome, project);
-      return await pool.schedule(guests, { signal, deadlineMs, ...(span && { span }), ...(admission && { admission }),
+      return await pool.schedule(guests, { signal, deadlineMs, ...(localExports && { localExports }), ...(span && { span }), ...(admission && { admission }),
         ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
         ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
         ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
@@ -344,7 +345,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const roots = reference !== undefined || requested.root !== undefined;
   await using fleet = await openFleet({ signal, roots });
   const span = target || distributed || project || network === "direct" || needs ? await import("./span.ts") : undefined;
-  let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture);
+  let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture, signal);
   let allowedProviders: ReadonlySet<ProviderId> | undefined;
   if (needs) {
     selected = selected!.filter(view => matchesRequirements(needs, view.capabilities));
@@ -382,7 +383,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     if (platform) request.env = { ...request.env, ...await cacheEnv(platform) };
   }
   await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, publicationId, workspaceOverlay ? "ro" : "rw") : undefined;
-  if (publication) mounts = [...mounts, publication.mount];
+  if (publication) {
+    mounts = [...mounts, publication.mount];
+    allowedProviders = new Set(selected!.map(view => view.capabilities.id));
+  }
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
@@ -412,7 +416,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
   const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineMs, onStdin,
-    ...(project && { project }),
+    ...(publication && { project: project!, localExports: new Set([publication.mount.export]) }),
     ...(needs?.backend && { backend: needs.backend }), ...(needs?.architecture && { requiredArchitecture: needs.architecture }),
     ...(workspaceOverlay && { backend: "native-vm" }),
     ...(pinned && { provider: pinned }), ...(allowedProviders && { providers: allowedProviders }),

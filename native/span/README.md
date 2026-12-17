@@ -22,7 +22,9 @@ The member creates the stub's mount point `/.s` and remounts the root, `/run` an
 
 ## File tree
 
-Every member mounts the same exports. The places programs write by convention, `/tmp`, `/var/tmp` and the home directory, are directories of one export that the client's provider publishes for the run. Each starts with what the root holds there. Span also provides paths for member-local IPC.
+A named environment running one explicit native member uses `--work-disk` alone. The member bind-mounts its own temporary directories and home before sealing the root. Those mounts stay writable on the private disk and require no seed transfer.
+
+With `--shared`, every member mounts the same exports. The places programs write by convention, `/tmp`, `/var/tmp` and the home directory, are directories of one export that the client's provider publishes for the run. Each starts with what the root holds there. Span also provides paths for member-local IPC.
 
 | path | in a span member |
 |---|---|

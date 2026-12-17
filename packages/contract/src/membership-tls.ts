@@ -106,7 +106,7 @@ export async function pinnedRequest(target: ProviderAddress, path: string, { loc
     return response;
   } catch (error) {
     socket.destroy();
-    if (signal.aborted) throw error;
+    if (signal.aborted) throw new PinnedRequestDispatched(signal.reason);
     failed();
     throw new PinnedRequestDispatched(error);
   }

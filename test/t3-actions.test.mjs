@@ -20,6 +20,7 @@ const scriptFields = new Set(["name", "command", "icon", "runOnWorktreeCreate", 
   "previewUrl", "autoOpenPreview"]);
 const icons = new Set(["play", "test", "lint", "configure", "build", "debug"]);
 const automatic = ["runOnWorktreeCreate", "runOnSettle", "stopOnSettle", "async", "previewUrl", "autoOpenPreview"];
+const names = ["Fabric setup", "Fabric shell", "Fabric check", "Fabric status", "Fabric stop"];
 
 function scratch(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "fabric-t3-")));
@@ -45,7 +46,7 @@ function run(file, name, cwd, setup) {
 }
 
 for (const [label, file] of Object.entries(files)) {
-  test(`${label} declares only fields T3 Code accepts, and no action runs on its own`, () => {
+  test(`${label} declares only fields T3 Code accepts, and only the setup action runs on its own`, () => {
     for (const key of Object.keys(file)) assert.ok(topLevel.has(key), `unknown top-level field ${key}`);
     assert.equal(file.$schema, "https://t3.codes/schema/t3.json");
     assert.ok(file.scripts.length > 0 && file.scripts.length <= 50);
@@ -54,9 +55,14 @@ for (const [label, file] of Object.entries(files)) {
       for (const key of Object.keys(script)) assert.ok(scriptFields.has(key), `${script.name}: unknown field ${key}`);
       for (const key of ["name", "command"]) assert.ok(script[key] && script[key].trim() === script[key], `${script.name}: ${key}`);
       assert.ok(icons.has(script.icon), `${script.name}: icon ${script.icon}`);
+      if (script.name === "Fabric setup") continue;
       for (const key of automatic) assert.equal(script[key], undefined, `${script.name} sets ${key}`);
     }
-    assert.deepEqual(file.scripts.map(script => script.name), ["Fabric shell", "Fabric check", "Fabric status", "Fabric stop"]);
+    assert.deepEqual(file.scripts.map(script => script.name), names);
+    // T3 Code runs the first action with runOnWorktreeCreate, and async false holds the agent until it exits.
+    assert.deepEqual(file.scripts.filter(script => script.runOnWorktreeCreate), [file.scripts[0]]);
+    const { name, command, ...setup } = file.scripts[0];
+    assert.deepEqual(setup, { icon: "configure", runOnWorktreeCreate: true, async: false });
   });
 
   test(`every action in ${label} names one environment per checkout, and reopening rejoins it`, t => {
@@ -67,10 +73,14 @@ for (const [label, file] of Object.entries(files)) {
     const withStub = log => { stub(fabric, log); return { FABRIC: fabric }; };
 
     const [open] = run(file, "Fabric shell", checkout, withStub).calls;
-    const [, name] = /^dev (\S+) /.exec(open);
+    const [, name, options] = /^dev (\S+) (.*)$/.exec(open);
     assert.equal(environmentName(name), name);
     assert.match(name, /^t3-my-app-v2-\d+$/);
     assert.deepEqual(run(file, "Fabric shell", checkout, withStub).calls, [open]);
+    assert.doesNotMatch(options, /--setup|--image/);
+    const setup = run(file, "Fabric setup", checkout, withStub).calls;
+    assert.deepEqual(setup, [`dev ${name} --setup ${options}`], "setup saves the options the shell reopens with");
+    assert.deepEqual(run(file, "Fabric setup", checkout, withStub).calls, setup);
 
     const [check] = run(file, "Fabric check", checkout, withStub).calls;
     assert.ok(check.startsWith(`env check ${name} -- `), check);
@@ -90,13 +100,14 @@ for (const [label, file] of Object.entries(files)) {
   });
 }
 
-test("this repository's actions open the contract test checkout in a Node 24 guest", t => {
+test("this repository's actions forward ports automatically, let Fabric pick the image and run the contract test", t => {
   const file = files["t3.json"];
   const base = scratch(t);
   const fabric = join(base, "fabric");
   const withStub = log => { stub(fabric, log); return { FABRIC: fabric }; };
+  assert.match(run(file, "Fabric setup", base, withStub).calls[0], /^dev t3-\S+ --setup --forward auto --idle-timeout 30m$/);
   const [open] = run(file, "Fabric shell", base, withStub).calls;
-  assert.match(open, /^dev t3-\S+ --image node:24-bookworm --idle-timeout 30m$/);
+  assert.match(open, /^dev t3-\S+ --forward auto --idle-timeout 30m$/);
   const [check] = run(file, "Fabric check", base, withStub).calls;
   assert.match(check, / -- node --test packages\/contract\/test\/peer\.test\.ts$/);
 });
@@ -109,11 +120,11 @@ test("without FABRIC this repository's actions use the main checkout's build, al
   mkdirSync(worktree, { recursive: true });
   const built = join(project, "node_modules", ".bin", "fabric");
 
-  const fromWorktree = run(file, "Fabric stop", worktree, log => {
-    stub(built, log);
-    return { T3CODE_PROJECT_ROOT: project, T3CODE_WORKTREE_PATH: worktree };
-  });
+  const asT3 = log => { stub(built, log); return { T3CODE_PROJECT_ROOT: project, T3CODE_WORKTREE_PATH: worktree }; };
+  const fromWorktree = run(file, "Fabric stop", worktree, asT3);
   assert.match(fromWorktree.calls[0], /^env stop t3-feature-\d+$/);
+  const [, name] = /^env stop (\S+)$/.exec(fromWorktree.calls[0]);
+  assert.equal(run(file, "Fabric setup", worktree, asT3).calls[0], `dev ${name} --setup --forward auto --idle-timeout 30m`);
   assert.match(run(file, "Fabric stop", project, log => { stub(built, log); return {}; }).calls[0], /^env stop t3-project-\d+$/);
 });
 
@@ -124,7 +135,8 @@ test("without FABRIC the guide's example runs fabric from the PATH and forwards 
   const checkout = join(base, "web");
   mkdirSync(checkout);
   const fromPath = log => { stub(join(bin, "fabric"), log); return { PATH: `${bin}:${process.env.PATH}` }; };
-  assert.match(run(file, "Fabric shell", checkout, fromPath).calls[0], /^dev t3-web-\d+ --image \S+ --forward 5173 --idle-timeout 30m$/);
+  assert.match(run(file, "Fabric setup", checkout, fromPath).calls[0], /^dev t3-web-\d+ --setup --forward 5173 --idle-timeout 30m$/);
+  assert.match(run(file, "Fabric shell", checkout, fromPath).calls[0], /^dev t3-web-\d+ --forward 5173 --idle-timeout 30m$/);
 });
 
 test("the check action's test passes on plain Node in a copy with no installed packages", t => {

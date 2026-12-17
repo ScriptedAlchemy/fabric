@@ -73,6 +73,8 @@ function scripted(t, cpus, options) {
       },
       emit,
       raw: bytes => io.stdout(bytes),
+      admit: () => io.admitted(),
+      stderr: bytes => io.stderr(bytes),
       async exit(id, fields) {
         await emit({ t: "stats", id, ...stats });
         await emit({ t: "exit", id, ...fields });
@@ -516,14 +518,59 @@ test("a command's collected output stops at the cap and says so, and a slow call
   await span.close();
 });
 
-test("a span that fails to start fails each command passed to it", async t => {
+test("a span that fails to start with blank stderr keeps the original member error", async t => {
   const { members, span } = scripted(t, { alpha: 1, beta: 1 }, { session: true });
   const run = span.run(command);
-  members.get("beta").finish({ error: "no fit" });
+  const beta = members.get("beta");
+  await beta.stderr(Buffer.alloc(0));
+  await beta.stderr(Buffer.from(" \n"));
+  beta.finish({ error: "no fit" });
   const { exit, records } = await run;
-  assert.match(exit.error, /provider beta.*no fit/);
+  const error = `Span member beta on provider beta (${beta.provider.id}): no fit`;
+  assert.deepEqual(exit, { error });
   assert.deepEqual(records, []);
-  assert.match((await span.close()).error, /no fit/);
+  assert.equal((await span.close()).error, error);
+});
+
+test("span startup failure reports only the failed member's fragmented stderr", async t => {
+  for (const withDiagnostic of [false, true]) {
+    const seen = [];
+    const { members, span } = scripted(t, { alpha: 1, beta: 1 }, {
+      session: true,
+      ...(withDiagnostic && { diagnostic: (provider, bytes) => { seen.push([provider.name, Buffer.from(bytes)]); } }),
+    });
+    const [alpha, beta] = members.values();
+    beta.admit();
+    const unrelated = Buffer.from("alpha is ready\n");
+    await alpha.stderr(unrelated);
+    await alpha.hello();
+    const details = Buffer.from("fabric-span: could not open café\n");
+    const fragments = [details.subarray(0, -2), details.subarray(-2)];
+    for (const fragment of fragments) await beta.stderr(fragment);
+    const ready = span.ready();
+    const run = span.run(command);
+    beta.finish({ error: "exit 2" });
+    const error = `Span member beta on provider beta (${beta.provider.id}): exit 2\n${details.toString().trim()}`;
+    assert.deepEqual(await ready, { error });
+    assert.deepEqual(await run, { exit: { error }, records: [] });
+    assert.equal((await span.close()).error, error);
+    assert.equal(alpha.pending, 0);
+    assert.deepEqual(seen, withDiagnostic ? [["alpha", unrelated], ...fragments.map(bytes => ["beta", bytes])] : []);
+  }
+});
+
+test("span startup failure retains a bounded stderr tail and reports clipping", async t => {
+  const { members, span } = scripted(t, { alpha: 1 }, { session: true });
+  const alpha = members.get("alpha");
+  await alpha.stderr(Buffer.from(`discarded beginning\n${"x".repeat(8192)}`));
+  await alpha.stderr(Buffer.from("\nfabric-span: link setup failed\n"));
+  alpha.finish({ error: "exit 2" });
+  const { error } = await span.ready();
+  assert.match(error, /startup stderr truncated/);
+  assert.match(error, /fabric-span: link setup failed$/);
+  assert.doesNotMatch(error, /discarded beginning/);
+  assert.ok(Buffer.byteLength(error) < 8192);
+  assert.equal((await span.close()).error, error);
 });
 
 test("root input sends several ordered frames before the first transport acknowledgement", async t => {
@@ -685,20 +732,31 @@ test("a closed root stdout sends closed to the origin and the guest supplies the
 });
 
 test("a lost span member fails every outstanding process on it and cancels the run", async t => {
-  const { members, result } = scripted(t, { alpha: 1, beta: 2, gamma: 1 });
+  const outputs = [];
+  const { members, result } = scripted(t, { alpha: 1, beta: 2, gamma: 1 }, {
+    output: (fd, bytes) => { outputs.push([fd, bytes.toString()]); },
+  });
   const [alpha, beta, gamma] = members.values();
+  beta.admit();
+  await beta.stderr(Buffer.from("beta startup diagnostic\n"));
   await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
   await alpha.next();
   const root = await alpha.next();
+  const data = Buffer.from("command stderr\n");
+  await alpha.emit({ t: "out", id: root.id, fd: 2, data });
+  assert.deepEqual(await alpha.next(), { t: "credit", id: root.id, fd: 2, bytes: data.length });
   for (const id of [processId("first"), processId("second")]) {
     await alpha.emit(spawn(id, root.id));
     assert.equal((await beta.next()).id, id);
   }
-  beta.finish({ error: "connection reset" });
+  await beta.stderr(Buffer.from("beta runtime diagnostic\n"));
+  beta.finish({ error: "connection reset", outcome: "lost" });
   const failed = await result;
-  assert.match(failed.exit.error, /beta-linux.*provider beta \(SHA256:[0-9a-f]+\).*connection reset/);
+  assert.deepEqual(failed.exit, { error: `Span member beta-linux on provider beta (${beta.provider.id}): connection reset` });
+  assert.deepEqual(outputs, [[2, data.toString()]]);
   assert.deepEqual(await alpha.next(), { t: "exit", id: processId("first"), signal: 9, lost: true });
   assert.deepEqual(await alpha.next(), { t: "exit", id: processId("second"), signal: 9, lost: true });
+  assert.equal(gamma.pending, 0);
   assert.deepEqual(failed.records.map(record => record.id), [processId("first"), processId("second"), root.id]);
   assert.ok(failed.records.every(record => record.exit.error === failed.exit.error));
   t.diagnostic("the origin gets a signal exit for each dispatched process; receipts retain connection reset");

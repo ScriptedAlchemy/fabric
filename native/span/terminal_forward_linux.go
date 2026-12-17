@@ -7,15 +7,18 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
-	terminalForwardWindow = 64 << 10
-	terminalForwardChunk  = 32 << 10
-	terminalForwardLimit  = 64
+	terminalForwardWindow    = 64 << 10
+	terminalForwardChunk     = 32 << 10
+	terminalForwardLimit     = 64
+	terminalListenerInterval = 500 * time.Millisecond
 )
 
 type terminalRecords struct {
@@ -35,6 +38,12 @@ type terminalForwardRecord struct {
 	Kind    byte   `json:"kind"`
 	Data    []byte `json:"data,omitempty"`
 	Credit  uint32 `json:"credit,omitempty"`
+}
+
+type terminalPortsRecord struct {
+	Forward uint32   `json:"forward"`
+	Kind    byte     `json:"kind"`
+	Ports   []uint16 `json:"ports"`
 }
 
 type terminalForward struct {
@@ -57,6 +66,8 @@ type terminalForward struct {
 
 type terminalForwards struct {
 	records *terminalRecords
+	// session is the terminal's session ID when it offers automatic forwards, and 0 otherwise.
+	session int
 
 	mu     sync.Mutex
 	live   map[uint32]*terminalForward
@@ -70,6 +81,8 @@ func newTerminalForwards(records *terminalRecords) *terminalForwards {
 func (t *terminalForwards) frame(kind byte, payload []byte) error {
 	valid := false
 	switch kind {
+	case terminalForwardOpenAuto:
+		valid = t.session != 0 && len(payload) == 6 && binary.BigEndian.Uint16(payload[4:]) != 0
 	case terminalForwardOpen:
 		valid = len(payload) == 6 && binary.BigEndian.Uint16(payload[4:]) != 0
 	case terminalForwardData:
@@ -87,13 +100,13 @@ func (t *terminalForwards) frame(kind byte, payload []byte) error {
 	f := t.live[id]
 	refused := false
 	switch {
-	case kind == terminalForwardOpen:
+	case kind == terminalForwardOpen || kind == terminalForwardOpenAuto:
 		refused = f != nil || t.closed || len(t.live) == terminalForwardLimit
 		if !refused {
 			ctx, cancel := context.WithCancel(context.Background())
 			opened := &terminalForward{id: id, cancel: cancel, wake: sync.NewCond(&t.mu), credit: terminalForwardWindow}
 			t.live[id] = opened
-			go t.run(ctx, opened, binary.BigEndian.Uint16(body))
+			go t.run(ctx, opened, binary.BigEndian.Uint16(body), kind == terminalForwardOpenAuto)
 		}
 	case f == nil:
 	case kind == terminalForwardData:
@@ -129,7 +142,12 @@ func (t *terminalForwards) frame(kind byte, payload []byte) error {
 	return nil
 }
 
-func (t *terminalForwards) run(ctx context.Context, f *terminalForward, port uint16) {
+func (t *terminalForwards) run(ctx context.Context, f *terminalForward, port uint16, auto bool) {
+	// The listener may have closed, or another process may hold the port since the last scan.
+	if auto && !slices.Contains(sessionListenerPorts(t.session, port), port) {
+		t.fail(f)
+		return
+	}
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
 	if err != nil {
@@ -272,6 +290,38 @@ func (t *terminalForwards) close() {
 		t.retireLocked(f, true)
 	}
 	t.mu.Unlock()
+}
+
+func (t *terminalForwards) discover() (stop func()) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(terminalListenerInterval)
+		defer ticker.Stop()
+		var announced []uint16
+		for {
+			if ports := sessionListenerPorts(t.session, 0); !slices.Equal(ports, announced) {
+				t.announce(ports)
+				announced = ports
+			}
+			select {
+			case <-quit:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(quit)
+		<-done
+	})
+}
+
+func (t *terminalForwards) announce(ports []uint16) {
+	data, err := json.Marshal(terminalPortsRecord{Kind: terminalForwardPorts, Ports: append([]uint16{}, ports...)})
+	if err == nil {
+		t.records.Write(append(append([]byte{devTerminalRS}, data...), '\n'))
+	}
 }
 
 func (t *terminalForwards) emit(f *terminalForward, record terminalForwardRecord) bool {

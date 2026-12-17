@@ -6,7 +6,8 @@ Pick the workspace by where you want edits to land.
 
 | Workspace | Create it with | Edits land in |
 | --- | --- | --- |
-| Live checkout | `fabric dev` | The directory you ran it from |
+| Main checkout or ordinary directory | `fabric dev` | The directory you ran it from |
+| Linked Git worktree | `fabric dev` | A private Git import. Run `fabric env path NAME` to locate it. |
 | Private Git branch | `fabric env create pr-a --git . --base origin/main --fleet --image IMAGE` | A copy under your Fabric home on this machine. `fabric env path pr-a` prints it. |
 | Private copy of a directory | `fabric env create build --from .` | A copy under your Fabric home on this machine |
 | Empty | `fabric env create dev` | A new directory under your Fabric home on this machine |
@@ -75,9 +76,19 @@ If the owning machine's provider restarts or crashes, the session is lost. The n
 
 ## Work in a checkout
 
-`fabric dev` gives the selected guest **read-write access to the entire current directory**, including hidden files, credentials in the tree, Git metadata and ignored files. Only share trusted projects with trusted providers. Changes show up in your editor immediately. Keep host and guest package installations separate when they need different platforms. Use [a private Git workspace](#work-on-a-pr) for a linked worktree or a Linux dependency installation that could overwrite host files.
+In an ordinary directory or main checkout, `fabric dev` gives the selected guest **read-write access to the entire current directory**, including hidden files, credentials in the tree, Git metadata and ignored files. Changes show up in your editor immediately. Only share trusted projects with trusted providers.
 
-Type `exit` to end the shell. To run one command without a shell, use `fabric dev app -- sh check.sh`. The first invocation saves the image and resource settings read from [`fabric.ts`](project-commands.md#choose-providers-for-a-repository). Pass `--placement project` to apply and save its placement. Reopening the environment reuses the saved settings. From another directory on the same machine, use `fabric env shell app`. To register without starting, use `fabric env create app --live . --fleet`.
+In a linked Git worktree, Fabric [imports a private branch](#work-on-a-pr) once. Edits on each side stay separate. Run `fabric dev app --setup` to register either kind of workspace and print its path without booting a guest or installing packages. If the linked worktree is replaced or its branch or HEAD changes, use a new environment name. The earlier files remain at `fabric env path app`.
+
+### Choose a development image
+
+An explicit image wins. Otherwise Fabric reads the project files without executing them. A declared preparation command or a pinned Node package manager takes priority. With no preference, a single matching manifest and lockfile can select npm, pnpm, Yarn, Bun, Cargo, Go or Python. Python uses `pyproject.toml` with `requirements.txt`. If several toolchains match, Fabric keeps the stock guest. A custom image requires Docker on the submitting machine.
+
+Use `fabric dev app --prepare` to run the configured or inferred dependency command before the shell or a one-off command. This can execute project code and write to your workspace. Each explicit request runs it again. If preparation is ambiguous, declare `prepare` in [the project settings](project-commands.md). Network access still requires a separate opt-in. A failed preparation stops the command.
+
+For a single guest with an image or an explicit native backend, temporary directories and home use its private work disk. A guest file watcher can observe changes there. Stopping the guest discards those directories. Keep durable files under `/workspace`. For changes made on another machine to an exported tree, configure your watcher to poll.
+
+Type `exit` to end the shell. To run one command without a shell, use `fabric dev app -- sh check.sh`. The first invocation saves the image and resource settings read from [`fabric.ts`](project-commands.md#choose-providers-for-a-repository). Pass `--placement project` to apply and save its placement. Reopening the environment reuses the saved settings. From another directory on the same machine, use `fabric env shell app`. To register a fleet environment without starting, use `fabric dev app --setup --fleet`.
 
 - `fabric env list` shows live paths, private workspaces and the provider names for running sessions. Use `fabric explain JOB` to see which providers actually completed processes for a command. `fabric env path app` prints the owner's path.
 - `fabric env stop app` releases the guest. The next command boots a fresh one with the same files. Open terminals, background processes, guest RAM and temporary files end at stop. Provider runtime limits still apply while the guest is busy.
@@ -122,10 +133,12 @@ Each `--output` is a relative file path outside `.git`. Two outputs cannot diffe
 
 `--forward PORT` or `--forward LOCAL:GUEST` on `fabric dev` or `fabric env create` saves a TCP forward with the environment. Repeat the option for more ports. Set forwards when you create the environment. Reopening it with different forwards is refused.
 
+Use `fabric dev app --forward auto` to discover servers started in the interactive shell. Open the URL Fabric prints, including after you reattach. It checks about twice a second and forwards up to 32 unprivileged TCP ports (1024 and above) owned by the shell session and reachable over IPv4 loopback. If the same port is busy on the host, Fabric picks a free local port. Manual mappings take precedence. Closing a server removes its automatic mapping.
+
 - The host end listens on `127.0.0.1:LOCAL` on the machine that owns the environment. Other machines cannot connect, and no provider opens a new external port.
 - Each connection reaches `127.0.0.1:GUEST` inside the guest over IPv4. A server that listens only on `::1` does not answer.
 - Forwards run while an interactive shell is alive, attached or detached. They close when the shell exits or the guest stops. `fabric env exec` and a piped shell forward nothing.
-- If a host port is already in use, the shell does not start and the error names the port.
+- If a manually requested host port is already in use, the shell does not start and the error names the port.
 - One shell carries at most 64 connections at a time.
 
 ## Send CUDA work from the shell

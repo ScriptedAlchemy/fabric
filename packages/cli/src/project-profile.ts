@@ -93,14 +93,14 @@ function projectPlacement(value: unknown): ProjectPlacement {
   throw new UsageError('fabric.ts placement must be "fleet", "auto", { on: "NAME" }, { requires: ["arm"] } or { span: ["NAME", "NAME2"] }.');
 }
 
-interface Config extends GuestSize {
+export interface ProjectConfig extends GuestSize {
   image?: string;
   prepare?: Command;
   placement?: ProjectPlacement;
   cache?: true;
 }
 
-export async function projectConfig(directory: string): Promise<Config> {
+export async function projectConfig(directory: string): Promise<ProjectConfig> {
   const source = await projectFile(directory, "fabric.ts");
   if (source === undefined) return {};
   const { project: data, task } = fabricDeclarations("fabric.ts", source);
@@ -108,7 +108,7 @@ export async function projectConfig(directory: string): Promise<Config> {
     if (task) return {};
     throw new UsageError("fabric.ts needs an export const project or export const task declaration.");
   }
-  const config: Config = {};
+  const config: ProjectConfig = {};
   for (const [key, value] of Object.entries(data)) {
     if (key === "image") {
       if (typeof value !== "string" || !value || /[\s\0]/.test(value)) throw new UsageError("fabric.ts needs a valid image reference.");
@@ -134,17 +134,11 @@ export async function projectConfig(directory: string): Promise<Config> {
   return config;
 }
 
-async function dependencyCommand(directory: string, tool: string): Promise<Command | undefined> {
-  const has = (file: string) => regular(join(directory, file));
-  if (tool === "cargo" && await has("Cargo.toml")) return await has("Cargo.lock") ? ["cargo", "fetch", "--locked"] : ["cargo", "fetch"];
-  if (tool === "go" && await has("go.mod")) return ["go", "mod", "download"];
-  if (["python", "python3", "pip", "pip3"].includes(tool) && await has("requirements.txt")) {
-    return ["python3", "-m", "pip", "install", "--target", "/workspace/.fabric-python", "-r", "requirements.txt"];
-  }
-  if (!["node", "npm", "yarn", "pnpm", "bun"].includes(tool)) return;
-  const project = await nodeProject(directory);
-  if (!project) return;
-  const { pkg, pinned, managers } = project;
+const cargoFetch: Command = ["cargo", "fetch", "--locked"];
+const goDownload: Command = ["go", "mod", "download"];
+const pythonInstall: Command = ["python3", "-m", "pip", "install", "--target", "/workspace/.fabric-python", "-r", "requirements.txt"];
+
+function nodeDependencyCommand({ pkg, pinned, managers }: NonNullable<Awaited<ReturnType<typeof nodeProject>>>, tool: string): Command {
   if (tool === "node" && !pinned && managers.size > 1) throw new UsageError("Multiple lockfiles. Name the package manager in fabric prepare.");
   const manager = tool === "node" ? pinned ?? [...managers][0] ?? "npm" : tool;
   const frozen = managers.has(manager);
@@ -154,6 +148,55 @@ async function dependencyCommand(directory: string, tool: string): Promise<Comma
     return frozen ? ["yarn", "install", classic ? "--frozen-lockfile" : "--immutable"] : ["yarn", "install"];
   }
   return frozen ? [manager, "install", "--frozen-lockfile"] : [manager, "install"];
+}
+
+async function dependencyCommand(directory: string, tool: string): Promise<Command | undefined> {
+  const has = (file: string) => regular(join(directory, file));
+  if (tool === "cargo" && await has("Cargo.toml")) return await has("Cargo.lock") ? [...cargoFetch] : ["cargo", "fetch"];
+  if (tool === "go" && await has("go.mod")) return [...goDownload];
+  if (["python", "python3", "pip", "pip3"].includes(tool) && await has("requirements.txt")) return [...pythonInstall];
+  if (!["node", "npm", "yarn", "pnpm", "bun"].includes(tool)) return;
+  const project = await nodeProject(directory);
+  if (project) return nodeDependencyCommand(project, tool);
+}
+
+function projectArgv(command: Command, inferredImage: boolean): Command {
+  return inferredImage && (command[0] === "pnpm" || command[0] === "yarn") ? ["corepack", ...command] : command;
+}
+
+export async function developmentProfile(directory: string, profile: ProjectConfig | undefined): Promise<{
+  image?: string;
+  prepare?: Command;
+  tool?: string;
+}> {
+  const configured = profile?.image;
+  const withTool = (tool: string, prepare?: Command) => {
+    const image = configured ?? images.get(tool);
+    return { tool, ...(image && { image }), ...(prepare && { prepare: projectArgv(prepare, image === images.get(tool)) }) };
+  };
+  if (profile?.prepare) return withTool(profile.prepare[0], profile.prepare);
+
+  const node = await nodeProject(directory);
+  if (node?.pinned) {
+    const manager = node.pinned;
+    return withTool(manager, node.managers.has(manager) ? nodeDependencyCommand(node, manager) : undefined);
+  }
+
+  const candidates: Command[] = [];
+  const has = (file: string) => regular(join(directory, file));
+  for (const [manifest, lockfile, command] of [
+    ["pyproject.toml", "requirements.txt", pythonInstall],
+    ["Cargo.toml", "Cargo.lock", cargoFetch],
+    ["go.mod", "go.sum", goDownload],
+  ] as const) {
+    if (await has(manifest) && await has(lockfile)) candidates.push([...command]);
+  }
+  if (node && node.managers.size === 1) candidates.push(nodeDependencyCommand(node, "node"));
+  if ((node?.managers.size ?? 0) <= 1 && candidates.length === 1) {
+    const prepare = candidates[0]!;
+    return withTool(prepare[0], prepare);
+  }
+  return configured ? { image: configured } : {};
 }
 
 // Dependency downloads must outlive the disposable guest that ran prepare.
@@ -172,7 +215,7 @@ export async function resolveProjectProfile(directory: string, command: Command,
   const tool = selected[0];
   const inferred = !explicitRuntime && !configured;
   const image = explicitRuntime ? undefined : configured ?? images.get(tool);
-  const argv: Command = inferred && (tool === "pnpm" || tool === "yarn") ? ["corepack", ...selected] : selected;
+  const argv = projectArgv(selected, inferred);
   const reason = configured && !explicitRuntime ? "Using the image in fabric.ts." :
     image ? `${tool} selects ${image}.` : undefined;
   return { ...settings, image, argv, reason, program: tool, env: inferred ? dependencyPaths(tool, settings.cache) : undefined };

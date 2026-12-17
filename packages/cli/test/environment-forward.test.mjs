@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { PassThrough, Writable } from "node:stream";
@@ -43,11 +43,11 @@ async function* packets(source) {
   assert.equal(bytes.length, 0);
 }
 
-async function relay(t) {
+async function relay(t, onAutoForward) {
   const port = await freePort();
   const controller = new AbortController();
   const sent = new PassThrough();
-  const tunnel = await shellForward([{ local: port, guest: 5173 }], frame => { sent.write(frame); }, controller.signal);
+  const tunnel = await shellForward([{ local: port, guest: 5173 }], frame => { sent.write(frame); }, controller.signal, onAutoForward);
   t.after(async () => { controller.abort(); sent.destroy(); await tunnel.close(); });
   const packet = packets(sent);
   const next = async () => {
@@ -172,8 +172,83 @@ test("the forwarding session admits 64 sockets and another after a reset", async
   assert.equal(opened.includes(replacement.id), false);
 });
 
-for (const dispatch of [false, true]) {
-  test('forwarding survives detachment in ' + (dispatch ? 'dev-terminal' : 'terminal') + ' and keeps frames out of the shell log', {
+test("automatic forwarding validates snapshots, falls back on a busy port, and preserves manual streams", async t => {
+  const [occupied, busy] = await bind();
+  t.after(() => occupied.close());
+  const events = new EventEmitter();
+  const announcements = [];
+  const { controller, tunnel, client, next } = await relay(t, (guest, local) => {
+    if (local === undefined) return;
+    announcements.push({ guest, local });
+    events.emit("mapped", guest, local);
+  });
+  const transient = await freePort();
+  const snapshot = ports => guestRecord(0, 11, { ports });
+  const wanted = [...new Set([5173, busy])].sort((a, b) => a - b);
+  const mapped = once(events, "mapped");
+  const report = snapshot(wanted);
+  assert.deepEqual(tunnel.stderr(Buffer.concat([snapshot([transient]), snapshot([]), report.subarray(0, 5)])), Buffer.alloc(0));
+  const plain = Buffer.from("shell stderr\n");
+  assert.deepEqual(tunnel.stderr(Buffer.concat([report.subarray(5), plain])), plain);
+  const [guest, local] = await mapped;
+  assert.equal(guest, busy);
+  assert.notEqual(local, busy);
+
+  const automatic = connect({ host: "127.0.0.1", port: local });
+  t.after(() => automatic.destroy());
+  const opened = await next();
+  const port = Buffer.alloc(2);
+  port.writeUInt16BE(busy);
+  assert.deepEqual(opened, { kind: 12, id: opened.id, data: port });
+
+  const manual = client();
+  const manualOpen = await next();
+  assert.equal(manualOpen.kind, 6);
+  for (const invalid of [
+    snapshot([65536]), snapshot([1023]), snapshot([5000.5]), snapshot(["5000"]),
+    snapshot([5000, 5000]), snapshot([5001, 5000]), snapshot(Array.from({ length: 33 }, (_, i) => i + 6000)),
+    guestRecord(0, 11, { ports: [], extra: true }), guestRecord(0, 11, { ports: null }),
+    snapshot(wanted),
+  ]) {
+    assert.deepEqual(tunnel.stderr(invalid), Buffer.alloc(0));
+  }
+  automatic.write("still mapped");
+  assert.deepEqual(await next(), { kind: 7, id: opened.id, data: Buffer.from("still mapped") });
+  assert.deepEqual(announcements, [{ guest, local }]);
+
+  const ended = once(automatic, "end");
+  automatic.resume();
+  tunnel.stderr(snapshot([]));
+  assert.deepEqual(await next(), { kind: 9, id: opened.id, data: Buffer.alloc(0) });
+  await ended;
+  const replacement = await shellForward([{ local, guest: 4 }], assert.fail, t.signal);
+  await replacement.close();
+  manual.write("manual remains");
+  assert.deepEqual(await next(), { kind: 7, id: manualOpen.id, data: Buffer.from("manual remains") });
+
+  const returned = once(events, "mapped");
+  tunnel.stderr(Buffer.concat([snapshot([transient]), snapshot([]), snapshot([transient])]));
+  assert.deepEqual(await returned, [transient, transient]);
+  const beforeAbort = connect({ host: "127.0.0.1", port: transient });
+  t.after(() => beforeAbort.destroy());
+  assert.equal((await next()).kind, 12);
+  assert.deepEqual(announcements, [{ guest, local }, { guest: transient, local: transient }]);
+  const aborted = once(beforeAbort, "end");
+  beforeAbort.resume();
+  controller.abort();
+  await tunnel.close();
+  await aborted;
+  const rebound = await shellForward([{ local: transient, guest: 4 }], assert.fail, t.signal);
+  await rebound.close();
+});
+
+for (const { dispatch, autoForward, providerLoss } of [
+  { dispatch: false, autoForward: false }, { dispatch: true, autoForward: false },
+  { dispatch: false, autoForward: true }, { dispatch: true, autoForward: true, providerLoss: true },
+]) {
+  const mode = dispatch ? "dev-terminal" : "terminal";
+  const loss = providerLoss ? " and cleans up after provider loss" : "";
+  test(`${autoForward ? "automatic and manual" : "manual"} forwarding survives detachment in ${mode}${loss}`, {
     skip: unixSocketUnavailable,
   }, async t => {
     const port = await freePort();
@@ -181,15 +256,18 @@ for (const dispatch of [false, true]) {
     t.after(() => rm(home, { recursive: true, force: true }));
     const path = entryPath(home, "forward");
     const { id } = await createEntry(path, "environment", {
-      backend: "native-vm", forwards: [{ local: port, guest: 5173 }], ...(dispatch && { dispatch }),
+      backend: "native-vm", forwards: [{ local: port, guest: 5173 }], ...(dispatch && { dispatch }), ...(autoForward && { autoForward }),
     }, t.signal);
     const controller = new AbortController();
     const first = new AbortController();
+    const dimensions = ["24", "80", "xterm"];
     const ready = Promise.withResolvers(), started = Promise.withResolvers(), exited = Promise.withResolvers();
+    const ended = Promise.withResolvers();
     const serving = serveEnvironment(path, id, controller.signal, async () => ({
+      ended: ended.promise,
       async run(command, args, io) {
         assert.equal(command, "/run/fabric-span/agent");
-        assert.equal(args[0], dispatch ? "dev-terminal" : "terminal");
+        assert.deepEqual(args, [mode, ...(autoForward ? ["--forward-auto"] : []), ...dimensions, "/bin/sh", "-i"]);
         started.resolve(io);
         await exited.promise;
         return { exitCode: 0, processes: [], signal: null };
@@ -197,17 +275,27 @@ for (const dispatch of [false, true]) {
     }), ready.resolve);
     serving.catch(() => {});
     const call = (action, signal, ...args) => requestEnvironment(path, id, action, signal, ...args);
-    const dimensions = ["24", "80", "xterm"];
     const initialInput = new PassThrough();
     const output = [], log = [];
-    const stderr = new Writable({ write(bytes, _, done) { output.push(Buffer.from(bytes)); done(); } });
+    const announced = Promise.withResolvers(), replayed = Promise.withResolvers();
+    let noticeCount = 0;
+    const stderr = new Writable({ write(bytes, _, done) {
+      output.push(Buffer.from(bytes));
+      const match = /http:\/\/127[.]0[.]0[.]1:(\d+)/.exec(bytes.toString());
+      if (match && ++noticeCount === 1) announced.resolve({ notice: bytes.toString(), local: Number(match[1]) });
+      if (bytes.toString().includes("kept")) replayed.resolve();
+      done();
+    } });
     const job = { update() {}, exited() {}, output(bytes) { log.push(Buffer.from(bytes)); } };
-    let socket;
+    let socket, automatic;
     try {
       await Promise.race([ready.promise, serving]);
       const initial = call("shell", first.signal, dimensions, initialInput, stderr, stderr, job);
       initial.catch(() => {});
       const io = await Promise.race([started.promise, initial, serving]);
+      const autoPort = await freePort();
+      await io.onStderr(guestRecord(0, 11, { ports: [autoPort] }));
+      const discovery = autoForward ? await Promise.race([announced.promise, initial, serving]) : undefined;
       first.abort(shellDetached);
       assert.equal(await initial, 0);
       await call("ready", t.signal);
@@ -223,17 +311,42 @@ for (const dispatch of [false, true]) {
       await io.onStderr(Buffer.from("kept\n"));
       assert.deepEqual((await data)[0], reply);
       assert.equal((await toGuest.next()).value.kind, 10);
+      if (discovery) {
+        assert.match(discovery.notice, new RegExp(`guest port ${autoPort}\\b`));
+        automatic = connect({ host: "127.0.0.1", port: discovery.local });
+        const autoOpen = (await toGuest.next()).value;
+        assert.equal(autoOpen.kind, 12);
+        assert.equal(autoOpen.data.readUInt16BE(0), autoPort);
+      } else {
+        const unclaimed = await shellForward([{ local: autoPort, guest: 4 }], assert.fail, t.signal);
+        await unclaimed.close();
+      }
 
       const reattached = call("shell", t.signal, dimensions, undefined, stderr, stderr, job);
       reattached.catch(() => {});
       assert.deepEqual((await io.stdin[Symbol.asyncIterator]().next()).value, terminalResize(24, 80));
+      await Promise.race([replayed.promise, reattached, serving]);
+      const sockets = [socket, automatic].filter(Boolean).map(socket => {
+        const closed = once(socket, "end");
+        socket.resume();
+        return closed;
+      });
+      if (providerLoss) ended.resolve();
       exited.resolve();
-      assert.equal(await reattached, 0);
-      assert.equal(Buffer.concat(output).toString(), "agent stderr: kept\n");
-      assert.equal(Buffer.concat(log).toString(), "agent stderr: kept\n");
-      const replacement = await shellForward([{ local: port, guest: 4 }], assert.fail, t.signal);
+      if (providerLoss) {
+        await assert.rejects(reattached, /could not confirm exit/);
+        await serving;
+      } else assert.equal(await reattached, 0);
+      await Promise.all(sockets);
+      const notice = discovery?.notice ?? "";
+      const expected = notice + notice + "agent stderr: kept\n";
+      assert.equal(Buffer.concat(output).toString(), expected);
+      assert.equal(Buffer.concat(log).toString(), expected);
+      const replacement = await shellForward(
+        [{ local: port, guest: 4 }, ...(discovery ? [{ local: discovery.local, guest: 5 }] : [])], assert.fail, t.signal);
       await replacement.close();
     } finally {
+      automatic?.destroy();
       socket?.destroy();
       initialInput.destroy();
       first.abort();

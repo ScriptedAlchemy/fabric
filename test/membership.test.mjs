@@ -44,7 +44,7 @@ async function directory(t) {
 }
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
-  readAvailableMemoryMiB = () => 8192, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
+  readAvailableMemoryMiB = () => 8192, hostCpuPercent, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
 } = {}) {
   const { id } = key;
   let address;
@@ -59,7 +59,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: guestArchitecture(process.arch), architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, freeCores: cpus, freeSlots: cpus,
+    offer: () => ({ provider: id, hostCpuPercent, freeCores: cpus, freeSlots: cpus,
       freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
@@ -392,6 +392,32 @@ test("a joined provider admits its own workspace commands without a local approv
   assert.deepEqual([(await done.ended).status, (await done.ended).exitCode], ["done", 0]);
   assert.equal(await authority.revoke(destination.key.id), true);
   assert.equal((await submit(own, destination.peer.address, token, workspaceJob)).status, 401);
+});
+
+test("a discovery timeout clears on refusal, recovery or removal", async t => {
+  const { reader } = await enrollment(t);
+  let failure = new DOMException("probe deadline", "TimeoutError");
+  let enrolled = true;
+  const registry = new ProviderRegistry({ client: { ...reader,
+    providers: () => enrolled ? reader.providers() : Promise.resolve([]),
+    grant(...args) {
+      if (failure) throw failure;
+      return reader.grant(...args);
+    },
+  } });
+  const timeout = async () => { await registry.refresh(); return registry.discoveryTimedOut; };
+  assert.equal(await timeout(), true);
+  failure = new Error("permission denied");
+  assert.equal(await timeout(), false);
+  failure = new Error("request stopped", { cause: new DOMException("probe deadline", "TimeoutError") });
+  assert.equal(await timeout(), true);
+  failure = undefined;
+  assert.equal(await timeout(), false);
+  assert.equal(registry.list()[0].state, "ready");
+  failure = new DOMException("probe deadline", "TimeoutError");
+  assert.equal(await timeout(), true);
+  enrolled = false;
+  assert.equal(await timeout(), false);
 });
 
 test("registry adds late peers and retains unreachable owners and conflicts", async t => {
@@ -1051,6 +1077,25 @@ test("fleet scheduleMany notifies refusals and queue expiry while an accepted gu
   const results = await batch;
   assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, "done"], [1, "refused"], [2, "queued"]]);
   assert.deepEqual(notifications, [results[1], results[2], results[0]]);
+});
+
+test("a contested admission turn waits for an idle host before spilling onto a saturated one", async t => {
+  const { reader, seed, member } = await enrollment(t, { cpus: 2, hostCpuPercent: 100 });
+  const quiet = await member("quiet", ["guest-jobs"], {}, { cpus: 2, hostCpuPercent: 5 });
+  let turns = 0;
+  const admission = {
+    select(_job, _targets, _fits, place) {
+      if (++turns === 1) {
+        assert.equal(place(new Set([quiet.key.id])), undefined);
+        return;
+      }
+      return { placement: place(new Set()), release: async () => {} };
+    },
+  };
+  const [result] = await pool(reader).schedule([guest()], { admission, signal: t.signal });
+  assert.equal(result.outcome.status, "done");
+  assert.deepEqual(seed.runs, []);
+  assert.deepEqual(quiet.peer.runs, ["fixture"]);
 });
 
 test("project admission releases its turn while the accepted guest is still running", { skip: unixSocketUnavailable }, async t => {

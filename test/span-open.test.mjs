@@ -219,6 +219,32 @@ test("a span that names no providers takes the ready ones in name order, whateve
   assert.deepEqual(await ids(["B", "A"]), ["B", "A"], "named providers keep the caller's order");
 });
 
+test("initial placement refreshes a timed-out discovery only when no usable offer arrived", async () => {
+  const ready = { state: "ready", capabilities: { id: "A", name: "alpha", backends: [{ kind: "wasm" }] } };
+  const quiet = { state: "ready", capabilities: { id: "M", name: "submitter", backends: [] } };
+  const missing = { state: "unreachable", id: "B", name: "beta", why: "probe expired" };
+  let probes = 0;
+  let views = [quiet, missing];
+  const registry = {
+    refresh: async () => { if (++probes === 2) views = [quiet, ready]; },
+    list: () => views,
+    discoveryTimedOut: true,
+  };
+  const select = () => selectSpanProviders({ pool: { registry } });
+  assert.deepEqual(await select(), [ready]);
+  assert.equal(probes, 2);
+  views = [ready, missing];
+  assert.deepEqual(await select(), [ready]);
+  assert.equal(probes, 3);
+  registry.discoveryTimedOut = false;
+  views = [quiet, missing];
+  await assert.rejects(select(), /beta.*probe expired/);
+  assert.equal(probes, 4);
+  registry.discoveryTimedOut = true;
+  await assert.rejects(select(), /No Fabric providers are ready/);
+  assert.equal(probes, 6);
+});
+
 test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
   const offers = [{ kind: "native-vm" }, { kind: "wasm" }];
   const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers, architecture: "arm64" } },

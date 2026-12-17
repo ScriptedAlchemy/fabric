@@ -78,12 +78,19 @@ func sealRoot(ctx context.Context, shared, home string, diskScratch bool) error 
 		}
 		dirs[i][1] = target
 	}
-	published, err := initializeSharedSeeds(ctx, shared, dirs)
-	if err != nil {
-		return fmt.Errorf("initialize shared directories: %w", err)
+	var published string
+	if shared != "" {
+		var err error
+		published, err = initializeSharedSeeds(ctx, shared, dirs)
+		if err != nil {
+			return fmt.Errorf("initialize shared directories: %w", err)
+		}
 	}
 	for _, dir := range dirs {
-		source := filepath.Join(published, dir[0])
+		source := dir[1]
+		if shared != "" {
+			source = filepath.Join(published, dir[0])
+		}
 		if err := syscall.Mount(source, dir[1], "", syscall.MS_BIND, ""); err != nil {
 			return fmt.Errorf("bind %s over %s: %w", source, dir[1], err)
 		}

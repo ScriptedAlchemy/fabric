@@ -27,6 +27,8 @@ const (
 	terminalForwardFIN
 	terminalForwardReset
 	terminalForwardCredit
+	terminalForwardPorts
+	terminalForwardOpenAuto
 	terminalFrameLimit = 64 << 10
 )
 
@@ -96,7 +98,7 @@ func terminalInput(input io.Reader, master *os.File, dev *devTerminal, forwards 
 				return err
 			}
 			dev.reply(header, payload)
-		case terminalForwardOpen, terminalForwardData, terminalForwardFIN, terminalForwardReset, terminalForwardCredit:
+		case terminalForwardOpen, terminalForwardData, terminalForwardFIN, terminalForwardReset, terminalForwardCredit, terminalForwardOpenAuto:
 			n := binary.BigEndian.Uint32(header[1:])
 			if n < 4 || n > 4+terminalForwardChunk {
 				return fmt.Errorf("invalid terminal forward size %d", n)
@@ -149,6 +151,10 @@ func terminalOutput(output io.Writer, master, exited *os.File) error {
 }
 
 func terminal(args []string, input io.Reader, output io.Writer, records *terminalRecords, dev *devTerminal) (int, error) {
+	auto := len(args) > 0 && args[0] == "--forward-auto"
+	if auto {
+		args = args[1:]
+	}
 	if len(args) < 4 {
 		return 2, errors.New("terminal requires rows, columns, TERM and a command")
 	}
@@ -186,6 +192,11 @@ func terminal(args []string, input io.Reader, output io.Writer, records *termina
 	// Only host input controls forwards, so they end with it or with the command.
 	forwards := newTerminalForwards(records)
 	defer forwards.close()
+	stopDiscovery := func() {}
+	if auto {
+		forwards.session = cmd.Process.Pid
+		stopDiscovery = forwards.discover()
+	}
 	inputFailed := make(chan error, 1)
 	go func() {
 		err := terminalInput(input, master, dev, forwards)
@@ -207,6 +218,7 @@ func terminal(args []string, input io.Reader, output io.Writer, records *termina
 		cmd.Process.Kill()
 	}
 	err = <-status
+	stopDiscovery()
 	if outputErr != nil {
 		return 1, outputErr
 	}

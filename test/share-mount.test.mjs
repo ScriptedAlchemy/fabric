@@ -246,6 +246,35 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   await delay(50);
   assert.deepEqual(runs, ["cat", "cat"]);
 
+  const registry = new ProviderRegistry({ client: reader });
+  const list = registry.list.bind(registry);
+  registry.list = () => list().filter(view => view.capabilities?.id !== seedKey.id);
+  const owner = new EnrolledProviderPool(registry, reader, seedKey, seedAddress);
+  const [local, denied] = await owner.schedule([runner, outsider].map(peer => ({
+    ...mounted, where: { kind: "provider", id: peer.address.id },
+  })), { localExports: new Set(["fixtures"]), deadlineMs: 10_000 });
+  assert.equal(local.outcome.status, "done", JSON.stringify(local));
+  assert.equal(local.outcome.stdout, "hello\n");
+  assert.equal(denied.outcome.status, "refused");
+  assert.equal(denied.outcome.reason.kind, "mount-denied");
+  assert.deepEqual(runs, ["cat", "cat", "cat"]);
+
+  let attempts = 0;
+  files.route = async (request, response, path) => {
+    if (path === "/v1/files/grants" && ++attempts === 1) {
+      await once(response, "close");
+      return;
+    }
+    return route(request, response, path);
+  };
+  const [recovered] = await owner.schedule([{ ...mounted, where: { kind: "provider", id: runner.address.id } }],
+    { localExports: new Set(["fixtures"]), signal: t.signal });
+  assert.equal(recovered.outcome.status, "done", JSON.stringify(recovered));
+  assert.equal(attempts, 2);
+  assert.equal(recovered.refusals[0].state, "pre-dispatch");
+  assert.deepEqual(runs, ["cat", "cat", "cat", "cat"]);
+  files.route = route;
+
   // With every provider that may mount full, the job waits and the queue deadline says why each provider did not take it.
   runner.occupy();
   const [queued] = await pool.schedule([{ ...mounted, where: { kind: "any" } }], { deadlineMs: 750 });
@@ -254,7 +283,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.match(why("outsider"), /May not mount the job's exports/);
   assert.match(why("runner"), /0 free slots/);
   assert.match(why("seed"), /0 free slots/);
-  assert.deepEqual(runs, ["cat", "cat"]);
+  assert.deepEqual(runs, ["cat", "cat", "cat", "cat"]);
 });
 
 test("installed fabric share under --allow OTHER serves the exporter too, in a batch and in fabric run --preset fleet", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {

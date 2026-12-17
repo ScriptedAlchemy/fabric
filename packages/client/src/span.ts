@@ -214,6 +214,7 @@ export interface Span {
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const now = () => performance.timeOrigin + performance.now();
 const label = (member: Member) => `member ${member.hello?.member ?? member.provider.name} on provider ${member.provider.name} (${member.provider.id})`;
+const startupStderrBytes = 4096;
 
 export function startSpan(options: SpanOptions): Span {
   const { providers, agent, submit, diagnostic } = options;
@@ -232,6 +233,7 @@ export function startSpan(options: SpanOptions): Span {
   });
   const processes = new Map<string, Process>();
   const rootOwners = new Map<string, RootOwnership>();
+  const startupStderr = new Map<Member, { bytes: Buffer; length: number; truncated: boolean }>();
   const records: SpanProcessRecord[] = [];
   // Commands passed to run() whose roots have not exited. The span drains when close() was called and this is empty.
   const pending = new Set<Root>();
@@ -251,7 +253,10 @@ export function startSpan(options: SpanOptions): Span {
     fail(undefined, `Span timed out waiting for ${waiting} to send hello and establish provider links`);
   }, options.startupMs);
   const stopTimers = () => { clearTimeout(startupTimer); clearTimeout(drainTimer); };
-  signal.addEventListener("abort", stopTimers, { once: true });
+  signal.addEventListener("abort", () => {
+    stopTimers();
+    startupStderr.clear();
+  }, { once: true });
 
   function observeRouting() {
     options.routingObserver?.({ activeProcesses: processes.size, rootOwners: rootOwners.size });
@@ -440,9 +445,14 @@ export function startSpan(options: SpanOptions): Span {
 
   function fail(member: Member | undefined, detail: string) {
     if (phase === "failed" || signal.aborted) return;
+    const tail = phase === "starting" && member ? startupStderr.get(member) : undefined;
+    let error = member ? `Span ${label(member)}: ${detail}` : detail;
+    if (tail) {
+      const stderr = tail.bytes.toString("utf8", 0, tail.length).trim();
+      if (stderr) error += `\n${tail.truncated ? "[startup stderr truncated]\n" : ""}${stderr}`;
+    }
     phase = "failed";
     for (const root of pending) root.input.abort();
-    const error = member ? `Span ${label(member)}: ${detail}` : detail;
     const notices: Promise<void>[] = [];
     for (const [id, process] of [...processes]) {
       if (process.state !== "running" || process.target !== member) continue;
@@ -505,6 +515,7 @@ export function startSpan(options: SpanOptions): Span {
     if (frame.t === "hello" || frame.t === "links-ready") {
       if ([...members.values()].some(peer => !peer.hello || !peer.linksReady)) return;
       clearTimeout(startupTimer);
+      startupStderr.clear();
       phase = "running";
       relay(origin, capacity());
       ready.resolve();
@@ -642,7 +653,20 @@ export function startSpan(options: SpanOptions): Span {
           } catch (error) { fail(member, message(error)); }
         },
         async stderr(bytes) {
-          if (!diagnostic || signal.aborted) return;
+          if (signal.aborted) return;
+          if (phase === "starting" && bytes.length) {
+            let tail = startupStderr.get(member);
+            if (!tail) {
+              tail = { bytes: Buffer.allocUnsafe(startupStderrBytes), length: 0, truncated: false };
+              startupStderr.set(member, tail);
+            }
+            const start = Math.max(0, bytes.length - startupStderrBytes);
+            const retained = Math.min(tail.length, startupStderrBytes - (bytes.length - start));
+            if (retained < tail.length) tail.bytes.copyWithin(0, tail.length - retained, tail.length);
+            tail.truncated ||= start > 0 || retained < tail.length;
+            tail.length = retained + bytes.copy(tail.bytes, retained, start);
+          }
+          if (!diagnostic) return;
           try { await untilAbort(() => diagnostic(member.provider, bytes), signal); }
           catch (error) { if (!signal.aborted) fail(member, message(error)); }
         },

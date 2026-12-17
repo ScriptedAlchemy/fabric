@@ -456,6 +456,7 @@ async function launch({ command, args, home }: Launch) {
       });
     }
     const sampleCpu = hostCpuSampler();
+    using cpuInterval = setInterval(sampleCpu, 1000).unref();
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
       admissionRefusal: () => quietState(home)?.reason,

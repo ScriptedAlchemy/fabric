@@ -16,7 +16,7 @@ export function parseForward(value: string): PortForward {
   return { local, guest };
 }
 
-const Open = 6, Data = 7, Fin = 8, Reset = 9, Credit = 10;
+const Open = 6, Data = 7, Fin = 8, Reset = 9, Credit = 10, Ports = 11, OpenAuto = 12;
 const windowSize = 65536;
 const maxData = 32768;
 const maxConnections = 64;
@@ -28,22 +28,31 @@ function uint(value: unknown, max: number): value is number {
 }
 
 function frame(kind: number, id: number, data?: Buffer | number) {
-  const size = typeof data === "number" ? (kind === Open ? 2 : 4) : data?.length ?? 0;
+  const opens = kind === Open || kind === OpenAuto;
+  const size = typeof data === "number" ? (opens ? 2 : 4) : data?.length ?? 0;
   const out = Buffer.allocUnsafe(9 + size);
   out[0] = kind;
   out.writeUInt32BE(4 + size, 1);
   out.writeUInt32BE(id, 5);
   if (typeof data === "number") {
-    if (kind === Open) out.writeUInt16BE(data, 9);
+    if (opens) out.writeUInt16BE(data, 9);
     else out.writeUInt32BE(data, 9);
   } else if (data) out.set(data, 9);
   return out;
 }
 
+type Listener = {
+  guest: number;
+  kind: typeof Open | typeof OpenAuto;
+  server: Server;
+  stop: AbortController;
+  closing?: Promise<void>;
+};
+
 type Connection = {
   id: number;
   socket: Socket;
-  guest: number;
+  listener: Listener;
   opened: boolean;
   sending: boolean;
   sendCredit: number;
@@ -56,9 +65,12 @@ type Connection = {
   closed: boolean;
 };
 
-export async function shellForward(forwards: readonly PortForward[], send: (out: Buffer) => void | Promise<void>, signal: AbortSignal) {
+export async function shellForward(forwards: readonly PortForward[], send: (out: Buffer) => void | Promise<void>, signal: AbortSignal,
+  onAutoForward?: (guest: number, local?: number) => void) {
   signal.throwIfAborted();
-  const servers: Server[] = [];
+  const listeners = new Set<Listener>();
+  const auto = new Map<number, Listener>();
+  const manual = new Set(forwards.map(({ guest }) => guest));
   const connections = new Map<number, Connection>();
   let lastId = 0;
   let delivery = Promise.resolve();
@@ -66,13 +78,81 @@ export async function shellForward(forwards: readonly PortForward[], send: (out:
   let ready = false;
   const abort = addAbortListener(signal, () => { void close(); });
 
+  function listener(guest: number, kind: Listener["kind"]): Listener {
+    const server = createServer({ allowHalfOpen: true }, socket => accept(socket, owner));
+    const owner: Listener = { guest, kind, server, stop: new AbortController() };
+    listeners.add(owner);
+    return owner;
+  }
+
+  async function listen(owner: Listener, port: number) {
+    const listening = once(owner.server, "listening", { signal: owner.stop.signal });
+    owner.server.listen({ host: "127.0.0.1", port, exclusive: true });
+    await listening;
+    owner.stop.signal.throwIfAborted();
+  }
+
+  function retire(owner: Listener) {
+    if (owner.closing) return owner.closing;
+    owner.stop.abort();
+    owner.closing = new Promise<void>(resolve => owner.server.close(() => {
+      listeners.delete(owner);
+      resolve();
+    }));
+    for (const connection of connections.values()) {
+      if (connection.listener === owner) connection.socket.destroy();
+    }
+    return owner.closing;
+  }
+
   function close() {
     if (closing) return closing;
     abort[Symbol.dispose]();
-    closing = Promise.all(servers.map(server => new Promise<void>(resolve => server.close(() => resolve())))).then(() => {});
-    for (const connection of connections.values()) connection.socket.destroy();
+    closing = Promise.all(Array.from(listeners, retire)).then(() => {});
     connections.clear();
+    for (const guest of auto.keys()) onAutoForward?.(guest);
+    auto.clear();
     return closing;
+  }
+
+  async function openAuto(owner: Listener) {
+    try {
+      try { await listen(owner, owner.guest); }
+      catch (error) {
+        owner.stop.signal.throwIfAborted();
+        if (!isRecord(error) || error.code !== "EADDRINUSE") throw error;
+        await listen(owner, 0);
+      }
+    } catch {
+      if (auto.get(owner.guest) === owner) auto.delete(owner.guest);
+      await retire(owner);
+      return;
+    }
+    const address = owner.server.address();
+    if (address && typeof address !== "string") onAutoForward?.(owner.guest, address.port);
+  }
+
+  function updatePorts(ports: unknown) {
+    if (!onAutoForward || !Array.isArray(ports) || ports.length > 32) return;
+    const wanted = new Set<number>();
+    let previous = 1023;
+    for (const port of ports) {
+      if (!uint(port, 65535) || port <= previous) return;
+      previous = port;
+      if (!manual.has(port)) wanted.add(port);
+    }
+    for (const [guest, owner] of auto) {
+      if (wanted.has(guest)) continue;
+      auto.delete(guest);
+      void retire(owner);
+      onAutoForward(guest);
+    }
+    for (const guest of wanted) {
+      if (auto.has(guest)) continue;
+      const owner = listener(guest, OpenAuto);
+      auto.set(guest, owner);
+      void openAuto(owner);
+    }
   }
 
   function next(connection: Connection) {
@@ -90,7 +170,7 @@ export async function shellForward(forwards: readonly PortForward[], send: (out:
     if (socket.destroyed) return;
     if (!connection.opened) {
       connection.opened = true;
-      return frame(Open, id, connection.guest);
+      return frame(connection.listener.kind, id, connection.listener.guest);
     }
     if (connection.consumed) {
       const credit = connection.consumed;
@@ -121,17 +201,24 @@ export async function shellForward(forwards: readonly PortForward[], send: (out:
     }
     connection.sending = true;
     // Keep at most one queued frame per socket, including a socket waiting to send its final frame.
-    const sent = delivery.then(() => { if (!closing) return send(out); });
+    const sent = delivery.then(() => {
+      if (closing) return;
+      if (connection.listener.closing && out[0] !== Reset && out[0] !== Fin) {
+        if (out[0] === OpenAuto) connection.opened = false;
+        return;
+      }
+      return send(out);
+    });
     delivery = sent.catch(() => { void close(); });
     void sent.then(() => { connection.sending = false; pump(connection); }, () => {});
   }
 
-  function accept(socket: Socket, guest: number) {
-    if (!ready || closing || connections.size >= maxConnections || lastId === 0xffffffff) {
+  function accept(socket: Socket, listener: Listener) {
+    if (!ready || closing || listener.closing || connections.size >= maxConnections || lastId === 0xffffffff) {
       socket.destroy();
       return;
     }
-    const connection: Connection = { id: ++lastId, socket, guest, opened: false, sending: false,
+    const connection: Connection = { id: ++lastId, socket, listener, opened: false, sending: false,
       sendCredit: windowSize, receiveCredit: windowSize, consumed: 0, localEof: false, sentFin: false,
       receivedFin: false, reset: false, closed: false };
     connections.set(connection.id, connection);
@@ -146,11 +233,16 @@ export async function shellForward(forwards: readonly PortForward[], send: (out:
     const decoded = decodeJsonText(line.toString());
     if (!decoded.ok) return;
     const value = decoded.value;
-    if (!isRecord(value) || !uint(value.forward, lastId)) return;
+    if (!isRecord(value)) return;
+    const fields = Object.keys(value).length;
+    if (value.forward === 0 && value.kind === Ports && fields === 3) {
+      updatePorts(value.ports);
+      return;
+    }
+    if (!uint(value.forward, lastId)) return;
     const connection = connections.get(value.forward);
     if (!connection || connection.socket.destroyed) return;
     const { socket } = connection;
-    const fields = Object.keys(value).length;
     if (value.kind === Credit && fields === 3 && uint(value.credit, windowSize - connection.sendCredit)) {
       connection.sendCredit += value.credit;
       pump(connection);
@@ -225,12 +317,9 @@ export async function shellForward(forwards: readonly PortForward[], send: (out:
   }
 
   for (const { local, guest } of forwards) {
-    const server = createServer({ allowHalfOpen: true }, socket => accept(socket, guest));
-    servers.push(server);
+    const owner = listener(guest, Open);
     try {
-      const listening = once(server, "listening", { signal });
-      server.listen({ host: "127.0.0.1", port: local, exclusive: true });
-      await listening;
+      await listen(owner, local);
     } catch (error) {
       await close();
       signal.throwIfAborted();

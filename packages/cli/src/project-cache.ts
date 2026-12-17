@@ -26,6 +26,7 @@ export async function projectCacheEnv(directory: string, platform: `linux/${stri
   const project = await nodeProject(directory);
   // npm warns about store-dir, so only a pnpm project gets it.
   if (project && (project.pinned ? project.pinned === "pnpm" : project.managers.has("pnpm"))) {
+    env.npm_config_cache_dir = env.pnpm_config_cache_dir = `${root}/pnpm-cache`;
     env.npm_config_store_dir = env.pnpm_config_store_dir = `${root}/pnpm-store`;
   }
   return env;

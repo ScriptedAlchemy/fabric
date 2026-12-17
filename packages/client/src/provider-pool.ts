@@ -16,7 +16,7 @@ import { declaredLinks, transportCandidates } from "@fabric/contract/transports"
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
-import { providerIdentity } from "./discovery-registry.ts";
+import { providerIdentity, requestTimedOut } from "./discovery-registry.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
 import { stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
@@ -62,6 +62,8 @@ interface ScheduleOptions {
   onEvent?: (index: number, event: JobEvent) => unknown;
   onStdin?: (index: number, writer: PeerJobWriter) => void;
   admission?: FleetAdmission;
+  /** The submitter holds these publications open and restricts placement to their audience. Grants still come from the exporter. */
+  localExports?: ReadonlySet<ExportName>;
   /** Synchronously observes each terminal result, in completion order. Observer exceptions are ignored. */
   onSettled?: (job: ScheduledJob) => void;
 }
@@ -186,19 +188,17 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
     b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id));
   const first = ranked[0];
   if (first?.offer.hostCpuPercent === undefined) return first;
-  let preferred = first;
-  let busy = first.offer.hostCpuPercent;
-  const cached = holdsRoot(job, preferred.offer);
-  // Compare observed use within the same cache tier. With no sample from the capacity winner, keep that choice.
-  for (const candidate of ranked.slice(1)) {
-    if (holdsRoot(job, candidate.offer) !== cached) break;
-    const sample = candidate.offer.hostCpuPercent;
-    if (sample !== undefined && sample < busy) {
-      preferred = candidate;
-      busy = sample;
-    }
-  }
-  return preferred;
+  const sampled = ranked.filter(({ offer }) => offer.hostCpuPercent !== undefined);
+  const spare = sampled.filter(hasCpuRoom);
+  const candidates = spare.length ? spare : sampled;
+  const cached = holdsRoot(job, candidates[0]!.offer);
+  return candidates.reduce((best, candidate) => holdsRoot(job, candidate.offer) === cached &&
+    candidate.offer.hostCpuPercent! < best.offer.hostCpuPercent! ? candidate : best);
+}
+
+// Host CPU includes non-Fabric work. Free cores give a conservative estimate after reservations.
+function hasCpuRoom({ offer, cpus }: { offer: Offer; cpus: number }) {
+  return offer.hostCpuPercent !== undefined && offer.freeCores * (100 - offer.hostCpuPercent) >= cpus * 100;
 }
 
 const placeholder = parseJobId("00000000-0000-4000-8000-000000000000");
@@ -234,7 +234,7 @@ export class EnrolledProviderPool {
   #exports(names: readonly ExportName[]) {
     return Effect.suspend(() => {
       const key = this.#key;
-      const targets = this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
+      const targets = !names.length ? [] : this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
       return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
         Effect.catch(error => message(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
         Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow, snapshot: item.snapshot }))),
@@ -249,11 +249,13 @@ export class EnrolledProviderPool {
     });
   }
 
-  #mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId) {
-    return Effect.flatMap(this.#exports(mounts.map(mount => mount.export)), ({ key, exports }) => Effect.forEach(mounts, mount => {
+  #mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId, local?: ReadonlySet<ExportName>) {
+    const names = mounts.map(mount => mount.export).filter(name => !local?.has(name));
+    return Effect.flatMap(this.#exports(names), ({ key, exports }) => Effect.forEach(mounts, mount => {
       const exporter = exports.get(mount.export);
-      if (typeof exporter !== "object") return Effect.fail(unavailable(new Error(exporter ?? `unknown export ${mount.export}`)));
-      return request(stop => requestFileGrant(exporter.target, key, { export: mount.export, audience, job, mode: mount.mode,
+      const target = local?.has(mount.export) ? this.self : typeof exporter === "object" ? exporter.target : undefined;
+      if (!target) return Effect.fail(unavailable(new Error(typeof exporter === "string" ? exporter : `unknown export ${mount.export}`)));
+      return request(stop => requestFileGrant(target, key, { export: mount.export, audience, job, mode: mount.mode,
         ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
     }));
   }
@@ -303,9 +305,10 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, admission }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     if (admission && (jobs.length !== 1 || span)) throw new TypeError("A fleet admission turn needs one non-Span guest");
+    const local = this.self && localExports && new Set(localExports);
     const localLinks = this.self && declaredLinks(this.self);
     const imageOnly = rootRdma && rootBuilder && localLinks ? (offer: RootRdmaOffer, id: ProviderId) => {
       const target = this.registry.target(id);
@@ -406,10 +409,14 @@ export class EnrolledProviderPool {
       if (requested?.length) {
         const named = requested[0];
         if (!named) return yield* Effect.die(new Error("A mount is missing its export"));
-        const granted = yield* Effect.result(beforeDeadline(self.#mountGrants(requested, provider.id, id.value)));
+        const granted = yield* Effect.result(beforeDeadline(self.#mountGrants(requested, provider.id, id.value, local)));
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
-          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(granted.failure.cause) } });
+          const error = granted.failure.cause;
+          if (requestTimedOut(error)) {
+            return retry("pre-dispatch", `Timed out requesting a grant for ${named.export}`);
+          }
+          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(error) } });
         }
         if (Option.isNone(granted.success)) return park();
         grants = granted.success.value;
@@ -460,10 +467,13 @@ export class EnrolledProviderPool {
       // Attempts belong to this scope: the caller's abort interrupts them all, and a defect in one fails the schedule.
       const attempts = yield* FiberSet.make<void, never>();
       const failed = FiberSet.join(attempts);
-      const mounted = [...pending.values()].filter(work => work.job.mounts?.length);
+      const mounted = [...pending.values()].flatMap(work => {
+        const mounts = work.job.mounts?.filter(mount => !local?.has(mount.export));
+        return mounts?.length ? [{ work, job: { ...work.job, mounts } }] : [];
+      });
       if (mounted.length) {
-        const placements = yield* beforeDeadline(self.#mountPlacement(mounted.map(work => work.job), () => views().filter(ready)));
-        if (Option.isSome(placements)) mounted.forEach((work, at) => {
+        const placements = yield* beforeDeadline(self.#mountPlacement(mounted.map(entry => entry.job), () => views().filter(ready)));
+        if (Option.isSome(placements)) mounted.forEach(({ work }, at) => {
           const placed = placements.value[at];
           if (!placed) return;
           const { refusal, mountable } = placed;
@@ -495,11 +505,17 @@ export class EnrolledProviderPool {
                   const id = view.capabilities.id;
                   return coolingDown.has(id) || job.where.kind === "provider" && job.where.id !== id ? [] : [[id, view] as const];
                 }));
+                const preferred = place(coolingDown);
+                const spare = preferred && hasCpuRoom(preferred);
                 const { cpus, memoryMiB, architecture, backend, network, root } = job;
                 return admission.select({ cpus, memoryMiB, architecture, backend, network, root }, [...targets.keys()], (id, contender) => {
                   const view = targets.get(id);
                   return view !== undefined && fit(contender, view, view.offer).why === undefined;
-                }, blocked => place(new Set([...coolingDown, ...blocked])), remaining);
+                }, blocked => {
+                  if (!blocked.size) return preferred;
+                  const next = place(new Set([...coolingDown, ...blocked]));
+                  return next && spare && next.offer.hostCpuPercent !== undefined && !hasCpuRoom(next) ? undefined : next;
+                }, remaining);
               })();
               const placement = admission ? turn?.placement : place(coolingDown);
               if (!placement) continue;

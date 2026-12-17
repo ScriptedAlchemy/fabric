@@ -567,7 +567,7 @@ A native guest uses its own BusyBox to format a sparse file as ext2 and unpack t
 
 #### Work disks
 
-A native VM's private work disk holds its root overlay's writable layer. That layer includes `/tmp`, `/var/tmp`, `/run`, and the home directory unless a mount covers them. File data uses disk capacity. The host and guest still use reclaimable RAM to cache those files. `/dev/shm` uses guest RAM for explicit shared-memory IPC. In a [Span](span.md), `/tmp`, `/var/tmp`, and home are shared paths served by the exporting provider. Each member has its own `/dev/shm`. A native member also binds `/span-local` to its work disk's writable overlay for local IPC.
+A native VM's private work disk holds its root overlay's writable layer. That layer includes `/tmp`, `/var/tmp`, `/run`, and the home directory unless a mount covers them. File data uses disk capacity. The host and guest still use reclaimable RAM to cache those files. `/dev/shm` uses guest RAM for explicit shared-memory IPC. A single named environment with an image or an explicit native backend keeps its temporary directories and home on that private disk. In a distributed [Span](span.md), `/tmp`, `/var/tmp`, and home are shared paths served by the exporting provider. Each member has its own `/dev/shm`. A native member also binds `/span-local` to its work disk's writable overlay for local IPC.
 
 The default is a provisional 8192 MiB per disk. Set `--work-disk-mib` on `fabric up`, `fabric join`, or `fabric service install`. `workDiskMiB` sets the size for one `runNativeJob()` call. `FABRIC_WORK_DISK_MIB` sets the default for both. The size is independent of `--memory-mib`. Writes beyond the guest filesystem's capacity fail with `ENOSPC`.
 

@@ -25,7 +25,7 @@ fabric run --dry-run ls -a
 fabric run ls -a
 ```
 
-After [enrollment](docs/setup.md), run [`fabric dev`](docs/environments.md#a-day-in-one-repository) to open a Linux shell in this checkout. For a linked worktree, [import a private branch](docs/environments.md#work-on-a-pr). Run [independent checks](docs/environments.md#run-checks-while-a-shell-is-open) without copying the whole tree for every test.
+After [enrollment](docs/setup.md), run [`fabric dev`](docs/environments.md#a-day-in-one-repository) to open a Linux shell in this checkout. In a linked worktree it creates a [private Git workspace](docs/environments.md#work-in-a-checkout). Run [independent checks](docs/environments.md#run-checks-while-a-shell-is-open) without copying the whole tree for every test.
 
 ## Add a second machine
 
@@ -79,12 +79,12 @@ Pick the row that matches the task. Each command runs from your project director
 | To | Run | Writes go to |
 | --- | --- | --- |
 | Run one command against this checkout | `fabric run npm test` | Your checkout, live at `/workspace` |
-| Keep a Linux shell open in this checkout | `fabric dev`. `Ctrl-]` detaches and `fabric dev` reattaches. | Your checkout. Your editor sees them at once. |
+| Keep a Linux shell open in this checkout | `fabric dev`. `Ctrl-]` detaches and `fabric dev` reattaches. | Your checkout, or a private import for a linked worktree. |
 | Work on a PR without touching your checkout | `fabric env create pr-a --git . --base origin/main --fleet --image node:24-bookworm` | A private copy under your Fabric home. Fetch commits back with `git fetch`. |
 | Test while that shell stays open | `fabric env check NAME -- sh check.sh`, with the name from `fabric env list` | A throwaway layer on the check's guest, gone when it exits |
 | Check that a test read the inputs you meant | `fabric env check NAME --base origin/main --expect package-lock.json=SHA256 -- npm test` | A throwaway layer. A changed input fails the check as stale. |
 | Build from a copy taken before the command starts and keep its result | `fabric env check NAME --frozen --output dist/index.html -- npm run build` | A private copy. Declared outputs go to `artifacts/JOB` in your Fabric home. |
-| Open a guest dev server in your browser | `fabric dev --forward 5173`, then `http://127.0.0.1:5173/` | Your checkout |
+| Open a guest dev server in your browser | `fabric dev --forward auto`, then open the printed URL | The environment workspace |
 | Start a long job and close the terminal | `id=$(fabric submit --preset fleet sh check.sh)`, then `fabric wait "$id"` | Your checkout |
 | Run in an ARM64 guest on a Linux host | `fabric on arm host=linux -- uname -sm` | This command mounts no project files |
 | Use macOS tools | `fabric on macos --workspace app -- xcodebuild -version` | The provider's approved worktree |

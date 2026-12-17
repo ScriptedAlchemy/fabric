@@ -48,7 +48,7 @@ export const project = {
 
 Fabric reads `export const project` without running the module or loading its imports. Write literal values directly in the object. Computed keys, variables, spreads, repeated keys and unknown settings are refused. You can use `as const` or `satisfies`. No build or package install is needed. To migrate an existing settings object, put `export const project =` before it in `fabric.ts` and remove the old settings file. Fabric reads only `fabric.ts` for these defaults.
 
-The image and size apply automatically. Explicit command flags win. Only `fabric prepare` runs the preparation command. The file cannot enable outbound networking. A [published task](remote-tasks.md) in the same file declares its own requirements.
+The image and size apply automatically. Explicit command flags win. Run the preparation command with `fabric prepare` or [`fabric dev --prepare`](environments.md#choose-a-development-image). The file cannot enable outbound networking. A [published task](remote-tasks.md) in the same file declares its own requirements.
 
 Pass `--placement project` to select providers from the file. Choose one of these values for `placement`.
 
@@ -80,7 +80,7 @@ export const project = {
 };
 ```
 
-`fabric run` and `fabric prepare` then create `.fabric-cache` in the project with mode `0700`, a `.gitignore` that hides it from Git and a `CACHEDIR.TAG`. The guest's npm, Yarn, Bun, Corepack, Turborepo, Cargo and Go caches go under `.fabric-cache/linux-arm64`, or the directory for the guest's platform, so ARM64 and x86-64 guests never share a cache. A pnpm project also keeps its store there. If a stock fleet job could run on more than one architecture, Fabric leaves the tool defaults in place. Select an image and platform to share its cache across those runs. Editing a lockfile keeps the cache. Delete `.fabric-cache` to clear it. `cache` accepts only `true`, and Fabric refuses a `.fabric-cache` that is a file or a symbolic link.
+`fabric run` and `fabric prepare` then create `.fabric-cache` in the project with mode `0700`, a `.gitignore` that hides it from Git and a `CACHEDIR.TAG`. The guest's npm, Yarn, Bun, Corepack, Turborepo, Cargo and Go caches go under `.fabric-cache/linux-arm64`, or the directory for the guest's platform, so ARM64 and x86-64 guests never share a cache. A pnpm project also keeps its store and registry metadata there. An offline install still needs every required package and lifecycle dependency. If a stock fleet job could run on more than one architecture, Fabric leaves the tool defaults in place. Select an image and platform to share its cache across those runs. Editing a lockfile keeps the cache. Delete `.fabric-cache` to clear it. `cache` accepts only `true`, and Fabric refuses a `.fabric-cache` that is a file or a symbolic link.
 
 On a busy provider, run `fabric quiet 30m` to decline new work from every submitter. Running jobs continue. Automatic and requirement placement skip a quiet provider, and `fabric status` lists it as unavailable with its deadline. A Span or `--on` that names it is refused. Use `fabric quiet status` to see the deadline or `fabric quiet off` to accept new jobs. Fleet ranking considers cached images, free capacity and measured host CPU when available. Admission still belongs to the provider.
 

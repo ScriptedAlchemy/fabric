@@ -18,7 +18,13 @@ export function providerIdentity(view: ProviderView): { id: ProviderId; name: st
   return view.state === "ready" ? { id: view.capabilities.id, name: view.capabilities.name } : { id: view.id, name: view.name };
 }
 
+export function requestTimedOut(error: unknown) {
+  return error instanceof Error && (error.name === "TimeoutError" ||
+    error.cause instanceof Error && error.cause.name === "TimeoutError");
+}
+
 export class ProviderRegistry {
+  readonly #timedOut = new Set<ProviderId>();
   readonly #client: RegistryOptions["client"];
   readonly #onAddress: RegistryOptions["onAddress"];
   readonly #localLinks: RegistryOptions["localLinks"];
@@ -40,6 +46,8 @@ export class ProviderRegistry {
   }
 
   list(): readonly ProviderView[] { return [...this.#views.values()]; }
+
+  get discoveryTimedOut() { return this.#timedOut.size > 0; }
 
   owners() { return workspaceOwners(this.list()); }
 
@@ -144,16 +152,19 @@ export class ProviderRegistry {
       const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
       if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
       if (this.#members.get(id) !== member) return;
+      this.#timedOut.delete(id);
       this.#addresses.set(id, address);
       this.#lastSeen.set(id, Date.now());
       this.#update(id, { state: "ready", capabilities, offer });
     } catch (error) {
       if (this.#members.get(id) !== member) return;
-      this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable");
+      this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable", true, requestTimedOut(error));
     }
   }
 
-  #unreachable(id: ProviderId, why: string, retainWorkspaces = true) {
+  #unreachable(id: ProviderId, why: string, retainWorkspaces = true, timedOut = false) {
+    if (timedOut) this.#timedOut.add(id);
+    else this.#timedOut.delete(id);
     const previous = this.#views.get(id);
     const name = previous ? providerIdentity(previous).name : id;
     const workspaces = previous?.state === "ready" ? previous.capabilities.workspaces : previous?.workspaces;

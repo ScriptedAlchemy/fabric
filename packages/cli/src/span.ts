@@ -35,7 +35,7 @@ function usesLocalScratch(path: string) {
 
 // The agent is written while the root is still writable, at a path no user program is pointed at. It then makes the
 // root read-only before it starts anything.
-const bootstrap = `saved_path=$PATH
+const bootstrap = (privateDisk: boolean) => `saved_path=$PATH
 PATH=${basePath}
 bytes=$1
 test "$bytes" -gt 0 || exit 1
@@ -46,7 +46,7 @@ test "$(wc -c < "$agent")" -eq "$bytes"
 chmod 755 "$agent"
 export PATH="$saved_path"
 unset PWD OLDPWD SHLVL _
-exec "$agent" member --name "$2" --shared ${sharedDir} \${4:+--work-disk} \${3:+--user "$3"}`;
+exec "$agent" member --name "$2" ${privateDisk ? "--work-disk" : `--shared ${sharedDir} \${4:+--work-disk}`} \${3:+--user "$3"}`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
   if (value === "wasm" || value === "native-vm" || value === undefined) return value;
@@ -57,13 +57,22 @@ export function spanBackend(value: string | undefined): Backend | undefined {
  * The span's member providers: the named ones, or every ready one. A root runs on one instruction set, so without
  * names only providers of `architecture` are taken when it is given.
  */
-export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: readonly string[] = [], architecture?: GuestArchitecture) {
-  await pool.registry.refresh();
-  const views = pool.registry.list();
-  const ready = views.filter((view): view is ReadyProviderView => view.state === "ready" &&
-    (names.length > 0 || view.capabilities.backends.length > 0 && (!architecture || view.capabilities.architecture === architecture)));
+export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: readonly string[] = [], architecture?: GuestArchitecture, signal?: AbortSignal) {
+  const probe = async () => {
+    signal?.throwIfAborted();
+    await pool.registry.refresh();
+    signal?.throwIfAborted();
+    return pool.registry.list().filter((view): view is ReadyProviderView => view.state === "ready" &&
+      (names.length > 0 || view.capabilities.backends.length > 0 && (!architecture || view.capabilities.architecture === architecture)));
+  };
+  let ready = await probe();
+  const matchesName = (name: string) => (view: ReadyProviderView) =>
+    view.capabilities.name === name || view.capabilities.id === name;
+  if (pool.registry.discoveryTimedOut && (!ready.length || names.some(name => !ready.some(matchesName(name))))) {
+    ready = await probe();
+  }
   const matching = (name: string) => {
-    const matches = ready.filter(view => view.capabilities.name === name || view.capabilities.id === name);
+    const matches = ready.filter(matchesName(name));
     if (!matches.length) throw new UsageError(`No ready provider named ${name}.`);
     if (matches.length !== 1) throw new UsageError(`Multiple ready providers are named ${name}. Use their provider IDs.`);
     return matches[0]!;
@@ -75,7 +84,10 @@ export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: 
     return left![0] < right![0] ? -1 : left![0] > right![0] ? 1 : left![1] < right![1] ? -1 : left![1] > right![1] ? 1 : 0;
   };
   const selected = names.length ? names.map(matching) : ready.toSorted(ordered);
-  if (!selected.length) throw new Error("No Fabric providers are ready.");
+  if (!selected.length) {
+    const reasons = pool.registry.list().flatMap(view => view.state === "unreachable" ? [view.name + ": " + view.why] : []);
+    throw new Error(["No Fabric providers are ready.", ...reasons.slice(0, 3)].join(" "));
+  }
   if (new Set(selected.map(view => view.capabilities.id)).size !== selected.length) throw new UsageError("Select each span provider once.");
   return selected;
 }
@@ -136,6 +148,11 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const shared = ["/tmp", "/var/tmp", "/run/fabric-span"].find(dir => at === dir || at.startsWith(`${dir}/`));
     if (shared) throw new UsageError(`A span shares ${shared} between its members, so it cannot also mount ${name} at ${at}. Mount it elsewhere.`);
   }
+  const localExports = new Set(scratchOwner ? mounts.map(mount => mount.export) : []);
+  if (scratchOwner && providers.length === 1 && backend === "native-vm") {
+    return memberSpan(fleet, binaries, providers, origin, request,
+      { mounts, deadlineMs, backend, localExports, privateDisk: true }, io);
+  }
   const { scratch, name } = await createSpanScratch(home, scratchOwner);
   const tmp = scratch.directory, shared = join(tmp, "shared");
   let response: { destroy(): void } | undefined;
@@ -155,8 +172,9 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
       scratch.publicationId));
     const stopSpan = new AbortController();
     const stopSeed = new AbortController();
+    localExports.add(name);
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend },
+      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend, localExports },
       { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) });
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
@@ -185,7 +203,8 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend }: Omit<FleetSpanOptions, "home">,
+  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend, localExports, privateDisk = false }:
+    Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
@@ -196,9 +215,9 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       // The member seals its file tree as root and then runs the root command as the requested user.
       const { user, cwd, ...asRoot } = request;
       const job = await fleet.schedule({ ...asRoot,
-        command: ["/bin/sh", "-ec", bootstrap, "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
+        command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
-        mounts: memberMounts,
+        mounts: memberMounts, localExports,
         onStdin: member.onStdin, span: member.span,
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
@@ -278,7 +297,7 @@ export async function spanCommand(args: string[], help: () => void) {
   try {
     const roots = requested.image !== undefined || requested.request.root !== undefined;
     await using fleet = await openFleet({ signal, roots });
-    const initial = await selectSpanProviders(fleet, values.provider, requested.architecture);
+    const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
     const selected = selectDirectNetworkingProviders(initial, network, true,
       values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members");
     let request: GuestRequest;

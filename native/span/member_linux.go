@@ -86,7 +86,7 @@ func runMember(args []string) int {
 	workDisk := flags.Bool("work-disk", false, "bind private IPC storage on the native work disk")
 	userSpec := flags.String("user", "", "run the root command as NAME, UID, NAME:GID or UID:GID from the root's /etc/passwd")
 	flags.Parse(args)
-	if *name == "" || *cpus < 1 || (*workDisk && *shared == "") {
+	if *name == "" || *cpus < 1 {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
@@ -95,7 +95,7 @@ func runMember(args []string) int {
 		fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)
 		return 2
 	}
-	if *shared != "" {
+	if *shared != "" || *workDisk {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
 		err := sealRoot(ctx, *shared, user.home, *workDisk)
 		cancel()

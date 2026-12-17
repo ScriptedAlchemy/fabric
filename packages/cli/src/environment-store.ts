@@ -34,6 +34,9 @@ export interface EnvironmentConfig {
   dispatch?: true;
   cuda?: CudaGrant;
   forwards?: readonly PortForward[];
+  autoForward?: true;
+  worktree?: string;
+  pythonPath?: true;
   task?: TaskSource;
   cache?: true;
   network?: GuestNetwork;
@@ -55,6 +58,12 @@ export function environmentName(value: unknown): string {
 export function parseConfig(value: unknown): EnvironmentConfig {
   if (!value || typeof value !== "object") throw new Error("Invalid environment configuration.");
   const config: EnvironmentConfig = {};
+  for (const key of ["autoForward", "pythonPath"] as const) {
+    const flag: unknown = Reflect.get(value, key);
+    if (flag === undefined) continue;
+    if (flag !== true) throw new UsageError(`Invalid environment ${key} option.`);
+    config[key] = true;
+  }
   if ("dispatch" in value && value.dispatch !== undefined) {
     if (value.dispatch !== true) throw new UsageError("Invalid environment dispatch option.");
     config.dispatch = true;
@@ -120,6 +129,12 @@ export function parseConfig(value: unknown): EnvironmentConfig {
       config.source = { kind: "git", roots: s.roots, ...(base && { base }) };
     } else throw new UsageError("Invalid workspace source.");
   }
+  if ("worktree" in value && value.worktree !== undefined) {
+    if (config.source?.kind !== "git" || typeof value.worktree !== "string" || !/^[a-f0-9]{64}$/.test(value.worktree)) {
+      throw new UsageError("Invalid development worktree identity.");
+    }
+    config.worktree = value.worktree;
+  }
   const terms: unknown = Reflect.get(value, "requires");
   if (terms !== undefined) {
     if (!Array.isArray(terms) || !terms.every(term => typeof term === "string") || config.provider) {
@@ -159,10 +174,11 @@ export function parseConfig(value: unknown): EnvironmentConfig {
 }
 
 // The export reports the submitting user's uid, which can differ from the guest's. Scope trust to the selected Git roots.
-export function workspaceEnv({ source }: EnvironmentRecord, cache?: Record<string, string>): Record<string, string> {
+export function workspaceEnv({ source, pythonPath }: EnvironmentRecord, cache?: Record<string, string>): Record<string, string> {
   if (!source) return cache ?? {};
   const roots = source.kind === "git" ? source.roots : ["."];
   const env: Record<string, string> = { ...cache, GIT_CONFIG_COUNT: String(roots.length) };
+  if (pythonPath) env.PYTHONPATH = "/workspace/.fabric-python";
   for (const [index, root] of roots.entries()) {
     env[`GIT_CONFIG_KEY_${index}`] = "safe.directory";
     env[`GIT_CONFIG_VALUE_${index}`] = root === "." ? "/workspace" : "/workspace/" + root;
@@ -325,8 +341,11 @@ export async function createEntry(path: string, kind: EnvironmentRecord["kind"],
     await privateWrite(join(staging, "environment.json"), JSON.stringify(record), true);
     const work = join(staging, "workspace");
     if (from && typeof from !== "string") {
-      const { importGitWorkspace } = await import("./git-workspace.ts");
+      const { importGitWorkspace, worktreeIdentity } = await import("./git-workspace.ts");
       await importGitWorkspace(from, work, signal, record.source?.kind === "git" ? record.source.base : undefined);
+      if (record.worktree && await worktreeIdentity(from[0]!, signal) !== record.worktree) {
+        throw new UsageError("The development worktree changed during setup.");
+      }
     } else if (from) {
       await copyWorkspace(from, work, signal);
     } else if (record.source?.kind !== "live") await mkdir(work, { mode: 0o700 });

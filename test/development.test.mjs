@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mainModule } from "../packages/cli/src/build-dir.ts";
 import { lock } from "../packages/cli/src/environment-store.ts";
@@ -115,14 +116,14 @@ test("a detached native check runs beside an open shell and drops writes, deleti
   await fleet.join("fleet-2");
   const run = cli(fleet.home, cwd);
   await using client = createFabric({ project: cwd, home: fleet.home });
-  const env = await client.environments.create("edit", { live: ".", on: "fleet-1", cpus: 1, memoryMiB: 512 });
+  const env = await client.environments.create("edit", { live: ".", on: "fleet-1", backend: "native-vm", cpus: 1, memoryMiB: 512 });
   const shell = spawn(process.execPath, [mainModule, "env", "shell", "edit"], {
     env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal,
   });
   const closed = once(shell, "close");
   const errors = text(shell.stderr);
   try {
-    shell.stdin.write("echo original > remove; echo ready\n");
+    shell.stdin.write("set -e; test ! -e /run/fabric-span/shared; touch /tmp/session /var/tmp/session; echo original > remove; echo ready\n");
     const stream = shell.stdout.iterator({ destroyOnReturn: false });
     let output = "";
     for await (const bytes of stream) {
@@ -174,4 +175,88 @@ test("a detached native check runs beside an open shell and drops writes, deleti
     await closed;
   }
   await env.remove();
+});
+
+test("the T3 setup action imports each worktree once, guards revision changes and never runs project code", async t => {
+  const repo = await project(t), base = await project(t), home = await project(t);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const git = (cwd, ...args) => execute("git", ["-c", "user.name=Dev", "-c", "user.email=dev@example.org", "-c", "commit.gpgSign=false", ...args], { cwd, env });
+  await git(repo, "init", "-q");
+  await writeFile(join(repo, "package.json"), JSON.stringify({ scripts: { postinstall: "touch unsafe" } }));
+  await writeFile(join(repo, "package-lock.json"), "{}");
+  await git(repo, "add", ".");
+  await git(repo, "commit", "-qm", "fixture");
+  const actions = JSON.parse(await readFile(new URL("../t3.json", import.meta.url), "utf8")).scripts;
+  const setup = actions.find(action => action.runOnWorktreeCreate);
+  const provision = async cwd => (await execute("sh", ["-c", setup.command], {
+    cwd, env: { ...env, FABRIC_HOME: home, FABRIC: fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url)), T3CODE_PROJECT_ROOT: repo },
+  })).stdout.trim();
+  const a = join(base, "branch a"), b = join(base, "branch b");
+  await git(repo, "worktree", "add", "-qb", "a", a);
+  await git(repo, "worktree", "add", "-qb", "b", b);
+  await writeFile(join(a, "input"), "dirty");
+  const [one, two] = await Promise.all([provision(a), provision(b)]);
+  assert.notEqual(one, two);
+  assert.equal(await readFile(join(one, "input"), "utf8"), "dirty");
+  assert.equal(await readFile(join(two, "input"), "utf8"), "original\n");
+  await writeFile(join(one, "input"), "private");
+  assert.equal(await provision(a), one);
+  assert.equal(await readFile(join(one, "input"), "utf8"), "private");
+  assert.equal(await readFile(join(a, "input"), "utf8"), "dirty");
+  const run = cli(home, repo);
+  const rows = JSON.parse((await run("env", "list", "--json")).stdout);
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.state, "stopped");
+    assert.equal(row.image, "node:24-bookworm");
+    assert.equal(row.autoForward, true);
+    assert.equal(row.source.kind, "git");
+    assert.equal(row.dispatch, undefined);
+    assert.equal(row.network, undefined);
+    assert.equal(row.placement, undefined);
+    assert.ok(!(await readdir((await run("env", "path", row.name)).stdout.trim())).includes("unsafe"));
+  }
+  await git(a, "commit", "-qam", "advanced");
+  await assert.rejects(provision(a), /another worktree or revision/);
+  assert.equal(await readFile(join(one, "input"), "utf8"), "private");
+});
+
+test("dev setup is inert, keeps explicit settings and rejects ambiguous preparation before registration", async t => {
+  const cwd = await project(t), home = await project(t), run = cli(home, cwd);
+  await writeFile(join(cwd, "package.json"), "{}");
+  await writeFile(join(cwd, "pnpm-lock.yaml"), "");
+  await writeFile(join(cwd, "package-lock.json"), "{}");
+  await assert.rejects(run("dev", "bad", "--prepare"), /unambiguous/);
+  await assert.rejects(run("dev", "bad", "--setup", "--prepare"), /cannot run/);
+  await assert.rejects(run("dev", "bad", "--setup", "--", "true"), /cannot run/);
+  await assert.rejects(run("dev", "bad", "--setup", "--forward", "auto", "--forward", "auto"), /only once/);
+  await assert.rejects(run("env", "create", "bad", "--setup"), /require fabric dev/);
+  assert.deepEqual(JSON.parse((await run("env", "list", "--json")).stdout), []);
+  await rm(join(cwd, "pnpm-lock.yaml"));
+  const args = ["dev", "main", "--setup", "--image", "custom:1", "--forward", "auto", "--forward", "3210:1234", "--fleet"];
+  assert.equal((await run(...args)).stdout.trim(), cwd);
+  assert.equal((await run("dev", "main", "--setup")).stdout.trim(), cwd);
+  await assert.rejects(run("dev", "main", "--setup", "--image", "different:1"), /different image/);
+  const [row] = JSON.parse((await run("env", "list", "--json")).stdout);
+  assert.equal(row.autoForward, true);
+  assert.deepEqual(row.forwards, [{ local: 3210, guest: 1234 }]);
+  assert.equal(row.image, "custom:1");
+  assert.equal(row.placement, "fleet");
+  assert.equal(row.state, "stopped");
+});
+
+test("only explicit dev preparation runs before the requested command and failure stops there", { skip: built }, async t => {
+  const cwd = await project(t);
+  await using fleet = await startLoopbackFleet(t.signal);
+  const run = cli(fleet.home, cwd);
+  try {
+    await writeFile(join(cwd, "fabric.ts"), 'export const project = { prepare: ["sh", "-c", "echo prepared >> proof"] };');
+    await run("dev", "tool", "--backend", "wasm", "--", "test", "!", "-f", "proof");
+    assert.equal((await run("dev", "tool", "--prepare", "--", "cat", "proof")).stdout.trim(), "prepared");
+    await writeFile(join(cwd, "fabric.ts"), 'export const project = { prepare: ["sh", "-c", "exit 17"] };');
+    await assert.rejects(run("dev", "tool", "--prepare", "--", "touch", "wrong"), { code: 17 });
+    assert.equal((await readdir(cwd)).includes("wrong"), false);
+  } finally {
+    await run("env", "stop", "tool").catch(() => {});
+  }
 });

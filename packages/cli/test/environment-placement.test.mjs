@@ -58,6 +58,8 @@ test("image-backed environments choose a compatible native Span host and reuse v
   assert.throws(() => placeEnvironment(image, incompatible, root), /No ready fleet provider/);
   assert.equal(placeEnvironment(image, [...incompatible, cold], root).providers[0].capabilities.id, cold.capabilities.id);
   assert.equal(placeEnvironment(image, [...incompatible, cold, warm], root).providers[0].capabilities.id, warm.capabilities.id);
+  assert.equal(placeEnvironment({ ...image, cpus: 2 }, [warm, cold], root).providers[0].capabilities.id, cold.capabilities.id);
+  assert.equal(placeEnvironment({ ...image, cpus: 2 }, [warm, short], root).providers[0].capabilities.id, warm.capabilities.id);
   assert.throws(() => placeEnvironment({ ...image, memoryMiB: 64 }, [warm, cold], root), /No ready fleet provider/);
   assert.throws(() => placeEnvironment({ ...config, memoryMiB: 4096 }, [wrongPlatform]), /No ready fleet provider/);
   assert.equal(placeEnvironment({ ...config, backend: "wasm" }, [diskRefusal]).providers[0].capabilities.id, diskRefusal.capabilities.id);

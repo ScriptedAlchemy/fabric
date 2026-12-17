@@ -60,8 +60,8 @@ export function reportDescriptor(value: string | undefined) {
   return fd;
 }
 
-export const environmentUsage = `  fabric env create NAME [--forward [LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--from DIR | --live DIR | --git DIR ... [--base REF]] [--backend wasm|native-vm] [--image REF] [--on PROVIDER | --fleet | --span [--provider NAME]... | --placement project] [--requires LIST] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
-  fabric env create NAME --from-task TASK --pin PUBLISHER@DIGEST [--live DIR | --from DIR | --git DIR ...] [--forward [LOCAL:]PORT]... [--idle-timeout DURATION]
+export const environmentUsage = `  fabric env create NAME [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--from DIR | --live DIR | --git DIR ... [--base REF]] [--backend wasm|native-vm] [--image REF] [--on PROVIDER | --fleet | --span [--provider NAME]... | --placement project] [--requires LIST] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
+  fabric env create NAME --from-task TASK --pin PUBLISHER@DIGEST [--live DIR | --from DIR | --git DIR ...] [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
   fabric env exec NAME [--stdin] [--report-fd FD] -- COMMAND [ARG ...]
   fabric env check NAME [--on PROVIDER | --requires LIST] [--base REF] [--expect PATH=SHA256]... [--frozen [--output PATH]...] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric env path NAME
@@ -74,7 +74,8 @@ export const environmentUsage = `  fabric env create NAME [--forward [LOCAL:]POR
   fabric env read|write NAME PATH`;
 
 export const environmentNotes = `fabric env create accepts --network isolated|direct. Guests default to isolated; --network direct lets the guest reach networks accessible to its provider's host and needs that provider's --allow-guest-network approval. A native guest gets a NAT interface, default route and resolver. --idle-timeout stops a running guest after the duration without an exec or shell; active or queued commands and an attached terminal keep it alive. Detach with Ctrl-] and reattach with fabric env shell NAME. A detached terminal is idle. Status checks do not reset the timer. --allow-dispatch lets guest programs use fabric on TERMS -- COMMAND to run isolated checks across the fleet. --allow-cuda and --cuda-image additionally authorize commands in the named host workspace with a pinned container image.
---forward listens on 127.0.0.1 while the interactive shell lives, including while detached.
+fabric dev --setup prints the workspace path without booting. --prepare runs the dependency command in the guest first.
+--forward auto discovers shell listeners. --forward listens on 127.0.0.1 while the interactive shell lives, including while detached.
 --from-task takes settings from pinned task metadata without running task code. Reopen the saved environment by name.
 Live checks verify each --expect before and after execution. --frozen checks a private copy and publishes only declared outputs with input and output digests after success.`;
 

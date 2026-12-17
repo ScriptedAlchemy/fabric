@@ -59,11 +59,14 @@ test("cache paths stay under the project, separate platforms and survive lockfil
   await writeFile(join(cwd, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   const arm = await projectCacheEnv(cwd, "linux/arm64");
   assert.equal(arm.npm_config_store_dir, "/workspace/.fabric-cache/linux-arm64/pnpm-store");
+  assert.equal(arm.pnpm_config_cache_dir, "/workspace/.fabric-cache/linux-arm64/pnpm-cache");
+  assert.equal(arm.npm_config_cache_dir, arm.pnpm_config_cache_dir);
   assert.equal(arm.pnpm_config_store_dir, arm.npm_config_store_dir);
   for (const name of ["COREPACK_HOME", "TURBO_CACHE_DIR", "CARGO_HOME", "GOMODCACHE", "npm_config_cache"]) {
     assert.match(arm[name], /^\/workspace\/\.fabric-cache\/linux-arm64\/[a-z]/, name);
   }
-  assert.equal(new Set(Object.values(arm)).size, Object.keys(arm).length - 1);
+  const distinct = Object.entries(arm).filter(([name]) => !name.startsWith("pnpm_config_"));
+  assert.equal(new Set(distinct.map(([, path]) => path)).size, distinct.length);
 
   const amd = await projectCacheEnv(cwd, "linux/amd64");
   assert.deepEqual(Object.keys(amd), Object.keys(arm));
@@ -77,6 +80,7 @@ test("cache paths stay under the project, separate platforms and survive lockfil
   await writeFile(join(npm, "package.json"), "{}");
   await writeFile(join(npm, "package-lock.json"), "{}");
   const plain = await projectCacheEnv(npm, "linux/arm64");
+  assert.equal(plain.pnpm_config_cache_dir, undefined);
   assert.equal(plain.npm_config_store_dir, undefined);
   assert.equal(plain.pnpm_config_store_dir, undefined);
   await writeFile(join(npm, "pnpm-lock.yaml"), "");

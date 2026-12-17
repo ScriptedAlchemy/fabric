@@ -307,9 +307,11 @@ async function runShell(shell: EnvironmentShell, session: Session, record: Envir
   const stderr = (bytes: Uint8Array) => shell.output(2, bridge ? bridge.stderr(bytes) : bytes);
   let result: Awaited<ReturnType<Session["run"]>>;
   try {
-    if (record.forwards?.length) {
-      try { forward = await shellForward(record.forwards, send, runSignal); }
-      catch (error) {
+    if (record.forwards?.length || record.autoForward) {
+      try {
+        forward = await shellForward(record.forwards ?? [], send, runSignal,
+          record.autoForward ? (guest, local) => shell.autoForward(guest, local) : undefined);
+      } catch (error) {
         runSignal.throwIfAborted();
         const message = errText(error);
         await stderr(Buffer.from(`fabric: ${message}\n`));
@@ -318,7 +320,8 @@ async function runShell(shell: EnvironmentShell, session: Session, record: Envir
       }
     }
     if (record.dispatch || record.cuda) bridge = shellDispatch(record.name, send, runSignal, record.cuda);
-    result = await session.run("/run/fabric-span/agent", [bridge ? "dev-terminal" : "terminal", ...argv, "/bin/sh", "-i"], {
+    const terminal = [bridge ? "dev-terminal" : "terminal", ...(record.autoForward ? ["--forward-auto"] : []), ...argv, "/bin/sh", "-i"];
+    result = await session.run("/run/fabric-span/agent", terminal, {
       cwd: "/workspace", signal: runSignal, env: workspaceEnv(record, session.cache), stdin: shell.stdin,
       onStdout: bytes => shell.output(1, bytes), onStderr: bytes => stderr(forward ? forward.stderr(bytes) : bytes),
     });

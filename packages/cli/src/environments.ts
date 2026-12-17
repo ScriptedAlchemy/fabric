@@ -14,6 +14,8 @@ import { shellTerminal } from "./environment-terminal.ts";
 import { parseForward } from "./environment-forward.ts";
 import { environmentTask, parseTaskSource } from "./environment-task.ts";
 import { writeOutput } from "./output.ts";
+import { worktreeIdentity } from "./git-workspace.ts";
+import { developmentProfile, projectConfig } from "./project-profile.ts";
 import { projectDirectory } from "./project.ts";
 import { history } from "./jobs.ts";
 import { claimActorDispatch, environmentExecEnded, environmentExecPreflight } from "./sdk-actor.ts";
@@ -86,8 +88,9 @@ async function worker(path: string, id: string, signal: AbortSignal) {
   return 0;
 }
 
-async function createEnvironment(args: string[], directory: string, signal: AbortSignal, dev = false) {
+async function createEnvironment(args: string[], directory: string, signal: AbortSignal, dev?: "shell" | "command") {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
+    setup: { type: "boolean" }, prepare: { type: "boolean" },
     from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" },
     base: { type: "string" }, placement: { type: "string" }, live: { type: "string" }, git: { type: "string", multiple: true }, fleet: { type: "boolean" },
     span: { type: "boolean" }, provider: { type: "string", multiple: true },
@@ -102,7 +105,11 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     positionals.push(`dev-${slug}-${createHash("sha256").update(root).digest("hex").slice(0, 9)}`);
   }
   count(positionals, 1);
-  const forwards = values.forward?.map(parseForward);
+  if (!dev && (values.setup || values.prepare)) throw new UsageError("--setup and --prepare require fabric dev.");
+  if (values.setup && (dev === "command" || values.prepare)) throw new UsageError("--setup cannot run a command or --prepare.");
+  const automatic = values.forward?.filter(item => item === "auto").length ?? 0;
+  if (automatic > 1) throw new UsageError("Use --forward auto only once.");
+  const forwards = values.forward?.filter(item => item !== "auto").map(parseForward);
   const cuda = values["allow-cuda"] !== undefined || values["cuda-image"] !== undefined
     ? { workspace: values["allow-cuda"], image: values["cuda-image"] } : undefined;
   let task;
@@ -112,7 +119,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     }
     task = parseTaskSource({ name: values["from-task"][0], pin: values.pin[0] });
     for (const key of ["image", "backend", "on", "placement", "fleet", "span", "provider", "requires", "cpus", "memory-mib",
-      "network", "allow-dispatch", "allow-cuda", "cuda-image"] as const) {
+      "network", "allow-dispatch", "allow-cuda", "cuda-image", "setup", "prepare"] as const) {
       if (values[key] !== undefined) throw new UsageError(`--from-task cannot be combined with --${key}.`);
     }
   }
@@ -141,15 +148,20 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
   const live = dev ? "." : values.live;
   const previous = dev && await present(path) ? await readRecord(path) : undefined;
   const project = live ? await projectDirectory(live) : git?.length === 1 ? git[0] : from;
-  if (previous && (previous.source?.kind !== "live" || await workspaceDirectory(path) !== project)) {
+  const worktree = dev && project ? await worktreeIdentity(project, signal) : undefined;
+  if (previous && worktree !== previous.worktree) {
+    throw new UsageError(`Environment ${previous.name} belongs to another worktree or revision. Choose a new name. Its files are still available via fabric env path ${previous.name}.`);
+  }
+  if (previous && !worktree && (previous.source?.kind !== "live" || await workspaceDirectory(path) !== project)) {
     throw new UsageError(`Environment ${previous.name} belongs to another workspace. Choose a different name.`);
   }
-  const source = git ? { kind: "git", roots: git.length === 1 ? ["."] : git.map(root => basename(root)), base: values.base } :
+  const source = worktree ? { kind: "git", roots: ["."] } : git ? { kind: "git", roots: git.length === 1 ? ["."] : git.map(root => basename(root)), base: values.base } :
     live ? previous?.source ?? await liveSource(directory, live) : undefined;
   const resolved = task && !previous ? await environmentTask(task.name, task.pin, signal) : undefined;
   if (resolved?.files === "project" && !source && !from) throw new UsageError("This task needs a project. Use --live, --git or --from.");
-  const profile = project && !task && (!previous || values.placement !== undefined)
-    ? await (await import("./project-profile.ts")).projectConfig(project) : undefined;
+  const workspace = previous ? await workspaceDirectory(path) : project;
+  const profile = workspace && !task && !previous?.task && (!previous || values.placement !== undefined || values.prepare)
+    ? await projectConfig(workspace) : undefined;
   let placement = values.span ? "span" : values.fleet ? "fleet" : undefined;
   let provider = values.on, members = values.provider, requires = values.requires;
   if (values.placement !== undefined) {
@@ -163,11 +175,19 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     else if ("requires" in where) requires = where.requires;
     else { placement = "span"; members = [...where.span]; }
   }
+  const image = values.image ?? previous?.image ?? profile?.image;
+  const plan = dev && profile && workspace ? await developmentProfile(workspace, { ...profile, ...(image && { image }) }) : undefined;
+  if (values.prepare && !plan?.prepare) {
+    throw new UsageError("No unambiguous --prepare command. Choose a single lockfile or set prepare in fabric.ts.");
+  }
+  const infer = !previous && values.backend !== "wasm" && !requires?.some(term => term.split(",").includes("wasm"));
   const config = parseConfig({
-    placement, members, requires, source, provider, image: values.image ?? profile?.image, backend: values.backend,
+    placement, members, requires, source, provider, worktree, backend: values.backend,
+    image: image ?? (infer ? plan?.image : undefined),
+    pythonPath: !previous && (plan?.tool === "python3" || plan?.tool === "python") || undefined,
     cpus: values.cpus === undefined ? profile?.cpus : Number(values.cpus),
     memoryMiB: values["memory-mib"] === undefined ? profile?.memoryMiB : Number(values["memory-mib"]),
-    idleTimeoutMs, dispatch: values["allow-dispatch"], cuda, forwards, cache: profile?.cache,
+    idleTimeoutMs, dispatch: values["allow-dispatch"], cuda, forwards: forwards?.length ? forwards : undefined, autoForward: automatic ? true : undefined, cache: profile?.cache,
     ...(values.network !== undefined && { network: values.network }), task, ...resolved,
   });
   if (previous) {
@@ -176,9 +196,9 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
         throw new UsageError(`Environment ${previous.name} already has a different ${key}. Check fabric env list or reopen it without options.`);
       }
     }
-    return previous;
   }
-  return createEntry(path, "environment", config, signal, git ?? from);
+  const record = previous ?? await createEntry(path, "environment", config, signal, worktree ? [project!] : git ?? from);
+  return { record, setup: values.setup, prepare: values.prepare ? plan?.prepare : undefined };
 }
 
 export async function developmentCommand(args: string[], signal: AbortSignal) {
@@ -186,13 +206,24 @@ export async function developmentCommand(args: string[], signal: AbortSignal) {
   const command = boundary < 0 ? [] : args.slice(boundary + 1);
   if (boundary >= 0 && !command[0]) throw new UsageError("Pass a command after -- or omit -- for a shell.");
   const directory = await registry(fabricHome());
-  let record: EnvironmentRecord;
+  let development;
   {
     using catalog = await catalogLock(directory, signal);
     await reclaimStaging(directory);
-    record = await createEnvironment(boundary < 0 ? args : args.slice(0, boundary), directory, signal, true);
+    development = await createEnvironment(boundary < 0 ? args : args.slice(0, boundary), directory, signal, command.length ? "command" : "shell");
   }
-  process.stderr.write(`fabric: ${record.name} shares ${process.cwd()} read-write, including hidden files. Run fabric env stop ${record.name} to release capacity.\n`);
+  const { record, setup, prepare } = development;
+  const workspace = await workspaceDirectory(entryPath(directory, record.name));
+  if (setup) {
+    console.log(workspace);
+    return 0;
+  }
+  const access = record.worktree ? "uses a private Git import at" : "shares read-write, including hidden files, at";
+  process.stderr.write(`fabric: ${record.name} ${access} ${workspace}. Run fabric env stop ${record.name} to release capacity.\n`);
+  if (prepare) {
+    const code = await environmentCommand(["exec", record.name, "--", ...prepare], signal, record.id);
+    if (code !== 0) return code;
+  }
   return environmentCommand(command.length ? ["exec", record.name, "--", ...command] : ["shell", record.name], signal, record.id);
 }
 
@@ -251,7 +282,7 @@ async function manage(action: string, args: string[], directory: string, signal:
       } else if (action === "write") await writeWorkspaceFile(workspace, record.id, args[1]!, process.stdin, signal);
       else {
         const kind = action === "fork" ? "environment" : "snapshot";
-        const { forwards, cuda, ...portable } = record;
+        const { forwards, autoForward, worktree, cuda, ...portable } = record;
         await createEntry(entryPath(directory, args[1]!, kind), kind, portable, signal, workspace);
       }
       return;
