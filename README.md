@@ -2,19 +2,21 @@
 
 **Run Linux builds and tests on your own machines from one terminal.** Fabric runs a project command locally by default. Choose a machine by name or use a Span to spread eligible child processes across several machines. Each machine runs its own Linux guest.
 
-[Run a project](#run-a-project) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Try it](#try-it-on-one-machine) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
+[First run](#first-run) · [Add a second machine](#add-a-second-machine) · [Run a project](#run-a-project) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
 
 ## First run
 
-[Install Fabric](docs/setup.md), then try a Linux guest without sharing any files. You don't need to enroll a machine.
+Install the CLI from a private release candidate with the [verified GitHub command](docs/setup.md#install-a-private-github-prerelease) in the setup guide. Sign in to the GitHub CLI with an account that can read the repository. The installer sets up Node.js if needed. No source checkout is required.
 
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
+fabric doctor
 fabric run --no-project uname -sm
 fabric logs last
 fabric explain last
 ```
 
-The first command prints Linux and the guest architecture. The next two show the saved output and where the job ran.
+`doctor` lists the guests this machine can boot. The run prints Linux and the guest architecture without sharing any files or enrolling a machine. `logs` and `explain` show the saved output and where the job ran.
 
 To work with files, preview the guest's access first. The second command gives the guest write access to the current directory at `/workspace`.
 
@@ -23,7 +25,20 @@ fabric run --dry-run ls -a
 fabric run ls -a
 ```
 
-To keep files between commands in a separate workspace, [create a named environment](docs/environments.md). To use another machine, [add a provider](#run-a-project).
+To keep files between commands in a separate workspace, [create a named environment](docs/environments.md).
+
+## Add a second machine
+
+On the machine where you installed Fabric, name it `alpha` and add `beta`, an SSH host alias that already connects without a prompt:
+
+```sh
+fabric init --name alpha
+fabric add beta --name beta
+fabric status
+fabric run --on beta --no-project uname -sm
+```
+
+`init` starts this machine's provider as a user service. `add` installs Fabric on beta from the verified release this machine kept, enrolls it and starts its service, so you don’t need to run the installer on beta. `status` lists both machines and their CPUs, and the last command prints Linux from a guest on beta. Docker project images need [native VM support](docs/setup.md#enable-native-project-images) on each host. The [setup guide](docs/setup.md) also covers LAN discovery, invite files and resuming an interrupted setup.
 
 ```mermaid
 flowchart LR
@@ -43,17 +58,7 @@ flowchart LR
 
 ## Run a project
 
-From a checkout with the [eight release tarballs](RELEASING.md) in `release/`, install once. The [setup guide](docs/setup.md) also covers published previews, native VM images and LAN discovery.
-
-```sh
-sh packages/cli/install.sh
-export PATH="$HOME/.local/bin:$PATH"
-fabric init --name alpha
-fabric add beta --name beta
-fabric status
-```
-
-Here `beta` is a reachable SSH host you already trust. From a project directory, run these commands in Linux guests with the live directory mounted **read-write** at `/workspace`.
+After adding beta, preview access from your project directory. Both the remote run and the distributed run mount the directory **read-write** at `/workspace`.
 
 ```sh
 fabric run --dry-run --on beta ls -a
@@ -192,9 +197,9 @@ Neither Span row has been repeated since Span began to read each guest's load. T
 
 Run `node scripts/readme-benchmarks.mjs` from the repository root to print the table from the records. [All measurements](demos/cluster/BENCHMARKS.md) · [How to run a comparison](docs/reference.md#run-a-comparison)
 
-## Try it on one machine
+## Try Span from a source checkout
 
-You need Node.js 24.20 or newer and a [built checkout](docs/reference.md#build-from-source).
+A contributor can watch Span place processes without installing anything. You need Node.js 24.20 or newer and a [built checkout](docs/reference.md#build-from-source).
 
 ```sh
 node demos/span/smoke.mjs
@@ -214,10 +219,12 @@ Span demo passed on native-vm guests.
 
 ## Install
 
-With the eight release tarballs in one directory, run these commands in your Node project:
+The [setup guide](docs/setup.md) covers private GitHub releases, local tarballs, previews and optional native VM support. With the GitHub installer, `fabric add` reuses the verified tarballs on your first machine to install Fabric on a peer.
+
+To call Fabric from a Node project, install the same eight tarballs there. The GitHub installer keeps them in `~/.local/lib/fabric-cli/release`:
 
 ```sh
-npm install /path/to/release/*.tgz
+npm install ~/.local/lib/fabric-cli/release/*.tgz
 npx fabric doctor
 npx fabric run --preset portable -- uname -sm
 ```
