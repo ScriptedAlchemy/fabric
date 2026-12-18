@@ -1,16 +1,17 @@
 import { addAbortListener } from "node:events";
 import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run";
-import { decodeJsonText, parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
+import { parseCapabilityDescriptor, parseSha256, validateAgainstSchema } from "@fabric/contract";
 import type { CapabilityDescriptor, JsonValue } from "@fabric/contract";
 import { peerSmallBytes } from "@fabric/contract/peer";
 import { ApplicationError, applicationValue } from "./errors.ts";
+import { guestLines, protocolError } from "./guest-lines.ts";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "./transport.ts";
 import type { ApplicationCallOptions, ApplicationModuleContext, ApplicationModuleRequest, LoadedApplicationCapability } from "./types.ts";
 
-export interface GuestServiceRunner {
-  run(command: string, args: readonly string[], options: SpanRunOptions): Promise<
-    Pick<SpanCommandResult, "exitCode" | "error">
-  >;
+type GuestExit = Pick<SpanCommandResult, "exitCode" | "error">;
+
+export interface GuestServiceRunner<Result extends GuestExit = GuestExit> {
+  run(command: string, args: readonly string[], options: SpanRunOptions): Promise<Result>;
 }
 
 export interface GuestServiceOptions {
@@ -44,10 +45,6 @@ interface Exchange {
 
 const maxActive = 32;
 const done = { done: true, value: undefined } as const;
-
-function protocolError() {
-  return new ApplicationError("guest-protocol", "Invalid guest service protocol frame.");
-}
 
 /**
  * Starts one persistent guest command per application instance. The supplied session stays caller-owned.
@@ -88,9 +85,7 @@ async function openGuest(runner: GuestServiceRunner, command: string, args: read
   const active = new Map<number, Exchange>();
   const outgoing: Uint8Array[] = [];
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const line = new Uint8Array(peerSmallBytes);
-  let filled = 0;
+  const lines = guestLines(receive);
   let wake = Promise.withResolvers<void>();
   let started = false;
   let lastId = 0;
@@ -180,24 +175,7 @@ async function openGuest(runner: GuestServiceRunner, command: string, args: read
 
   function stdout(chunk: Uint8Array) {
     if (lifetime.signal.aborted) return;
-    try {
-      let offset = 0;
-      while (offset < chunk.byteLength) {
-        const newline = chunk.indexOf(10, offset);
-        const end = newline === -1 ? chunk.byteLength : newline;
-        if (filled + end - offset > line.byteLength) throw protocolError();
-        line.set(chunk.subarray(offset, end), filled);
-        filled += end - offset;
-        if (newline === -1) break;
-        const parsed = decodeJsonText(decoder.decode(line.subarray(0, filled)), { maxBytes: line.byteLength });
-        if (!parsed.ok) throw protocolError();
-        filled = 0;
-        receive(parsed.value);
-        offset = end + 1;
-      }
-    } catch {
-      stop(protocolError());
-    }
+    try { lines.write(chunk); } catch { stop(protocolError()); }
   }
 
   const failed = () => new ApplicationError("guest-exit", "Guest service command ended.");
@@ -206,7 +184,7 @@ async function openGuest(runner: GuestServiceRunner, command: string, args: read
     lifetime.signal.throwIfAborted();
     return runner.run(command, args, { ...options, stdin: stdin(), onStdout: stdout, signal: lifetime.signal });
   }).then(result => {
-    if (!lifetime.signal.aborted) stop(filled === 0 ? failed() : protocolError());
+    if (!lifetime.signal.aborted) stop(lines.partial ? protocolError() : failed());
     else if (result.error !== undefined) throw cleanupFailed();
   }, error => {
     if (!lifetime.signal.aborted) stop(failed());

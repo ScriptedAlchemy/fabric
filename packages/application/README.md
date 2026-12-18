@@ -197,6 +197,10 @@ An application module receives the provider address, the live provider directory
 
 From a client program, `fabric.services(from, hostId)` in `@fabric/cli/sdk` opens a session with `create(definition)` and `attach(name, contract, expectedRelease)`. The session owns the services it creates and only observes the ones it attaches. `fabric bindgen --pin` generates the contracts from the pinned release. [Keep a service on an enrolled provider](../../docs/sdk.md#keep-a-service-on-an-enrolled-provider)
 
+## Grant a guest a host function
+
+`runWithHostCalls(runner, command, args, { contract, calls })` lets a guest command invoke a selected subset of a compiled contract's unary verbs. Each handler receives the decoded input and `{ signal }`. The runner stays caller-owned. [Host calls](../../docs/host-calls.md) explains the command's reserved streams, limits and cancellation.
+
 ## Serve a guest program
 
 `createGuestServiceLoader` from `@fabric/application/guest-service` serves a long-running Linux command as a service. Pass it a runner such as an open Span session, the command, the contract's `descriptor` and a release digest you assign. Register the loader with `createLocalApplicationHost({ load })`. Each service instance starts one command. The command answers NDJSON requests on stdin and stdout, and produces one stream item per pull. The caller keeps ownership of the runner, and closing the service stops the command. [Python guest counter](../../demos/services/README.md#run-a-python-service-in-a-guest)

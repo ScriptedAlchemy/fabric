@@ -21,6 +21,8 @@ flowchart LR
 
 For real projects in a span, read [a day with Fabric](day-to-day.md). This page explains the rules.
 
+A command that needs macOS tools can [call a host function](host-calls.md) through its SDK session. The owner chooses the function independently of process placement. The Mac can be outside the Span.
+
 ## Open a span
 
 Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider, and the first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
