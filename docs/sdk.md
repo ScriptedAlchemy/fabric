@@ -232,7 +232,7 @@ console.log(await session.run("uname", ["-sm"]));
 console.log(await session.run("sh", ["-c", "echo $HOME"]));
 ```
 
-`session()` accepts `network: "isolated" | "direct"` for every member; direct networking requires every selected member provider to advertise it with `--allow-guest-network` and otherwise refuses before reserving or booting any guest. `session()` loads the Node Module Federation `span` expose from the installed manifest. That remote verifies its Span member, stub and trampoline against the SHA-256 values in its own asset manifest. To use a release hosted elsewhere, pass `manifestUrl: new URL("https://fabric.example/releases/v1/node/mf-manifest.json")` to `createFabric`. Choose a trusted source because these modules execute in your Node process. Ordinary CLI-backed commands use the installed CLI’s runtime.
+`session()` accepts `network: "isolated" | "direct"` for every member. Direct networking requires every selected member provider to advertise it with `--allow-guest-network`. Otherwise the call refuses before reserving or booting any guest. `session()` loads the Node Module Federation `span` expose from the installed manifest. That remote verifies its Span member, stub and trampoline against the SHA-256 values in its own asset manifest. To use a release hosted elsewhere, pass `manifestUrl: new URL("https://fabric.example/releases/v1/node/mf-manifest.json")` to `createFabric`. Choose a trusted source because these modules execute in your Node process. Ordinary CLI-backed commands use the installed CLI's runtime.
 
 ## Named environments and files
 

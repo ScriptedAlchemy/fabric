@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
+import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
+import { chooseFleet, uniqueMembers } from "../src/fleet-selection.ts";
+import { parseRunArgs } from "../src/run.ts";
+
+const secondId = `SHA256:${"c".repeat(64)}`;
+
+test("extra fleets require a private, strict configuration and explicit provider IDs", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fleet-config-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = join(home, "fleets.json");
+  assert.deepEqual((await fleetConfig(home)).sources, [{ home }]);
+  await writeFile(path, '{"homes":[],"homes":[]}', { mode: 0o600 });
+  await assert.rejects(fleetConfig(home), /Invalid fleets.json/);
+  const extra = { home: "/extra", providers: [providerId] };
+  await writeFile(path, JSON.stringify({ homes: [extra] }));
+  assert.deepEqual((await fleetConfig(home)).sources, [{ home }, { home: "/extra", providers: new Set([providerId]) }]);
+  for (const invalid of [{ homes: null }, { homes: [extra, extra] }, { homes: [{ ...extra, home }] },
+    { homes: [{ ...extra, providers: [] }] }, { homes: [{ ...extra, providers: ["bad"] }] },
+    { homes: [{ ...extra, home: "relative" }] }, { homes: [{ ...extra, other: 1 }] }, { tailnet: null }]) {
+    assert.throws(() => parseFleetConfig(home, invalid));
+  }
+});
+
+test("only an unambiguous online tailnet name adds a route and the enrolled endpoint stays intact", () => {
+  const { names } = parseFleetConfig("/main", { tailnet: { [providerId]: "Build.Example.", [secondId]: "build" } });
+  const peer = (ip, dns) => ({ HostName: "Build", DNSName: dns, Online: true, TailscaleIPs: [ip] });
+  const inventory = tailInventory({ BackendState: "Running", TailscaleIPs: ["100.64.1.1"], Peer: {
+    a: peer("100.64.1.2", "build.example."), b: peer("100.64.1.3", "build.other."),
+    c: { ...peer("100.64.1.4", "build.example."), Online: false },
+  } });
+  const { links, route } = routeLinks([], names, inventory);
+  assert.equal(links[0].address, "100.64.1.1");
+  const original = { id: providerId, url: "https://192.168.1.3:4567" };
+  const routed = route(original);
+  assert.deepEqual(routed, { ...original, links: [{ url: "https://100.64.1.2:4567", prefix: 10, mbps: null }] });
+  assert.equal(route(routed), routed);
+  assert.equal(route({ ...original, id: secondId }).links, undefined);
+  assert.equal(routeLinks([], names).route(original), original);
+});
+
+test("additional fleets keep explicit placement and live workspace restrictions", () => {
+  const member = (home, id, responseMs) => ({ home, fabric: home, route: { responseMs, mbps: 1000 },
+    view: { state: "ready", capabilities: { ...providerCapabilities, id }, offer: { ...offer, provider: id } } });
+  const primary = member("/main", providerId, 15);
+  const extra = member("/extra", secondId, 1);
+  const members = uniqueMembers([[primary], [extra, member("/extra", providerId, 1)]]);
+  assert.deepEqual(members, [primary, extra]);
+  const choose = options => chooseFleet(members, primary.home, { size: {}, native: false, primaryOnly: false, transferBytes: 0, ...options });
+  assert.equal(choose({}), extra);
+  assert.equal(choose({ primaryOnly: true }), undefined);
+  assert.equal(choose({ target: primary.view.capabilities.id }), primary);
+  assert.throws(() => choose({ target: extra.view.capabilities.id, primaryOnly: true }), /additional fleet/);
+  assert.throws(() => choose({ target: providerCapabilities.name }), /Multiple ready providers/);
+  extra.view.offer.freeSlots = 0;
+  assert.equal(choose({}), primary);
+  assert.equal(choose({ native: true }), undefined);
+  assert.equal(parseRunArgs(["--no-project", "true"], true).preset, "fleet");
+  assert.equal(parseRunArgs(["--no-project", "--local", "true"], true).preset, "local");
+  assert.equal(parseRunArgs(["--no-project", "true"]).preset, "local");
+});

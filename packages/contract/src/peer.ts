@@ -270,7 +270,7 @@ export function decodePeerWalk(value: unknown, names: number) {
 export function parsePeerFilesystemReply(bytes: Uint8Array) {
   if (bytes.byteLength > peerBulkBytes) return fail("$", "invalid-value", "Peer filesystem reply exceeds its size limit.");
   let text: string;
-  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  try { text = paths.decode(bytes); }
   catch { return fail("$", "invalid-value", "Invalid UTF-8 peer filesystem reply."); }
   // Each JSON value consumes at least one byte. Keep depth/strict-number checks, without a lower entry-count ceiling.
   const decoded = decodeJsonText(text, { maxBytes: peerBulkBytes, maxNodes: peerBulkBytes });
@@ -377,13 +377,7 @@ export function decodePeerHeader(bytes: Uint8Array): PeerHeader {
 
 
 export function parsePeerArtifactRequest(bytes: Uint8Array) {
-  if (bytes.byteLength > peerSmallBytes) return fail("$", "invalid-value", "Peer artifact request exceeds its size limit.");
-  let text: string;
-  try { text = paths.decode(bytes); }
-  catch { return fail("$", "invalid-value", "Peer artifact request must be UTF-8."); }
-  const decoded = decodeJsonText(text);
-  if (!decoded.ok) return decoded;
-  const record = recordAt(decoded.value, "$");
+  const record = jsonRecord(bytes, peerSmallBytes, "Peer artifact request");
   if (!record.ok) return record;
   const extra = onlyFields(record.value, ["release", "path"], "$");
   if (extra) return extra;

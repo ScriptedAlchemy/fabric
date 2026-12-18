@@ -497,7 +497,7 @@ export async function requestEnvironment(path: string, identity: string, action:
   try {
     if (command) req.write(command);
     input?.once("error", inputFailed);
-    if (input) input.pipe(req); else req.end();
+    if (!input || !command) req.end();
     const res = await response;
     if (res.statusCode !== 200 || !command) {
       refused = res.statusCode === 400 || res.statusCode === 403 || res.statusCode === 409;
@@ -509,6 +509,8 @@ export async function requestEnvironment(path: string, identity: string, action:
       }
       return 0;
     }
+    // Wait for admission so a stdin write cannot race a refusal and hide it behind EPIPE.
+    input?.pipe(req);
     sent = true;
     const provider = res.headers["x-fabric-provider"];
     job?.update({ state: "running", ...(typeof provider === "string" && { placement: decodeURIComponent(provider) }) });

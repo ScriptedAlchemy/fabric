@@ -1,7 +1,5 @@
+import { captureOutput } from "@fabric/contract";
 import type { Span, SpanProcessRecord } from "./span.ts";
-
-/** Collected output keeps at most this many characters of each stream, the cap a fleet job outcome keeps. */
-const spanOutputCap = 1_048_576;
 
 export interface SpanRunOptions {
   /**
@@ -43,34 +41,6 @@ export interface SpanCommandResult {
   processes: SpanProcessRecord[];
 }
 
-function collector() {
-  // The text keeps a leading byte order mark, as the bytes the program wrote do.
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  let text = "";
-  let truncated = false;
-  const cut = () => {
-    if (text.length <= spanOutputCap) return;
-    // A cut between the halves of a surrogate pair would leave half a character.
-    const end = /[\uD800-\uDBFF]/.test(text[spanOutputCap - 1]!) ? spanOutputCap - 1 : spanOutputCap;
-    text = text.slice(0, end);
-    truncated = true;
-  };
-  return {
-    add(bytes: Uint8Array) {
-      if (truncated) return;
-      text += decoder.decode(bytes, { stream: true });
-      cut();
-    },
-    finish() {
-      if (!truncated) {
-        text += decoder.decode();
-        cut();
-      }
-      return { text, truncated };
-    },
-  };
-}
-
 async function* once(bytes: Uint8Array) {
   yield bytes;
 }
@@ -79,7 +49,7 @@ async function* once(bytes: Uint8Array) {
 export async function runOnSpan(span: Span, command: string, args: readonly string[] = [], options: SpanRunOptions = {}): Promise<SpanCommandResult> {
   const { stdin, env = {}, cwd = "", onStdout, onStderr, signal } = options;
   signal?.throwIfAborted();
-  const collected = { 1: collector(), 2: collector() };
+  const collected = captureOutput();
   const callbacks = { 1: onStdout, 2: onStderr };
   const { exit, records } = await span.run({ path: command, argv: [command, ...args], cwd,
     env: Object.entries(env).map(([key, value]) => `${key}=${value}`) }, {
@@ -88,13 +58,11 @@ export async function runOnSpan(span: Span, command: string, args: readonly stri
     async output(fd, bytes) {
       const callback = callbacks[fd];
       if (callback) await callback(bytes);
-      else collected[fd].add(bytes);
+      else collected.append(fd === 1 ? "stdout" : "stderr", bytes);
     },
     ...(signal && { signal }),
   });
   signal?.throwIfAborted();
-  const stdout = collected[1].finish(), stderr = collected[2].finish();
   return { exitCode: "status" in exit ? exit.status : null, signal: "signal" in exit ? exit.signal : null,
-    ...("error" in exit && exit), stdout: stdout.text, stderr: stderr.text,
-    truncated: { stdout: stdout.truncated, stderr: stderr.truncated }, processes: records };
+    ...("error" in exit && exit), ...collected.finish(), processes: records };
 }

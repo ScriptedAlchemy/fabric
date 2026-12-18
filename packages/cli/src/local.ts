@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
@@ -50,10 +50,6 @@ export interface GuestIo {
 }
 type Machine = typeof import("@fabric/guest/machine");
 
-export function digest(bytes: Uint8Array) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 export function checkNative() {
   return probeNativeJob(nativeOptions);
 }
@@ -83,7 +79,7 @@ export async function prepareWasm() {
       image = gunzipSync(await readFile(new URL("unkernel-smp.wasm.gz", assetBase)));
       kernel = new WebAssembly.Module(image);
     }
-    return { machine, kernel, cpus: Math.min(resources.cpus, kernelCpuLimit(kernel) ?? 1), wasmKernel: digest(image) };
+    return { machine, kernel, cpus: Math.min(resources.cpus, kernelCpuLimit(kernel) ?? 1), wasmKernel: hash("sha256", image) };
   } catch (error) {
     const action = installed ? "Reinstall @fabric/cli, or set UNKERNEL_BUILD_DIR to a checkout's dist" : "Build the checkout with npm run build";
     throw new Error(`${error instanceof Error ? error.message : String(error)}. ${action}.`, { cause: error });

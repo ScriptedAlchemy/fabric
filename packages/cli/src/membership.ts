@@ -521,7 +521,9 @@ async function launch({ command, args, home }: Launch) {
         await privateWrite(statePath, JSON.stringify(schema(joined)));
       }
       if (!joined || joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
-      client = membershipClient(joined, locate, identity, localLinks);
+      const { enrollmentRoutes } = await import("./fleet-config.ts");
+      const routes = await enrollmentRoutes(home, localLinks);
+      client = membershipClient(joined, locate, identity, routes.links, routes.route);
       if (!invite) await client.register(address.url, address.links);
       await client.providers().catch(() => {});
       enrollment = joined;

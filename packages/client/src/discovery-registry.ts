@@ -30,6 +30,7 @@ export class ProviderRegistry {
   readonly #localLinks: RegistryOptions["localLinks"];
   readonly #views = new Map<ProviderId, ProviderView>();
   readonly #addresses = new Map<ProviderId, ProviderAddress>();
+  readonly #routes = new Map<ProviderId, { origin: string; responseMs: number; mbps: number | null }>();
   readonly #lastSeen = new Map<ProviderId, number>();
   readonly #events = new EventEmitter();
   readonly #refreshing = new Map<"all" | "reachable", Promise<void>>();
@@ -50,6 +51,10 @@ export class ProviderRegistry {
   get discoveryTimedOut() { return this.#timedOut.size > 0; }
 
   owners() { return workspaceOwners(this.list()); }
+
+  route(id: ProviderId) {
+    return this.#views.get(id)?.state === "ready" ? this.#routes.get(id) : undefined;
+  }
 
   target(id: ProviderId) {
     return this.#views.get(id)?.state === "ready" ? this.#addresses.get(id) : undefined;
@@ -117,6 +122,7 @@ export class ProviderRegistry {
       this.#members.delete(id);
       this.#probing.delete(id);
       this.#addresses.delete(id);
+      this.#routes.delete(id);
       this.#unreachable(id, "Provider is no longer enrolled", false);
     }
     for (const id of active) if (!this.#members.has(id)) this.#members.set(id, Symbol());
@@ -145,14 +151,22 @@ export class ProviderRegistry {
     const { id } = address;
     try {
       const token = await this.#client.grant(id, "discovery");
+      const started = performance.now();
       const response = await pinnedRequest(address, "/v1/membership/view", {
         localLinks: this.#localLinks,
         headers: { authorization: `Bearer ${token}` },
       });
+      const responseMs = performance.now() - started;
+      const { remoteAddress, remotePort } = response.socket;
       const { capabilities, offer } = await membershipReply(response, membershipWire.view, membershipBodyLimit);
       if (capabilities.id !== id) throw new Error("Provider capability identity mismatch");
       if (this.#members.get(id) !== member) return;
       this.#timedOut.delete(id);
+      const link = address.links?.find(link => {
+        const url = new URL(link.url);
+        return url.hostname === remoteAddress && Number(url.port || 443) === remotePort;
+      });
+      this.#routes.set(id, { origin: link?.url ?? address.url, responseMs, mbps: link?.mbps ?? null });
       this.#addresses.set(id, address);
       this.#lastSeen.set(id, Date.now());
       this.#update(id, { state: "ready", capabilities, offer });

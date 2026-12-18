@@ -6,19 +6,17 @@
 // The shipped checkpoint-motion-ssh.sh reads MOTION_SSH_HOST, MOTION_SSH_NODE,
 // and MOTION_SSH_CHECKOUT. Install identical kernel builds on both hosts.
 // MOTION_SMOKE=1 runs one 256 MiB trial and prints the result to stdout.
-import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { loadavg, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { createKernel, decodeSnapshot, encodeSnapshot } from "../../third_party/unkernel/js/node.ts";
-import { armOrder, isCount, kernelsFor, networkFor, phaseDigest, summarize } from "../../packages/bench/src/derive.ts";
+import { armOrder, hash, isCount, kernelsFor, networkFor, phaseDigest, summarize } from "../../packages/bench/src/derive.ts";
+import { sampleLocalHostLoad } from "../../packages/bench/src/host-load.ts";
 import { readLocalMachineIdentity } from "../../packages/bench/src/machine-identity.ts";
 import { isProvider, validateRecord, writeRecord } from "../../packages/bench/src/record.ts";
 
-const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const scriptPath = fileURLToPath(import.meta.url);
 const blocks = 24;
@@ -281,7 +279,7 @@ function restoreInChild(snapPath, kernelPath, mover, signal) {
 async function restoreMain(snapPath, kernelPath, reportHost) {
   const host = reportHost ? {
     identity: await readLocalMachineIdentity(),
-    load: await hostLoad(),
+    load: await checkpointHostLoad(),
   } : undefined;
   const readStart = performance.now();
   const bytes = await readFile(snapPath);
@@ -310,33 +308,16 @@ async function restoreMain(snapPath, kernelPath, reportHost) {
       finishMs: performance.now() - finishStart,
       digest,
       memTotalKiB: memory,
-      ...(host && { host, kernelSha256: fileSha256(kernel) }),
+      ...(host && { host, kernelSha256: hash(kernel) }),
     }));
   } finally {
     await release(vm);
   }
 }
 
-async function hostLoad() {
-  const [one, five, fifteen] = loadavg();
-  const loadAverage = [one, five, fifteen];
-  const sample = await execute("ps", ["-A", "-o", "pid=", "-o", "pcpu=", "-o", "comm="], {
-    timeout: 1000,
-    env: { ...process.env, LC_ALL: "C" },
-  }).catch(() => undefined);
-  if (!sample) return { loadAverage };
-  const busiest = sample.stdout.split("\n").flatMap((row) => {
-    const match = /^\s*(\d+)\s+(\d+(?:\.\d+)?)\s+(.+)$/.exec(row);
-    const command = match?.[3] && basename(match[3].trim());
-    const cpu = Number(match?.[2]);
-    if (!command || command === "ps" || Number(match?.[1]) === process.pid || !(cpu > 0)) return [];
-    return [{ command, cpu }];
-  }).sort((a, b) => b.cpu - a.cpu).slice(0, 5).map((entry) => entry.command);
-  return { loadAverage, ...(busiest.length ? { busiest } : {}) };
-}
-
-function fileSha256(bytes) {
-  return createHash("sha256").update(bytes).digest("hex");
+async function checkpointHostLoad() {
+  const load = await sampleLocalHostLoad();
+  return load.busiest?.length ? load : { loadAverage: load.loadAverage };
 }
 
 function passedRun(round, arm, motion, imageSha256, provider) {
@@ -366,11 +347,11 @@ async function measureMain() {
   const names = selected.map((arm) => arm.name);
   const startedAt = new Date().toISOString();
   const signal = AbortSignal.timeout(smoke ? 600_000 : 3_600_000);
-  const [identity, load] = await Promise.all([readLocalMachineIdentity(), hostLoad()]);
+  const [identity, load] = await Promise.all([readLocalMachineIdentity(), checkpointHostLoad()]);
   const backends = [...new Set(selected.map((arm) => arm.backend))];
   const imageSha256 = new Map();
   for (const arm of selected) {
-    if (!imageSha256.has(arm.kernel)) imageSha256.set(arm.kernel, fileSha256(await readFile(arm.kernel)));
+    if (!imageSha256.has(arm.kernel)) imageSha256.set(arm.kernel, hash(await readFile(arm.kernel)));
   }
   const reference = [];
   for (const arm of selected) {

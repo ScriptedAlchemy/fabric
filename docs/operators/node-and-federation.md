@@ -41,7 +41,9 @@ Both guests and the host agree. `manifestUrl()` finds the remote in the installe
 
 ## Run a native VM job
 
-`runNativeJob()` boots a fresh native VM for one command and returns the exit status, stdout and stderr as bytes and a receipt. The program above passes a read-only host directory as `mounts` and the guest read it at `/work`. The same call takes `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `timeoutMs`, `disks`, `root` and `workDiskMiB`. The guest writes outside its mounts to a [work disk](../reference.md#work-disks) that the call allocates on the host and removes, so the host needs the disk and tools in [Before you start](README.md#before-you-start).
+`runNativeJob()` boots a fresh native VM for one command and returns the exit status, stdout and stderr as bytes, and a receipt. The example mounts a read-only host directory at `/work`. The call also accepts `input`, `env`, `cwd`, `user`, `cpus`, `memoryMiB`, `timeoutMs`, `disks`, `root` and `workDiskMiB`.
+
+The guest writes outside mounts to a [work disk](../reference.md#work-disks). The call allocates and removes that disk on the host, so the host needs the storage and tools in [Before you start](README.md#before-you-start).
 
 `root` runs the job in your own filesystem, which `prepareRoot()` from `@fabric/guest/root-image` builds from a tar. [Native job options and root images](../reference.md#native-linux-images-and-jobs) has every option and a `prepareRoot()` example.
 
@@ -78,7 +80,7 @@ A browser or Rsbuild consumer builds against the `web/` manifest instead. [Consu
 ## Limits
 
 - To run code from another machine's release, add the pinned-release gate `fabricRemotes()`. An enrolled provider publishes one with `--publish-release DIR`. [Verified releases](../../packages/client/README.md#verified-releases)
-- A pinned release runs with the full authority of your Node process. Pinning chooses which code runs and does not limit what it does. Pin only publishers whose code you would run as yourself. Browser builds do none of these checks.
+- A pin selects the release. Its code runs with the full authority of your Node process. Pin only publishers whose code you would run as yourself. Browser builds do not perform these checks.
 
 `run()` and `runNativeJob()` stop their guest when the command ends. Call `vm.stop()` in a `finally` block for a guest you start with `boot()`.
 

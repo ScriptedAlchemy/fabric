@@ -67,6 +67,25 @@ export async function browseNearby(networks = discoveryNetworks, browse = browse
   return [...found.values()];
 }
 
+export async function browseAvailable() {
+  const { tailscale } = await import("./fleet-config.ts");
+  const [lan, tail] = await Promise.allSettled([
+    browseNearby(),
+    tailscale().then(inventory => {
+      if (!inventory) return [];
+      const peers = new Set([...inventory.addresses.values()].filter((ip): ip is string => !!ip).slice(0, 256));
+      return peers.size ? browseProviders(undefined, peers) : [];
+    }),
+  ]);
+  const extra = tail.status === "fulfilled" ? tail.value : [];
+  if (lan.status === "rejected") {
+    if (extra.length) return extra;
+    throw lan.reason;
+  }
+  const local = new Set(lan.value.map(peer => peer.id));
+  return [...lan.value, ...extra.filter(peer => !local.has(peer.id))];
+}
+
 export function nearbyHost(id: string, user: string | undefined, found: readonly ProviderAddress[]) {
   const expected = membershipProviderId(id);
   if (user !== undefined && !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(user)) throw new UsageError("Use an SSH account name with --user.");

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { sampleLocalHostLoad } from "./local-adapter.ts";
+import { sampleLocalHostLoad } from "./host-load.ts";
 import { readLocalMachineIdentity } from "./machine-identity.ts";
 
 const execute = promisify(execFile);

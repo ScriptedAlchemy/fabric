@@ -33,16 +33,6 @@ function errorAt(result: ParseResult<unknown>, path: string) {
   return result.error;
 }
 
-function copy<T>(value: T): T {
-  return structuredClone(value);
-}
-
-function decoded(text: string): unknown {
-  const result = decodeJsonText(text);
-  if (!result.ok) throw new Error(result.error.message);
-  return result.value;
-}
-
 test("parseJob accepts complete guest and process jobs", () => {
   const guest = parseJob(guestJob);
   assert.equal(guest.ok, true);
@@ -120,21 +110,21 @@ test("a detected native backend can report a separate admission refusal", () => 
 });
 
 test("parseProviderCapabilities rejects contradictory and mismatched data", () => {
-  const wrongRelease = copy(providerCapabilities);
+  const wrongRelease = structuredClone(providerCapabilities);
   wrongRelease.release.artifactManifest = "f".repeat(64);
   errorAt(parseProviderCapabilities(wrongRelease), "$.release.name");
 
-  const wrongCost = copy(providerCapabilities);
+  const wrongCost = structuredClone(providerCapabilities);
   wrongCost.backends[0]!.cost = "fast";
   errorAt(parseProviderCapabilities(wrongCost), "$.backends[0].cost");
 
   const duplicateAvailability = {
-    ...copy(providerCapabilities),
+    ...structuredClone(providerCapabilities),
     unavailable: [...providerCapabilities.unavailable, { kind: "wasm", why: "Not usable." }],
   };
   errorAt(parseProviderCapabilities(duplicateAvailability), "$.unavailable[1].kind");
 
-  const fraction = copy(providerCapabilities);
+  const fraction = structuredClone(providerCapabilities);
   fraction.limits.cores = 1.5;
   errorAt(parseProviderCapabilities(fraction), "$.limits.cores");
 
@@ -199,12 +189,12 @@ test("parseCapabilityDescriptor preserves schema data and its contract version",
 });
 
 test("parseCapabilityDescriptor rejects non-data, duplicate verbs and a contract that is not a positive integer", () => {
-  const badSchema = copy(capabilityDescriptor);
+  const badSchema = structuredClone(capabilityDescriptor);
   (badSchema.verbs[0]!.input as Record<string, unknown>).validate = () => true;
   errorAt(parseCapabilityDescriptor(badSchema), "$.verbs[0].input.validate");
 
-  const duplicate = copy(capabilityDescriptor);
-  duplicate.verbs.push(copy(duplicate.verbs[0]!));
+  const duplicate = structuredClone(capabilityDescriptor);
+  duplicate.verbs.push(structuredClone(duplicate.verbs[0]!));
   errorAt(parseCapabilityDescriptor(duplicate), "$.verbs[1].name");
 
   for (const contract of [0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
@@ -226,11 +216,11 @@ test("parseReceipt separates guest and process observations", () => {
   const processWithGuestFields = { ...processReceipt, placement: guestReceipt.placement };
   errorAt(parseReceipt(processWithGuestFields), "$.placement");
 
-  const processWithWasm = copy(processReceipt);
+  const processWithWasm = structuredClone(processReceipt);
   (processWithWasm as { backend: unknown }).backend = guestReceipt.backend;
   errorAt(parseReceipt(processWithWasm), "$.backend.kind");
 
-  const guestWithoutDigest = copy(guestReceipt);
+  const guestWithoutDigest = structuredClone(guestReceipt);
   guestWithoutDigest.backend.wasmKernel = "sha256:unknown";
   errorAt(parseReceipt(guestWithoutDigest), "$.backend.wasmKernel");
 

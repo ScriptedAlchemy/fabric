@@ -9,6 +9,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { shellQuote } from "./shell-quote.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -22,10 +23,6 @@ export const containerImage =
  * a container with no network cannot install and a missing tool would otherwise turn into silent test skips.
  */
 export const containerTools = ["git", "python3", "cc"];
-
-function quote(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 /**
  * The run arguments, so a test can check them without starting a container. The checkout is the only host path
@@ -50,7 +47,7 @@ export function containerPlan(argv = [], { image = containerImage, uid = process
     `trap 'rm -rf -- "$TMPDIR"' EXIT`,
     "export TMPDIR",
     "export FABRIC_TEST_OFFLINE=1",
-    `node scripts/test.mjs --project node ${selectors.map(quote).join(" ")}`,
+    `node scripts/test.mjs --project node ${selectors.map(shellQuote).join(" ")}`,
   ].join("\n");
   return [
     "run", "--rm", "--init",

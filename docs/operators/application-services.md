@@ -59,7 +59,7 @@ read    -> 7
 summary -> { count: 7, release: 'first' }
 ```
 
-The second call started from 4, and a second service read the same count. The state lives in the host's `state` resource.
+The second call started from 4. A separate summary service read the same count. The state lives in the host's `state` resource.
 
 ## Check the other hosts
 
@@ -73,7 +73,7 @@ npm run demo:application
 Application fabric passed: local objects, worker calls, HTTP loopback reattachment, pinned releases, and dependency teardown.
 ```
 
-All three hosts ran on one machine, so this checks composition and lifetime. It is not a multi-machine result. [What each check proves](../../demos/application/README.md)
+All three hosts ran on one machine, so this check covers composition and lifetime only. [What each check proves](../../demos/application/README.md)
 
 ## Call a service on an enrolled provider
 

@@ -29,7 +29,7 @@ After [enrollment](docs/setup.md), run [`fabric dev`](docs/environments.md#a-day
 
 ## Add a second machine
 
-On the machine where you installed Fabric, name it `alpha` and add `beta`, an SSH host alias that already connects without a prompt:
+Name this machine `alpha`. Use an SSH alias for `beta` that connects without a prompt.
 
 ```sh
 fabric init --name alpha
@@ -38,7 +38,9 @@ fabric status
 fabric run --on beta --no-project uname -sm
 ```
 
-`init` starts this machine's provider as a user service. `add` installs Fabric on beta from the verified release this machine kept, enrolls it and starts its service, so you don’t need to run the installer on beta. `status` lists both machines and their CPUs, and the last command prints Linux from a guest on beta. Docker project images need [native VM support](docs/setup.md#enable-native-project-images) on each host. The [setup guide](docs/setup.md) also covers LAN discovery, invite files and resuming an interrupted setup.
+`init` starts a provider on alpha as a user service. `add` uses alpha's verified release to install Fabric on beta, enroll it and start its service. `status` lists both machines and their CPUs. The last command prints `Linux` and the guest architecture on beta.
+
+Docker project images need [native VM support](docs/setup.md#enable-native-project-images) on each host. The [setup guide](docs/setup.md) covers LAN discovery, invite files and resuming an interrupted setup.
 
 ```mermaid
 flowchart LR
@@ -58,7 +60,7 @@ flowchart LR
 
 ## Run a project
 
-After adding beta, preview access from your project directory. Both the remote run and the distributed run mount the directory **read-write** at `/workspace`.
+After adding beta, use `--dry-run` to preview access. Both the remote run and the distributed run mount your project **read-write** at `/workspace`.
 
 ```sh
 fabric run --dry-run --on beta ls -a
@@ -68,7 +70,9 @@ fabric ps
 fabric dashboard
 ```
 
-The first command previews access. The second lists the project on beta. The third starts a shell on the Span origin and asks the other guest to list the same files. Replace the shell command with `sh check.sh` to run your own script. Use `--local` to stay on this machine, `--no-project` to omit the directory, or `--auto` to choose from observed runs. For example, `fabric run npm test` selects a Node image and needs Docker, a native guest and dependencies prepared for Linux. A [trusted host shell](docs/operators/workspace-shell.md) needs separate approval.
+The second command lists the project on beta. The third starts a shell on the Span origin and asks the other guest to list the same files. Replace the shell command with `sh check.sh` to run your own script.
+
+Use `--local` to stay on this machine, `--no-project` to omit the directory, or `--auto` to choose from observed runs. `fabric run npm test` selects a Node image and needs Docker, a native guest and dependencies prepared for Linux. A [trusted host shell](docs/operators/workspace-shell.md) needs separate approval.
 
 [Jobs and cleanup](docs/project-commands.md) · [Persistent environments](docs/environments.md) · [TypeScript and coding agents](docs/sdk.md) · [Module Federation](docs/module-federation.md) · [The dashboard](docs/federated-control.md)
 
@@ -103,7 +107,9 @@ export const project = { cpus: 2, placement: "fleet" };
 
 Live development and independent checks take no automatic workspace snapshots. Each active native VM reserves an 8 GiB work disk on its provider by default. Files in guest scratch disappear when it stops.
 
-You don't need to watch the machines. An uncertain command is never replayed, so check its effects before you run it again. `--idle-timeout 10m` releases an idle environment, and `fabric quiet 30m` makes a busy provider decline new work while its running jobs finish. `fabric clean --dry-run` lists the caches and abandoned scratch it can reclaim.
+Fabric never replays a command with an uncertain outcome. Check its effects before you run it again.
+
+Use `--idle-timeout 10m` to release an idle environment. `fabric quiet 30m` makes a provider decline new work while its running jobs finish. `fabric clean --dry-run` lists the caches and abandoned scratch it can reclaim.
 
 - [Environments](docs/environments.md) covers live and private workspaces, checks, stop, resume and removal.
 - [Project commands](docs/project-commands.md) covers `submit`, `wait`, `logs`, `cancel` and disk cleanup.
@@ -111,15 +117,15 @@ You don't need to watch the machines. An uncertain command is never replayed, so
 
 ## Share a tool through Module Federation
 
-Declare a command, its inputs and the machines it needs in the same [`fabric.ts` file](docs/remote-tasks.md) that holds optional [`project` defaults](#everyday-development). Add `--publish-task ./fabric.ts` to provider startup. Fabric bundles the remote outside the repository. On a paired machine, set the printed pin to inspect and call the task, or expose it as a named MCP tool.
+Declare the command, its inputs and its machine requirements in [`fabric.ts`](docs/remote-tasks.md). The same file can hold [`project` defaults](#everyday-development). Add `--publish-task ./fabric.ts` to provider startup. Fabric bundles the remote outside the repository.
+
+Review the release before trusting its pin. The task runs JavaScript with your permissions. On a paired machine, set `FABRIC_PIN` to the printed pin to inspect the task, call it or expose it as an MCP tool.
 
 ```sh
 fabric tasks
 fabric call repo.greet -- Zack
 fabric agent --pin "$FABRIC_PIN"
 ```
-
-Review the release before trusting the pin. Its JavaScript runs with your permissions when you call it.
 
 For TypeScript, run `fabric bindgen --pin "$FABRIC_PIN"` and import `createFabric` from `./fabric.generated.ts`. Your editor can complete provider and workspace names, task arguments and service methods. [Generate bindings and check for drift](docs/sdk.md#generate-typed-names-and-tasks)
 
@@ -133,7 +139,7 @@ Try these examples from a [built checkout](docs/reference.md#build-from-source).
 | [`node demos/consumer/checks.mjs`](docs/operators/federated-checks.md) | One changed script selects one Linux check. A shared change selects two. Each guest receives only its script. |
 | [`node demos/consumer/peer.mjs`](docs/module-federation.md#keep-state-locally-or-on-a-provider) | A runtime plugin routes a module request. The consumer keeps one counter locally and calls a separate counter on the publisher. |
 
-See [how to publish a release and hook into module loading](docs/module-federation.md). Only load code you trust to run with your Node process's permissions.
+See [how to publish a release and hook into module loading](docs/module-federation.md).
 
 ## A shell on two machines
 
@@ -194,15 +200,11 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 
 ## Three ways to split work
 
-Each mode splits your work at a different place. Pick the row that matches what you already have.
-
 | Mode | You write | Fabric runs | Use it for |
 | --- | --- | --- | --- |
 | **Span**, `fabric span` | One command or script | One guest per machine. Each program the command starts runs in one of them, and all share your files. | A script that starts several heavy jobs |
 | **Batch**, `fabric batch` | A file with one command per line | One fresh guest per line, on a machine with room | Many small independent jobs |
 | **Groups**, `fabric groups` | A plan with one command per group | One guest per group, each with a private copy of your checkout | Builds that write the same paths |
-
-Span keeps one command and one set of files across machines. Batch and Groups give each job its own guest and never split a job.
 
 `fabric run --preset` chooses where a single guest runs. Use `--distributed` for a Span.
 
@@ -227,17 +229,15 @@ Span keeps one command and one set of files across machines. Batch and Groups gi
 
 ## How it works
 
-Five words cover most of Fabric.
-
 | Word | Means |
 | --- | --- |
 | Provider | The Fabric process on one machine. `fabric up` starts the first one, and `fabric join` adds a machine. |
 | Guest | A Linux VM that a provider boots for a job, with KVM or Apple Virtualization, or a Wasm guest where neither is available. It has only loopback networking by default; direct networking is opt-in. A native guest writes to its own work disk. |
-| Span | One guest on each machine, joined for one command. A process picks its guest when it starts and stays there. |
+| Span | One guest on each machine, joined for one command. Span places each process on a guest at `exec`. It stays there until it exits. |
 | Export | A directory one machine shares with `fabric share`. Every guest that mounts it sees the same files. `--ttl` gives each job 10 minutes by default to bind its mount after grant issuance. |
 | Receipt | A JSON line that names the machines, the guests and what ran where. Guest receipts include the requested `network`. `fabric run` and `fabric span` print it on stderr, and `fabric batch` prints one for each job with its results. |
 
-A span places a process when the process calls `exec`. It never moves a running process, and guests share files but no memory. [How Span places processes](docs/span.md)
+Guests in a Span share files. Each guest has its own memory. [How Span places processes](docs/span.md)
 
 ## Numbers
 
@@ -314,7 +314,7 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 - A program in a span sees its own guest's CPUs. With two 20-vCPU guests, `nproc` prints 20.
 - A running process never moves. Threads, and workers that share a pipe or descriptor with their parent, stay in their parent's guest.
 - Guests share files and pipes. Each guest has its own memory. `/dev/shm` is private to each guest, and only one guest at a time can map a shared file writable.
-- A span's `/tmp` and every other shared directory refuse sockets and FIFOs. For a native program that needs a socket, such as Chromium, give just that program a fresh `TMPDIR` under [`/span-local`](docs/span.md#files) on its guest’s work disk.
+- A span's `/tmp` and every other shared directory refuse sockets and FIFOs. For a native program that needs a socket, such as Chromium, give just that program a fresh `TMPDIR` under [`/span-local`](docs/span.md#files) on its guest's work disk.
 - A span's `/tmp` is shared by every job. Give each heavy job its own shared directory on disk for `TMPDIR` and build output.
 - Guest networking defaults to isolated. [Direct networking](docs/project-commands.md#choose-a-toolchain-and-network) is opt-in: guests can reach networks accessible to their hosts, native guests get a NAT interface and resolver, and each provider must approve it with `--allow-guest-network`. `--auto` cannot use direct networking. Prepare dependencies in the image or on the host.
 - A span fails when it loses a machine.

@@ -1,6 +1,6 @@
 # Test packages in private copies and publish the results together
 
-`fabric groups` gives each command of a plan its own native guest and its own writable copy of one checkout. Fabric publishes the declared outputs only after every group succeeds. Use it when commands would collide on shared paths, such as two builds that write `dist/`, or when you want all results or none. Pick [fleet jobs](fleet-jobs.md) when commands can share one live directory, and [Span](../span.md) when one command's processes should share files as they run.
+`fabric groups` gives each plan command its own native guest and writable checkout copy. Fabric publishes declared outputs only after every group succeeds. Use Groups when commands would collide on shared paths, such as two builds writing `dist/`, or when results must be all or none. Pick [fleet jobs](fleet-jobs.md) when commands can share one live directory. Pick [Span](../span.md) when one command's processes should share files while running.
 
 The session below ran on December 14, 2026, at Fabric `19ec728b`, on two GX10s: alpha on `node-alpha` and beta on `node-beta`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7` with its dependencies already installed. It is a functional check, so this page gives no times.
 
@@ -58,7 +58,7 @@ groups exit 0
 - Alpha ran `contracts` and beta ran `shared`. Both guests booted the same root image, and their boot IDs differed. `df` showed `/` and `/tmp` as an overlay on each guest's own disk.
 - Each log was published under its group's ID, and the checkout gained no `tests.log`.
 - Both groups built the root image on first use, so the receipts say `"cache":"miss"`. Beta's root and its `/out` mount crossed the RoCEv2 link.
-- The image's Node 24.23 ran these packages. T3 Code declares Node 26.14.0, so this shows these two packages passing, not general compatibility.
+- The image's Node 24.23 ran these packages. T3 Code declares Node 26.14.0, so this shows only these two packages passing.
 - `vp` printed a note that suggests `vpr test`. The plan calls the Vite+ built-in runner on purpose.
 
 If either group fails, `fabric groups` exits 1 and publishes nothing. The failing group's `outcome.stdout` in `groups.json` ends with the last 50 lines of its log. The session did not exercise a failure.

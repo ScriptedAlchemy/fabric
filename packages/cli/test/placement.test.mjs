@@ -4,7 +4,7 @@ import { digest, nativeBackend, offer, providerCapabilities, publisherId } from 
 import { automaticPlacement, eligibleMembers, preferSpan } from "../src/placement.ts";
 import { hostCpuSampler } from "../src/host-cpu.ts";
 import { jobHighlights, localBaseline, refusalSummary, summarizeSpan } from "../src/job-summary.ts";
-import { spanFailure } from "../src/fleet.ts";
+import { spanFailure, spanGuest } from "../src/fleet.ts";
 import { capacitySummary, discoverCommand, machineStatus, publishedCapabilitySummary } from "../src/status.ts";
 
 test("status separates offered cores, per-guest limits and admission failures", () => {
@@ -38,6 +38,15 @@ test("discover prints the pairing command for the announced ID", async t => {
   const { id } = providerCapabilities;
   await discoverCommand([], async () => [{ id, url: "https://127.0.0.1:1234" }]);
   assert.ok(log.mock.calls.some(call => call.arguments.join(" ").endsWith("fabric add --nearby " + id)));
+});
+
+test("Span defaults to the smallest guest limit up to 2 GiB and preserves explicit memory requests", () => {
+  const member = maxGuestMemoryMiB => ({ capabilities: { limits: { maxGuestMemoryMiB } } });
+  const request = { command: ["true"], size: { cpus: 2 } };
+  assert.deepEqual(spanGuest(request, [member(4096), member(768)]).size, { cpus: 2, memoryMiB: 768 });
+  assert.equal(spanGuest(request, [member(4096)]).size.memoryMiB, 2048);
+  assert.equal(spanGuest({ ...request, size: { memoryMiB: 3072 } }, [member(4096)]).size.memoryMiB, 3072);
+  assert.deepEqual(request.size, { cpus: 2 });
 });
 
 test("only a distributed failure after dispatch with no confirmed refusal warns about side effects", () => {

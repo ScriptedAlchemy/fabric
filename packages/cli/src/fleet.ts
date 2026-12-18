@@ -150,7 +150,7 @@ export interface FleetRoot {
 
 const runsNative = (view: ReadyProviderView) => view.capabilities.backends.some(backend => backend.kind === "native-vm");
 
-export function directNetworkingConsent(view: ReadyProviderView) {
+function directNetworkingConsent(view: ReadyProviderView) {
   return view.capabilities.directNetworking === true;
 }
 
@@ -307,11 +307,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
 
 export type Fleet = Awaited<ReturnType<typeof openFleet>>;
 
-/**
- * Resolve a request's Docker image for the platform of the native providers it may run on, every ready one unless
- * `among` names them, apply the image's defaults, and attach its retained archive to the fleet. Nothing is pulled or
- * exported when the platform cannot be chosen.
- */
+/** Choose the platform before pulling the image or exporting files. The fleet retains the archive. */
 export async function attachImage(fleet: Fleet, requested: RequestedGuest, reference: string, explicit: GuestArchitecture | undefined,
   signal: AbortSignal, among?: readonly ReadyProviderView[], workspace?: string, incremental = false) {
   const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
@@ -326,7 +322,22 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
     await prepared[Symbol.asyncDispose]();
     throw error;
   }
-  return { request, image: image!, snapshot };
+  const { reference: name, identity, platform } = image!;
+  const receipt: ContainerImageReceipt = { reference: name, identity, platform };
+  return { request, image: receipt, snapshot };
+}
+
+export async function prepareFleetGuest(fleet: Fleet, requested: RequestedGuest, reference: string | undefined,
+  architecture: GuestArchitecture | undefined, signal: AbortSignal, selected?: readonly ReadyProviderView[]) {
+  if (reference !== undefined) return attachImage(fleet, requested, reference, architecture, signal, selected);
+  const { request } = await resolveGuestRequest(requested, undefined, signal);
+  if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
+  return { request, image: undefined };
+}
+
+export function spanGuest(request: GuestRequest, selected: readonly ReadyProviderView[]) {
+  const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
+  return { ...request, size: { ...request.size, memoryMiB } };
 }
 
 export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "records">) {
@@ -336,14 +347,14 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking }: {
-    compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { home, compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking }: {
+    home?: string; compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
-  await using fleet = await openFleet({ signal, roots });
+  await using fleet = await openFleet({ signal, roots, ...(home && { home }) });
   const span = target || distributed || project || network === "direct" || needs ? await import("./span.ts") : undefined;
   let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture, signal);
   let allowedProviders: ReadonlySet<ProviderId> | undefined;
@@ -366,16 +377,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
-  let request: GuestRequest, image: ContainerImageReceipt | undefined;
-  if (reference !== undefined) {
-    const attached = await attachImage(fleet, requested, reference, architecture, signal, selected);
-    request = attached.request;
-    const { reference: name, identity, platform } = attached.image;
-    image = { reference: name, identity, platform };
-  } else {
-    request = (await resolveGuestRequest(requested, undefined, signal)).request;
-    if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(architecture && { architecture }) });
-  }
+  const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
   if (cacheEnv) {
     const arch = architecture ?? needs?.architecture;
     const armOnly = distributed || needs?.backend === "wasm" || selected?.every(view => view.capabilities.architecture === "arm64");
@@ -392,9 +394,9 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const providers = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
     const backend = roots ? "native-vm" : undefined;
     const binaries = await span.prepareSpanMembers(selected, backend);
-    const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
+    const guest = spanGuest(request, selected);
     tracking.update({ placement: providers.map(provider => provider.name).join(", ") });
-    const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, { ...request, size: { ...request.size, memoryMiB } },
+    const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, guest,
       { home: fleet.home, mounts, deadlineMs, backend }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
         processLabel: () => { onDispatch?.(); return undefined; },

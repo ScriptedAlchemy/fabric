@@ -10,6 +10,7 @@ import { membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
+import { enrollmentRoutes } from "./fleet-config.ts";
 import { requestControl } from "./control-socket.ts";
 
 export function locator(network?: string) {
@@ -30,8 +31,8 @@ async function runningMembership(home: string) {
     if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     throw error;
   });
-  const local = declaredLinks(self);
-  return { enrollment, self, local, client: membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local) };
+  const { links: local, route } = await enrollmentRoutes(home, declaredLinks(self));
+  return { enrollment, self, local, client: membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local, route) };
 }
 
 export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) {
@@ -40,7 +41,7 @@ export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) 
   if (identity.id !== enrollment.access.id) throw new Error("Local TLS identity does not match enrollment");
   return new EnrolledProviderPool(new ProviderRegistry({ client, localLinks: local,
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { kind: "rocev2", probe }); } }),
-  }), client, identity, self);
+  }), client, identity, self, local);
 }
 
 export async function discoverMembership(home = fabricHome(), probe?: TransportProbe) {
@@ -49,5 +50,5 @@ export async function discoverMembership(home = fabricHome(), probe?: TransportP
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { probe }); } }),
   });
   await registry.refresh();
-  return { registry, client, enrollment, self };
+  return { registry, client, enrollment, self, local };
 }

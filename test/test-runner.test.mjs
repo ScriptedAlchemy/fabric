@@ -25,6 +25,15 @@ test("the default gate keeps both runners and focused paths select their own run
   assert.equal(testCommands(["packages/contract/test", nodeFile], inventory)[0].filter(arg => arg === nodeFile).length, 1);
 });
 
+test("limiting concurrent Node files preserves both projects and all selected files", () => {
+  const [node, rstest] = testCommands([], inventory, "4");
+  assert.deepEqual(node, ["--test", "--test-reporter=spec", "--test-concurrency=4", nodeFile]);
+  assert.deepEqual(rstest, ["node_modules/@rstest/core/bin/rstest.js", "run"]);
+  for (const value of ["0", "-1", "1.5", "auto"]) {
+    assert.throws(() => testCommands([], inventory, value), /FABRIC_TEST_CONCURRENCY/);
+  }
+});
+
 test("each runner gets a private home and 256 MiB work disks unless the caller names a size, and only the Node runner gets the build directory", () => {
   assert.deepEqual(runnerEnvironment(["--test"], "custom-output", "/tmp/private", { HOME: "/home/user", FABRIC_HOME: "/home/user/.fabric" }),
     { HOME: "/home/user", FABRIC_HOME: "/tmp/private", FABRIC_WORK_DISK_MIB: "256", UNKERNEL_BUILD_DIR: "custom-output" });

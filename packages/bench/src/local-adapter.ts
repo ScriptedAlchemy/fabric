@@ -1,14 +1,9 @@
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { loadavg } from "node:os";
-import { basename } from "node:path";
-import { promisify } from "node:util";
 import { loadNodeRemote } from "@fabric/client/node";
-import { hash, isText } from "./derive.ts";
+import { hash } from "./derive.ts";
+import { sampleLocalHostLoad } from "./host-load.ts";
 import { readLocalMachineIdentity } from "./machine-identity.ts";
-import type { Fabric, HostLoad, Job } from "./types.ts";
-
-const execute = promisify(execFile);
+import type { Fabric, Job } from "./types.ts";
 
 interface RuntimeOptions {
   cpus?: number;
@@ -29,28 +24,6 @@ interface MachineRuntime {
   run(command: string, args: readonly string[], options: RuntimeOptions & { kernel: Buffer; signal: AbortSignal }): Promise<RuntimeResult>;
   runNativeJob(command: string, args: readonly string[], options: RuntimeOptions & { assetBase: URL; imageDir: string }):
     Promise<RuntimeResult & { backend: string; imageDigest: string; stdoutTruncated: boolean }>;
-}
-
-export function localLoadAverage() {
-  const [one, five, fifteen] = loadavg();
-  if (one === undefined || five === undefined || fifteen === undefined) throw new Error("Missing host load averages");
-  return [one, five, fifteen] as const;
-}
-
-export async function sampleLocalHostLoad(): Promise<HostLoad> {
-  const loadAverage = localLoadAverage();
-  const sample = await execute("ps", ["-A", "-o", "pid=", "-o", "pcpu=", "-o", "comm="], {
-    timeout: 1000, env: { ...process.env, LC_ALL: "C" },
-  }).catch(() => undefined);
-  if (!sample) return { loadAverage };
-  const busiest = sample.stdout.split("\n").flatMap(row => {
-    const match = /^\s*(\d+)\s+(\d+(?:\.\d+)?)\s+(.+)$/.exec(row);
-    const command = match?.[3] && basename(match[3].trim());
-    const cpu = Number(match?.[2]);
-    if (!isText(command) || command === "ps" || Number(match?.[1]) === process.pid || !(cpu > 0)) return [];
-    return [{ command, cpu }];
-  }).sort((a, b) => b.cpu - a.cpu).slice(0, 5).map(entry => entry.command);
-  return { loadAverage, busiest };
 }
 
 export async function localAdapter({ nodeDir: nodeDist, nativeImageDir }: { nodeDir: URL; nativeImageDir: string }):

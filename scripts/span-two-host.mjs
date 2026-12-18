@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { stagingDirectory } from "../packages/cli/src/staging.ts";
-import { peerCleanedUp, peerJoinCommand, shellQuote as sh } from "./peer-staging.mjs";
+import { peerCleanedUp, peerJoinCommand } from "./peer-staging.mjs";
+import { shellQuote } from "./shell-quote.mjs";
 
 const exec = promisify(execFile);
 const { values: args } = parseArgs({ options: {
@@ -180,7 +181,7 @@ try {
       boot: (await readFile(bootIdPath, "utf8")).trim(),
       artifacts: await Promise.all(artifacts.map(async path => hash(await readFile(join(args.build, path))))),
     })),
-    remote(`set -e; ${physicalArm64}; cd ${sh(args["peer-build"])}; hostname; cat ${bootIdPath}; sha256sum /etc/machine-id ${artifacts.map(sh).join(" ")}`)
+    remote(`set -e; ${physicalArm64}; cd ${shellQuote(args["peer-build"])}; hostname; cat ${bootIdPath}; sha256sum /etc/machine-id ${artifacts.map(shellQuote).join(" ")}`)
       .then(({ stdout }) => {
         const [hostname, boot, machine, ...artifacts] = stdout.trim().split("\n").map(line => line.split(/\s+/)[0]);
         return { hostname, boot, machine, artifacts };

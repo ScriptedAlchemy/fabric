@@ -27,23 +27,30 @@ export async function announceProvider(address: ProviderAddress, network?: strin
   return () => socket.close();
 }
 
-export async function browseProviders(network?: string) {
+export async function browseProviders(network?: string, peers?: ReadonlySet<string>) {
   const socket = createSocket("udp4");
   const candidates = new Map<string, ProviderAddress>();
   try {
     socket.bind(0);
     await once(socket, "listening");
     socket.on("error", () => {});
-    if (network) socket.setMulticastInterface(network);
+    if (network && !peers) socket.setMulticastInterface(network);
     socket.setMulticastTTL(1);
-    socket.on("message", message => {
+    socket.on("message", (message, from) => {
       if (message.length > 1024 || candidates.size >= 256) return;
       try {
         const candidate = membershipWire.address(message);
-        candidates.set(candidate.url, candidate);
+        if (peers) {
+          if (!peers.has(from.address) || from.port !== port) return;
+          const url = new URL(candidate.url);
+          url.hostname = from.address;
+          candidates.set(url.origin, { id: candidate.id, url: url.origin });
+        } else candidates.set(candidate.url, candidate);
       } catch { /* The network can send arbitrary datagrams. */ }
     });
-    await new Promise<void>((resolve, reject) => socket.send(request, port, group, error => error ? reject(error) : resolve()));
+    if (peers) {
+      for (const ip of peers) socket.send(request, port, ip, () => {});
+    } else await new Promise<void>((resolve, reject) => socket.send(request, port, group, error => error ? reject(error) : resolve()));
     await delay(250);
     return [...candidates.values()];
   } finally {

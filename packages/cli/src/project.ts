@@ -13,8 +13,12 @@ function contains(parent: string, child: string) {
   return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
 }
 
-// A dry run can precede creation of the Fabric home. Resolve its existing parents too.
-async function canonicalPath(path: string): Promise<string> {
+export function directoriesOverlap(left: string, right: string) {
+  return contains(left, right) || contains(right, left);
+}
+
+// The Fabric home and its caches may not exist yet. Resolve links in their existing parents.
+export async function canonicalPath(path: string): Promise<string> {
   try { return await realpath(path); }
   catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT") || dirname(path) === path) throw error;
@@ -26,7 +30,7 @@ export async function projectDirectory(path: string, home = fabricHome()) {
   const directory = await realpath(path);
   if (!(await stat(directory)).isDirectory()) throw new UsageError("The project must be a directory.");
   const [user, state] = await Promise.all([canonicalPath(homedir()), canonicalPath(resolve(home))]);
-  if (contains(directory, user) || contains(directory, state) || contains(state, directory)) {
+  if (contains(directory, user) || directoriesOverlap(directory, state)) {
     throw new UsageError("Choose a project that does not contain your home directory and is separate from Fabric state, or pass --no-project.");
   }
   return directory;

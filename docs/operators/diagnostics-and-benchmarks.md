@@ -36,7 +36,7 @@ sed -n 's/^fabric: receipt //p' receipt.txt
 {"job":"84fff0b0-…c759","provider":{"id":"SHA256:6e9cfe01…d787f","name":"node-gamma"},"timings":{"startupMs":1047.809829,"queuedMs":0,"bootMs":989.776796,"execMs":9.047618000000057,"stopMs":16.419037000000117},"decided":{"provider":"pinned","backend":"pinned"},"transfers":[],"kind":"guest","backend":{"kind":"wasm","cost":"emulated","wasmKernel":"c80d14dd…2335","jit":true},"placement":{"onlineCpus":20,"cpuList":"0-19","memoryMiB":1820}}
 ```
 
-`provider.name` says which machine ran the job, here the hostname because this machine was not enrolled. `backend.kind` is `native-vm` or `wasm`. When `local` falls back to Wasm, it prints the reason separately on stderr. `placement` gives the guest's vCPUs and memory. `transfers` lists job submissions, root uploads, remote mounts and direct Span stream links. A fleet submission uses TLS even on the same host. A local run has no transfers. A span's receipt lists each member, and the [receipt helper](../span.md#count-the-cores) sums their vCPUs. `fabric span --record FILE` saves the root and each process placed on another member as JSON Lines, and `fabric batch FILE --json` writes one object per job and a summary.
+`provider.name` names the machine that ran the job. Here it is the hostname because the machine was not enrolled. `backend.kind` is `native-vm` or `wasm`. When `local` falls back to Wasm, Fabric prints the reason on stderr. `placement` gives the guest's vCPUs and memory. `transfers` lists job submissions, root uploads, remote mounts and direct Span stream links. A fleet submission uses TLS even on the same host. A local run has no transfers. A span receipt lists each member, and the [receipt helper](../span.md#count-the-cores) sums their vCPUs. `fabric span --record FILE` saves the root and each process placed on another member as JSON Lines. `fabric batch FILE --json` writes one object per job and a summary.
 
 ## Measure a mode
 
@@ -71,7 +71,7 @@ Selected providers
 Record written to /home/you/fabric/bench-fleet/fleet-2026-12-14T08-18-54.015Z-6001…60f9.json
 ```
 
-The block leaves out blank lines, the per-round lines and the `Does not show` list. Both providers ran on one machine, so the two arms compare nothing. In this run `all` was slower than `one`, and in another it was faster, 1,660.71 ms against 2,228.88 ms. The record sets `network` to `local-socket`. What the run does check is that all 24 jobs ran and each output matched its digest.
+The block omits blank lines, per-round lines and the `Does not show` list. Both providers ran on one machine, so the two arms do not compare physical hosts. In this run `all` was slower than `one`. In another run it was faster, 1,660.71 ms against 2,228.88 ms. The record sets `network` to `local-socket`. The run checks that all 24 jobs ran and that each output matched its digest.
 
 ## Compare machines
 

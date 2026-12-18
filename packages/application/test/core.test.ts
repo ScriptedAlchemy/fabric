@@ -25,7 +25,6 @@ const counterVerbs = {
   value: unary(struct({}), Int, "Read the counter."),
 };
 const Counter = capability("example.counter", 1, counterVerbs);
-const Failure = capability("example.failure", 1, counterVerbs);
 
 function descriptor(id: string): CapabilityDescriptor {
   return capability(id, 1, counterVerbs).descriptor;

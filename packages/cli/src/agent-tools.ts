@@ -13,6 +13,8 @@ import type { FabricClient } from "./sdk.ts";
 import { describeTask, parseTaskPin } from "./task-command.ts";
 import { UsageError } from "./usage.ts";
 
+const outputLimit = 64 * 1024;
+const textResult = (text: string) => ({ content: [{ type: "text", text }] });
 const textField = { type: "string" };
 const list = { type: "array", items: textField };
 const schema = (properties: Record<string, unknown>, required: string[]) =>
@@ -139,32 +141,32 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
         job.id.then(id => owned.add(id), () => {});
         result = await job.result;
       }
-      const cap = 64 * 1024;
       const diagnostics = Buffer.from(result.diagnostics);
-      const reply = { id: result.id, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.subarray(0, cap).toString(),
-        stderr: result.stderr.subarray(0, cap).toString(), diagnostic: diagnostics.subarray(0, cap).toString(),
+      const reply = { id: result.id, exitCode: result.exitCode, signal: result.signal, stdout: result.stdout.subarray(0, outputLimit).toString(),
+        stderr: result.stderr.subarray(0, outputLimit).toString(), diagnostic: diagnostics.subarray(0, outputLimit).toString(),
         clipped: result.clipped.stdout || result.clipped.stderr || result.clipped.diagnostics ||
-          result.stdout.length > cap || result.stderr.length > cap || diagnostics.length > cap };
-      return { content: [{ type: "text", text: JSON.stringify(reply) }], isError: result.exitCode !== 0 };
+          result.stdout.length > outputLimit || result.stderr.length > outputLimit || diagnostics.length > outputLimit };
+      return { ...textResult(JSON.stringify(reply)), isError: result.exitCode !== 0 };
     }
     if (name === jobs.name) {
       const rows = (await client.jobs()).filter(job => owned.has(job.id))
         .map(({ id, program, placement, state, exitCode }) => ({ id, program, placement, state, exitCode }));
-      return { content: [{ type: "text", text: JSON.stringify(rows) }] };
+      return textResult(JSON.stringify(rows));
     }
     if (name === inspect.name) {
       const id = stringArg(args.id, "id");
       if (!owned.has(id)) throw new Error("This agent session does not own that job.");
       const [job, bytes] = await Promise.all([client.inspect(id), client.logs(id)]);
-      return { content: [{ type: "text", text: JSON.stringify({ job, log: bytes.subarray(-65536).toString(), clipped: bytes.length > 65536 || !!job.clipped }) }] };
+      const log = bytes.subarray(-outputLimit).toString();
+      return textResult(JSON.stringify({ job, log, clipped: bytes.length > outputLimit || !!job.clipped }));
     }
     if (env && name === "fabric_read") {
       const text = await env.files.readText(stringArg(args.path, "path"), { signal });
-      return { content: [{ type: "text", text }] };
+      return textResult(text);
     }
     if (env && name === "fabric_write") {
       await env.files.write(stringArg(args.path, "path"), stringArg(args.text, "text"), { signal });
-      return { content: [{ type: "text", text: "Written." }] };
+      return textResult("Written.");
     }
     throw new Error("Unknown tool.");
   }
@@ -201,7 +203,7 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
       const args = params.arguments === undefined ? {} : params.arguments;
       if (!object(args)) throw new TypeError("Expected an object of tool arguments.");
       result = await tool(stringArg(params.name, "name"), args, AbortSignal.any([lifetime, stop.signal]));
-    } catch (error) { result = { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] }; }
+    } catch (error) { result = { isError: true, ...textResult(error instanceof Error ? error.message : String(error)) }; }
     finally { pending.delete(id); }
     if (!lifetime.aborted && !stop.signal.aborted) await write({ id, result });
   }

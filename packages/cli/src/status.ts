@@ -5,6 +5,8 @@ import type { ProviderCapabilities, ProviderView } from "@fabric/contract";
 import { MembershipHttpError } from "@fabric/contract/membership-tls";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
+import { fleetConfig } from "./fleet-config.ts";
+import { fleetMembers } from "./fleet-selection.ts";
 import { discoverMembership } from "./enrollment.ts";
 import type { ServiceLayout } from "./service.ts";
 
@@ -71,18 +73,31 @@ export function publishedCapabilitySummary(machine: Pick<ProviderCapabilities, "
   return [...contracts].sort().join(", ");
 }
 
+async function commandStatus(layout?: ServiceLayout) {
+  const home = fabricHome();
+  const sources = process.env.FABRIC_HOME ? [] : (await fleetConfig(home)).sources;
+  if (sources.length < 2) return status(home, layout);
+  const { providers, warnings } = await fleetMembers(sources);
+  const names = [...new Set(providers.map(m => m.fabric))];
+  const machines = providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { name: names.join(" + ") || null, machines, warnings, message: warnings.join(" ") };
+}
+
 export async function statusCommand(args: string[], activeJobs = false) {
   const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
   const layout = process.platform === "linux" || process.platform === "darwin" ? (await import("./service.ts")).serviceLayout() : undefined;
-  const result = await status(fabricHome(), layout);
+  const result = await commandStatus(layout);
   if (values.json) console.log(JSON.stringify(result));
   else if (!result.name) console.log(activeJobs ? "Fleet capacity unavailable · showing active jobs from this machine" : result.message);
   else {
     console.log(result.name + " · available guest capacity");
+    if ("warnings" in result) for (const message of result.warnings) console.error("fabric:", message);
     for (const m of result.machines) {
       if (m.state !== "ready") console.log(m.name, m.state, m.why, m.fix ?? "");
       else {
-        console.log(m.name, m.architecture, m.backends.join(", "), capacitySummary(m),
+        const source = "fabric" in m ? [m.fabric, m.route?.origin ?? ""] : [];
+        console.log(m.name, ...source, m.architecture, m.backends.join(", "), capacitySummary(m),
           `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free · ${m.maxSeconds}s job limit` +
           ` · host ${m.platform === "darwin" ? "macos" : m.platform}` +
           (m.directNetworking ? " · direct network approved" : "") +
@@ -100,15 +115,33 @@ export async function statusCommand(args: string[], activeJobs = false) {
 
 export async function discoverCommand(args: string[], browse?: typeof import("@fabric/client/discovery-announcement").browseProviders) {
   const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
-  const nearby = browse ?? (await import("./setup-discovery.ts")).browseNearby;
-  const addresses = await nearby();
-  const candidates = addresses.map(({ id, url }) => ({ id, origin: url })).sort((a, b) => a.id.localeCompare(b.id));
+  const nearby = browse ?? (await import("./setup-discovery.ts")).browseAvailable;
+  const sources = browse || process.env.FABRIC_HOME ? [{ home: fabricHome() }] : (await fleetConfig(fabricHome())).sources;
+  const [announcements, enrolled] = await Promise.all([
+    nearby().then(addresses => ({ addresses, error: undefined }), error => ({ addresses: [], error })),
+    browse ? undefined : fleetMembers(sources),
+  ]);
+  const known = new Map<string, { id: string; origin: string; name: string; fabric: string }>();
+  for (const { view, route, fabric } of enrolled?.providers ?? []) {
+    if (view.state !== "ready" || !route) continue;
+    const { id, name } = view.capabilities;
+    known.set(id, { id, name, fabric, origin: route.origin });
+  }
+  if (announcements.error && !known.size) throw announcements.error;
+  const candidates = [
+    ...known.values(),
+    ...announcements.addresses.filter(p => !known.has(p.id)).map(({ id, url }) => ({ id, origin: url })),
+  ].sort((a, b) => a.id.localeCompare(b.id));
   if (values.json) console.log(JSON.stringify(candidates));
   else if (!candidates.length) console.log("No announcements received. Run fabric add --available on a new machine or use fabric add HOST.");
   else {
-    console.log("Nearby announcements · verify the provider ID on the other machine before pairing");
-    for (const candidate of candidates) console.log(candidate.origin, "· fabric add --nearby", candidate.id);
-    console.log("Run the matching command for a waiting machine. See fabric status for enrolled capacity.");
+    if (known.size) console.log("Enrolled providers · authenticated routes");
+    for (const peer of known.values()) console.log(peer.name, peer.fabric, peer.origin, peer.id);
+    if (known.size < candidates.length) {
+      console.log("Nearby announcements · verify the provider ID on the other machine before pairing");
+      for (const candidate of candidates) if (!known.has(candidate.id)) console.log(candidate.origin, "· fabric add --nearby", candidate.id);
+      console.log("Run the matching command for a waiting machine. See fabric status for enrolled capacity.");
+    }
   }
   return 0;
 }

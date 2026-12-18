@@ -1,4 +1,4 @@
-export const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+import { shellQuote } from "./shell-quote.mjs";
 
 const makeDirectory = `import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -9,10 +9,9 @@ const [label] = process.argv.slice(1);
 process.stdout.write(await mkdtemp(join(await stagingDirectory(fabricHome(), label), 'peer-')));`;
 
 export function peerJoinCommand({ build, node = "node", cli, imageDir, label, name, listen }) {
-  const sh = shellQuote;
   const script = `set -euo pipefail
 umask 077
-cd -- ${sh(build)}
+cd -- ${shellQuote(build)}
 dir=
 pid=
 cleanup() {
@@ -40,13 +39,13 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 143' INT TERM HUP
-dir=$(${sh(node)} --input-type=module -e ${sh(makeDirectory)} ${sh(label)})
+dir=$(${shellQuote(node)} --input-type=module -e ${shellQuote(makeDirectory)} ${shellQuote(label)})
 IFS= read -r invite
 printf %s "$invite" | base64 -d > "$dir/invite"
-export FABRIC_HOME="$dir/home" FABRIC_NATIVE_IMAGE_DIR=${sh(imageDir)}
+export FABRIC_HOME="$dir/home" FABRIC_NATIVE_IMAGE_DIR=${shellQuote(imageDir)}
 mkdir -- "$FABRIC_HOME"
 unset UNKERNEL_BUILD_DIR
-${sh(node)} ${sh(cli)} join --invite-file "$dir/invite" --name ${sh(name)} --listen ${sh(listen)} --no-announce </dev/null &
+${shellQuote(node)} ${shellQuote(cli)} join --invite-file "$dir/invite" --name ${shellQuote(name)} --listen ${shellQuote(listen)} --no-announce </dev/null &
 pid=$!
 caller_still_connected() {
   local status
@@ -62,7 +61,7 @@ wait "$exited"
 echo "peer provider exited before caller shutdown" >&2
 exit 1
 `;
-  return `bash -c ${sh(script)}`;
+  return `bash -c ${shellQuote(script)}`;
 }
 
 export function peerCleanedUp({ code, stdout, stderr }) {

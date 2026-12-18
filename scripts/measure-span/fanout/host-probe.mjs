@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { shellQuote } from "../../shell-quote.mjs";
 
 const fields = ["host", "kernel", "arch", "pageSize", "thp", "load", "bootId", "onlineCpus", "image", "initramfs", "manifest"];
 const positiveInteger = /^[1-9]\d*$/;
@@ -36,7 +37,7 @@ export function parseHostProbe(text) {
 }
 
 export function hostProbe(build, peer) {
-  const directory = `'${`${build}/build/native-vm/arm64`.replaceAll("'", "'\\''")}'`;
+  const directory = shellQuote(`${build}/build/native-vm/arm64`);
   const script = `set -euo pipefail
 printf 'host='; hostname
 printf 'kernel='; uname -r

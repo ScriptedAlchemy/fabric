@@ -1,6 +1,6 @@
-import { loadavg } from "node:os";
 import type { Page } from "playwright";
 import { isSha256 } from "./derive.ts";
+import { readLoadAverage } from "./host-load.ts";
 import { readLocalMachineIdentity } from "./machine-identity.ts";
 import type { Benchmark, Fabric, Provider } from "./types.ts";
 
@@ -13,13 +13,11 @@ const script = 'dd if=/dev/zero bs=1M count=32 2>/dev/null | sha256sum | cut -d 
 
 export async function browserProvider(available: boolean): Promise<Provider> {
   const identity = await readLocalMachineIdentity();
-  const [one, five, fifteen] = loadavg();
-  if (one === undefined || five === undefined || fifteen === undefined) throw new Error("Missing host load averages");
   return {
     name,
     identity,
     backends: available ? [backend] : [],
-    load: { loadAverage: [one, five, fifteen] },
+    load: { loadAverage: readLoadAverage() },
   };
 }
 

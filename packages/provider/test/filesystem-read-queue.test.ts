@@ -84,6 +84,8 @@ test("per-handle reads overlap, while mutations and close form barriers", async 
   await turn();
   assert.equal(mutationSettled, false, "one finishing read does not release the barrier");
   releaseSecond!.resolve();
+  assert.deepEqual(Buffer.from(await first as Uint8Array), Buffer.from("abcdefgh"));
+  assert.deepEqual(Buffer.from(await second as Uint8Array), Buffer.from("ijklmnop"));
   assert.equal(await mutation, 8);
 
   assert.deepEqual(Buffer.from(await operations.execute({ op: "read", args: [handle, 0, 8] }, undefined) as Uint8Array),

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { constants } from "node:fs";
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rename, rm, symlink, utimes } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,7 +11,7 @@ import type { GuestNetwork } from "@fabric/contract";
 import { wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { privateDirectory, privateRead, privateWrite } from "@fabric/provider/provider-identity";
 import { parseNetworkOption, UsageError } from "./usage.ts";
-import { projectDirectory } from "./project.ts";
+import { directoriesOverlap, projectDirectory } from "./project.ts";
 import { requirements } from "./requirements.ts";
 import { parseCudaGrant, type CudaGrant } from "./environment-dispatch.ts";
 import { parseForward, type PortForward } from "./environment-forward.ts";
@@ -386,16 +386,11 @@ export function safeWorkspacePath(path: string) {
   return path.split("/");
 }
 
-function contains(parent: string, child: string) {
-  const part = relative(parent, child);
-  return part !== ".." && !part.startsWith(".." + sep) && !isAbsolute(part);
-}
-
 export async function liveSource(directory: string, root: string): Promise<Source> {
   const resolved = await projectDirectory(root);
   const info = await lstat(resolved, { bigint: true });
   for (const { name, source } of await entries(directory)) {
-    if (source?.kind === "live" && (contains(source.directory, resolved) || contains(resolved, source.directory) ||
+    if (source?.kind === "live" && (directoriesOverlap(source.directory, resolved) ||
         (source.dev === String(info.dev) && source.ino === String(info.ino)))) {
       throw new UsageError(`This directory overlaps live environment ${name}. Reuse it or choose an independent Git workspace.`);
     }

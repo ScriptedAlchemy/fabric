@@ -820,6 +820,7 @@ export function captureOutput(): OutputCapture {
 
   return {
     append(stream, chunk) {
+      if (output[stream].truncated) return;
       if (typeof chunk === "string") {
         flushPending(stream);
         appendText(stream, chunk);

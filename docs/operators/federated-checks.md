@@ -122,7 +122,7 @@ Each `fabric.run` result has the exit code, captured output and a job ID. To sta
 
 ## Trust, caching and revocation
 
-A pin grants the release full authority in your Node process. Its code can read your files, use your Fabric home and start jobs as you. Pin only code you would accept into your own repository. The consumer's ID table catches policy mistakes, such as a misspelled or retired ID. It is not a security boundary against a hostile release.
+A pin grants the release full authority in your Node process. Its code can read your files, use your Fabric home and start jobs as you. Pin only code you would accept into your own repository. The consumer's ID table catches policy mistakes such as a misspelled or retired ID. It is not a security boundary against a hostile release.
 
 The SDK stores verified files in `release-cache` inside your Fabric home, or in `releases.cache`. A client can reuse an already loaded module. The SDK still checks for a current advertisement, so the cache alone cannot serve an offline load.
 

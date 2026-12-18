@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -7,10 +7,10 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { captureOutput } from "@fabric/contract";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { buildDir, resultsDir } from "./build-dir.ts";
-import { attachImage, describe, openFleet } from "./fleet.ts";
+import { describe, openFleet, prepareFleetGuest } from "./fleet.ts";
 import { startLoopbackFleet } from "./loopback-fleet.ts";
 import { parseMountArgument } from "./mount-argument.ts";
-import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
+import { guestOptions, parseGuestArguments } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { openFleetSpan, prepareSpanMembers, rootCommand, runFleetSpan, selectSpanProviders, spanBackend, spanRootFits } from "./span.ts";
 import { stagingDirectory } from "./staging.ts";
@@ -100,12 +100,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       let selected = await selectSpanProviders(fleet, values.provider, requested.architecture);
       if (!values.provider) selected = selected.filter(({ capabilities }) => capabilities.backends.some(offer => offer.kind === backend))
         .sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name)).slice(0, members);
-      const { request, image } = requested.image !== undefined
-        ? await attachImage(fleet, requested.request, requested.image, requested.architecture, signal, selected)
-        : { ...await resolveGuestRequest(requested.request, undefined, signal), image: undefined };
-      if (requested.image === undefined && request.root !== undefined) {
-        await fleet.attach({ archive: request.root, ...(requested.architecture && { architecture: requested.architecture }) });
-      }
+      const { request, image } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
       spanRootFits(selected, fleet.architecture);
       const [first, second, ...others] = selected;
       if (!first || !second || selected.length !== members) throw new Error(`The span benchmark needs ${members} ready ${backend} providers.`);
@@ -152,7 +147,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             ...(request.cwd !== undefined && { cwd: request.cwd }), ...(request.user !== undefined && { user: request.user }),
             ...(request.timeoutMs !== undefined && { timeoutMs: request.timeoutMs }),
             ...(fleet.root && { rootSha256: fleet.root.sha256 }), ...(image && { imageIdentity: image.identity }),
-            agentSha256: createHash("sha256").update(binaries.agent).digest("hex"),
+            agentSha256: hash("sha256", binaries.agent),
             runnerSha256: await fingerprintSpanRuntime(new URL(import.meta.url), {
               "@fabric/application": import.meta.resolve("@fabric/application"),
               "@fabric/bench": import.meta.resolve("@fabric/bench"),

@@ -214,11 +214,12 @@ export class EnrolledProviderPool {
   readonly #key: IdentityKey;
   readonly #jobs: PeerJobClient;
 
-  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>, key: IdentityKey, self?: ProviderAddress) {
+  constructor(registry: ProviderRegistry, client: ReturnType<typeof membershipClient>, key: IdentityKey, self?: ProviderAddress,
+    localLinks: readonly import("@fabric/contract/transports").LinkInterface[] = declaredLinks(self)) {
     this.registry = registry;
     this.#client = client;
     this.#key = key;
-    this.#jobs = new PeerJobClient({ key, localLinks: self ? declaredLinks(self) : [] });
+    this.#jobs = new PeerJobClient({ key, localLinks });
     this.self = self;
   }
 

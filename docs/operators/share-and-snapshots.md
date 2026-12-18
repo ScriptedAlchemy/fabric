@@ -1,6 +1,6 @@
 # Share a live directory or a fixed snapshot
 
-The machine that owns a directory exports it with `fabric share`. A guest on an allowed provider mounts it with a grant the exporter issues for that job alone. Joining a fabric grants no files. Choose the kind of export by what the jobs must see:
+The directory owner exports it with `fabric share`. The exporter grants each job on an allowed provider separate access to the directory. Joining a fabric grants no files. Choose the export type that gives the job the files it needs.
 
 | Export | Command | Guests see | Use it for |
 | --- | --- | --- | --- |

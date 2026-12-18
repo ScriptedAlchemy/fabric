@@ -24,7 +24,7 @@ function project(file) {
 }
 
 /** Resolve selectors before either runner starts, so a typo cannot silently run everything. */
-export function testCommands(argv = [], inventory = [...globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], { cwd: root }), ...vendor]) {
+export function testCommands(argv = [], inventory = [...globSync(["test/**/*.test.*", "packages/*/test/**/*.test.*"], { cwd: root }), ...vendor], concurrency = process.env.FABRIC_TEST_CONCURRENCY) {
   const projects = new Set();
   const selectors = [];
   let pattern;
@@ -59,7 +59,11 @@ export function testCommands(argv = [], inventory = [...globSync(["test/**/*.tes
   const node = files.filter(file => project(file) === "node");
   const rstest = files.filter(file => project(file) !== "node");
   const commands = [];
-  if (node.length) commands.push(["--test", "--test-reporter=spec", ...(pattern === undefined ? [] : [`--test-name-pattern=${pattern}`]), ...node]);
+  if (concurrency !== undefined && !/^[1-9]\d*$/.test(concurrency)) {
+    throw new TypeError("FABRIC_TEST_CONCURRENCY must be a positive integer.");
+  }
+  if (node.length) commands.push(["--test", "--test-reporter=spec",
+    ...(concurrency ? [`--test-concurrency=${concurrency}`] : []), ...(pattern === undefined ? [] : [`--test-name-pattern=${pattern}`]), ...node]);
   if (rstest.length) commands.push([
     "node_modules/@rstest/core/bin/rstest.js", "run",
     ...[...projects].filter(name => name !== "node").flatMap(name => ["--project", name]),

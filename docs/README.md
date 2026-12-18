@@ -1,6 +1,6 @@
 # Fabric docs
 
-Start with the page that matches what you want to do.
+Choose the page that matches the task.
 
 | You want to | Read |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Run your own image against a live checkout
 
-`fabric run --image` boots a native VM on this machine from a Docker image, and `--root` boots one from an uncompressed tar of a root filesystem. A path given to `--mount` is the live host directory, so the guest reads your edits and its writes reach your disk. Use it when one guest with your toolchain is enough. Pick [fleet jobs](fleet-jobs.md) to send the same image to another machine, and [Span](../span.md) when one command should use two.
+`fabric run --image` boots a native VM on this machine from a Docker image. `--root` boots one from an uncompressed root filesystem tar. A `--mount` path is a live host directory, so the guest reads edits and writes reach the host disk. Use this when one guest with your toolchain is enough. Pick [fleet jobs](fleet-jobs.md) to send the same image to another machine. Pick [Span](../span.md) when one command should use two machines.
 
 The session below ran on `node-alpha`, a GX10, on December 14, 2026, at Fabric `19ec728b`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7`, with dependencies installed, in `~/src/t3code`. It is a functional check, so this page gives no times.
 
@@ -41,12 +41,12 @@ overlay        overlay   1959784        52   1943348   1% /
 fabric0        9p      959784800 566664624 344291952  63% /work
 ```
 
-The session set `FABRIC_WORK_DISK_MIB=2048`, so the overlay is about 2 GiB. Without it each guest gets the 8,192 MiB default.
+The session set `FABRIC_WORK_DISK_MIB=2048`, so the overlay was about 2 GiB. Without that variable, each guest gets the 8,192 MiB default.
 
 - `/tmp` is on the guest's own overlay, so its temporary files stay private. `/work` is the live `~/src` over 9P.
 - The first run printed `fabric: building a root image from docker.io/library/node:24.23-trixie@…` and its receipt had `"cache":"miss"`. The second reused the image, `"cache":"hit"`. Both receipts name the image reference, its identity and `linux/arm64`.
 - `vp` printed a note that suggests `vpr test`. The command calls the Vite+ built-in runner on purpose.
-- The image's Node 24.23 ran these packages, though T3 Code declares Node 26.14.0. This is not a compatibility claim.
+- The image's Node 24.23 ran these packages even though T3 Code declares Node 26.14.0. This run is not a compatibility claim.
 
 ## Edit on the host, read in the guest
 

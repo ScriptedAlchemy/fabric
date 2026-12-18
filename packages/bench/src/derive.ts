@@ -11,6 +11,14 @@ export const isWorkDigest = (value: unknown): value is string =>
   isSha256(value) && value !== "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 export const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
+export function median(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const left = sorted[Math.floor((sorted.length - 1) / 2)]!;
+  const right = sorted[Math.floor(sorted.length / 2)]!;
+  return left + (right - left) / 2;
+}
+
 export function validKernelImage(backend: string, image: unknown): boolean {
   return backend === "process" ? image === undefined : isSha256(image);
 }
@@ -77,13 +85,11 @@ export class Proofs {
 }
 
 function timing(values: number[]): TimingSummary {
-  const sorted = [...values].sort((a, b) => a - b);
-  const left = sorted[Math.floor((sorted.length - 1) / 2)];
-  const right = sorted[Math.floor(sorted.length / 2)];
+  const medianMs = values.length > 1 ? median(values) : null;
   return {
     values,
     count: values.length,
-    ...(values.length > 1 && left !== undefined && right !== undefined && { medianMs: left + (right - left) / 2 }),
+    ...(medianMs !== null && { medianMs }),
   };
 }
 

@@ -1,6 +1,6 @@
 # Fabric operator guides
 
-Each guide shows one way to run work with Fabric. The field reports identify the hosts and checkout used for the recorded runs. The local demos explain how to reproduce the examples from a built checkout.
+Each guide covers one Fabric workflow. Field reports name the hosts and checkout used for recorded runs. Run the local demos from a built checkout.
 
 | You want to | Guide | Command or call | Pick it over Span when |
 | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Run host commands in worktrees on several machines
 
-`fabric shell` sends each line you type to the machine that owns the current workspace directory and runs it there with `/bin/sh -c`, as that machine's OS user. No guest starts, so the command has the host's tools, files and network. Use it to drive worktrees on several machines from one terminal. Pick [Span](../span.md) or [fleet jobs](fleet-jobs.md) when the work should run in guests.
+`fabric shell` sends each typed line to the machine that owns the current workspace directory. It runs the line with `/bin/sh -c` as that machine's OS user. No guest starts, so the command has the host tools, files and network. Use it to drive worktrees on several machines from one terminal. Pick [Span](../span.md) or [fleet jobs](fleet-jobs.md) when the work should run in guests.
 
 | To get | Use | Each line runs |
 | --- | --- | --- |

@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { TLSSocket } from "node:tls";
 
 import type { JobScope } from "@fabric/contract/membership";
-import { socketTransferLink, tlsPeerId } from "@fabric/contract/membership-tls";
+import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
@@ -648,7 +648,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     throw failure(404, "NotFound", `${request.method} ${pathname} is not an endpoint`);
   }
 
-  async function streamPeerJob(session: PeerSession, submitterStream: number, id: JobId,
+  async function streamPeerJob(session: PeerSession, id: JobId,
     run: Awaited<ReturnType<typeof prepareRun>>, admitted: ReturnType<typeof admit>,
     input: ReturnType<typeof jobStdin> | undefined, root: GuestRootImage | undefined, workDisk: WorkDisk | undefined,
     span: SpanStreams | undefined, sender: ReturnType<typeof jobRecordSender>) {
@@ -762,7 +762,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       jobs.set(frame.stream, { controller: admitted.controller, ...(input && { input }), ...(roster && { settled: settlement.promise }) });
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
-      setImmediate(() => void streamPeerJob(session, frame.stream, id, run, admitted, input, root, workDisk, span, sender)
+      setImmediate(() => void streamPeerJob(session, id, run, admitted, input, root, workDisk, span, sender)
         .finally(() => { jobs.delete(frame.stream); settlement.resolve(); }));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {

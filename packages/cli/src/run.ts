@@ -58,7 +58,7 @@ function splitRunArgs(args: string[]) {
 type RunArguments = string[] | { flags: string[]; command: string[] };
 const automaticOptionRefusal = "Use explicit placement with --mount, --deadline or direct networking.";
 
-export function parseRunArgs(args: RunArguments) {
+export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const { flags: options, command, separator } = Array.isArray(args) ? splitRunArgs(args) : { ...args, separator: true };
   let flags;
   try {
@@ -78,7 +78,8 @@ export function parseRunArgs(args: RunArguments) {
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
   const network = parseNetworkOption(flags.network);
   const needs = flags.requires && requirements(flags.requires);
-  const preset = flags.preset ?? (flags.on || flags.distributed || useProjectPlacement || needs ? "fleet" : "local");
+  const standalone = automaticFleet && !placements.length && flags["no-project"] && !flags.mount && network !== "direct";
+  const preset = flags.preset ?? (standalone || flags.on || flags.distributed || useProjectPlacement || needs ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
@@ -204,7 +205,9 @@ export async function resolveGuestRequest(requested: RequestedGuest, source: { r
 }
 
 export async function run(args: RunArguments, cancelled: AbortSignal, help: () => void, action: "run" | "prepare" = "run") {
-  let options = parseRunArgs(args);
+  const { fabricHome } = await import("@fabric/provider/provider-identity");
+  const sources = process.env.FABRIC_HOME ? [] : (await (await import("./fleet-config.ts")).fleetConfig(fabricHome())).sources;
+  let options = parseRunArgs(args, sources.length > 1);
   if (options.help) {
     help();
     return 0;
@@ -263,7 +266,6 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     options = { ...options, preset: "portable", localMounts: [] };
   }
   const { history, readHistory } = await import("./jobs.ts");
-  const { fabricHome } = await import("@fabric/provider/provider-identity");
   const { network: _network, ...work } = options.request;
   const workload = createHash("sha256").update(JSON.stringify([options.project, projectCache ? { ...work, projectCache } : work,
     options.image, options.architecture, options.network])).digest("hex");
@@ -326,6 +328,20 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     }
     return 0;
   }
+  let selectedHome: string | undefined;
+  if (sources.length > 1 && mode === "fleet") {
+    const { selectSubmission } = await import("./fleet-selection.ts");
+    const selected = await selectSubmission(sources, {
+      size: options.request.size, target: options.target, architecture: options.architecture, needs: options.needs,
+      native: !!(options.image || options.request.root), root: options.request.root, stdin: !!options.stdin,
+      primaryOnly: !!options.project || options.mounts.length > 0 || options.network === "direct",
+    }, cancelled);
+    if (selected) {
+      selectedHome = selected.home;
+      options = { ...options, target: selected.id };
+      reason += " " + selected.reason;
+    }
+  }
   let cacheEnv: CacheEnvironment | undefined;
   if (projectCache && options.project) {
     const directory = options.project;
@@ -338,7 +354,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const cache = options.image || options.request.root ? await import("./storage.ts") : undefined;
   const policy = cache?.cachePolicy();
   try {
-    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members, cacheEnv));
+    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members, cacheEnv, selectedHome));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => console.error("fabric: cache cleanup failed", error.message));
@@ -361,7 +377,7 @@ export function recordReceipt(job: Pick<JobContext, "id" | "update">, receipt: R
 
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
-async function execute(options: ParsedRun, job: JobContext, members?: string[], cacheEnv?: CacheEnvironment) {
+async function execute(options: ParsedRun, job: JobContext, members?: string[], cacheEnv?: CacheEnvironment, home?: string) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
@@ -418,7 +434,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     signal.throwIfAborted();
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      return await runFleet(requested, reference, architecture, io, { compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
+      return await runFleet(requested, reference, architecture, io, { ...(home && { home }), compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job });
     }
     const { request, image } = await resolveGuestRequest(requested,

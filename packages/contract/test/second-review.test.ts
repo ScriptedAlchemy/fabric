@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as contract from "../src/index.ts";
-import type { ParseResult, ProviderView } from "../src/index.ts";
-import { artifactManifest, capabilityDescriptor, doneOutcome, guestJob, offer, processJob, providerCapabilities } from "./fixtures.ts";
+import type { ParseResult } from "../src/index.ts";
+import { artifactManifest, capabilityDescriptor, doneOutcome, guestJob } from "./fixtures.ts";
 
 function parsed<T>(result: ParseResult<T>): T {
   assert.equal(result.ok, true, result.ok ? undefined : result.error.message);

@@ -1,14 +1,14 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, lstatSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { field } from "@fabric/contract/wire";
 import { archiveUser, composeWorkspaceArchive, prepareContainerArchive } from "@fabric/guest/root-image";
 import type { PreparedArchive } from "@fabric/guest/root-image";
 import { prepareImageArchive } from "./container-image.ts";
 import type { ContainerImage } from "./container-image.ts";
+import { canonicalPath, directoriesOverlap } from "./project.ts";
 import { stagingDirectory, stagingPath } from "./staging.ts";
 
 export type WorkspaceEntry =
@@ -118,18 +118,18 @@ async function snapshotWorkspace(source: string, root: BigIntStats, archive: str
       await using fd = await open(file, noFollow);
       if (!sameEntry(before, await fd.stat({ bigint: true }))) throw changed(path);
       yield* tarEntry(name, "0", mode, size, owner);
-      const hash = createHash("sha256");
+      const fileHash = createHash("sha256");
       let bytes = 0;
       if (size) {
         for await (const chunk of fd.createReadStream({ end: size - 1, autoClose: false, signal }) as AsyncIterable<Buffer>) {
           bytes += chunk.length;
-          hash.update(chunk);
+          fileHash.update(chunk);
           yield chunk;
         }
       }
       if (bytes !== size || !sameEntry(before, await fd.stat({ bigint: true }))) throw changed(path);
       yield padding(size);
-      baseline.set(path, { kind: "file", mode, sha256: hash.digest("hex"), size });
+      baseline.set(path, { kind: "file", mode, sha256: fileHash.digest("hex"), size });
     } else if (before.isSymbolicLink()) {
       const target = await readlink(file, { encoding: "buffer" });
       baseline.set(path, { kind: "symlink", target: decodePath(target, `link target at ${JSON.stringify(path)}`) });
@@ -162,19 +162,6 @@ async function snapshotWorkspace(source: string, root: BigIntStats, archive: str
   return { baseline, digest: digest.digest("hex"), observed };
 }
 
-async function prospectivePath(path: string): Promise<string> {
-  try { return await realpath(path); }
-  catch (error) {
-    if (field(error, "code") !== "ENOENT" || dirname(path) === path) throw error;
-    return join(await prospectivePath(dirname(path)), basename(path));
-  }
-}
-
-function contains(directory: string, path: string) {
-  const name = relative(directory, path);
-  return !isAbsolute(name) && name !== ".." && !name.startsWith(`..${sep}`);
-}
-
 async function workspaceOwner(archive: string, user: string | undefined, signal: AbortSignal): Promise<Owner> {
   if (user === undefined) return { uid: 0, gid: 0 };
   const [name, group, ...extra] = user.split(":");
@@ -204,14 +191,14 @@ function stamp(info: BigIntStats) {
 }
 
 function snapshotDigest(root: BigIntStats, owner: Owner, entries: ReadonlyMap<string, WorkspaceEntry>) {
-  return createHash("sha256").update(JSON.stringify([Number(root.mode & 0o1777n), owner, [...entries]])).digest("hex");
+  return hash("sha256", JSON.stringify([Number(root.mode & 0o1777n), owner, [...entries]]));
 }
 
 async function loadIndex(path: string): Promise<WorkspaceIndex | undefined> {
   const raw = await readFile(path, "utf8").catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
-  if (!raw || createHash("sha256").update(raw.slice(64)).digest("hex") !== raw.slice(0, 64)) return;
+  if (!raw || hash("sha256", raw.slice(64)) !== raw.slice(0, 64)) return;
   return JSON.parse(raw.slice(64));
 }
 
@@ -219,7 +206,7 @@ async function saveIndex(path: string, index: WorkspaceIndex) {
   const data = JSON.stringify(index);
   const temp = path + "." + randomUUID();
   try {
-    await writeFile(temp, createHash("sha256").update(data).digest("hex") + data, { flag: "wx", mode: 0o600 });
+    await writeFile(temp, hash("sha256", data) + data, { flag: "wx", mode: 0o600 });
     await rename(temp, path);
   } finally {
     await rm(temp, { force: true });
@@ -257,7 +244,7 @@ async function reuseWorkspace(source: string, root: BigIntStats, index: Workspac
     if (!sameEntry(info, await fd.stat({ bigint: true }))) throw changed(path);
     const data = await fd.readFile({ signal });
     if (BigInt(data.length) !== info.size || !sameEntry(info, await fd.stat({ bigint: true }))) throw changed(path);
-    const sha256 = createHash("sha256").update(data).digest("hex");
+    const sha256 = hash("sha256", data);
     if (previous.sha256 !== sha256) {
       bytes += data.length;
       baseline.set(path, { ...previous, sha256, size: data.length });
@@ -285,10 +272,10 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
   const root = await lstat(input, { bigint: true });
   if (!root.isDirectory()) throw new Error(`Workspace ${JSON.stringify(source)} needs a directory.`);
   const directory = await realpath(input);
-  const cacheDir = await prospectivePath(resolve(home, "group-archives"));
-  const baseCache = await prospectivePath(resolve(home, "image-archives"));
-  const staging = await prospectivePath(stagingPath(home, "groups"));
-  if ([staging, cacheDir, baseCache].some(path => contains(directory, path) || contains(path, directory))) {
+  const cacheDir = await canonicalPath(resolve(home, "group-archives"));
+  const baseCache = await canonicalPath(resolve(home, "image-archives"));
+  const staging = await canonicalPath(stagingPath(home, "groups"));
+  if ([staging, cacheDir, baseCache].some(path => directoriesOverlap(directory, path))) {
     throw new Error("The group workspace and the staging directory or archive caches used to prepare it must not contain each other.");
   }
   let prepared: PreparedArchive | undefined;
@@ -299,7 +286,7 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
       const owner = await workspaceOwner(base.archive, image.user, signal);
       const identity = (digest: string) => `fabric-group-root-v1:${image.identity}:${base.root.sha256}:${digest}`;
       const reference = `${image.reference} with workspace ${directory}`;
-      const key = createHash("sha256").update(JSON.stringify(["workspace-index-v1", directory, identity(""), owner, image.platform])).digest("hex");
+      const key = hash("sha256", JSON.stringify(["workspace-index-v1", directory, identity(""), owner, image.platform]));
       const path = join(cacheDir, key + ".index");
       const index = incremental ? await loadIndex(path) : undefined;
       if (index) {

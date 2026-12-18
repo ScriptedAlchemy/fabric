@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm } f
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { decodeJsonText, parseExportName, parseJob, parseSha256, parseWorkspaceChanges } from "@fabric/contract";
-import type { ContainerImageReceipt, Mount, ProviderId, ReadyProviderView, Sha256 } from "@fabric/contract";
+import type { Mount, ProviderId, ReadyProviderView, Sha256 } from "@fabric/contract";
 import { maxGrantTtlMs, nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
 import { attachImage, describe, openFleet } from "./fleet.ts";
@@ -288,12 +288,11 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
   if (workspace && inside(workspace, await realpath(fleet.home))) throw new UsageError("Keep FABRIC_HOME outside the source workspace.");
   const { named, eligible, native } = await resolveProviders(fleet, plan, signal);
   const attached = await attachImage(fleet, { size: {}, command: plan.groups[0]!.command }, image, undefined, signal, eligible, workspace, incremental);
-  const imageReceipt: ContainerImageReceipt = { reference: attached.image.reference, identity: attached.image.identity, platform: attached.image.platform };
   const audience = native.filter(view => view.capabilities.architecture === fleet.architecture).map(view => view.capabilities.id);
   const reports: GroupResult[] = [];
   let published = false;
   let failure: string | undefined;
-  const report = (error?: string) => ({ groups: reports, image: imageReceipt, out, published, deadlineMs,
+  const report = (error?: string) => ({ groups: reports, image: attached.image, out, published, deadlineMs,
     ...(incremental && { workspaceEditCount: attached.snapshot?.edits?.length ?? 0 }),
     ...(attached.snapshot && { workspaceSha256: attached.snapshot.digest }),
     elapsedMs: performance.now() - started, ...(error !== undefined && { error }) });

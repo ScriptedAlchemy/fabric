@@ -11,9 +11,11 @@ export function parseNetworkOption(value: unknown): GuestNetwork {
 
 export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
 
-export const membershipUsage = `  fabric up [--fabric-name NAME] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]
+const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]";
+
+export const membershipUsage = `  fabric up [--fabric-name NAME] ${providerUsage}
   fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] [--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]
+  fabric join [--invite-file FILE] ${providerUsage}
   fabric ls
   fabric route PROVIDER
   fabric approve PROVIDER_ID --workspace-commands

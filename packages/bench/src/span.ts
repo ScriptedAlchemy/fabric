@@ -9,7 +9,7 @@ import { decodeJsonText } from "@fabric/contract";
 import type { Mount, NativeVmBackend, ProviderCapabilities, WasmBackend } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
-import { armOrder, hash, isSha256 } from "./derive.ts";
+import { armOrder, hash, isSha256, median } from "./derive.ts";
 import { replaceBenchmarkFile, writeBenchmarkFile } from "./record.ts";
 import { mixCommand, mixJobCommand, mixProbeOverlap, mixStartMethod, readMixObservation, spanMount } from "./span-mix.ts";
 import type { MixJob, MixTier, SpanMix } from "./span-mix.ts";
@@ -246,13 +246,6 @@ export interface SpanMeasurement {
       jobs?: Awaited<ReturnType<typeof readMixObservation>>[];
     };
   };
-}
-
-function median(samples: number[]) {
-  samples.sort((a, b) => a - b);
-  const left = samples[Math.floor((samples.length - 1) / 2)];
-  const right = samples[Math.floor(samples.length / 2)];
-  return left === undefined || right === undefined ? null : left + (right - left) / 2;
 }
 
 /** What a record was planned to measure. A rerun resumes a record only when its plan is identical. */

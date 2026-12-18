@@ -1,6 +1,6 @@
 # Run independent jobs on whichever machine has room
 
-The fleet puts each job in its own guest on a ready provider with room, which can be the machine you submit from. Use `fabric run --preset fleet` for one command and `fabric batch FILE` for a list. Pick it when jobs share no processes, such as one test package per job. The fleet never splits a job: a test runner and its workers stay in one guest. Pick [Span](../span.md) when one command's processes should spread, and [Groups](groups.md) when each job needs a private copy of the checkout.
+The fleet places each job in its own guest on a ready provider with room. The provider can be the submitting machine. Use `fabric run --preset fleet` for one command and `fabric batch FILE` for a list. Use Fleet when jobs share no processes, such as one test package per job. The fleet never splits a job. A test runner and its workers stay in one guest. Pick [Span](../span.md) when one command's processes should spread. Pick [Groups](groups.md) when each job needs a private checkout copy.
 
 The session below ran on December 14, 2026, at Fabric `19ec728b`, on two GX10s: alpha on `node-alpha` and beta on `node-beta`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7` with its dependencies installed. It is a functional check, so this page gives no times.
 
@@ -85,3 +85,22 @@ Ctrl-C cancels a run or a batch, and Fabric places nothing further. When the job
 ```sh
 cd && rm -r "$work"
 ```
+
+## Use providers from another enrollment
+
+If you have more than one Fabric home on this machine, you can let isolated jobs use specific providers from another home. Each home needs a running provider. Create `~/.fabric/fleets.json` with owner-only permissions (`chmod 600`). Replace the path and provider ID below with the absolute path of your other home and an enrolled provider ID.
+
+```json
+{
+  "homes": [
+    {
+      "home": "/absolute/path/to/other/.fabric",
+      "providers": ["SHA256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    }
+  ]
+}
+```
+
+Run `fabric status` to check the combined list. Fabric counts each provider ID once. With extra homes configured, `fabric run --no-project uname -sm` can select a provider by available capacity, host CPU use and estimated transfer time. Use `--local` to stay on this machine. Use `--on` with an ID if two providers share a name. Live projects, mounts, direct guest networking and Span stay on the primary enrollment. Setting `FABRIC_HOME` limits selection to that home.
+
+The optional `tailnet` field maps enrolled provider IDs to Tailscale host names. Fabric can use an online peer's address when the name has a unique match. The provider still has to authenticate with its enrolled key. Fabric reads Tailscale status without changing your DNS settings.

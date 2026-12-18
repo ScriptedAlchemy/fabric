@@ -11,10 +11,10 @@ import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView 
 import { spanExitCode } from "@fabric/contract/span";
 import { maxGrantTtlMs } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { attachImage, describe, openFleet, selectDirectNetworkingProviders } from "./fleet.ts";
+import { describe, openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
-import { guestOptions, parseGuestArguments, resolveGuestRequest } from "./run.ts";
+import { guestOptions, parseGuestArguments } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
@@ -77,11 +77,10 @@ export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: 
     if (matches.length !== 1) throw new UsageError(`Multiple ready providers are named ${name}. Use their provider IDs.`);
     return matches[0]!;
   };
-  // Discovery lists providers in the order their probes answered. A span that names none takes them in name order,
-  // then ID order, so its members and its default origin do not depend on which probe answered first.
-  const ordered = (a: ReadyProviderView, b: ReadyProviderView) => {
-    const [left, right] = [a, b].map(({ capabilities: { name, id } }) => [name, id] as const);
-    return left![0] < right![0] ? -1 : left![0] > right![0] ? 1 : left![1] < right![1] ? -1 : left![1] > right![1] ? 1 : 0;
+  // Probe order varies. Keep the default origin stable even when names collide.
+  const ordered = ({ capabilities: a }: ReadyProviderView, { capabilities: b }: ReadyProviderView) => {
+    if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   };
   const selected = names.length ? names.map(matching) : ready.toSorted(ordered);
   if (!selected.length) {
@@ -257,10 +256,11 @@ export async function spanCommand(args: string[], help: () => void) {
   const backend = spanBackend(values.backend);
   const network = values.network === undefined ? undefined : parseNetworkOption(values.network);
   if (network) requested.request.network = network;
-  if (backend === "wasm" && (requested.image !== undefined || requested.request.root !== undefined)) {
+  const roots = requested.image !== undefined || requested.request.root !== undefined;
+  if (backend === "wasm" && roots) {
     throw new UsageError("A span with --image or --root needs native-vm.");
   }
-  const pinnedBackend = requested.image !== undefined || requested.request.root !== undefined ? "native-vm" : backend;
+  const pinnedBackend = roots ? "native-vm" : backend;
   const stop = new AbortController();
   const { signal } = stop;
   let send: ((number: number) => boolean) | undefined;
@@ -295,18 +295,11 @@ export async function spanCommand(args: string[], help: () => void) {
     return write(process.stderr, bytes);
   };
   try {
-    const roots = requested.image !== undefined || requested.request.root !== undefined;
     await using fleet = await openFleet({ signal, roots });
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
     const selected = selectDirectNetworkingProviders(initial, network, true,
       values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members");
-    let request: GuestRequest;
-    if (requested.image !== undefined) {
-      ({ request } = await attachImage(fleet, requested.request, requested.image, requested.architecture, signal, selected));
-    } else {
-      ({ request } = await resolveGuestRequest(requested.request, undefined, signal));
-      if (request.root !== undefined) await fleet.attach({ archive: request.root, ...(requested.architecture && { architecture: requested.architecture }) });
-    }
+    const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
@@ -315,8 +308,7 @@ export async function spanCommand(args: string[], help: () => void) {
       throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
     }
     const binaries = await prepareSpanMembers(selected, pinnedBackend);
-    const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
-    const result = await runFleetSpan(fleet, binaries, providers, origin.id, { ...request, size: { ...request.size, memoryMiB } },
+    const result = await runFleetSpan(fleet, binaries, providers, origin.id, spanGuest(request, selected),
       { home: fabricHome(), mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
         signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
         output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),

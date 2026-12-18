@@ -5,7 +5,6 @@ import { parseArtifactManifest, parseArtifactTask, parseProviderCapabilities, pa
 import { artifactManifest, providerCapabilities, publisherId } from "./fixtures.ts";
 
 const digest = "d".repeat(64);
-const secondDigest = "e".repeat(64);
 const capabilities = {
   "fabric.example": { expose: "./example", contract: 2 },
   "acme.tools": { expose: "./tools/index", contract: 7 },

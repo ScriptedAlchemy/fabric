@@ -4,8 +4,7 @@ import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run"
 import { parseGuestPlatform, parseMount } from "@fabric/contract";
 import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { attachImage, openFleet, selectDirectNetworkingProviders } from "./fleet.ts";
-import { resolveGuestRequest } from "./run.ts";
+import { openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 
@@ -86,17 +85,13 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
     const selected = selectDirectNetworkingProviders(initial, network, true,
       names?.length ? `span provider ${names.join(", ")}` : "the selected Span members");
-    const { request } = image !== undefined
-      ? await attachImage(fleet, requested, image, explicit, signal, selected)
-      : await resolveGuestRequest(requested, undefined, signal);
-    if (root !== undefined) await fleet.attach({ archive: root, ...(explicit && { architecture: explicit }) });
+    const { request } = await prepareFleetGuest(fleet, requested, image, explicit, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const matches = originName === undefined ? providers.slice(0, 1) : providers.filter(({ id, name }) => originName === id || originName === name);
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(selected, pinned, agent);
-    const size = { ...request.size, memoryMiB: request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB)) };
-    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, { ...request, size },
+    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, spanGuest(request, selected),
       { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {

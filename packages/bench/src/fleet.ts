@@ -1,7 +1,7 @@
 import type { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import type { Backend, GuestJob, ReadyProviderView } from "@fabric/contract";
 import { deriveFleetComparison, fleetWork, fleetWorkItems, type FleetWorkItem } from "./derive.ts";
-import { localLoadAverage } from "./local-adapter.ts";
+import { readLoadAverage } from "./host-load.ts";
 import { readLocalMachineIdentity } from "./machine-identity.ts";
 import { formatReport } from "./report.ts";
 import { runBenchmark } from "./runner.ts";
@@ -13,7 +13,7 @@ export function guestBackendKinds(backends: readonly Backend[]) {
 }
 
 export async function sampleFleetHost() {
-  return { identity: await readLocalMachineIdentity(), loadAverage: localLoadAverage() };
+  return { identity: await readLocalMachineIdentity(), loadAverage: readLoadAverage() };
 }
 
 export type { FleetBackend, FleetComparison } from "./types.ts";

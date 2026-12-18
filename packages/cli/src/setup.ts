@@ -16,7 +16,7 @@ import { localControl } from "./enrollment.ts";
 import { requireLock } from "./environment-store.ts";
 import { jspiUnavailable } from "./local.ts";
 import { checkFreshService, existingService, installService, parseServiceInstall, serviceLayout, serviceRecovery, startProblem } from "./service.ts";
-import { availableForPairing, browseNearby, checkRemoteIdentity, exists, exited, lanAddress, nearbyHost, pairingProof, pairViaSsh, remotePath, sshOptions } from "./setup-discovery.ts";
+import { availableForPairing, browseAvailable, checkRemoteIdentity, exists, exited, lanAddress, nearbyHost, pairingProof, pairViaSsh, remotePath, sshOptions } from "./setup-discovery.ts";
 import { UsageError } from "./usage.ts";
 
 const packageRoot = resolve(dirname(mainModule), "../..");
@@ -302,7 +302,7 @@ function providerFlags({ name, listen }: { name?: string; listen?: string }) {
 }
 
 export async function setupCommand(command: string, args: string[], signal: AbortSignal,
-  browse: () => Promise<readonly ProviderAddress[]> = browseNearby): Promise<number> {
+  browse: () => Promise<readonly ProviderAddress[]> = browseAvailable): Promise<number> {
   if (command === "init") {
     const { values } = parseArgs({ args, options: providerOptions });
     console.log(await setupProvider("up", providerFlags(values), undefined, signal));

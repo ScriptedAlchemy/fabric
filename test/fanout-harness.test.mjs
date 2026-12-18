@@ -86,11 +86,16 @@ if (verb === 'up' || verb === 'share') {
   await mkdir(dirname(driver), { recursive: true });
   await writeFile(driver, "");
   await writeFile(join(root, "probe"), probeOutput);
-  await writeFile(join(bin, "bash"), "#!/bin/sh\nif [ \"$1\" != -s ]; then exec /bin/bash \"$@\"; fi\ncat >/dev/null\ncat \"$FIXTURE_PROBE\"\n", { mode: 0o755 });
+  const { stdout: bash } = await exec("bash", ["-c", 'printf %s "$BASH"']);
+  await writeFile(join(bin, "bash"), `#!/bin/sh
+if [ "$1" != -s ]; then exec "$FIXTURE_BASH" "$@"; fi
+cat >/dev/null
+cat "$FIXTURE_PROBE"
+`, { mode: 0o755 });
   const invoke = (trial, extra) => exec(process.execPath, [harness, "--build", build, "--peer-build", peerBuild,
     "--peer-ssh", "configured-peer", "--peer-node", join(bin, "peer-node"), "--out", join(root, trial), "--label", "fixture", "--round", "1", "--variant", "fixture",
     "--starters", "1", "--acer-listen", "localhost", "--peer-listen", "localhost", "--home", home, "--agent", driver, "--n", "1"],
-    { env: env(trial, extra) }).catch(error => error);
+    { env: env(trial, { FIXTURE_BASH: bash, ...extra }) }).catch(error => error);
   for (const [trial, error] of [["success"], ["status", /origin driver/], ["signal", /peer driver/], ["error", /peer driver/],
     ["missing", /missing child outcomes/], ["member", /member: exit status 3/], ["cli", /Span CLI exit: 2/],
     ["bad-probe", /malformed, duplicate, or unexpected/]]) {

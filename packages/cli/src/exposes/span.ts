@@ -1,5 +1,5 @@
 // The span a Node program imports from the Fabric remote. The agent ships beside the remote, in span/.
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { untilAbort } from "@fabric/client/abort";
 import { readAsset, remoteBase } from "@fabric/guest/assets";
 import { openSpan as openFleetSpan } from "../span-open.ts";
@@ -28,7 +28,7 @@ function assetEntry(manifest: unknown, name: string): SpanAssetEntry {
 async function loadAsset(manifest: unknown, name: string, label: string) {
   const entry = assetEntry(manifest, name);
   const bytes = await readAsset(`../span/${entry.file}`);
-  if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) {
+  if (hash("sha256", bytes) !== entry.sha256) {
     throw new Error(`The remote's ${label} does not match its manifest`);
   }
   return bytes;

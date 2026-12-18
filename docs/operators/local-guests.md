@@ -4,7 +4,7 @@
 
 The output below came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
 
-These examples keep project files out of the guest. Every run appears in `fabric ps`. See [project commands](../project-commands.md) to mount a directory or request network access.
+These examples keep project files out of the guest. Every run appears in `fabric ps`. See [project commands](../project-commands.md) for mounts and network access.
 
 ## What you need
 
@@ -35,7 +35,7 @@ fabric run --no-project --cpus 1 --memory-mib 256 -- uname -a
 Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 ```
 
-The terminal shows a brief summary. Redirect stderr to capture a JSON line that starts with `fabric: receipt`. This page leaves those lines out. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, a separate diagnostic on stderr says why. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
+The terminal shows a brief summary. Redirect stderr to capture the JSON line that starts with `fabric: receipt`. This page omits those lines. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, stderr includes the reason. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
 
 ## Size the guest, pass input and set limits
 
@@ -83,7 +83,7 @@ local:0
 net:1
 ```
 
-The first command exits 127, because the stock guest has BusyBox and nothing else. The second block shows four of the eleven lines `ping` printed. Guests are isolated unless an explicit placement requests `--network direct` and the provider has opted in with `--allow-guest-network`. To run your own tools, [boot a guest from your image](images-and-roots.md).
+The first command exits 127 because the stock guest has BusyBox and no Node runtime. The second block shows four of the eleven lines `ping` printed. Guests are isolated unless an explicit placement requests `--network direct` and the provider has opted in with `--allow-guest-network`. To run your own tools, [boot a guest from your image](images-and-roots.md).
 
 ## Stop and clean up
 
