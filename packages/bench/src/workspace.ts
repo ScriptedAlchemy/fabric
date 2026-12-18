@@ -102,7 +102,7 @@ export async function runWorkspaceBenchmark(
       "Wall time covers the full queue, TLS admission, compilation and proof hashing. Host probes capture Node and tsc versions before timing. Directory preparation and cleanup are outside the timed phases.",
     ],
     doesNotShow: [
-      "Cold host filesystem caches, hardware scaling from loopback runs, or performance of the Rspack, T3 and TraceDecay workloads.",
+      "Cold host filesystem caches, hardware scaling from loopback runs, or performance on other projects.",
       "Synchronized worktrees, shared filesystems, or persistent shell state.",
     ],
     arms: ["one", "all"],

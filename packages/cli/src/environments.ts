@@ -341,6 +341,7 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
   const interactive = action === "shell" && process.stdin.isTTY && process.stdout.isTTY;
   using store = await history().catch(notDispatched);
   return await store.track({
+    mode: record.placement === "span" ? "span" : "environment",
     ...(interactive && { terminal: name }),
     program: basename(command[0]!), placement: record.provider ?? record.placement ?? "local provider", workload, network: record.network ?? "isolated",
     reason: `The command runs in named environment ${name} on its selected provider.`,

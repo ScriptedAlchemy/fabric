@@ -41,8 +41,9 @@ el("add").onclick = () => {
 }
 
 let machines = [], jobs = [], selected = "", pinned = "", lastJobs
+const offering = m => m.state === "ready" && m.backends.length > 0
 function firstRun() {
-  const fleet = machines.some(m => m.state === "ready")
+  const fleet = machines.some(offering)
   el("example").textContent = fleet ? "fabric run --preset fleet --no-project uname -sm" : "fabric run --no-project uname -sm"
   el("hint").textContent = "In another terminal, start a Linux guest "+(fleet ? "on a compatible provider" : "on this machine")+
     " without sharing project files. Its placement and output will appear here."
@@ -52,12 +53,23 @@ function metric(value, label, cls) {
   item.append(text("small", label))
   return item
 }
+function gauge(value, max, label, caption, cls) {
+  const item = metric("", label, cls)
+  item.prepend(text("span", caption))
+  const bar = document.createElement("meter")
+  bar.max = max
+  bar.value = value
+  bar.setAttribute("aria-label", label)
+  item.append(bar)
+  return item
+}
 function showMachines(data) {
   machines = data.machines
-  const ready = machines.filter(m => m.state === "ready")
+  const ready = machines.filter(offering)
   const total = key => ready.reduce((sum, m) => sum+m[key], 0)
   const free = total("freeSlots"), slots = total("slots")
-  el("fleet").textContent = data.name || "Local"
+  el("discovery").hidden = !machines.length || !data.message
+  el("discovery").textContent = data.message || ""
   el("title").textContent = machines.length ? "Fleet overview" : "Connect a provider"
   el("summary").hidden = el("machine-list").hidden = el("add").hidden = !machines.length
   if (!machines.length) {
@@ -69,7 +81,6 @@ function showMachines(data) {
   const [amount, unit] = memory(total("freeMemoryMiB")).split(" ")
   el("memory").replaceChildren(ready.length ? amount : "Unknown", text("small", ready.length ? " "+unit : ""))
   el("reserved").replaceChildren(ready.length ? String(slots-free) : "Unknown", text("small", ready.length ? " / "+slots : ""))
-  el("free").textContent = ready.length ? count(free,"free job slot") : "No ready providers"
   el("message").textContent = data.message || "No machines connected. Check fabric service status or initialize a new fabric."
   el("setup").hidden = machines.length > 0
   el("scope").hidden = !ready.length
@@ -78,6 +89,7 @@ function showMachines(data) {
   const grid = el("machines")
   const expanded = new Set(Array.from(grid.querySelectorAll("details[open]"), d => d.dataset.id))
   const focus = document.activeElement.closest("#machines details")?.dataset.id
+  const copying = document.activeElement.matches("#machines button")
   grid.replaceChildren()
   for (const m of machines) {
     const host = document.createElement("details")
@@ -85,22 +97,28 @@ function showMachines(data) {
     host.open = expanded.has(m.id)
     const summary = document.createElement("summary")
     const content = text("div", "", "host-data stack")
-    const available = m.state === "ready"
-    summary.append(metric(m.name, available ? [m.platform, m.architecture].join(" · ") : "Provider"),
-      text("span", available ? "Ready" : "Unreachable", available ? "state" : "state bad"))
-    if (available) {
-      const reserved = m.slots-m.freeSlots
-      const slotCount = metric(reserved+" / "+m.slots, " slots reserved", "slots")
-      const bar = document.createElement("meter")
-      bar.max = m.slots
-      bar.value = reserved
-      bar.setAttribute("aria-label", m.name+" reserved job slots")
-      slotCount.append(bar)
-      summary.append(metric(m.freeCores, m.hostCpuPercent == null ? "CPUs offered" : "CPUs offered · host "+m.hostCpuPercent+"% busy", "cpus"), metric(memory(m.freeMemoryMiB), "Memory offered","memory"), slotCount,
-        metric(m.backends.join(", "), m.unavailable.length ? count(m.unavailable.length,"backend")+" unavailable" : "Backends",
-          m.unavailable.length ? "runtimes" : "runtimes backends"))
-      content.append(text("p", "Per-guest limits · "+count(m.cores,"CPU")+" · "+memory(m.maxGuestMemoryMiB)+" memory"),
+    const online = m.state === "ready"
+    const state = !online ? "Unreachable" : !offering(m) ? "Unavailable" : !m.freeSlots ? "Full" : "Ready"
+    const status = text("span", state, "state "+(!online ? "bad" : state === "Ready" ? "ready" : "warn"))
+    if (m.nativeAdmissionRefusal) status.append(text("small", "Native blocked", "warn"))
+    summary.append(metric(m.name, online ? [m.platform === "darwin" ? "macOS" : m.platform, m.architecture].join(" · ") : "Provider"), status)
+    const load = m.hostCpuPercent
+    summary.append(load == null ? metric("—", "Host CPU unavailable", "load") : gauge(load, 100, "Host CPU", load+"%", "load"))
+    if (online) {
+      if (offering(m)) {
+        const reserved = m.slots-m.freeSlots
+        summary.append(metric(m.freeCores, "max "+m.cores+" per guest", "cpus"),
+          metric(memory(m.freeMemoryMiB), "max "+memory(m.maxGuestMemoryMiB)+" per guest", "memory"),
+          gauge(reserved, m.slots, " slots reserved", reserved+" / "+m.slots, "slots"))
+      } else {
+        summary.append(text("span", m.unavailable[0]?.why || "No backends available", "reason"))
+      }
+      content.append(text("p", "Backends · "+(m.backends.join(", ") || "None")),
+        text("p", "Per-guest limits · "+count(m.cores,"CPU")+" · "+memory(m.maxGuestMemoryMiB)+" memory"+(m.maxSeconds ? " · "+duration(m.maxSeconds*1000) : "")),
         text("p", "Trusted host workspaces · "+(m.workspaces.join(", ") || "None")))
+      if (m.freeGuestBudgetMiB > m.freeMemoryMiB && offering(m)) {
+        content.append(text("p", "Host memory headroom limits the offer. "+memory(m.freeGuestBudgetMiB)+" remains in the guest budget.", "note"))
+      }
       if (m.nativeAdmissionRefusal) content.append(text("p", "Native jobs blocked · "+m.nativeAdmissionRefusal, "note"))
       for (const issue of m.unavailable) {
         content.append(text("p", [issue.kind+" unavailable", issue.why, issue.fix].filter(Boolean).join(" · "), "note"))
@@ -108,7 +126,7 @@ function showMachines(data) {
       const command = text("div", "", "command")
       const alias = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(m.name) && machines.filter(other => other.name === m.name).length === 1
       command.append(text("code", "fabric run --on "+(alias ? m.name : m.id)+" --no-project uname -sm"), text("button", "Copy"))
-      content.append(command)
+      if (offering(m)) content.append(command)
       content.append(text("p", "Offer sampled "+new Date(m.sampledAt).toLocaleString(), "muted"))
     } else {
       summary.append(text("span", [m.why, m.fix].filter(Boolean).join(" · "), "reason"))
@@ -116,7 +134,7 @@ function showMachines(data) {
     content.append(text("p", m.id, "id muted"))
     host.append(summary, content)
     grid.append(host)
-    if (focus === m.id) summary.focus({preventScroll:true})
+    if (focus === m.id) (copying && content.querySelector("button") || summary).focus({preventScroll:true})
   }
   list()
 }
@@ -125,16 +143,37 @@ const active = job => job.finished == null
 const issue = job => !active(job) && job.state !== "succeeded"
 const elapsed = job => duration((job.finished ?? lastJobs)-job.started)
 const placement = job => machines.find(m => m.id === job.placement)?.name ?? job.placement
+function modeLabel(job) {
+  const mode = job.mode ?? job.receipt?.kind
+  if (mode === "process") return "Workspace"
+  if (!mode && job.receipt?.byProvider) return "Environment"
+  return mode ? mode.charAt(0).toUpperCase()+mode.slice(1) : ""
+}
+function participation(job) {
+  if (job.distribution) return job.distribution.usedProviders+" of "+job.distribution.providers+" machines ran processes"
+  if (job.mode === "span" && job.resources?.length && job.resources.every(r => r.processes != null)) {
+    return job.resources.filter(r => r.processes > 0).length+" of "+job.resources.length+" machines ran processes"
+  }
+  return ""
+}
 function jobLabel(job) {
   if (job.state === "queued" && !active(job)) return "Queue expired"
   return job.state.charAt(0).toUpperCase()+job.state.slice(1)
+}
+function jobClass(job) {
+  if (active(job)) return job.state === "queued" ? "state warn" : "state live"
+  return issue(job) ? "state bad" : "state"
+}
+function requested(job) {
+  const r = job.requested
+  return [r?.cpus && count(r.cpus,"CPU"), r?.memoryMiB && memory(r.memoryMiB)].filter(Boolean).join(" · ")
 }
 function list(refreshLogs=false) {
   const filter = el("filter").value.trim().toLowerCase()
   const state = el("state").value
   const visible = jobs.filter(job => {
     if (state === "active" && !active(job) || state === "issues" && !issue(job) || state === "succeeded" && job.state !== state) return false
-    return [job.id,job.program,job.mode,job.state,jobLabel(job),job.placement,placement(job),job.problem].join(" ").toLowerCase().includes(filter)
+    return [job.id,job.program,modeLabel(job),job.mode === "span" ? "distributed" : "",job.state,jobLabel(job),job.placement,placement(job),job.problem].join(" ").toLowerCase().includes(filter)
   })
   const showing = visible.length === jobs.length ? "" : visible.length+" of "
   el("count").textContent = showing+count(jobs.length,"job")+" · "+jobs.filter(active).length+" active · "+count(jobs.filter(issue).length,"issue")
@@ -149,8 +188,10 @@ function list(refreshLogs=false) {
     const item = text("button", "")
     item.dataset.id = j.id
     item.setAttribute("aria-pressed", String(job === j))
-    item.append(metric(j.program, j.id.slice(0,12)), metric(placement(j), elapsed(j), "where"),
-      text("span", jobLabel(j), "state"+(active(j) ? " live" : issue(j) ? " bad" : "")))
+    const subtitle = [modeLabel(j), requested(j)].filter(Boolean).join(" · ")
+    const where = j.mode && j.placement === j.mode && !j.receipt ? (active(j) ? "Awaiting placement" : "No placement recorded") : placement(j)
+    item.append(metric(j.program, subtitle || j.id.slice(0,12)), metric(where, elapsed(j), "where"),
+      text("span", jobLabel(j), jobClass(j)))
     item.onclick = () => {
       pinned = j.id
       list()
@@ -178,7 +219,7 @@ function details(job) {
   el("program").textContent = job.program
   el("job-id").textContent = job.id
   el("started").textContent = "Started "+new Date(job.started).toLocaleString()+" · "+elapsed(job)+" elapsed"
-  el("outcome").className = "state"+(active(job) ? " live" : issue(job) ? " bad" : "")
+  el("outcome").className = jobClass(job)
   el("outcome").textContent = jobLabel(job)+(job.exitCode == null ? "" : " · Exit "+job.exitCode)
   el("problem").hidden = !job.problem
   el("problem").textContent = job.problem ?? ""
@@ -190,22 +231,18 @@ function details(job) {
   const target = !receipt && (["starting","refused","queued","failed","unknown"].includes(job.state) || job.placement === job.mode)
   if (job.state === "admitted") fact("Progress", "The provider accepted the job. Waiting for the guest to boot.")
   if (job.state === "cancelling") fact("Progress", "Cancellation requested. Waiting for the job to stop.")
-  fact(target ? "Target" : "Placement", [placement(job),job.mode !== job.placement && job.mode,receipt?.backend?.kind].filter(Boolean).join(" · "))
+  const mode = modeLabel(job)
+  if (mode) fact("Mode", mode === "Span" ? "Span · "+(job.vitest ? "test shards" : "distributed execution") : mode)
+  if (!target || job.placement !== job.mode) fact(target ? "Target" : "Placement", [placement(job),receipt?.backend?.kind].filter(Boolean).join(" · "))
+  const work = participation(job)
+  if (work) fact("Participation", work)
   fact("Reason", job.reason)
   if (job.network) fact("Network", job.network)
   const request = job.requested
-  if (request?.cpus || request?.memoryMiB) {
-    fact("Requested", [request.cpus && count(request.cpus,"CPU"), request.memoryMiB && memory(request.memoryMiB)].filter(Boolean).join(" · "))
-  }
+  const size = requested(job)
+  if (size) fact("Requested", size)
   const observed = receipt?.placement
-  if (observed && !job.resources?.length) fact("Guest saw", count(observed.onlineCpus,"CPU")+" · "+memory(observed.memoryMiB))
-  if (receipt?.timings) {
-    const t = receipt.timings
-    fact("Timings", "Queue "+duration(t.queuedMs)+" · Boot "+duration(t.bootMs)+" · Run "+duration(t.execMs)+" · Stop "+duration(t.stopMs))
-  }
-  if (receipt?.kind === "guest" && receipt.filesystem) {
-    fact("Filesystem", "Read "+bytes(receipt.filesystem.readBytes)+" · Write "+bytes(receipt.filesystem.writeBytes))
-  }
+  if (observed && !job.resources?.length) fact("Guest saw", count(observed.onlineCpus,"vCPU")+" · "+memory(observed.memoryMiB))
   const notes = []
   for (const host of job.resources ?? []) {
     const values = [host.backend !== receipt?.backend?.kind && host.backend, host.cpus && count(host.cpus,"vCPU"), host.memoryMiB && memory(host.memoryMiB),
@@ -213,6 +250,13 @@ function details(job) {
     if (host.maxRssKiB != null) values.push(bytes(host.maxRssKiB*1024)+" peak RSS")
     if (!receipt?.timings && host.execMs != null) values.push(duration(host.execMs)+" execution")
     fact(receipt?.kind === "guest" ? "Guest saw" : host.provider, values.filter(Boolean).join(" · "))
+  }
+  if (receipt?.timings) {
+    const t = receipt.timings
+    fact("Timings", "Queue "+duration(t.queuedMs)+" · Boot "+duration(t.bootMs)+" · Run "+duration(t.execMs)+" · Stop "+duration(t.stopMs))
+  }
+  if (receipt?.kind === "guest" && receipt.filesystem) {
+    fact("Filesystem", "Read "+bytes(receipt.filesystem.readBytes)+" · Write "+bytes(receipt.filesystem.writeBytes))
   }
   if (job.highlights?.length) fact("Explanation", job.highlights.join("\n"))
   else if (job.remoteProcesses != null) fact("Remote", count(job.remoteProcesses,"process","processes"))
@@ -271,7 +315,10 @@ async function logs(job) {
 }
 
 function showJobs(data) {
-  jobs = data
+  jobs = data.sort((a,b) => Number(active(b))-Number(active(a)))
+  const running = jobs.filter(active).length
+  el("activity").hidden = !running
+  el("activity").textContent = count(running, "active job")
   lastJobs = Date.now()
   el("first-run").hidden = jobs.length > 0
   el("workspace").hidden = !jobs.length
@@ -324,6 +371,13 @@ function showStorage(data) {
 el("filter").oninput = el("state").onchange = () => {
   el("jobs").scrollTop = 0
   list()
+}
+el("activity").onclick = () => {
+  el("filter").value = ""
+  el("state").value = "active"
+  el("state").onchange()
+  el("jobs-heading").scrollIntoView()
+  el("state").focus({preventScroll:true})
 }
 el("reset").onclick = () => {
   el("state").value = "all"

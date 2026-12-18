@@ -94,7 +94,7 @@ cat "$FIXTURE_PROBE"
 `, { mode: 0o755 });
   const invoke = (trial, extra) => exec(process.execPath, [harness, "--build", build, "--peer-build", peerBuild,
     "--peer-ssh", "configured-peer", "--peer-node", join(bin, "peer-node"), "--out", join(root, trial), "--label", "fixture", "--round", "1", "--variant", "fixture",
-    "--starters", "1", "--acer-listen", "localhost", "--peer-listen", "localhost", "--home", home, "--agent", driver, "--n", "1"],
+    "--starters", "1", "--origin-listen", "localhost", "--peer-listen", "localhost", "--home", home, "--agent", driver, "--n", "1"],
     { env: env(trial, { FIXTURE_BASH: bash, ...extra }) }).catch(error => error);
   for (const [trial, error] of [["success"], ["status", /origin driver/], ["signal", /peer driver/], ["error", /peer driver/],
     ["missing", /missing child outcomes/], ["member", /member: exit status 3/], ["cli", /Span CLI exit: 2/],
@@ -113,7 +113,7 @@ cat "$FIXTURE_PROBE"
     const payload = JSON.parse(await readFile(join(root, trial, "two-member-fixture-1.json"), "utf8"));
     assert.equal(summary.code, error ? 1 : 0);
     assert.equal(payload.code, summary.code);
-    assert.deepEqual(payload.hostLoadBefore.gx, fields);
+    assert.deepEqual(payload.hostLoadBefore.peer, fields);
     assert.equal(dirname(payload.scratch), join(home, "staging", "measure-two-member"), "the share is staged under the caller's home");
     assert.equal((await lstat(dirname(payload.scratch))).mode & 0o777, 0o700);
     const live = JSON.parse(await readFile(join(root, trial + ".share"), "utf8"));
@@ -160,7 +160,7 @@ test("two-member fan-out refuses a home that nothing shows reaches a disk, and s
   await writeFile(cli, `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(started)}, "cli\\n");\n`);
   const result = await exec(process.execPath, [harness, "--build", root, "--peer-build", root, "--peer-ssh", "configured-peer",
     "--out", join(root, "out"), "--label", "fixture", "--round", "1", "--variant", "fixture", "--starters", "1",
-    "--acer-listen", "localhost", "--peer-listen", "localhost", "--home", "/proc", "--agent", join(root, "agent"), "--n", "1"],
+    "--origin-listen", "localhost", "--peer-listen", "localhost", "--home", "/proc", "--agent", join(root, "agent"), "--n", "1"],
     { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).catch(error => error);
   assert.equal(result.code, 1);
   assert.match(result.stderr, /Fabric cannot stage files in \/proc\/staging\/measure-two-member: .*\/proc is on a filesystem of type 0x9fa0, which is not a known disk filesystem\. Set FABRIC_HOME to a directory on a local disk\./);

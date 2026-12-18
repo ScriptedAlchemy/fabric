@@ -238,6 +238,7 @@ test("a persistent Wasm guest keeps its boot and shell files, then resumes from 
     assert.equal(JSON.parse(await env("list", "--json"))[0].state, "running");
     const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
     assert.equal(job.exitCode, 0);
+    assert.equal(job.mode, "environment");
     assert.equal(job.placement, "fleet-1");
     assert.ok(job.receipt.processes > 0);
     assert.equal((await fleet.run(["logs", job.id])).stdout, shell.toString());

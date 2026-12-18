@@ -2,6 +2,8 @@
 
 Run `fabric dashboard` and open the printed URL to see machine capacity, jobs, logs and local storage. The CPU offer counts schedulable cores. Host CPU shows the share of busy CPU time across the whole machine between provider samples, including processes outside Fabric. Keep the URL private. It includes the token for this dashboard session. Stop the dashboard with Ctrl+C.
 
+The machine list follows `fabric status`, including providers selected in `fleets.json`. Setting `FABRIC_HOME` limits the view to that home. Jobs, logs and storage always come from the home that started the dashboard. A reserved slot can belong to another submitter. Search for a mode such as `fleet` or `span` to narrow the job list. A Span job can finish on one provider. Its participation count shows how many providers ran processes. A job’s request sizes its guest. The guest reports the vCPUs and memory it can see after boot.
+
 The dashboard’s Node process loads the read-only Module Federation expose `./control`. The browser requests views from that process over loopback. The web remote omits `./control`. You can use the same expose in your own trusted Node host without starting a guest or the dashboard server.
 
 ## Load the control module

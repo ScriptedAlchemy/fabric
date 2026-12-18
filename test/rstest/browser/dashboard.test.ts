@@ -83,7 +83,12 @@ browser("the dashboard guides a new home through a private guest run and disting
   find("add").click();
   expect(find("guide").hidden).toBe(true);
   expect(find("machines").textContent).toContain("1 / 3 slots reserved");
-  expect(find("machines").textContent).toContain("host 37% busy");
+  const cpu = find("machines").querySelector<HTMLElement>(".load")!;
+  expect(cpu.innerText).toContain("37%");
+  expect(cpu.getBoundingClientRect().width).toBeGreaterThan(40);
+  expect(cpu.querySelector("meter")!.value).toBe(37);
+  expect(find("machines").innerText).toContain("max 4 per guest");
+  expect(find("machines").innerText).toContain("max 2 GiB per guest");
   expect(find("machines").textContent).not.toContain("CPUs reserved");
   expect(find("machines").textContent).toContain("512 MiB");
   expect(find("machines").textContent).toContain("Check the service");
@@ -97,7 +102,7 @@ browser("the dashboard guides a new home through a private guest run and disting
   replies["/machines"] = { name: fleet.name, machines: [{ ...alpha, freeCores: 0, freeSlots: 0 }] };
   await refresh();
   expect(find("machines").querySelector("details")!.open).toBe(true);
-  expect(find("machines").querySelector("meter")!.value).toBe(3);
+  expect(find("machines").querySelector(".slots meter")!.getAttribute("value")).toBe("3");
   expect(find("cores").textContent).toBe("0");
   expect(find("machines").textContent).not.toContain("CPUs reserved");
   replies["/machines"] = { name: fleet.name, machines: [fleet.machines[1]] };
@@ -105,6 +110,64 @@ browser("the dashboard guides a new home through a private guest run and disting
   expect(find("cores").textContent).toBe("Unknown");
   expect(find("memory").textContent).toBe("Unknown");
   expect(find("reserved").textContent).toBe("Unknown");
+});
+
+browser("the fleet omits enrollment names and distinguishes a withdrawn offer from a busy host", skipReason(reason), async t => {
+  const quiet = { ...alpha, name: "paused", id: "paused", freeSlots: 0, backends: [],
+    unavailable: [{ kind: "wasm", why: "Maintenance" }], hostCpuPercent: undefined };
+  const replies = {
+    "/machines": { name: "private enrollment", message: "Partial discovery", machines: [quiet,
+      { ...alpha, hostCpuPercent: 0, freeGuestBudgetMiB: 1024, nativeAdmissionRefusal: "Work disk full" }] },
+    "/jobs": [],
+  };
+  const { frame, find, refresh } = await dashboard(t, replies);
+  const doc = frame.contentDocument!;
+  expect(doc.body.innerText).not.toContain("private enrollment");
+  expect(find("discovery").innerText).toContain("Partial discovery");
+  expect(find("ready").innerText).toContain("1 of 2 ready");
+  expect(find("reserved").textContent).toBe("1 / 3");
+  expect(find("memory").textContent).toBe("512 MiB");
+  const rows = find("machines").querySelectorAll("summary");
+  expect(rows[0]!.innerText).toContain("Maintenance");
+  expect(rows[0]!.querySelector(".slots")).toBeNull();
+  expect(rows[0]!.querySelector(".load meter")).toBeNull();
+  expect(rows[1]!.innerText).toContain("0%");
+  expect(rows[1]!.innerText).toContain("Native blocked");
+  rows[1]!.click();
+  expect(find("machines").innerText).toContain("Host memory headroom");
+  find("machines").querySelector("button")!.focus();
+  replies["/machines"].message = "";
+  await refresh();
+  expect(doc.activeElement).toBe(find("machines").querySelector("button"));
+  expect(find("discovery").hidden).toBe(true);
+  for (const width of ["980", "768", "360"]) {
+    frame.width = width;
+    expect(doc.documentElement.scrollWidth).toBe(doc.documentElement.clientWidth);
+  }
+});
+
+browser("active jobs surface above recent completions without displacing a pinned job", skipReason(reason), async t => {
+  const replies: Record<string, unknown> = {
+    "/machines": fleet, "/jobs": [done, build], "/logs/a": "building", "/logs/b": "finished",
+  };
+  const { find, refresh } = await dashboard(t, replies);
+  expect(find("program").innerText).toBe("build");
+  expect(find("jobs").firstElementChild!.textContent).toContain("Fleet");
+  expect(find("jobs").firstElementChild!.textContent).toContain("Running");
+  find("jobs").querySelectorAll("button")[1]!.click();
+  await refresh();
+  expect(find("program").innerText).toBe("test");
+  find("activity").click();
+  expect(find("jobs").children).toHaveLength(1);
+  expect(find("program").innerText).toBe("build");
+  replies["/jobs"] = new Error("History offline");
+  await refresh();
+  expect(find("job-error").innerText).toContain("snapshot");
+  replies["/jobs"] = [done];
+  await refresh();
+  expect(find("job-error").textContent).toBe("");
+  expect(find("activity").hidden).toBe(true);
+  expect(find("no-match").hidden).toBe(false);
 });
 
 browser("failed jobs show the exit, reason, resources and clipped output safely, with on-demand storage", skipReason(reason), async t => {
@@ -240,8 +303,14 @@ browser("a late log response cannot replace a selected Span's output or process 
       resources: [{ provider: "alpha", processes: 1, cpuMs: 34, maxRssKiB: 2048 }, { provider: "beta", processes: 0, cpuMs: 0 }],
       receipt: { kind: "span", members: [{ provider: { name: "beta" }, processes: 0, warning: "No remote work" }] } }],
   };
-  const { find, refresh } = await dashboard(t, replies);
-  find("jobs").querySelectorAll("button")[1]!.click();
+  const { find, refresh, filter } = await dashboard(t, replies);
+  expect(find("jobs").querySelectorAll("button")[1]!.innerText).toContain("Span");
+  filter("distributed");
+  expect(find("jobs").children).toHaveLength(1);
+  expect(find("facts").textContent).toContain("Span · distributed execution");
+  expect(find("facts").textContent).toContain("1 of 2 machines ran processes");
+  find("jobs").querySelector("button")!.click();
+  filter("");
   await expect.poll(() => find("output").textContent).toBe("span output");
   late.resolve("old output");
   await refresh();

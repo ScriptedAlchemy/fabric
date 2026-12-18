@@ -422,22 +422,22 @@ func TestPlacePinned(t *testing.T) {
 }
 
 func TestRefusalNamesTheTargetAndTheCause(t *testing.T) {
-	peers := []string{"gx10-b", "acer"}
+	peers := []string{"host-b", "host-c"}
 	for _, c := range []struct {
 		reason Reason
 		want   string
 	}{
-		{ReasonTargetUnknown, "fabric-span: FABRIC_SPAN_TARGET=nope: no span member has that name; the members are gx10-a, gx10-b, acer"},
+		{ReasonTargetUnknown, "fabric-span: FABRIC_SPAN_TARGET=nope: no span member has that name; the members are host-a, host-b, host-c"},
 		{ReasonTargetAmbiguous, "fabric-span: FABRIC_SPAN_TARGET=nope: more than one span member has that name"},
 		{ReasonTTY, "fabric-span: FABRIC_SPAN_TARGET=nope: /bin/make cannot run on that member: its stdin is a terminal; redirect it from /dev/null"},
 		{ReasonInherited, "fabric-span: FABRIC_SPAN_TARGET=nope: /bin/make cannot run on that member: it inherits a descriptor above 2 that the member cannot open"},
 		{Reason("later-rule"), "fabric-span: FABRIC_SPAN_TARGET=nope: /bin/make cannot run on that member: later-rule"},
 	} {
-		if got := refusal("nope", "/bin/make", c.reason, "gx10-a", peers); got != c.want {
+		if got := refusal("nope", "/bin/make", c.reason, "host-a", peers); got != c.want {
 			t.Errorf("%s: %q, want %q", c.reason, got, c.want)
 		}
 	}
-	if peers[0] != "gx10-b" || len(peers) != 2 {
+	if peers[0] != "host-b" || len(peers) != 2 {
 		t.Fatalf("the refusal changed the member list: %q", peers)
 	}
 }

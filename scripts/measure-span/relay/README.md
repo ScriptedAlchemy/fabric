@@ -4,7 +4,7 @@ New samples record `setup.streamPath` as `provider-tls`. The `relay` arm sends f
 
 Use three physical hosts. Run the caller and its enrolled provider on one host and one guest provider on each of the other two. Keep the caller on its wired LAN and let the guest providers advertise their direct links. Use the same ARM64 KVM image on both guest hosts and in the caller checkout for digest verification.
 
-Use isolated tags beginning with `b2c-`. Prepare all three checkouts with the lab's `host-checkout` helper. Build with `host-run`. Run all setup before taking the timing guards. In each shell, use the tag's checkout, set `FABRIC_HOME` to `$PWD/home`, and add the checkout's `node_modules/.bin` and the lab Node directory to `PATH`.
+Use a separate checkout tag for each experiment. Prepare all three checkouts with the lab's `host-checkout` helper. Build with `host-run`. Run all setup before taking the timing guards. In each shell, use the tag's checkout, set `FABRIC_HOME` to `$PWD/home`, and add the checkout's `node_modules/.bin` and the lab Node directory to `PATH`.
 
 Start the providers in the background through `hssh`. Record the PIDs for cleanup. On the caller host, start the seed and issue one invite per guest host. Transfer the invites into their respective tag directories with mode `0600`.
 
@@ -37,13 +37,13 @@ sha256sum input/source-1.tar input/source-2.tar
 
 For a stream-only run, omit the archives. Publish the producer with `fabric share "$PWD/input" --as relay-input --mode ro --allow-all-members` and keep that command running until the wrapper exits.
 
-Check `fabric ls` on the caller host and `fabric route origin` on the peer. Make a topology JSON file with a `caller`, `origin` and `peer` object. Each has the helper's `ssh` host name, its `tag`, observed `host` name, `machineIdSha256`, `lan` address and `interfaces` array with the LAN interface first. Add `home` to the caller and `direct` addresses to the guest hosts using the route selected by the peer. For any run that includes `archive`, set `origin.relayInput` to `input` or its absolute path on the origin, and set `archiveSha256` to the two hashes in archive order. Copy this file to `topology.json` in the caller checkout. The issue 59 record contains the lab endpoints and example topology.
+Check `fabric ls` on the caller host and `fabric route origin` on the peer. Make a topology JSON file with a `caller`, `origin` and `peer` object. Each has the helper's `ssh` host name, its `tag`, the corresponding remote `checkout` path, optional `node` executable (defaults to `node` on PATH), observed `host` name, `machineIdSha256`, `lan` address and `interfaces` array with the LAN interface first. Add `home` to the caller and `direct` addresses to the guest hosts using the route selected by the peer. For any run that includes `archive`, set `origin.relayInput` to `input` or its absolute path on the origin, and set `archiveSha256` to the two hashes in archive order. Copy this file to `topology.json` in the caller checkout. The issue 59 record contains the lab endpoints and example topology.
 
 From the controller, pass the same topology file to the wrapper. Start with a one-round diagnostic to verify the receipts and tune output size and write size before collecting five alternating pairs. The command below uses the historical equal-payload sizes. Use the sizes selected by the diagnostic for the reported run. The wrapper preflights all three hosts, takes the caller guard first, then lets the lab helper take both guest-host guards in its fixed order. The command requires pinned TLS job receipts over the caller's LAN, a RoCEv2 input mount, and matching TLS stream receipts on the direct provider endpoints.
 
 ```sh
 python3 scripts/measure-span/relay/run.py --helper-directory "$RUN/bin" \
-  --topology "$FABRIC_RELAY_TOPOLOGY" --label b2c-relay --output relay.ndjson -- \
+  --topology "$FABRIC_RELAY_TOPOLOGY" --label relay --output relay.ndjson -- \
   node scripts/measure-span/relay/measure.mjs --topology topology.json --rounds 5 \
   --cases 1,128,256 --cases 8,16,256 --cases 32,4,256 --cases archive
 ```

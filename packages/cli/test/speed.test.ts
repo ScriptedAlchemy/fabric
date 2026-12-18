@@ -64,7 +64,7 @@ test("a disk write stops at its size or its time, so a busy disk gives a lower r
   // A quiet disk reaches the size: seven more 256 MiB chunks after the first, then stop at 2048.
   assert.equal(keepWriting(256, 2048, 135), true);
   assert.equal(keepWriting(2048, 2048, 1_080), false);
-  // Measured on 2026-12-08: the Acer's disk wrote 27 MiB/s under other work. Two chunks take 19 seconds, a third starts,
+  // Measured on 2026-12-08: the host disk wrote 27 MiB/s under other work. Two chunks take 19 seconds, a third starts,
   // and nothing starts after 20 seconds.
   assert.equal(keepWriting(512, 2048, 19_000), true);
   assert.equal(keepWriting(768, 2048, 28_400), false);

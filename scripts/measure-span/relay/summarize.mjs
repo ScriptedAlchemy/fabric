@@ -149,7 +149,7 @@ export function summarizeRecord(record) {
     for (const run of separate.runs) {
       for (const hosts of [run.before, run.after]) {
         verifyTopology(separate.topology, hosts);
-        assert.ok(Number(hosts.caller.load.split(" ")[0]) <= 10, "Acer was above the timing load limit");
+        assert.ok(Number(hosts.caller.load.split(" ")[0]) <= 10, "Caller was above the timing load limit");
       }
     }
   }

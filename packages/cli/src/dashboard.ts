@@ -7,6 +7,7 @@ import type { Control } from "./exposes/control.ts";
 import { manifestUrl } from "./build-dir.ts";
 import { dashboardPage, dashboardScript, dashboardStyle } from "./dashboard-page.ts";
 import { jobHighlights } from "./job-summary.ts";
+import { configuredFleet, machineStatus } from "./status.ts";
 
 const hash = (body: string) => "'sha256-" + createHash("sha256").update(body).digest("base64") + "'";
 const policy = `default-src 'none'; script-src ${hash(dashboardScript)}; style-src ${hash(dashboardStyle)}; ` +
@@ -62,13 +63,27 @@ export async function serveDashboard(control: Control) {
   };
 }
 
+export function dashboardControl(home: string, local: Control): Control {
+  return {
+    ...local,
+    async status() {
+      const fleet = await configuredFleet(home);
+      if (!fleet) return local.status();
+      const machines = fleet.providers.map(({ view }) => machineStatus(view)).sort((a, b) => a.name.localeCompare(b.name));
+      const message = fleet.warnings.length ? "Some providers could not be discovered. Run fabric status for details." : "";
+      return { name: null, machines, message };
+    },
+  };
+}
+
 export async function dashboardCommand(args: string[], signal: AbortSignal) {
   parseArgs({ args, options: {} });
   const { loadNodeRemote } = await import(/* webpackIgnore: true */ "@fabric/client/node");
   const control = await loadNodeRemote<typeof import("./exposes/control.ts")>(manifestUrl(), "control");
   if (!control) throw new Error("The selected Fabric remote does not expose control. Rebuild or update Fabric.");
   signal.throwIfAborted();
-  await using dashboard = await serveDashboard(control.openControl({ home: fabricHome() }));
+  const home = fabricHome();
+  await using dashboard = await serveDashboard(dashboardControl(home, control.openControl({ home })));
   console.log(dashboard.url.href);
   if (!signal.aborted) await once(signal, "abort");
   return 0;

@@ -82,6 +82,7 @@ test("workspace selection executes once on the requested OS, never on mismatch o
   if (host === "macos") await assert.rejects(run("cuda", ...command), /No available workspace matches cuda/);
   assert.deepEqual(await readdir(cwd), []);
   const result = await run(host, arch, "--workspace", "missing", ...command);
+  assert.equal(JSON.parse((await fleet.run(["ps", "--json"])).stdout)[0].mode, "workspace");
   assert.equal(result.stdout.trim(), host === "macos" ? "Darwin" : "Linux");
   assert.equal(await readFile(join(cwd, "hit"), "utf8"), "a; echo b");
   await assert.rejects(run(host, "--workspace", "app", "--", "sh", "-c", "exit 7"), { code: 7 });

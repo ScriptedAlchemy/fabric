@@ -175,8 +175,8 @@ async function measure() {
     for (let round = 0; round < rounds; round++) {
       const active = "compute-lan/" + round;
       const startup = await snapshot("admission", active);
-      assert.ok(Number(startup.caller.load.split(" ")[0]) <= 10, "Acer load exceeds 10 before admission: " + startup.caller.load);
-      assert.ok(startup.caller.availableKiB >= 30 * 1024 ** 2, "Acer has less than 30 GiB available");
+      assert.ok(Number(startup.caller.load.split(" ")[0]) <= 10, "Caller load exceeds 10 before admission: " + startup.caller.load);
+      assert.ok(startup.caller.availableKiB >= 30 * 1024 ** 2, "Caller has less than 30 GiB available");
       for (const host of [startup.origin, startup.peer]) {
         assert.ok(host.availableKiB >= (20480 + memoryMiB) * 1024, "Guest would cross memory floor on " + host.host);
         assert.ok(host.diskAvailableGiB >= 60, "Host disk below diagnostic floor on " + host.host);
@@ -211,8 +211,8 @@ async function measure() {
           for (const mode of round % 2 ? ["digest", "relay"] : ["relay", "digest"]) {
             const trial = active + "/" + kind + "/" + producers + "/" + bytes + "/" + block + "/" + mode;
             const before = await snapshot("before", trial);
-            assert.ok(Number(before.caller.load.split(" ")[0]) <= 10, "Acer load exceeds 10 before " + trial + ": " + before.caller.load);
-            assert.ok(before.caller.availableKiB >= 30 * 1024 ** 2, "Acer has less than 30 GiB available");
+            assert.ok(Number(before.caller.load.split(" ")[0]) <= 10, "Caller load exceeds 10 before " + trial + ": " + before.caller.load);
+            assert.ok(before.caller.availableKiB >= 30 * 1024 ** 2, "Caller has less than 30 GiB available");
             const cpuBefore = process.cpuUsage();
             const callerThreadBefore = process.threadCpuUsage();
             const loopBefore = performance.eventLoopUtilization();
@@ -231,7 +231,7 @@ async function measure() {
             try {
               verifySample(result, { hashes: sampleHashes, origin: "origin", peer: "peer", producers, members: span.members });
               if (mode === "relay") minStdout += payloadBytes;
-              assert.ok(Number(after.caller.load.split(" ")[0]) <= 10, "Acer load exceeds 10 after " + trial + ": " + after.caller.load);
+              assert.ok(Number(after.caller.load.split(" ")[0]) <= 10, "Caller load exceeds 10 after " + trial + ": " + after.caller.load);
             } catch (error) {
               sample.failure = error.message;
               failures++;

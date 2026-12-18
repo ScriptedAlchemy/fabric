@@ -37,7 +37,7 @@ export interface JobSpec {
   placement: string;
   reason: string;
   workload: string;
-  mode?: "span" | "local" | "portable" | "fleet";
+  mode?: "span" | "local" | "portable" | "fleet" | "workspace" | "environment";
   network?: "isolated" | "direct";
   requested?: { cpus?: number; memoryMiB?: number };
 }

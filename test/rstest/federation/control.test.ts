@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { test } from "@rstest/core";
 import { listenControl } from "../../../packages/cli/src/control-socket.ts";
+import { dashboardControl } from "../../../packages/cli/src/dashboard.ts";
 import { history } from "../../../packages/cli/src/jobs.ts";
 import { unixSocketUnavailable } from "../../../packages/cli/test/support/unix-socket.ts";
 import { offer, providerCapabilities } from "../../../packages/contract/test/fixtures.ts";
@@ -117,6 +118,29 @@ test.skipIf(Boolean(unavailable))("the disk control expose reads live capacity t
   assert.equal(machine.freeSlots, offer.freeSlots);
   assert.equal(machine.freeMemoryMiB, offer.freeMemoryMiB);
   assert.deepEqual(machine.backends, ["wasm"]);
+  assert.equal(machine.freeGuestBudgetMiB, offer.freeGuestBudgetMiB);
+
+  const primary = await mkdtemp(join(tmpdir(), "fabric-primary-"));
+  t.onTestFinished(() => rm(primary, { recursive: true, force: true }));
+  const config = join(primary, "fleets.json");
+  const allow = (provider: string) => writeFile(config, JSON.stringify({ homes: [{ home, providers: [provider] }] }), { mode: 0o600 });
+  await allow(id);
+  const dashboard = dashboardControl(primary, openControl({ home: primary }));
+  const saved = process.env.FABRIC_HOME;
+  try {
+    process.env.FABRIC_HOME = primary;
+    assert.deepEqual((await dashboard.status()).machines, []);
+    delete process.env.FABRIC_HOME;
+    const combined = await dashboard.status();
+    assert.deepEqual(combined.machines, [machine]);
+    assert.ok(combined.message);
+    assert.ok(!JSON.stringify(combined).includes(self.url));
+    await allow(providerCapabilities.id);
+    assert.deepEqual((await dashboard.status()).machines, []);
+  } finally {
+    if (saved === undefined) delete process.env.FABRIC_HOME;
+    else process.env.FABRIC_HOME = saved;
+  }
   available = false;
   const [offline] = (await control.status()).machines;
   assert.equal(offline?.state, "unreachable");

@@ -13,10 +13,10 @@ import { peerCleanedUp, peerJoinCommand } from '../../peer-staging.mjs';
 
 const parse = argv => { const o={}; for(let i=0;i<argv.length;i++){if(!argv[i].startsWith('--'))continue;const k=argv[i].slice(2),v=argv[i+1]; if(v===undefined||v.startsWith('--'))o[k]=true; else {o[k]=v;i++;}} return o; };
 const a=parse(process.argv.slice(2));
-for(const k of ['build','peer-build','peer-ssh','out','label','round','variant','starters','acer-listen','peer-listen','home','agent']) if(a[k]===undefined) throw new Error(`missing --${k}`);
+for(const k of ['build','peer-build','peer-ssh','out','label','round','variant','starters','origin-listen','peer-listen','home','agent']) if(a[k]===undefined) throw new Error(`missing --${k}`);
 const cli=join(a.build,'packages/cli/dist/cli/main.mjs');
 
-const hostLoad = () => ({ at:new Date().toISOString(), acer:hostProbe(a.build), gx:hostProbe(a['peer-build'], a['peer-ssh']) });
+const hostLoad = () => ({ at:new Date().toISOString(), origin:hostProbe(a.build), peer:hostProbe(a['peer-build'], a['peer-ssh']) });
 
 function driverProblem(report, spawns) {
   if (report?.readError) return report.readError;
@@ -95,7 +95,7 @@ const env={...process.env,FABRIC_HOME:home,FABRIC_NATIVE_IMAGE_DIR:imageDir};
 const fabric = (argv, readiness) => start(process.execPath, [cli, ...argv], { env, stdio: ['ignore', 'pipe', 'pipe'] }, readiness);
 const runCli = argv => fabric(argv).done;
 const providerReady = /^Fabric .* at https:\/\//m;
-await fabric(['up', '--fabric-name', fabricName, '--name', originName, '--listen', `${a['acer-listen']}:0`, '--no-announce'],
+await fabric(['up', '--fabric-name', fabricName, '--name', originName, '--listen', `${a['origin-listen']}:0`, '--no-announce'],
   { label: 'up', pattern: providerReady, timeout: 90_000 }).waitReady();
 await fabric(['share', share, '--as', fabricName, '--allow-all-members', '--ttl', '8h'],
   { label: 'share', pattern: /Exporting /, timeout: 20_000 }).waitReady();

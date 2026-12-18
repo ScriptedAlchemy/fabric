@@ -50,7 +50,7 @@ async function workspaceCommand(terms: string[], flags: string[], argv: string[]
   if (values.json) throw new UsageError("Use --json with --dry-run.");
   const workload = createHash("sha256").update(JSON.stringify([names, needs.terms, image, argv])).digest("hex");
   using store = await history();
-  return await store.track({ workload, program, placement: names.join(", "), reason, requested: { cpus } }, signal, async job => {
+  return await store.track({ mode: "workspace", workload, program, placement: names.join(", "), reason, requested: { cpus } }, signal, async job => {
     writeSync(report ?? 2, `fabric: job ${job.id} · ${reason}\n`);
     const { registry, session } = await enrolledWorkspaces();
     const owners = registry.owners();

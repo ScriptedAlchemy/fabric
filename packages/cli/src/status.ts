@@ -23,7 +23,8 @@ export function machineStatus(view: ProviderView) {
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
     ...(c.directNetworking === true && { directNetworking: true }),
     hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
-    freeMemoryMiB: offer.freeMemoryMiB, maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
+    freeMemoryMiB: offer.freeMemoryMiB, freeGuestBudgetMiB: offer.freeGuestBudgetMiB,
+    maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
   };
 }
 
@@ -45,7 +46,11 @@ async function stoppedMessage(home: string, layout?: ServiceLayout) {
   return "Run fabric init for a new fabric or fabric add --available to join one.";
 }
 
-export async function status(home = fabricHome(), layout?: ServiceLayout) {
+export async function status(home = fabricHome(), layout?: ServiceLayout): Promise<{
+  name: string | null;
+  machines: ReturnType<typeof machineStatus>[];
+  message?: string;
+}> {
   try {
     const { registry, enrollment } = await discoverMembership(home);
     return { name: enrollment.fabricName, machines: registry.list().map(machineStatus).sort((a, b) => a.name.localeCompare(b.name)) };
@@ -73,11 +78,16 @@ export function publishedCapabilitySummary(machine: Pick<ProviderCapabilities, "
   return [...contracts].sort().join(", ");
 }
 
+export async function configuredFleet(home: string) {
+  const sources = process.env.FABRIC_HOME ? [] : (await fleetConfig(home)).sources;
+  if (sources.length >= 2) return fleetMembers(sources);
+}
+
 async function commandStatus(layout?: ServiceLayout) {
   const home = fabricHome();
-  const sources = process.env.FABRIC_HOME ? [] : (await fleetConfig(home)).sources;
-  if (sources.length < 2) return status(home, layout);
-  const { providers, warnings } = await fleetMembers(sources);
+  const fleet = await configuredFleet(home);
+  if (!fleet) return status(home, layout);
+  const { providers, warnings } = fleet;
   const names = [...new Set(providers.map(m => m.fabric))];
   const machines = providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
     .sort((a, b) => a.name.localeCompare(b.name));

@@ -41,8 +41,10 @@ def main():
         parser.error('the caller and both guest providers need separate SSH hosts')
     if any(not re.fullmatch(r'[A-Za-z0-9.-]+', host['ssh']) for host in (caller, origin, peer)):
         parser.error('invalid SSH host')
-    if any(not re.fullmatch(r'b2c-[A-Za-z0-9.-]+', host['tag']) for host in (caller, origin, peer)):
-        parser.error('all host tags must begin with b2c- and use only letters, numbers, dots or hyphens')
+    if any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', host['tag']) for host in (caller, origin, peer)):
+        parser.error('invalid host tag')
+    if any(not host.get('checkout') for host in (caller, origin, peer)):
+        parser.error('each host needs a checkout path')
     if not re.fullmatch(r'[A-Za-z0-9.-]+', args.label):
         parser.error('invalid guard label')
 
@@ -52,8 +54,10 @@ def main():
 
     def remote_node(host, script, arguments):
         invocation = shlex.join([f'scripts/measure-span/relay/{script}.mjs', *arguments])
-        return [helpers / 'hssh', host['ssh'], f'cd fabric-hw/{host["tag"]} && '
-                f'export FABRIC_HOME="$PWD/home" && exec "$HOME/fabric-hw/node/bin/node" {invocation}']
+        checkout = shlex.quote(host['checkout'])
+        node = shlex.quote(host.get('node', 'node'))
+        return [helpers / 'hssh', host['ssh'], f'cd -- {checkout} && '
+                f'export FABRIC_HOME="$PWD/home" && exec {node} {invocation}']
 
     def probe(host):
         invocation = remote_node(host, 'snapshot', host['interfaces'])
@@ -61,7 +65,7 @@ def main():
 
     def check_preflight(samples):
         if float(samples['caller']['load'].split()[0]) > 10 or samples['caller']['availableKiB'] < 30 * 1024**2:
-            raise RuntimeError('Acer requires load at most 10 and at least 30 GiB available')
+            raise RuntimeError('Caller requires load at most 10 and at least 30 GiB available')
         for role in ('origin', 'peer'):
             if samples[role]['availableKiB'] < 24 * 1024**2 or samples[role]['diskAvailableGiB'] < 60:
                 raise RuntimeError(f'{role} requires 24 GiB available RAM and 60 GiB free disk')
@@ -111,7 +115,7 @@ def measure(command, archive, check_publication, helpers, caller, origin, peer, 
         caller_held = False
         try:
             if measured.stdout.readline().strip() != 'HELD':
-                raise RuntimeError('Acer timing guard did not start')
+                raise RuntimeError('Caller timing guard did not start')
             caller_held = True
             record(json.dumps({'guard': {'host': caller['ssh'], 'at': datetime.now(timezone.utc).isoformat(), 'label': label}}) + '\n')
             pair = [helpers / 'timed-pair', origin['ssh'], origin['tag'], peer['ssh'], label, '--',

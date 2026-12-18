@@ -221,6 +221,8 @@ command = os.path.basename(sys.argv[0])
 mode = os.environ['MODE']
 if command == 'hssh':
     parts = shlex.split(sys.argv[2])
+    assert parts[:3] == ['cd', '--', '/srv/test workspace']
+    assert parts[parts.index('exec') + 1] == '/opt/custom node'
     if any(part.endswith('snapshot.mjs') for part in parts):
         print(json.dumps({'load': '0', 'availableKiB': 64 * 1024**2, 'diskAvailableGiB': 128}))
     else:
@@ -261,7 +263,7 @@ else:
 `, { mode: 0o700 });
   for (const helper of ["hssh", "host-run", "timed-pair"]) symlinkSync(stub, join(helpers, helper));
   const paths = Object.fromEntries(Object.entries(topology).map(([role, host]) =>
-    [role, { ...host, ssh: role, tag: "b2c-test", interfaces: ["lo"] }]));
+    [role, { ...host, ssh: role, tag: "check-1", checkout: "/srv/test workspace", node: "/opt/custom node", interfaces: ["lo"] }]));
   Object.assign(paths.origin, { host: hostname(), machineIdSha256: sha256(machineId), relayInput: memory });
   paths.caller.home = directory;
   const topologyFile = join(directory, "topology.json");

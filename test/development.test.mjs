@@ -81,7 +81,8 @@ test("dev reuses the two selected guests, targets an exact member and sees live 
     await using client = createFabric({ project: cwd, home: fleet.home });
     assert.deepEqual((await client.environments.list())[0].runningOn.toSorted(), ["fleet-1", "fleet-2"]);
     const [{ id }] = JSON.parse((await run("ps", "--json")).stdout);
-    const { resources } = JSON.parse((await run("inspect", id)).stdout);
+    const { mode, resources } = JSON.parse((await run("inspect", id)).stdout);
+    assert.equal(mode, "span");
     assert.deepEqual(resources.filter(row => row.successfulProcesses > 0).map(row => row.provider).sort(), ["fleet-1", "fleet-2"]);
     await writeFile(join(cwd, "input"), "edit\n");
     const next = await run("dev", "pair", "--", "sh", "-ec", both + "; cat input > returned");

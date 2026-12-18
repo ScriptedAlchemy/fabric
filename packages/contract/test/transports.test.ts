@@ -56,7 +56,7 @@ test("only mutually shared IPv4 subnets compete, and TCP works without RoCEv2 at
 });
 
 test("a frame's estimated time orders each transport: capacity decides between equal round trips", async () => {
-  // Measured on the Acer on 2026-12-08: the 200 Gb/s cable and the LAN answered in 105.0 and 105.5 microseconds.
+  // Measured on 2026-12-08: the 200 Gb/s cable and the LAN answered in 105.0 and 105.5 microseconds.
   const fixture = { ...peer, id: membershipProviderId(`SHA256:${"c".repeat(64)}`) };
   const probe: TransportProbe = async candidate => candidate.url === lan ? 0.1050 : candidate.url === cable1.url ? 0.1055 : 0.1060;
   const { candidates } = await selectTransports(local, fixture, { probe });
