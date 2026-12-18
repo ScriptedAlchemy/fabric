@@ -12,6 +12,7 @@ import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity
 import { jobHighlights, localBaseline } from "./job-summary.ts";
 import type { Distribution } from "./job-summary.ts";
 import type { CheckVerification } from "./check-inputs.ts";
+import type { verifyVitest } from "./vitest-report.ts";
 import { UsageError } from "./usage.ts";
 
 const logLimit = 1024 * 1024;
@@ -50,6 +51,7 @@ export interface Job extends JobSpec {
   problem?: string;
   receipt?: unknown;
   verification?: CheckVerification;
+  vitest?: ReturnType<typeof verifyVitest>;
   clipped?: boolean;
   remoteProcesses?: number;
   distribution?: Distribution;
@@ -276,7 +278,7 @@ export interface JobContext {
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals" | "verification">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals" | "verification" | "vitest">>): void;
 }
 
 function processSummary(host: NonNullable<Job["resources"]>[number]) {

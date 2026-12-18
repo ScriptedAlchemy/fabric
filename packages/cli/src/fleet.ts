@@ -26,6 +26,8 @@ import { processMountRefusal } from "./mount-argument.ts";
 import { duration, UsageError } from "./usage.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
+import { eligibleMembers } from "./placement.ts";
+import type { VitestRun } from "./vitest-run.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
 
@@ -346,11 +348,19 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
   return { state: "unknown", problem: `${exit.error} Check for side effects before retrying.` };
 }
 
+export function vitestMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"]) {
+  const eligible = eligibleMembers(ready, size, true);
+  if (eligible.length >= 2) return eligible;
+  const excluded = ready.filter(view => !eligible.includes(view)).map(view => view.capabilities.name);
+  throw new UsageError(`--span needs two ready native providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
+    `${excluded.length ? `; ${excluded.join(", ")} cannot admit it now` : ""}. Check fabric status.`);
+}
+
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { home, compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking }: {
+  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { home, compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
     home?: string; compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
-    stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
+    stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
@@ -369,6 +379,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
       target ? `provider ${target}` : "the selected Span members");
     if (!explicit) allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
+  if (vitest) selected = vitestMembers(selected!, requested.size);
   if (distributed && selected!.length < 2) throw new UsageError("--distributed needs two ready providers. Check fabric status.");
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
@@ -384,7 +395,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const platform = image?.platform ?? (arch ? guestPlatform(arch) : armOnly ? "linux/arm64" : undefined);
     if (platform) request.env = { ...request.env, ...await cacheEnv(platform) };
   }
-  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, publicationId, workspaceOverlay ? "ro" : "rw") : undefined;
+  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, publicationId, workspaceOverlay || vitest ? "ro" : "rw") : undefined;
   if (publication) {
     mounts = [...mounts, publication.mount];
     allowedProviders = new Set(selected!.map(view => view.capabilities.id));
@@ -392,12 +403,12 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
-    const backend = roots ? "native-vm" : undefined;
+    const backend = roots || vitest ? "native-vm" : undefined;
     const binaries = await span.prepareSpanMembers(selected, backend);
     const guest = spanGuest(request, selected);
     tracking.update({ placement: providers.map(provider => provider.name).join(", ") });
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, guest,
-      { home: fleet.home, mounts, deadlineMs, backend }, {
+      { home: fleet.home, mounts, deadlineMs, backend, ...(vitest && { vitest }) }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
         processLabel: () => { onDispatch?.(); return undefined; },
         output: (fd, bytes) => (fd === 1 ? stdout : stderr)(bytes),

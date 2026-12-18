@@ -12,7 +12,9 @@ import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RunPlan } from "./sdk-task-plan.ts";
-import type { JobContext } from "./jobs.ts";
+import type { Job, JobContext } from "./jobs.ts";
+import { vitestCommand } from "./vitest-guest.ts";
+import type { Timing } from "./vitest-plan.ts";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { projectDirectory } from "./project.ts";
@@ -35,7 +37,7 @@ export const guestOptions = {
 
 const runOptions = {
   ...guestOptions,
-  preset: { type: "string" }, local: { type: "boolean" }, distributed: { type: "boolean" }, on: { type: "string" },
+  preset: { type: "string" }, local: { type: "boolean" }, distributed: { type: "boolean" }, span: { type: "boolean" }, on: { type: "string" },
   placement: { type: "string" }, "no-profile": { type: "boolean" },
   requires: { type: "string", multiple: true },
   auto: { type: "boolean" }, "dry-run": { type: "boolean" }, json: { type: "boolean" }, network: { type: "string" }, project: { type: "string" }, "no-project": { type: "boolean" },
@@ -57,6 +59,7 @@ function splitRunArgs(args: string[]) {
 
 type RunArguments = string[] | { flags: string[]; command: string[] };
 const automaticOptionRefusal = "Use explicit placement with --mount, --deadline or direct networking.";
+const spanControl = /^(FABRIC_|VITEST|NODE_OPTIONS$|CI$|TMPDIR$)/;
 
 export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const { flags: options, command, separator } = Array.isArray(args) ? splitRunArgs(args) : { ...args, separator: true };
@@ -67,24 +70,34 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
   if (flags.help) return { help: true } as const;
-  const placements = [flags.auto, flags.preset, flags.local, flags.distributed, flags.on, flags.placement, flags.preset === "fleet" ? undefined : flags.requires].filter(v => v !== undefined);
+  const placements = [flags.auto, flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, flags.preset === "fleet" ? undefined : flags.requires].filter(v => v !== undefined);
   if (placements.length > 1) {
-    throw new UsageError("Choose one of --auto, --local, --distributed, --on NAME, --preset, --requires or --placement project.");
+    throw new UsageError("Choose one of --auto, --local, --distributed, --span, --on NAME, --preset, --requires or --placement project.");
   }
   if (flags.placement !== undefined && flags.placement !== "project") throw new UsageError("Use --placement project to select providers from fabric.ts.");
   const useProjectPlacement = flags.placement === "project";
   const automaticConflict = flags.mount !== undefined || flags.deadline !== undefined || flags.network === "direct";
   if (flags.auto && automaticConflict) throw new UsageError(automaticOptionRefusal);
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
+  if (flags.span) {
+    if (!vitestCommand(command)) {
+      throw new UsageError("--span runs pnpm test or corepack pnpm test without arguments.");
+    }
+    if (flags.stdin || flags.mount) throw new UsageError("--span takes no --stdin or --mount.");
+    if (flags.env?.some(entry => spanControl.test(entry.split("=", 1)[0]!))) throw new UsageError("--span sets FABRIC_*, VITEST*, NODE_OPTIONS, CI and TMPDIR itself.");
+    if (flags["no-project"] && flags.root === undefined && flags.image === undefined) {
+      throw new UsageError("--span --no-project needs a prepared --root or --image holding the project.");
+    }
+  }
   const network = parseNetworkOption(flags.network);
   const needs = flags.requires && requirements(flags.requires);
   const standalone = automaticFleet && !placements.length && flags["no-project"] && !flags.mount && network !== "direct";
-  const preset = flags.preset ?? (standalone || flags.on || flags.distributed || useProjectPlacement || needs ? "fleet" : "local");
+  const preset = flags.preset ?? (standalone || flags.on || flags.distributed || flags.span || useProjectPlacement || needs ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
   const implicitProject = Array.isArray(args) && !flags.project && command.length > 0 && !flags["no-project"] && !flags.mount && preset !== "portable";
-  const project = flags.project ?? (implicitProject && !separator ? "." : undefined);
+  const project = flags.project ?? (implicitProject && (!separator || flags.span) ? "." : undefined);
   const profile = !!project && preset !== "portable" && !flags["no-profile"];
   if (flags["no-profile"] && (!project || useProjectPlacement)) {
     throw new UsageError("Use --no-profile with a project directory and without --placement project.");
@@ -92,7 +105,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const parsed = parseGuestArguments(flags, preset, command, profile);
   if (flags.network !== undefined) parsed.request.network = network;
   const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
-  if (implicitProject && separator) {
+  if (implicitProject && separator && !flags.span) {
     throw new UsageError("Before --, pass --project . to share this directory read-write or --no-project to run without it.");
   }
   if (useProjectPlacement && !project) throw new UsageError("--placement project needs a project directory. Pass --project DIR.");
@@ -103,7 +116,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     parsed.request.cwd ??= "/workspace";
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
   }
-  return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!flags.distributed, target: flags.on,
+  return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!(flags.distributed || flags.span), span: !!flags.span, target: flags.on,
     implicitPlacement: placements.length === 0, useProjectPlacement, automaticConflict, profile, needs,
     defaultDeadline: flags.deadline === undefined,
     stdin: flags.stdin, reportFd, ...parsed } as const;
@@ -269,10 +282,11 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const { network: _network, ...work } = options.request;
   const primaryOnly = !!options.project || options.mounts.length > 0 || options.network === "direct";
   const isolatedFleet = options.preset === "fleet" && !options.distributed && !primaryOnly;
-  const inputs = { ...work, ...(projectCache && { projectCache }), ...(isolatedFleet && { stdin: !!options.stdin }) };
+  const inputs = { ...work, ...(projectCache && { projectCache }), ...((isolatedFleet || options.stdin) && { stdin: !!options.stdin }), ...(options.span && { span: true }) };
   const workload = createHash("sha256").update(JSON.stringify([options.project, inputs,
     options.image, options.architecture, options.network])).digest("hex");
-  let reason = options.target ? "Pinned to the requested provider." : options.distributed ? "Distributed execution requested for eligible child processes."
+  let reason = options.target ? "Pinned to the requested provider." : options.span ? "Vitest files and cases split across ready native members."
+    : options.distributed ? "Distributed execution requested for eligible child processes."
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
   if (options.auto || projectAuto) {
     const { automaticPlacement, automaticProjectPlacement } = await import("./placement.ts");
@@ -317,7 +331,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     const files: RunPlan["files"] = [];
     for (const m of localMounts) files.push({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" });
     for (const m of mounts) files.push({ source: m.export, at: m.at, mode: m.mode });
-    if (project && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: "rw" });
+    if (project && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: options.span ? "ro" : "rw" });
     if (options.json) console.log(JSON.stringify({ program, mode, placement, ...(members && { members }), reason, filesystem, files,
       network, requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true } satisfies RunPlan));
     else {
@@ -332,6 +346,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     return 0;
   }
   using store = await history();
+  const vitest = options.span ? { previous: vitestHistory(store.list(), workload) } : undefined;
   let selectedHome: string | undefined;
   if (sources.length > 1 && mode === "fleet") {
     const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
@@ -358,12 +373,18 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const cache = options.image || options.request.root ? await import("./storage.ts") : undefined;
   const policy = cache?.cachePolicy();
   try {
-    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members, cacheEnv, selectedHome));
+    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members, cacheEnv, selectedHome, vitest));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => console.error("fabric: cache cleanup failed", error.message));
     }
   }
+}
+
+export function vitestHistory(jobs: readonly Job[], workload: string): readonly Timing[] {
+  const latest = jobs.filter(job => job.workload === workload && job.finished !== undefined)
+    .sort((a, b) => b.finished! - a.finished!)[0];
+  return latest?.state === "succeeded" ? latest.vitest?.timings ?? [] : [];
 }
 
 export function recordReceipt(job: Pick<JobContext, "id" | "update">, receipt: Receipt, compact: boolean,
@@ -381,7 +402,8 @@ export function recordReceipt(job: Pick<JobContext, "id" | "update">, receipt: R
 
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
-async function execute(options: ParsedRun, job: JobContext, members?: string[], cacheEnv?: CacheEnvironment, home?: string) {
+async function execute(options: ParsedRun, job: JobContext, members?: string[], cacheEnv?: CacheEnvironment, home?: string,
+  vitest?: { previous: readonly Timing[] }) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
@@ -420,7 +442,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
   };
 
   const compact = reportFd === 2 && process.stderr.isTTY === true;
-  report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + " mounted read-write at /workspace" : "no automatic project mount"}`);
+  report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + (options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace") : "no automatic project mount"}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can reach networks accessible to their hosts.");
   let dispatched = false;
   const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }),
@@ -439,7 +461,8 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
       return await runFleet(requested, reference, architecture, io, { ...(home && { home }), compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
-        ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job });
+        ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job,
+        ...(vitest && { vitest: { previous: vitest.previous, verified: result => job.update({ vitest: result }) } }) });
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
