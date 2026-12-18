@@ -170,6 +170,17 @@ test("native peer output arrives in full after its submitter resumes reading", {
   assert.equal(received, 64 * peerBulkBytes);
 });
 
+test("fleet timing history separates streamed input from the same command with no input", { skip: built }, async t => {
+  await using fleet = await startLoopbackFleet(t.signal);
+  const command = ["--no-project", "--preset", "fleet", "--memory-mib", "96", "--", "true"];
+  await fleet.run(["run", "--stdin", ...command]);
+  await fleet.run(["run", ...command]);
+  const [plain, streamed] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  assert.equal(plain.state, "succeeded");
+  assert.equal(streamed.state, "succeeded");
+  assert.notEqual(plain.workload, streamed.workload);
+});
+
 test("fabric run --stdin passes binary input through each preset", { skip: built, timeout: 120_000 }, async t => {
   const { home } = await fixture(t);
   const cases = [["portable", "96", "wasm"], ["fleet", "96", "wasm"]];

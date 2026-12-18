@@ -4,7 +4,7 @@ import { invalidateTransportSelection, selectTransports } from "@fabric/contract
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { providerFixture } from "../../../test/provider-fixture.mjs";
 import { nativeBackend, offer, providerCapabilities, providerId, publisherId } from "../../contract/test/fixtures.ts";
-import { chooseFleet } from "../src/fleet-selection.ts";
+import { chooseFleet, typicalExecMs } from "../src/fleet-selection.ts";
 import { routeLinks, tailInventory } from "../src/fleet-config.ts";
 
 test("a faster endpoint with a different key receives no request and the enrolled route still works", async t => {
@@ -46,14 +46,18 @@ test("tailnet peer addresses compete with the original LAN path using frame cost
   assert.deepEqual(await rank(60, 3), [vpn, lan]);
 });
 
+function host(id, architecture, responseMs, mbps, { cores = offer.freeCores, busy = 10 } = {}) {
+  return {
+    home: id, fabric: id, refreshMs: 10, route: { responseMs, mbps },
+    view: { state: "ready", capabilities: { ...providerCapabilities, id, architecture, backends: [nativeBackend],
+      limits: { ...providerCapabilities.limits, cores } },
+      offer: { ...offer, provider: id, freeCores: cores, hostCpuPercent: busy } },
+  };
+}
+
 test("placement responds to live CPU, memory, transfer volume and architecture before admission", () => {
-  const make = (id, architecture, responseMs, mbps) => ({
-    home: id, fabric: id, route: { responseMs, mbps },
-    view: { state: "ready", capabilities: { ...providerCapabilities, id, architecture, backends: [nativeBackend] },
-      offer: { ...offer, provider: id, hostCpuPercent: 10 } },
-  });
-  const local = make(providerId, "arm64", 4, 10000);
-  const cloud = make(publisherId, "amd64", 60, 1000);
+  const local = host(providerId, "arm64", 4, 10000);
+  const cloud = host(publisherId, "amd64", 60, 1000);
   const choose = options => chooseFleet([local, cloud], local.home, {
     size: { cpus: 4, memoryMiB: 512 }, native: false, transferBytes: 0, primaryOnly: false, ...options,
   });
@@ -70,4 +74,58 @@ test("placement responds to live CPU, memory, transfer volume and architecture b
   assert.equal(choose({ transferBytes: 16 << 20 }), cloud);
   cloud.view.offer.freeSlots = 0;
   assert.equal(choose(), undefined);
+});
+
+test("a short job stays on a near busy host instead of paying a far round trip", () => {
+  const lan = host(providerId, "arm64", 15, 10000, { cores: 15, busy: 26 });
+  const cloud = host(publisherId, "amd64", 230, 1000, { cores: 96, busy: 43 });
+  const choose = (execMs, options) => chooseFleet([cloud, lan], lan.home, {
+    size: { cpus: 13, memoryMiB: 512 }, native: false, transferBytes: 0, primaryOnly: false, execMs, ...options,
+  });
+  assert.equal(choose(3), lan);
+  assert.equal(choose(undefined), lan, "cold start assumes a short job");
+  assert.equal(choose(3_500), cloud, "with equal refresh times, the extra cores outweigh the route latency");
+  lan.refreshMs = 95;
+  cloud.refreshMs = 655;
+  assert.equal(choose(3_500), lan, "refreshing offers for selection and admission takes longer than the expected CPU delay");
+  assert.equal(choose(10_000), cloud, "a long job pays the round trip to avoid sharing CPUs");
+  assert.equal(choose(10_000, { transferBytes: 64 << 20 }), lan, "large transfers can outweigh CPU contention");
+  lan.view.offer.hostCpuPercent = 100;
+  assert.equal(choose(3), lan, "even at saturation a tiny command can finish before a costly refresh");
+  cloud.refreshMs = lan.refreshMs;
+  assert.equal(choose(3), cloud, "with equal refresh times, saturation tips the choice");
+  assert.equal(choose(3, { target: providerId }), lan);
+});
+
+test("reserved cores already reflected in host CPU use do not count twice", () => {
+  const near = host(providerId, "arm64", 15, 10000, { cores: 20, busy: 32 });
+  near.view.offer.freeCores = 15;
+  const far = host(publisherId, "amd64", 230, 1000, { cores: 96 });
+  const choose = () => chooseFleet([far, near], near.home, {
+    size: { cpus: 13, memoryMiB: 512 }, native: false, transferBytes: 0, primaryOnly: false, execMs: 10_000,
+  });
+  assert.equal(choose(), near);
+  near.view.offer.hostCpuPercent = 65;
+  assert.equal(choose(), far);
+});
+
+test("a busier host with ample idle cores still wins on latency for a short job", () => {
+  const near = host(providerId, "arm64", 10, 10000, { cores: 20, busy: 70 });
+  const far = host(publisherId, "amd64", 60, 1000, { cores: 96, busy: 10 });
+  assert.equal(chooseFleet([far, near], near.home, {
+    size: { cpus: 1, memoryMiB: 512 }, native: false, transferBytes: 0, primaryOnly: false, execMs: 3,
+  }), near);
+});
+
+test("only recent successful single-guest fleet runs of the same work set the expected run time", () => {
+  let finished = 0;
+  const run = (execMs, fields = {}) => ({ workload: "w", mode: "fleet", state: "succeeded", started: 0,
+    finished: ++finished, resources: [{ provider: "p", execMs }], ...fields });
+  assert.equal(typicalExecMs([], "w"), undefined);
+  const noise = [run(9000, { workload: "other" }), run(9000, { state: "failed" }), run(9000, { finished: undefined }),
+    run(9000, { mode: "local" }), run(9000, { resources: [{ provider: "p", execMs: 1 }, { provider: "q", execMs: 1 }] }),
+    run(undefined)];
+  assert.equal(typicalExecMs(noise, "w"), undefined);
+  const history = [run(5000), run(5000), ...noise, run(2), run(3), run(4), run(9000, { state: "cancelled" }), run(40), run(1)];
+  assert.equal(typicalExecMs(history.reverse(), "w"), 3);
 });

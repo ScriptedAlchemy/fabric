@@ -101,6 +101,12 @@ If you have more than one Fabric home on this machine, you can let isolated jobs
 }
 ```
 
-Run `fabric status` to check the combined list. Fabric counts each provider ID once. With extra homes configured, `fabric run --no-project uname -sm` can select a provider by available capacity, host CPU use and estimated transfer time. Use `--local` to stay on this machine. Use `--on` with an ID if two providers share a name. Live projects, mounts, direct guest networking and Span stay on the primary enrollment. Setting `FABRIC_HOME` limits selection to that home.
+Run `fabric status` to check the combined list. Fabric counts each provider ID once. Use `--on` with an ID if two providers share a name. Use `--local` to stay on this machine.
+
+With extra homes configured, `fabric run --no-project uname -sm` checks which providers can fit the job. Fabric weighs network time against the delay it expects from CPU contention. Network time includes two offer refreshes, the provider response, and estimated input transfer time. The idle CPU estimate cannot exceed the unreserved cores. A short command can stay on a busy LAN machine. A longer command can justify the trip to a more distant machine with idle cores.
+
+Fabric estimates execution time from the median of up to five recent successful runs of the same command and settings on a single fleet guest. It assumes 100 ms for a new workload or a command with `--stdin`. This estimate only affects placement.
+
+Live projects, mounts, direct guest networking and Span stay on the primary enrollment. Setting `FABRIC_HOME` limits selection to that home.
 
 The optional `tailnet` field maps enrolled provider IDs to Tailscale host names. Fabric can use an online peer's address when the name has a unique match. The provider still has to authenticate with its enrolled key. Fabric reads Tailscale status without changing your DNS settings.

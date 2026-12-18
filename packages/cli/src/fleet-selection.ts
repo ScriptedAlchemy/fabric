@@ -5,6 +5,8 @@ import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import { frameTimeMs } from "@fabric/contract/transports";
 import { discoverMembership } from "./enrollment.ts";
 import type { FleetSource } from "./fleet-config.ts";
+import { median } from "./job-summary.ts";
+import type { Job } from "./jobs.ts";
 import type { GuestSize } from "./local.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
@@ -13,6 +15,7 @@ import { UsageError } from "./usage.ts";
 export interface FleetMember {
   home: string;
   fabric: string;
+  refreshMs: number;
   view: ProviderView;
   route?: { origin: string; responseMs: number; mbps: number | null };
 }
@@ -35,13 +38,13 @@ export async function fleetMembers(sources: readonly FleetSource[]) {
   const warnings: string[] = [];
   const pools = await Promise.all(sources.map(async ({ home, providers }): Promise<FleetMember[]> => {
     try {
-      const { registry, enrollment } = await discoverMembership(home);
+      const { registry, enrollment, refreshMs } = await discoverMembership(home);
       const members: FleetMember[] = [];
       for (const view of registry.list()) {
         const { id } = identity(view);
         if (providers && !providers.has(id)) continue;
         const route = registry.route(id);
-        members.push({ home, fabric: enrollment.fabricName, view, ...(route && { route }) });
+        members.push({ home, fabric: enrollment.fabricName, refreshMs, view, ...(route && { route }) });
       }
       if (!members.length) warnings.push(`No enrolled providers available from ${enrollment.fabricName}.`);
       return members;
@@ -61,6 +64,16 @@ interface Selection {
   native: boolean;
   transferBytes: number;
   primaryOnly: boolean;
+  execMs?: number | undefined;
+}
+
+export function typicalExecMs(jobs: readonly Job[], workload: string) {
+  const recent = jobs.flatMap(({ workload: key, mode, state, finished, resources }) => {
+    if (key !== workload || mode !== "fleet" || state !== "succeeded" || finished === undefined || resources?.length !== 1) return [];
+    const ms = resources[0]?.execMs;
+    return ms === undefined ? [] : [{ finished, ms }];
+  }).sort((a, b) => b.finished - a.finished).slice(0, 5);
+  return recent.length ? median(recent.map(run => run.ms)) : undefined;
 }
 
 export function chooseFleet(members: readonly FleetMember[], primary: string, job: Selection) {
@@ -76,6 +89,7 @@ export function chooseFleet(members: readonly FleetMember[], primary: string, jo
     return match;
   }
   if (job.primaryOnly) return;
+  const frames = Math.ceil(job.transferBytes / (1 << 20));
   const ranked = ready.flatMap(member => {
     const { view, route } = member;
     const { capabilities, offer } = view;
@@ -89,13 +103,15 @@ export function chooseFleet(members: readonly FleetMember[], primary: string, jo
       ...job.size, ...(backend && { backend }), ...(job.architecture && { architecture: job.architecture }) }, [view]);
     if (!fit) return [];
     const busy = (offer.hostCpuPercent ?? 50) / 100;
-    const spare = offer.freeCores * (1 - busy);
+    const minimumHostCores = Math.max(offer.freeCores, capabilities.limits.cores);
+    const idle = Math.max(0.1, Math.min(offer.freeCores, minimumHostCores * (1 - busy)));
+    const slowdown = (job.execMs ?? 100) * Math.max(0, fit.cpus / idle - 1);
     const response = route?.responseMs ?? 100;
-    const frames = Math.ceil(job.transferBytes / (1 << 20));
+    const selectionAndAdmissionMs = 2 * member.refreshMs;
     const transport = response + frames * frameTimeMs(response / 3, route?.mbps ?? null);
-    return [{ member, enough: spare >= fit.cpus, cost: transport + 100 * busy }];
+    return [{ member, cost: selectionAndAdmissionMs + transport + slowdown }];
   });
-  return ranked.sort((a, b) => Number(b.enough) - Number(a.enough) || a.cost - b.cost)[0]?.member;
+  return ranked.sort((a, b) => a.cost - b.cost)[0]?.member;
 }
 
 export async function selectSubmission(sources: readonly FleetSource[], request: Omit<Selection, "transferBytes"> & {
@@ -109,5 +125,5 @@ export async function selectSubmission(sources: readonly FleetSource[], request:
   if (!winner && !providers.length) throw new UsageError(warnings.join(" ") || "No running Fabric provider.");
   if (!winner) return;
   const { name, id } = winner.view.capabilities;
-  return { home: winner.home, id, reason: `${name} in ${winner.fabric} · ${request.target ? "explicit selection" : "capacity, host CPU and transfer cost"}` };
+  return { home: winner.home, id, reason: `${name} in ${winner.fabric} · ${request.target ? "explicit selection" : "capacity, CPU contention, expected execution time and network cost"}` };
 }

@@ -57,6 +57,7 @@ Project access
 
 Set up providers
   fabric doctor                       check this machine
+  fabric update --github TAG          replace this installation with a GitHub release
   fabric init --name alpha            start a provider
   fabric add beta --name beta         enroll a trusted SSH host
   fabric status                       show enrolled providers
@@ -112,6 +113,7 @@ ${environmentUsage}
   fabric batch FILE [--deadline DURATION] [--json]
   fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]
   fabric doctor
+  fabric update --github TAG
   fabric open [--build-dir DIR] [--no-browser]
   ${shareUsage}
   fabric unshare NAME
@@ -136,6 +138,7 @@ const guides: Record<string, string> = {
   init: "Start this machine as the seed using your per-user service manager. Use fabric status to see its capacity.",
   add: "Use fabric add HOST with a trusted SSH alias. For LAN discovery run fabric add --available on the new machine, then fabric discover here. Verify its ID before pairing. Guest access is separate from host workspace permission.",
   discover: "Show LAN announcements, including machines waiting to pair. Use fabric status to see enrolled machines.",
+  update: "Replace the installation made by install.sh with the GitHub release TAG through authenticated gh. The installer verifies every asset and runs fabric doctor before the installation is swapped in one step. The command path, enrollment and native support stay. Restart any provider using this installation when it is idle.",
   status: "Show current provider capacity, guest backends and trusted host workspaces. Use fabric doctor for this machine's runtime checks.",
   dashboard: "Open the private loopback URL it prints. Keep the token in the URL private. Press Ctrl-C to stop.",
   env: "Use --live DIR for direct edits or --git DIR for a private branch. With one --from, --live or --git directory, use --placement project alone to select providers from fabric.ts. Use env check NAME for private test writes on a native guest.\nCreate a named guest workspace with fabric env create dev --from .\nRun fabric env exec dev -- sh check.sh or fabric env shell dev. Commands reuse the guest.\nStop it before taking a snapshot or removing it. Resume boots a new guest with the same workspace.",
@@ -383,7 +386,7 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(onboardingHelp);
     return 0;
   }
-  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (topic === "all" && args.length === 1) {
@@ -433,6 +436,8 @@ async function main([command, ...args]: string[]) {
     if (args.length) throw new UsageError("fabric doctor takes no arguments.");
     return doctor();
   }
+  if (command === "update") return withJobSignals(async signal =>
+    (await import("./src/update.ts")).updateCommand(args, signal).catch(usageFromArguments));
   if (command === "open") {
     await (await import("./src/open.ts")).openCommand(args);
     return 0;

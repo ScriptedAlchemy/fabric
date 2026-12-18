@@ -49,6 +49,7 @@ export async function discoverMembership(home = fabricHome(), probe?: TransportP
   const registry = new ProviderRegistry({ client, localLinks: local,
     ...(probe && { onAddress: peer => { void selectTransports(local, peer, { probe }); } }),
   });
+  const start = performance.now();
   await registry.refresh();
-  return { registry, client, enrollment, self, local };
+  return { registry, client, enrollment, self, local, refreshMs: performance.now() - start };
 }

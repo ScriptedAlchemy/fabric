@@ -84,7 +84,9 @@ fabric: No ready guest provider matches arm64, host=linux. Check fabric status.
 2. Run `fabric doctor` on the provider you expected to match. It reports whether the native VM can boot there.
 3. Drop a term the job does not need, or [enroll a machine](setup.md) that has it.
 
-For a new unpinned guest, Fabric first checks the requested resources and provider limits. When CPU samples are available, it prefers machines with enough estimated idle capacity for the guest, even if a busier provider already has the image. It multiplies unreserved cores by the host idle fraction. Within that group, a cached image takes priority and lower host CPU use breaks ties. Without a sample for the leading provider, Fabric keeps the capacity and cache ranking.
+When choosing [across enrollments](operators/fleet-jobs.md#use-providers-from-another-enrollment), Fabric weighs network cost against CPU contention and expected guest execution time.
+
+Within one enrollment, Fabric first checks the requested resources and provider limits for an unpinned guest. When CPU samples are available, it prefers machines with enough estimated idle capacity for the guest, even if a busier provider already has the image. It multiplies unreserved cores by the host idle fraction. Within that group, a cached image takes priority and lower host CPU use breaks ties. Without a sample for the leading provider, Fabric keeps the capacity and cache ranking.
 
 CPU pressure includes other applications. The provider samples roughly once per second. A busy machine can still take a job when all eligible machines are busy. Explicit provider choices stay pinned and running guests stay in place.
 

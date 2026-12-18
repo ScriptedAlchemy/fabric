@@ -267,7 +267,10 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   }
   const { history, readHistory } = await import("./jobs.ts");
   const { network: _network, ...work } = options.request;
-  const workload = createHash("sha256").update(JSON.stringify([options.project, projectCache ? { ...work, projectCache } : work,
+  const primaryOnly = !!options.project || options.mounts.length > 0 || options.network === "direct";
+  const isolatedFleet = options.preset === "fleet" && !options.distributed && !primaryOnly;
+  const inputs = { ...work, ...(projectCache && { projectCache }), ...(isolatedFleet && { stdin: !!options.stdin }) };
+  const workload = createHash("sha256").update(JSON.stringify([options.project, inputs,
     options.image, options.architecture, options.network])).digest("hex");
   let reason = options.target ? "Pinned to the requested provider." : options.distributed ? "Distributed execution requested for eligible child processes."
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
@@ -328,13 +331,15 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     }
     return 0;
   }
+  using store = await history();
   let selectedHome: string | undefined;
   if (sources.length > 1 && mode === "fleet") {
-    const { selectSubmission } = await import("./fleet-selection.ts");
+    const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
+    const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.list(), workload);
     const selected = await selectSubmission(sources, {
       size: options.request.size, target: options.target, architecture: options.architecture, needs: options.needs,
       native: !!(options.image || options.request.root), root: options.request.root, stdin: !!options.stdin,
-      primaryOnly: !!options.project || options.mounts.length > 0 || options.network === "direct",
+      primaryOnly, execMs,
     }, cancelled);
     if (selected) {
       selectedHome = selected.home;
@@ -350,7 +355,6 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     await ensureProjectCache(directory);
     cacheEnv = async platform => ({ ...await projectCacheEnv(directory, platform), ...options.request.env });
   }
-  using store = await history();
   const cache = options.image || options.request.root ? await import("./storage.ts") : undefined;
   const policy = cache?.cachePolicy();
   try {

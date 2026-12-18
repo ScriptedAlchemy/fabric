@@ -45,7 +45,7 @@ test("only an unambiguous online tailnet name adds a route and the enrolled endp
 });
 
 test("additional fleets keep explicit placement and live workspace restrictions", () => {
-  const member = (home, id, responseMs) => ({ home, fabric: home, route: { responseMs, mbps: 1000 },
+  const member = (home, id, responseMs) => ({ home, fabric: home, refreshMs: 10, route: { responseMs, mbps: 1000 },
     view: { state: "ready", capabilities: { ...providerCapabilities, id }, offer: { ...offer, provider: id } } });
   const primary = member("/main", providerId, 15);
   const extra = member("/extra", secondId, 1);

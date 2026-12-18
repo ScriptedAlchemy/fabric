@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { mainModule } from "../src/build-dir.ts";
 
 const installer = fileURLToPath(new URL("../install.sh", import.meta.url));
 const repository = "ScriptedAlchemy/unkernel-runner-lab";
@@ -70,13 +71,14 @@ async function hashFile(path) {
   return sha256(await readFile(path));
 }
 
-async function makeTarball(root, name, packageVersion, archiveVersion = packageVersion) {
+async function makeTarball(root, name, packageVersion, archiveVersion = packageVersion, bundle = false) {
   const packageDir = join(root, "source", name, "package");
   await mkdir(packageDir, { recursive: true });
   await writeFile(join(packageDir, "package.json"), JSON.stringify({ name: `@fabric/${name}`, version: packageVersion }));
   if (name === "cli") {
     await mkdir(join(packageDir, "dist", "cli"), { recursive: true });
-    await writeFile(join(packageDir, "dist", "cli", "main.mjs"), cliMain);
+    await writeFile(join(packageDir, "dist", "cli", "main.mjs"), bundle ? updateEntry : cliMain);
+    if (bundle) await copyFile(mainModule, join(packageDir, "dist", "cli", "bundle.mjs"));
   }
   const archive = `fabric-${name}-${archiveVersion}.tgz`;
   const result = spawnSync("tar", ["-czf", join(root, "server", archive), "-C", join(root, "source", name), "package"], { encoding: "utf8" });
@@ -90,7 +92,7 @@ async function makeServer(root, options = {}) {
   const releaseVersion = options.version ?? version;
   const assets = [];
   for (const name of packages) {
-    assets.push(await makeTarball(root, name, options.packageVersions?.[name] ?? releaseVersion, releaseVersion));
+    assets.push(await makeTarball(root, name, options.packageVersions?.[name] ?? releaseVersion, releaseVersion, options.bundle));
   }
   await copyFile(installer, join(server, "install.sh"));
   assets.push("install.sh");
@@ -121,24 +123,30 @@ async function makeFakeBin(root, server) {
   const npmLog = join(root, "npm-args.log");
   await writeFile(join(bin, "gh"), `#!/bin/sh
 set -eu
-printf '<%s>\\n' "$@" > "$FAKE_GH_LOG"
+printf '<%s>\\n' "$@" >> "$FAKE_GH_LOG"
 [ "$1" = release ]
 [ "$2" = download ]
 [ "$3" = "$FAKE_GH_TAG" ]
 shift 3
 repo=
 dir=
+patterns=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo) repo=$2; shift 2 ;;
     --dir) dir=$2; shift 2 ;;
+    --pattern) patterns="$patterns $2"; shift 2 ;;
     *) echo "unexpected gh argument: $1" >&2; exit 2 ;;
   esac
 done
 [ "$repo" = "$FAKE_GH_REPO" ]
 [ -n "$dir" ]
 mkdir -p "$dir"
-cp -R "$FAKE_RELEASE_SERVER"/. "$dir"/
+if [ -n "$patterns" ]; then
+  for file in $patterns; do cp -P "$FAKE_RELEASE_SERVER/$file" "$dir/"; done
+else
+  cp -R "$FAKE_RELEASE_SERVER"/. "$dir"/
+fi
 `, { mode: 0o755 });
   await writeFile(join(bin, "npm"), `#!/bin/sh
 set -eu
@@ -456,4 +464,139 @@ test("native-from accepts a matching short release commit and rejects a mismatch
   assert.match(preview.result.stderr, /native checkout must match the preview commit f{40}/);
   await assert.rejects(stat(join(preview.prefix, "bin", "fabric")), { code: "ENOENT" });
   await assert.rejects(stat(join(preview.prefix, "lib", "fabric-cli")), { code: "ENOENT" });
+});
+
+const updateEntry = `if (process.argv[2] === "doctor") { console.log("doctor ok"); process.exit(0); }
+await import("./bundle.mjs");
+`;
+
+async function updateFixture(t, options = {}) {
+  const root = await realpath(await fixture(t));
+  const server = await makeServer(root, { bundle: true, ...options });
+  const { bin, ghLog, npmLog } = await makeFakeBin(root, server);
+  const prefix = join(root, "prefix");
+  const installDir = join(prefix, "lib", "fabric-cli");
+  const cli = join(installDir, "app", "node_modules", "@fabric", "cli");
+  await mkdir(join(installDir, "runtime", "bin"), { recursive: true });
+  await symlink(process.execPath, join(installDir, "runtime", "bin", "node"));
+  await symlink("runtime/bin/node", join(installDir, "node"));
+  await mkdir(join(cli, "dist", "cli"), { recursive: true });
+  await writeFile(join(cli, "package.json"), JSON.stringify({ name: "@fabric/cli", version: "1.0.0" }));
+  await copyFile(mainModule, join(cli, "dist", "cli", "main.mjs"));
+  const script = await readFile(installer, "utf8");
+  const launcher = script.split("<<'LAUNCH'\n")[1].split("\nLAUNCH\n")[0] + "\n";
+  await writeFile(join(installDir, "fabric"), launcher, { mode: 0o755 });
+  await mkdir(join(prefix, "bin"));
+  const command = join(prefix, "bin", "fabric");
+  await (options.copiedCommand ? copyFile : link)(join(installDir, "fabric"), command);
+  const home = join(root, "home");
+  await mkdir(home);
+  await writeFile(join(home, "membership.json"), "enrolled");
+  const env = {
+    ...process.env, PATH: `${bin}:${process.env.PATH}`, FABRIC_HOME: home,
+    FAKE_RELEASE_SERVER: server, FAKE_GH_TAG: tag, FAKE_GH_REPO: repository,
+    FAKE_GH_LOG: ghLog, FAKE_NPM_LOG: npmLog,
+  };
+  const update = (args = ["--github", tag]) => spawnSync(command, ["update", ...args], { env, encoding: "utf8" });
+  const installedVersion = async () => JSON.parse(await readFile(join(cli, "package.json"), "utf8")).version;
+  const ghCalls = () => readArgsLog(ghLog).catch(error => { if (error.code === "ENOENT") return []; throw error; });
+  return { root, server, prefix, installDir, command, home, update, installedVersion, ghCalls, bin };
+}
+
+async function assertNoStaging(prefix) {
+  assert.deepEqual((await readdir(join(prefix, "lib"))).sort(), ["fabric-cli"]);
+}
+
+test("update swaps a managed installation in place and can run again from the result", async t => {
+  const { prefix, installDir, command, home, update, installedVersion, ghCalls } = await updateFixture(t);
+  const before = await stat(command);
+
+  for (const round of [1, 2]) {
+    const result = update();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`Updated ${command} to ${tag}\\.`));
+    assert.equal(await installedVersion(), version);
+    const [after, launcher] = await Promise.all([stat(command), stat(join(installDir, "fabric"))]);
+    assert.equal(after.ino, before.ino, `round ${round} keeps the command inode`);
+    assert.equal(launcher.ino, before.ino);
+    assert.equal((await readdir(join(installDir, "release"))).length, 10);
+    await assertNoStaging(prefix);
+  }
+  const calls = await ghCalls();
+  assert.equal(calls.filter(arg => arg === "download").length, 4);
+  assert.deepEqual(calls.slice(0, 11), ["release", "download", tag, "--repo", repository, "--pattern", "install.sh",
+    "--pattern", "SHA256SUMS", "--dir", join(prefix, "lib", ".fabric-update", "download")]);
+  assert.equal(await readFile(join(home, "membership.json"), "utf8"), "enrolled");
+});
+
+test("update refuses an invalid tag before gh", async t => {
+  const { update, ghCalls, installedVersion } = await updateFixture(t);
+  for (const bad of ["-oops", "fabric..tag", "fabric/", ".hidden", "fabric.lock"]) {
+    const result = update([`--github=${bad}`]);
+    assert.equal(result.status, 2, bad);
+    assert.match(result.stderr, /Use a valid GitHub release tag/);
+  }
+  assert.deepEqual(await ghCalls(), []);
+  assert.equal(await installedVersion(), "1.0.0");
+});
+
+for (const [scenario, tamper, pattern] of [
+  ["tampered", server => appendFile(join(server, "install.sh"), "\ntouch \"$FABRIC_HOME/ran\"\n"), /install\.sh SHA-256 mismatch/],
+  ["repeated", async server => appendFile(join(server, "SHA256SUMS"), (await readFile(join(server, "SHA256SUMS"), "utf8")).split("\n").find(line => line.endsWith("  install.sh")) + "\n"), /install\.sh is missing, repeated/],
+  ["linked", async server => { await rm(join(server, "install.sh")); await symlink(installer, join(server, "install.sh")); }, /install\.sh is not a regular file/],
+]) {
+  test(`update refuses a ${scenario} installer before running it`, async t => {
+    const { server, prefix, home, update, ghCalls, installedVersion } = await updateFixture(t);
+    await tamper(server);
+    const result = update();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, pattern);
+    assert.equal((await ghCalls()).filter(arg => arg === "download").length, 1, "only the installer download ran");
+    await assert.rejects(lstat(join(home, "ran")), { code: "ENOENT" });
+    assert.equal(await installedVersion(), "1.0.0");
+    await assertNoStaging(prefix);
+  });
+}
+
+test("a failed package check keeps the previous command", async t => {
+  const { prefix, command, update, installedVersion } = await updateFixture(t, { packageVersions: { cli: "9.9.9" } });
+  const before = await stat(command);
+  const result = update();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Expected @fabric\/cli version 1\.2\.3-rc\.1, found 9\.9\.9/);
+  assert.equal(await installedVersion(), "1.0.0");
+  assert.equal((await stat(command)).ino, before.ino);
+  await assertNoStaging(prefix);
+});
+
+test("update refuses a command that is not the installation's launcher before gh", async t => {
+  const { prefix, update, ghCalls, installedVersion } = await updateFixture(t, { copiedCommand: true });
+  const result = update();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /is not the launcher of/);
+  assert.deepEqual(await ghCalls(), []);
+  assert.equal(await installedVersion(), "1.0.0");
+  await assertNoStaging(prefix);
+});
+
+test("update leaves another operation's staging and unknown installation files alone", async t => {
+  const { prefix, installDir, update, ghCalls } = await updateFixture(t);
+  const staging = join(prefix, "lib", ".fabric-update");
+  await mkdir(staging);
+  await writeFile(join(staging, "owner"), "2147483647");
+  assert.match(update().stderr, /interrupted update/);
+  assert.equal(await readFile(join(staging, "owner"), "utf8"), "2147483647");
+  await writeFile(join(installDir, "other"), "keep");
+  assert.match(update().stderr, /Unexpected: other/);
+  assert.equal(await readFile(join(installDir, "other"), "utf8"), "keep");
+  assert.deepEqual(await ghCalls(), []);
+});
+
+test("cancellation of a release download leaves the command usable", async t => {
+  const { bin, prefix, update, installedVersion, command } = await updateFixture(t);
+  await writeFile(join(bin, "gh"), '#!/bin/sh\nkill -TERM "$PPID"\n');
+  assert.equal(update().status, 143);
+  assert.equal(await installedVersion(), "1.0.0");
+  assert.equal(spawnSync(command, ["help", "update"]).status, 0);
+  await assertNoStaging(prefix);
 });

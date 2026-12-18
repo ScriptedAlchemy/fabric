@@ -57,6 +57,20 @@ When the SSH target needs Fabric, `add` installs from the installed release dire
 
 `add` checks a fresh signature from the peer’s Fabric key and sends a ten-minute, one-use guest invite over the same SSH connection. The peer saves its enrollment, removes its temporary invite and starts its service. Run `fabric status` on the seed to see the available CPUs and the separate limit for one guest. If a machine detects a native backend but cannot allocate work disks, the status also shows the reason. If the connection drops during enrollment, check that status and the peer's `fabric service logs` before trying again. A machine with another enrollment or installed service keeps its configuration. The provider guide covers manual starts, CPU and memory limits, scope approvals, logout behavior and revocation. [Manage providers](operators/providers.md).
 
+## Update an installed CLI
+
+If you installed Fabric with `install.sh`, use the same GitHub CLI account that can read the private releases. Pick the exact tag you want.
+
+```sh
+gh release list --repo ScriptedAlchemy/unkernel-runner-lab
+fabric update --github TAG
+fabric doctor
+```
+
+Fabric verifies the installer against the release checksums before running it. The installer verifies the packages, rebuilds native support if present and runs `fabric doctor` in a private staging directory. A failed check leaves the current command in place. The checksums come from the same GitHub release, so choose a tag from a publisher you trust.
+
+The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. Update each host separately. If a provider runs from that installation, wait for its jobs to finish before restarting the service. Check `fabric status` before moving to the next host. Source checkouts and npm installs use their original installation method.
+
 ## Find a machine on the LAN
 
 On a fresh machine with Fabric installed, run
@@ -100,4 +114,4 @@ For a private GitHub installation, append `--native` to the installer call, so t
 
 ## Existing installations
 
-`fabric up`, `join` and `service` remain available. Setup recognizes a running provider for the requested fabric and leaves it running. To change a service's configuration, use the existing service commands. For a separate CLI installation, choose a new prefix. The installer refuses to overwrite an existing command or installation directory. Removing the service with `fabric service uninstall` preserves enrollment and project files.
+`fabric up`, `join` and `service` remain available. Setup recognizes a running provider for the requested fabric and leaves it running. To change a service's configuration, use the existing service commands. To [update a managed CLI](#update-an-installed-cli), use `fabric update --github TAG`. For a separate installation, choose a new prefix. The installer refuses to overwrite an existing command or installation directory. Removing the service with `fabric service uninstall` preserves enrollment and project files.
