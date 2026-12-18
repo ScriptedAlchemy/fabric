@@ -105,7 +105,7 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs, netw
   let result, observed, jit, bootMs, execMs, startupMs;
   let stopMs = 0;
   try {
-    vm = await machine.boot(kernel, { memoryMiB, cpus, signal, ...guestNetworkOptions(network) });
+    vm = await machine.boot({ kernel, memoryMiB, cpus, signal, ...guestNetworkOptions(network) });
     if (project) {
       const { nodeFs } = await import("@fabric/guest/filesystem");
       await vm.mount("/workspace", nodeFs(project));

@@ -27,8 +27,7 @@ export interface RootManifest {
   architecture: string;
   filesystem: "ext2";
   source: { path: string; bytes: number; mtimeNs: string; version?: string; sha256: string; entries: number };
-  /** Older manifests lack the file identity and cannot authorize eviction. */
-  image: { bytes: number; ino?: string; mtimeNs?: string };
+  image: { bytes: number; ino: string; mtimeNs: string };
   /** The digest of the native image whose BusyBox built this root. */
   builtWith: string;
   buildMs: number;
@@ -350,9 +349,9 @@ export function rootBuilderIdentity(nativeDigest: string) {
   return identity.value;
 }
 
-function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }, stamp: string | undefined) {
+function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }, stamp: string) {
   const hash = createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`);
-  if (stamp !== undefined) hash.update(`\0${stamp}`);
+  hash.update(`\0${stamp}`);
   return hash.digest("hex");
 }
 
@@ -485,11 +484,9 @@ function manifestAt(value: unknown): RootManifest | undefined {
   const { source, image } = value;
   if (!isRecord(source) || typeof source.path !== "string" || typeof source.bytes !== "number" || typeof source.mtimeNs !== "string" ||
       typeof source.sha256 !== "string" || typeof source.entries !== "number" || !isRecord(image) || typeof image.bytes !== "number") return undefined;
-  const stamp = typeof image.ino === "string" && typeof image.mtimeNs === "string" &&
-    { ino: image.ino, mtimeNs: image.mtimeNs };
-  if (!stamp && (image.ino !== undefined || image.mtimeNs !== undefined)) return;
+  if (typeof image.ino !== "string" || typeof image.mtimeNs !== "string") return;
   return { format: 1, architecture: value.architecture, filesystem: "ext2", builtWith: value.builtWith, buildMs: value.buildMs,
-    builtAt: value.builtAt, image: { bytes: image.bytes, ...stamp },
+    builtAt: value.builtAt, image: { bytes: image.bytes, ino: image.ino, mtimeNs: image.mtimeNs },
     source: { path: source.path, bytes: source.bytes, mtimeNs: source.mtimeNs,
       ...(typeof source.version === "string" && { version: source.version }), sha256: source.sha256, entries: source.entries } };
 }
@@ -529,8 +526,7 @@ function rootAt(value: unknown, info: BigIntStats) {
   const manifest = manifestAt(value);
   if (!manifest || Number(info.size) !== manifest.image.bytes || !parseSha256(manifest.builtWith).ok ||
       !parseSha256(manifest.source.sha256).ok) return;
-  if (manifest.image.ino !== undefined &&
-      (manifest.image.ino !== String(info.ino) || manifest.image.mtimeNs !== String(info.mtimeNs))) return;
+  if (manifest.image.ino !== String(info.ino) || manifest.image.mtimeNs !== String(info.mtimeNs)) return;
   return manifest;
 }
 
@@ -898,7 +894,7 @@ function manifestKey(manifest: RootManifest | ArchiveManifest) {
   if (source.path.startsWith("docker:")) {
     return containerKey(source.path, "root");
   }
-  if (source.path.startsWith("/")) return localRootKey(source.path, { size: BigInt(source.bytes), mtimeNs: BigInt(source.mtimeNs) }, source.version);
+  if (source.path.startsWith("/") && source.version) return localRootKey(source.path, { size: BigInt(source.bytes), mtimeNs: BigInt(source.mtimeNs) }, source.version);
 }
 
 function version(info: BigIntStats) {
@@ -1000,7 +996,7 @@ async function inspectCachedImage(cache: string, kind: CachedImage["kind"], name
     published.delete(stagingProof);
     if (!json || !hasOwnership(field(raw, "ownership"), directory, lock, published) ||
         marker && !hasOwnership(markerProof, directory, lock, files)) return unverified();
-  } else if (!data || !json || !manifest || ("image" in manifest && !manifest.image.ino) || manifestKey(manifest) !== key ||
+  } else if (!data || !json || !manifest || manifestKey(manifest) !== key ||
       marker && !hasOwnership(markerProof, directory, lock, files)) return;
   const built = artifact ? Number(directory.mtimeMs) : Date.parse(manifest!.builtAt);
   if (!Number.isFinite(built) || !artifact && new Date(built).toISOString() !== manifest!.builtAt) return;

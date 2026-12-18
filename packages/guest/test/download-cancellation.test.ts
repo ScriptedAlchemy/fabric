@@ -7,7 +7,7 @@ import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { KernelSnapshot } from "unkernel";
 import { readAsset } from "../src/assets.ts";
-import type { PlatformBootOptions } from "../src/boot-options.ts";
+import type { BootOptions } from "../src/boot-options.ts";
 import { boot as nodeBoot } from "../src/node.ts";
 import { boot as webBoot, readAsset as readWebAsset } from "../src/web.ts";
 
@@ -77,21 +77,21 @@ async function cancelledDownload(t: TestContext, start: (base: URL, signal: Abor
 test("pre-aborted Node and browser boots stop before resolving bundled assets", async () => {
   const reason = new Error("boot cancelled before asset resolution");
   for (const boot of [nodeBoot, webBoot]) {
-    await assert.rejects(boot(undefined, { cpus: 1, signal: AbortSignal.abort(reason) }), error => error === reason);
+    await assert.rejects(boot({ cpus: 1, signal: AbortSignal.abort(reason) }), error => error === reason);
   }
 });
 
 test("Node boot cancels its bundled kernel download", { timeout: 3000 }, async t => {
   defineGlobal(t, "__UNKERNEL_BUNDLED_CPU_LIMIT__", 1);
-  await cancelledDownload(t, (_base, signal) => nodeBoot(undefined, { cpus: 1, signal }));
+  await cancelledDownload(t, (_base, signal) => nodeBoot({ cpus: 1, signal }));
 });
 
 test("local restore and CPU-online boot cancel explicit kernel URL downloads", { timeout: 4000 }, async t => {
   const restore: KernelSnapshot = { version: 1, fingerprint: "cancel-before-restore", memory64: false,
     memory: new Uint8Array(65536), monotonicMs: 0, consoleSize: 0, input: new Uint8Array(), disks: [], devices: {} };
-  const options: PlatformBootOptions[] = [{ restore }, { cpus: 2, onlineCpus: 1 }];
+  const options: BootOptions[] = [{ restore }, { cpus: 2, onlineCpus: 1 }];
   for (const option of options) {
-    await cancelledDownload(t, (base, signal) => nodeBoot(new URL("kernel.wasm", base), { ...option, signal }));
+    await cancelledDownload(t, (base, signal) => nodeBoot({ ...option, kernel: new URL("kernel.wasm", base), signal }));
   }
 });
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { digest, nativeBackend, offer, providerCapabilities, publisherId } from "../../contract/test/fixtures.ts";
-import { automaticPlacement, automaticProjectPlacement, eligibleMembers, preferSpan } from "../src/placement.ts";
+import { automaticPlacement, automaticProjectPlacement, eligibleMembers } from "../src/placement.ts";
 import { hostCpuSampler } from "../src/host-cpu.ts";
 import { jobHighlights, localBaseline, refusalSummary, summarizeSpan } from "../src/job-summary.ts";
 import { spanFailure, spanGuest } from "../src/fleet.ts";
@@ -79,9 +79,6 @@ test("a Span counts each output once, excludes credit and distinguishes an idle 
     usedProviders: 2, providers: 2, onlineCpus: 5, originProcesses: 1, remoteProcesses: 1,
     successfulRemoteProcesses: 0, directOutputBytes: 12, peakProcessRssKiB: 48,
   });
-  const local = { mode: "local", workload: "w", state: "succeeded", started: 0, finished: 300 };
-  const span = { ...local, mode: "span", started: 400, finished: 500, remoteProcesses: 1, distribution };
-  assert.equal(preferSpan([span, local], "w").distributed, false);
   records.push({ provider: worker, exit: { status: 0 }, maxRssKiB: null });
   members[1].transfers[0].sent.stderr--;
   delete members[0].onlineCpus;
@@ -90,7 +87,7 @@ test("a Span counts each output once, excludes credit and distinguishes an idle 
   assert.equal(partial.onlineCpus, undefined);
   assert.equal(partial.peakProcessRssKiB, undefined);
   assert.equal(partial.directOutputBytes, undefined);
-  assert.ok(jobHighlights({ ...span, distribution: partial }).includes("Direct output: unknown"));
+  assert.ok(jobHighlights({ distribution: partial }).includes("Direct output: unknown"));
   members[1].transfers = [];
   assert.equal(summarize().directOutputBytes, undefined);
 });
@@ -105,51 +102,35 @@ test("placement reports only comparable local baselines and groups repeated refu
   assert.deepEqual(refusalSummary(["a", "a", "b"].map(name => ({ name, ...full }))), ["a, b · busy: no slots"]);
 });
 
-test("automatic placement uses completion order when matching runs overlap", () => {
-  const local = { id: "local", workload: "w", mode: "local", state: "succeeded", started: 0, finished: 1000 };
-  const oldSpan = { ...local, id: "old-span", mode: "span", state: "succeeded", started: 100, finished: 900, remoteProcesses: 2 };
+test("only verified remote work can train automatic placement", async () => {
+  const providers = async () => [provider("alpha"), provider("beta")];
+  const choose = jobs => automaticPlacement(jobs, "w", smallGuest, false, undefined, providers);
+  const verified = spanTiming(2, 80, 300);
+  const missing = spanTiming(2, 1, 200, { receipt: undefined });
+  const failedRemote = spanTiming(2, 1, 210);
+  failedRemote.distribution.successfulRemoteProcesses = 0;
+  assert.equal((await choose([])).members, undefined);
+  assert.equal((await choose([{ ...localTiming, workload: "other" }])).members, undefined);
+  for (const job of [missing, failedRemote]) {
+    assert.equal((await choose([localTiming, job])).members, undefined);
+  }
+  const choice = await choose([localTiming, missing, failedRemote, verified, spanTiming(2, 200, 600)]);
+  assert.equal(choice.members, undefined);
+  assert.match(choice.reason, /100 ms locally, 140 ms with 2 providers/);
+});
+
+test("automatic placement uses completion order when matching runs overlap", async () => {
+  const choose = jobs => automaticPlacement(jobs, "w", smallGuest, false, undefined, async () => [provider("a"), provider("b")]);
+  const span = spanTiming(2, 60, 150);
   for (const state of ["unknown", "lost"]) {
-    const newest = { ...oldSpan, id: `new-${state}`, state, started: 50, finished: 1200 };
-    const choice = preferSpan([oldSpan, newest, local], "w");
-    assert.equal(choice.distributed, false);
+    const newest = { ...span, id: "new", state, started: 50, finished: 200 };
+    const choice = await choose([span, newest, localTiming]);
+    assert.equal(choice.members, undefined);
     assert.ok(choice.reason.includes(state));
     assert.match(choice.reason, /Check for side effects before retrying/);
+    assert.equal((await choose([{ ...newest, workload: "other" }, span, localTiming])).members.length, 2);
+    assert.equal((await choose([{ ...localTiming, started: 210, finished: 310 }, { ...newest, mode: "local" }, span])).members.length, 2);
   }
-});
-
-test("automatic placement filters every timing sample for successful remote work", () => {
-  const local = { id: "local", workload: "w", mode: "local", state: "succeeded", started: 0, finished: 100 };
-  const span = (id, started, finished, successfulRemoteProcesses, changes = {}) => ({
-    id, workload: "w", mode: "span", state: "succeeded", started, finished, remoteProcesses: 1,
-    distribution: { providers: 2, usedProviders: 2, originProcesses: 1, remoteProcesses: 1, successfulRemoteProcesses },
-    ...changes,
-  });
-  const latest = span("latest", 1000, 1200, 1);
-  const choice = preferSpan([local, latest, span("old-1", 300, 305, 0), span("old-2", 400, 410, 0)], "w");
-  assert.equal(choice.distributed, false);
-  assert.match(choice.reason, /medians of 100 ms locally and 200 ms distributed/);
-
-  const history = [span("zero-a", 800, 805, 0), span("zero-b", 700, 710, 0),
-    span("failed", 600, 603, 1, { state: "failed" }), span("slow-success", 400, 480, 1)];
-  const filtered = preferSpan([local, latest, ...history], "w");
-  assert.equal(filtered.distributed, false);
-  assert.match(filtered.reason, /medians of 100 ms locally and 140 ms distributed/);
-});
-
-test("automatic placement does not treat legacy remoteProcesses as successful remote work", () => {
-  const local = { id: "local", workload: "w", mode: "local", state: "succeeded", started: 0, finished: 100 };
-  const modern = { id: "modern", workload: "w", mode: "span", state: "succeeded", started: 1000, finished: 1200,
-    remoteProcesses: 1, distribution: { providers: 2, usedProviders: 2, originProcesses: 1,
-      remoteProcesses: 1, successfulRemoteProcesses: 1 } };
-  const legacy = { id: "legacy", workload: "w", mode: "span", state: "succeeded", started: 500, finished: 505,
-    remoteProcesses: 3 };
-  const mixed = preferSpan([local, modern, legacy], "w");
-  assert.equal(mixed.distributed, false);
-  assert.match(mixed.reason, /medians of 100 ms locally and 200 ms distributed/);
-
-  const legacyLatest = preferSpan([local, { ...legacy, id: "legacy-latest", finished: 1300 }], "w");
-  assert.equal(legacyLatest.distributed, false);
-  assert.match(legacyLatest.reason, /The last distributed run had no successful child processes/);
 });
 
 test("automatic AMD64 image or root placement refuses ARM64 distribution before discovery", async () => {
@@ -174,7 +155,7 @@ function spanTiming(width, elapsed, finished, changes = {}) {
     timings: { admissionMs: 0, guest: { queuedMs: 0, bootMs: 0, execMs: 1, stopMs: 0 } },
   }));
   return { id: `span-${finished}`, workload: "w", mode: "span", state: "succeeded", exitCode: 0,
-    started: finished - elapsed, finished, remoteProcesses: width - 1,
+    started: finished - elapsed, finished,
     receipt: { kind: "span", members, exit: { status: 0 } },
     distribution: { providers: width, usedProviders: width, originProcesses: 1,
       remoteProcesses: width - 1, successfulRemoteProcesses: width - 1 }, ...changes };

@@ -1,7 +1,5 @@
 node_modules/
 dist/
-/native/pager.node
-/native/metal-codec.node
 build/
 /release/
 /build

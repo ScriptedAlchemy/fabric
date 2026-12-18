@@ -1,4 +1,8 @@
-import { run } from "unkernel_remote/machine";
+import { boot, run } from "unkernel_remote/machine";
+
+export function bootWithKernel(kernel: Uint8Array) {
+  return boot({ kernel, cpus: 1 });
+}
 
 export function rejectInvalidCpuCount() {
   // @ts-expect-error The machine accepts a numeric CPU count.

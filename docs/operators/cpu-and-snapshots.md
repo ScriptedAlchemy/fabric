@@ -22,12 +22,12 @@ import { loadNodeRemote } from "@fabric/client/node";
 const manifest = new URL("./dist/node/mf-manifest.json", import.meta.url);
 const machine = await loadNodeRemote(manifest, "machine");
 const kernel = await readFile("build/unkernel-cpu-online.wasm");
-let vm = await machine.boot(kernel, { cpus: 2, onlineCpus: 1, memoryMiB: 256 });
+let vm = await machine.boot({ kernel, cpus: 2, onlineCpus: 1, memoryMiB: 256 });
 try {
   const written = await vm.exec("sh", ["-ec", "echo restored >/tmp/proof"]);
   assert.equal(written.exitCode, 0, written.stderr);
   const snapshot = machine.encodeSnapshot(await vm.snapshot({ stop: true }));
-  vm = await machine.boot(kernel, { restore: machine.decodeSnapshot(snapshot) });
+  vm = await machine.boot({ kernel, restore: machine.decodeSnapshot(snapshot) });
   const result = await vm.exec("cat", ["/tmp/proof"]);
   assert.equal(result.stdout.trim(), "restored");
   assert.equal((await vm.onlineCpu(1)).onlineCpus, 2);

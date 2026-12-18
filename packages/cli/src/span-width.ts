@@ -23,8 +23,7 @@ export function spanWidth(job: Job): number | undefined {
   const { providers, usedProviders, originProcesses, remoteProcesses, successfulRemoteProcesses } = distribution;
   if (providers !== receipt.members.length || !count(originProcesses) || originProcesses === 0 ||
       !count(remoteProcesses) || !count(successfulRemoteProcesses) ||
-      successfulRemoteProcesses === 0 || successfulRemoteProcesses > remoteProcesses ||
-      (job.remoteProcesses !== undefined && job.remoteProcesses !== remoteProcesses)) return;
+      successfulRemoteProcesses === 0 || successfulRemoteProcesses > remoteProcesses) return;
 
   const ids = new Set<ProviderId>();
   let total = 0;

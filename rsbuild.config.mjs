@@ -58,9 +58,7 @@ if (!cpuSection) {
 const bundledCpuLimit = new DataView(cpuSection).getUint32(0, true);
 const nodeAliases = {
   ...stateAlias,
-  "#unkernel-core": join(sdkDist, "_chunks/core.mjs"),
   "#unkernel-sdk": join(sdkDist, "node.mjs"),
-  "#unkernel-platform": join(dirname(require.resolve("unkernel/package.json")), "dist/_chunks/node.mjs"),
 };
 
 function remote(exposes, extra = {}) {

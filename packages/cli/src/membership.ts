@@ -166,13 +166,12 @@ type FileExports = Awaited<ReturnType<typeof createFileExports>>;
 export async function localExportControl(request: IncomingMessage, response: ServerResponse, files: FileExports | undefined) {
   const path = request.url ?? "";
   const publish = request.method === "POST" && path === "/exports";
-  const conditional = path.startsWith("/publications/");
-  const withdraw = request.method === "DELETE" && (conditional || path.startsWith("/exports/"));
+  const withdraw = request.method === "DELETE" && path.startsWith("/exports/");
   if (!publish && !withdraw) return false;
   try {
     if (!files) throw new MembershipError(503, "The provider is not serving exports yet");
     const publicationId = request.headers[publicationIdHeader];
-    if (publicationId !== undefined && !validPublicationId(publicationId) || conditional && publicationId === undefined) {
+    if (publicationId !== undefined && !validPublicationId(publicationId)) {
       throw new MembershipError(400, "Invalid export publication ID");
     }
     if (publish) {
@@ -185,7 +184,7 @@ export async function localExportControl(request: IncomingMessage, response: Ser
         response.write(`${JSON.stringify(published)}\n`);
       }
     } else {
-      const name = decodeURIComponent(path.slice(conditional ? "/publications/".length : "/exports/".length));
+      const name = decodeURIComponent(path.slice("/exports/".length));
       const removed = await files.withdraw(name, publicationId);
       if (!response.destroyed) membershipResponse(response, removed ? 200 : 404, { removed });
     }

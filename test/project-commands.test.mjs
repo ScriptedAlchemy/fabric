@@ -113,9 +113,10 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.equal((await automatic()).stdout, "hello");
   const [trial] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(trial.mode, "span");
+  assert.equal("remoteProcesses" in trial, false);
   assert.equal(trial.resources.length, 2);
   assert.ok(trial.resources.every(host => host.processes >= 1));
-  assert.ok(trial.remoteProcesses > 0);
+  assert.ok(trial.distribution.remoteProcesses > 0);
   const explanation = (await fleet.run(["explain", trial.id])).stdout;
   assert.match(explanation, /local result/);
   assert.match(explanation, /2 of 2 providers.*2 online vCPUs/);
@@ -130,7 +131,7 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.match(example.stdout, /^\/workspace\n/);
   assert.match(example.stdout, /^input$/m);
   const [listing] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
-  assert.ok(listing.remoteProcesses > 0);
+  assert.ok(listing.distribution.remoteProcesses > 0);
   const named = await run("--on", "fleet-2", "cat", "input");
   assert.equal(named.stdout, "hello");
   const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
@@ -141,7 +142,7 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.equal(span.stdout, "hello");
   const [distributed] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(distributed.receipt.members.length, 2);
-  assert.ok(distributed.remoteProcesses > 0);
+  assert.ok(distributed.distribution.remoteProcesses > 0);
   assert.equal(distributed.state, "succeeded");
   await withdrawn(distributed.id);
   await assert.rejects(run("--on", "fleet-2", "sh", "-c", "exit 13"), { code: 13 });

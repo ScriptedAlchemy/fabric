@@ -10,10 +10,6 @@ import { spanWidth } from "./span-width.ts";
 type Choice = { distributed: false; reason: string; uncertain?: string }
   | { distributed: true; reason: string; width?: number };
 
-export function preferSpan(jobs: readonly Job[], workload: string): Choice {
-  return spanChoices(jobs, workload)(Infinity);
-}
-
 function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: number) => Choice {
   // History is ordered by start time. Overlapping jobs can finish in a different order.
   const matching = jobs.filter(job => job.workload === workload && job.finished !== undefined)
@@ -34,19 +30,15 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
   }
 
   const widths = new Map<number, number[]>();
-  const legacy: number[] = [];
   const latestWidth = spanWidth(lastSpan);
   let sinceFirstSample = 0;
   for (const job of matching.toReversed()) {
     const elapsed = job.finished! - job.started;
     if (job.state !== "succeeded" || !Number.isFinite(elapsed) || elapsed <= 0) continue;
     if (job.mode === "local") sinceFirstSample++;
-    if (job.mode !== "span" || (job.distribution?.successfulRemoteProcesses ?? 0) <= 0) continue;
+    if (job.mode !== "span") continue;
     const width = job === lastSpan ? latestWidth : spanWidth(job);
-    if (width === undefined) {
-      if (job.receipt === undefined) legacy.push(elapsed);
-      continue;
-    }
+    if (width === undefined) continue;
     const samples = widths.get(width);
     if (samples) {
       samples.push(elapsed);
@@ -57,12 +49,7 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
     }
   }
 
-  if (!widths.size) {
-    if (!legacy.length) return () => here("No verified distributed timing. Use --distributed to try again.");
-    const distributedMs = median(legacy.slice(-5));
-    return () => ({ distributed: distributedMs < localMs, reason:
-      `Recent successful runs including startup had medians of ${localMs} ms locally and ${distributedMs} ms distributed. The last span placed ${lastSpan.remoteProcesses} processes remotely.` });
-  }
+  if (!widths.size) return () => here("No verified distributed timing. Use --distributed to try again.");
 
   const timings = [...widths].map(([width, samples]) => ({ width, elapsed: median(samples.slice(-5)) }))
     .sort((a, b) => a.elapsed - b.elapsed || a.width - b.width);

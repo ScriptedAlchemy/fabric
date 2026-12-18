@@ -27,6 +27,7 @@ test("project commands forward program flags and require explicit access before 
   assert.equal(explicit.image, undefined);
   assert.equal(explicit.project, undefined);
   assert.deepEqual(explicit.localMounts, []);
+  assert.throws(() => parseRunArgs(["--auto", "--on", "peer", "echo"]), /Choose one/);
   assert.throws(() => parseRunArgs(["--distributed", "--on", "peer", "echo"]), /Choose one/);
   assert.throws(() => parseRunArgs(["--project", ".", "--mount", "./foo:/workspace", "echo"]), /already occupies/);
   for (const flags of [["--local"], ["--preset", "local"], ["--on", "peer"], ["--distributed"], ["--image", "test:tools"]]) {
@@ -333,27 +334,6 @@ test("a follower can finish at exactly 1 MiB while the job is still running", { 
   });
 });
 
-test("automatic placement uses matching successful observations, useful remote work and explicit failure history", async () => {
-  const { preferSpan } = await import("../src/placement.ts");
-  const local = { ...spec, id: "first", mode: "local" as const, state: "succeeded", started: 0, finished: 1000 };
-  const distribution = { providers: 2, usedProviders: 1, originProcesses: 1, remoteProcesses: 2, successfulRemoteProcesses: 2 };
-  const span = { ...local, id: "second", mode: "span" as const, remoteProcesses: 2, distribution, finished: 900 };
-  assert.equal(preferSpan([], "abc").distributed, false);
-  assert.equal(preferSpan([local], "abc").distributed, true);
-  assert.equal(preferSpan([local], "other").distributed, false);
-  assert.equal(preferSpan([span, local], "abc").distributed, true);
-  for (const state of ["unknown", "lost"]) {
-    const uncertain = { ...local, id: "third", state, started: 1001, finished: 1100 };
-    assert.equal(preferSpan([uncertain, local], "abc").distributed, false);
-    assert.equal(preferSpan([uncertain, span, local], "abc").distributed, false);
-    assert.equal(preferSpan([{ ...uncertain, workload: "other" }, span, local], "abc").distributed, true);
-    assert.equal(preferSpan([{ ...local, started: 1200, finished: 2200 }, uncertain, span], "abc").distributed, true);
-  }
-  assert.equal(preferSpan([{ ...span, distribution: { ...distribution, successfulRemoteProcesses: 0 } }, local], "abc").distributed, false);
-  assert.equal(preferSpan([{ ...span, finished: 1020 }, local], "abc").distributed, false);
-  assert.equal(preferSpan([{ ...span, state: "unknown" }, span, local], "abc").distributed, false);
-  assert.throws(() => parseRunArgs(["--auto", "--on", "peer", "echo"]), /Choose one/);
-});
 
 test("human explain reports per-host successful process counts when recorded and preserves JSON", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-explain-processes-"));

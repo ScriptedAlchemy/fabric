@@ -14,7 +14,6 @@ function jobReceipt() {
           guest: { queuedMs: 0, bootMs: 240.66, execMs: 10031.84, stopMs: 25.63 } },
       })),
     },
-    remoteProcesses: 4,
     distribution: { providers: 3, usedProviders: 3, originProcesses: 3, remoteProcesses: 4,
       successfulRemoteProcesses: 4, onlineCpus: 54 },
   };
@@ -27,14 +26,13 @@ test("a three-member job receipt identifies width even when provider names colli
 test("an idle admitted member still counts when another member completes remote work", () => {
   const job = jobReceipt();
   job.receipt.members[2].processes = 0;
-  job.remoteProcesses = 2;
   Object.assign(job.distribution, { usedProviders: 2, remoteProcesses: 2, successfulRemoteProcesses: 1 });
   assert.equal(spanWidth(job), 3);
   job.distribution.successfulRemoteProcesses = 0;
   assert.equal(spanWidth(job), undefined);
 });
 
-test("legacy, non-Span and unfinished or unsuccessful jobs have no verified width", () => {
+test("incomplete, non-Span and unfinished or unsuccessful jobs have no verified width", () => {
   for (const change of [
     { receipt: undefined }, { distribution: undefined }, { mode: "local" }, { state: "lost" },
     { state: "cancelled" }, { exitCode: 1 }, { finished: undefined }, { finished: Infinity },
@@ -66,7 +64,6 @@ test("the distribution must account for origin and remote work in the member rec
     { remoteProcesses: 3, successfulRemoteProcesses: 3 },
   ]) {
     const distribution = { ...job.distribution, ...change };
-    assert.equal(spanWidth({ ...job, remoteProcesses: distribution.remoteProcesses, distribution }), undefined, JSON.stringify(change));
+    assert.equal(spanWidth({ ...job, distribution }), undefined, JSON.stringify(change));
   }
-  assert.equal(spanWidth({ ...job, remoteProcesses: 5 }), undefined);
 });

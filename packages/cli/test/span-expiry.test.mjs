@@ -116,7 +116,7 @@ test("automatic expiry uses the owner mtime boundary and protects live owners", 
   const actions = await cleanSpanScratch(home, false, { automatic: { days: 7, now } });
 
   assert.deepEqual(actions, [{ path: boundary.directory, action: "removed" }]);
-  assert.deepEqual(provider.calls.map(call => call.url), [`/publications/span-tmp-run-${boundary.publicationId}`]);
+  assert.deepEqual(provider.calls.map(call => call.url), [`/exports/span-tmp-run-${boundary.publicationId}`]);
   await assert.rejects(lstat(boundary.directory), { code: "ENOENT" });
   assert.ok((await lstat(young.directory)).isDirectory());
   assert.ok((await lstat(active.directory)).isDirectory());
@@ -181,7 +181,7 @@ test("an unconfirmed withdrawal preserves scratch and still allows the new span"
   const created = await createSpanScratch(home);
 
   assert.equal(provider.calls.length, 1);
-  assert.equal(provider.calls[0].url, `/publications/span-tmp-run-${old.publicationId}`);
+  assert.equal(provider.calls[0].url, `/exports/span-tmp-run-${old.publicationId}`);
   assert.ok((await lstat(old.directory)).isDirectory());
   assert.ok((await lstat(created.scratch.directory)).isDirectory());
 });

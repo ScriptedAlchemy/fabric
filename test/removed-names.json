@@ -1,5 +1,9 @@
 {
   "patterns": {
+    "duplicate-publication-route": "/publications/",
+    "retired-build-aliases": "#unkernel-(?:core|platform)\\b",
+    "PlatformBootOptions": "(?<![\\w$])PlatformBootOptions(?![\\w$])",
+    "preferSpan": "(?<![\\w$])preferSpan(?![\\w$])",
     "project-settings-file": "(?<![\\w.-])fabric\\\\?[.]json(?![\\w.-])",
     "scripts/federation-smoke.mjs": "(?<![\\w.-])scripts/federation-smoke\\.mjs(?![\\w.-])",
     "scripts/release-smoke.mjs": "(?<![\\w.-])scripts/release-smoke\\.mjs(?![\\w.-])",
@@ -255,8 +259,8 @@
     "learnedPlacement": "(?<![\\w-])learnedPlacement(?![\\w-])",
     "shadowPlacement": "(?<![\\w-])shadowPlacement(?![\\w-])",
     "resumePlacement": "(?<![\\w-])resumePlacement(?![\\w-])",
-    "options.fabric": "\\boptions\\??\\.fabric\\b|(?:^|[{])\\s*(?:\"fabric\"|\\x27fabric\\x27)\\s*:|[{]\\s*fabric\\s*:|^\\s+fabric\\s*:\\s*(?:\\{|[\\w.$]+\\s*[,}]|$)",
-    "options.cluster": "\\boptions\\??\\.cluster\\b|(?:^|[{])\\s*(?:\"cluster\"|\\x27cluster\\x27)\\s*:|[{]\\s*cluster\\s*:|^\\s+cluster\\s*:\\s*(?:\\{|[\\w.$]+\\s*[,}]|$)",
+    "options.fabric": "\\bboot\\s*\\(\\s*\\{[^}\\n]*,\\s*fabric\\s*:|\\boptions\\??\\.fabric\\b|(?:^|[{])\\s*(?:\"fabric\"|\\x27fabric\\x27)\\s*:|[{]\\s*fabric\\s*:|^\\s+fabric\\s*:\\s*(?:\\{|[\\w.$]+\\s*[,}]|$)",
+    "options.cluster": "\\bboot\\s*\\(\\s*\\{[^}\\n]*,\\s*cluster\\s*:|\\boptions\\??\\.cluster\\b|(?:^|[{])\\s*(?:\"cluster\"|\\x27cluster\\x27)\\s*:|[{]\\s*cluster\\s*:|^\\s+cluster\\s*:\\s*(?:\\{|[\\w.$]+\\s*[,}]|$)",
     "residencyAffinity": "(?<![\\w-])residencyAffinity(?![\\w-])",
     "guest primaryCpus": "\\b(?:options|fabric)\\??\\.primaryCpus\\b|[{]\\s*[\"\\x27]?primaryCpus[\"\\x27]?\\s*:|[\"\\x27]primaryCpus[\"\\x27](?=\\s*[,\\]])",
     "guest members": "\\b(?:options|fabric)\\??\\.members\\b|[{]\\s*[\"\\x27]?members[\"\\x27]?\\s*:|[\"\\x27]members[\"\\x27](?=\\s*[,\\]])",

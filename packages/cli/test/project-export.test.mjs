@@ -56,7 +56,7 @@ test("disposing a project export preserves a manual replacement under its origin
   assert.equal(response.destroyed, false);
   const [[, , originalId], , , withdrawal] = requests;
   assert.match(originalId, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(withdrawal, ["DELETE", "/publications/" + name, originalId]);
+  assert.deepEqual(withdrawal, ["DELETE", "/exports/" + name, originalId]);
   assert.equal(await unshareCommand([name]), 0);
   assert.deepEqual(files.list(), []);
 });
@@ -152,11 +152,11 @@ test("overlapping withdrawals wait for a writer after its publication connection
   }
 });
 
-test("an unknown publication route cannot confirm withdrawal or trigger name-only cleanup", { skip: unixSocketUnavailable }, async t => {
+test("a bare 404 cannot confirm withdrawal or trigger name-only cleanup", { skip: unixSocketUnavailable }, async t => {
   const { home, requests } = await fixture(t, () => false);
   const id = randomUUID();
   await assert.rejects(withdrawExport(home, name, id), /provider refused to remove/);
-  assert.deepEqual(requests, [["DELETE", "/publications/" + name, id]]);
+  assert.deepEqual(requests, [["DELETE", "/exports/" + name, id]]);
 });
 
 test("disposing a project export withdraws the publication it created", { skip: unixSocketUnavailable }, async t => {

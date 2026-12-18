@@ -298,7 +298,8 @@ browser("a late log response cannot replace a selected Span's output or process 
   const late = Promise.withResolvers<string>();
   const replies = {
     "/machines": fleet, "/logs/a": late.promise, "/logs/b": "span output",
-    "/jobs": [build, { ...done, mode: "span", placement: "alpha, beta", remoteProcesses: 0,
+    "/jobs": [build, { ...done, mode: "span", placement: "alpha, beta", requested: { cpus: 1, memoryMiB: 512 },
+      distribution: { providers: 2, usedProviders: 1, originProcesses: 1, remoteProcesses: 0, successfulRemoteProcesses: 0 },
       highlights: ["Used 1 of 2 providers · 2 online vCPUs", "Direct output: 0 bytes"],
       resources: [{ provider: "alpha", processes: 1, cpuMs: 34, maxRssKiB: 2048 }, { provider: "beta", processes: 0, cpuMs: 0 }],
       receipt: { kind: "span", members: [{ provider: { name: "beta" }, processes: 0, warning: "No remote work" }] } }],
@@ -308,6 +309,7 @@ browser("a late log response cannot replace a selected Span's output or process 
   filter("distributed");
   expect(find("jobs").children).toHaveLength(1);
   expect(find("facts").textContent).toContain("Span · distributed execution");
+  expect(find("facts").textContent).toContain("Requested per guest");
   expect(find("facts").textContent).toContain("1 of 2 machines ran processes");
   find("jobs").querySelector("button")!.click();
   filter("");

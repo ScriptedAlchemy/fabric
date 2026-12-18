@@ -50,7 +50,7 @@ const rejection = promise => promise.then(() => assert.fail("expected a rejectio
 
 async function withGuest(bytes, options, body) {
   const from = performance.now();
-  const vm = await machine.boot(bytes, options);
+  const vm = await machine.boot({ ...options, kernel: bytes });
   const bootMs = since(from);
   try { return await body(vm, bootMs); } finally { await vm.stop(); }
 }

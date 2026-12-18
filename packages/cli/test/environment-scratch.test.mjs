@@ -142,7 +142,7 @@ test("a refused scratch publication is already recorded and can be reconciled", 
     /publication refused/);
   assert.ok((await lstat(scratch.directory)).isDirectory());
   await releaseSpanScratch(home, scratch);
-  assert.deepEqual(withdrawal, ["DELETE", "/publications/" + published.name]);
+  assert.deepEqual(withdrawal, ["DELETE", "/exports/" + published.name]);
   await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
 });
 
