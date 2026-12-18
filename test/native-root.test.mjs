@@ -149,7 +149,7 @@ vm("a second use of an archive is a cache hit that builds nothing, and a replace
   await first[Symbol.asyncDispose]();
   await assert.rejects(stat(first.image), { code: "ENOENT" });
   assert.equal(await inspect(second.image, "cat version"), "one\n");
-  assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 1);
+  assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 2, "both images still have live leases");
 });
 
 test("local and container root lookups refuse a linked image inside a disk cache", { skip: !probe.available ? probe.reason : process.platform !== "linux" && "needs KVM" }, async t => {

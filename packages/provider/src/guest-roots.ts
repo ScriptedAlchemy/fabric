@@ -85,8 +85,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   });
   const diskBytes = () => free() - floor;
 
-  function stagingRoom(reclaimable = 0) {
-    return Math.max(0, Math.min(cap - stored, diskBytes()) + reclaimable);
+  function stagingRoom(logical = 0, allocated = 0) {
+    return Math.max(0, Math.min(cap - stored + logical, diskBytes() + allocated));
   }
 
   function ownedFile(file: StoredFile, directory = false): BigIntStats | undefined {
@@ -98,7 +98,9 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     const entry = images.get(digest);
     if (!entry) return;
     const info = ownedFile(entry);
-    if (info?.size === BigInt(entry.bytes)) return entry;
+    if (info?.size === BigInt(entry.bytes)) {
+      return { entry, allocated: info.nlink === 1n ? Number(info.blocks) * 512 : 0 };
+    }
     images.delete(digest);
     stored -= entry.bytes;
   }
@@ -139,10 +141,11 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     let reclaimed = 0;
     try {
       for (const digest of images.keys()) {
-        const entry = currentImage(digest);
-        if (!entry || !idle(entry)) continue;
+        const image = currentImage(digest);
+        if (!image || !idle(image.entry)) continue;
         if (enough()) break;
         signal.throwIfAborted();
+        const { entry, allocated } = image;
         images.delete(digest);
         try {
           await rm(entry.path, { force: true });
@@ -151,7 +154,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
           throw error;
         }
         stored -= entry.bytes;
-        reclaimed += entry.bytes;
+        reclaimed += allocated;
       }
     } finally {
       if (reclaimed) log?.(`fabric: reclaimed ${reclaimed} bytes of idle root images`);
@@ -159,9 +162,14 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   }
 
   function stagingBytes() {
-    let reclaimable = 0;
-    for (const entry of images.values()) if (idle(entry)) reclaimable += entry.bytes;
-    return stagingRoom(reclaimable);
+    let logical = 0, allocated = 0;
+    for (const digest of images.keys()) {
+      const image = currentImage(digest);
+      if (!image || !idle(image.entry)) continue;
+      logical += image.entry.bytes;
+      allocated += image.allocated;
+    }
+    return stagingRoom(logical, allocated);
   }
 
   async function stage(root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
@@ -252,8 +260,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
 
   return {
     offer(): GuestRootOffer {
-      for (const digest of images.keys()) currentImage(digest);
-      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : stagingBytes(), ...(rdmaOffer && { rdma: rdmaOffer }) };
+      const available = stagingBytes();
+      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : available, ...(rdmaOffer && { rdma: rdmaOffer }) };
     },
     pinnedMiB: () => pinnedMiB,
     filesystem,
@@ -269,7 +277,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     has: (sha256: Sha256) => currentImage(sha256) !== undefined,
     async discard(sha256: Sha256, job: JobId, member: ProviderId) {
       await preparing;
-      const found = currentImage(sha256);
+      const found = currentImage(sha256)?.entry;
       if (!found) return false;
       if (found.built?.job !== job || found.built.member !== member) throw new Error("Root is owned by another job");
       if (found.users) throw new Error("Root is still in use");
@@ -284,7 +292,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       }
     },
     acquire(sha256: Sha256, job: JobId, member: ProviderId): GuestRootImage | undefined {
-      const found = currentImage(sha256);
+      const found = currentImage(sha256)?.entry;
       if (!found) return;
       const built = found.built?.job === job && found.built.member === member ? found.built : undefined;
       const receipt: GuestRootImage["receipt"] = built

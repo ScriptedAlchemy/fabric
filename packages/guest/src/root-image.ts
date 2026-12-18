@@ -26,7 +26,7 @@ export interface RootManifest {
   format: 1;
   architecture: string;
   filesystem: "ext2";
-  source: { path: string; bytes: number; mtimeNs: string; sha256: string; entries: number };
+  source: { path: string; bytes: number; mtimeNs: string; version?: string; sha256: string; entries: number };
   /** Older manifests lack the file identity and cannot authorize eviction. */
   image: { bytes: number; ino?: string; mtimeNs?: string };
   /** The digest of the native image whose BusyBox built this root. */
@@ -350,8 +350,10 @@ export function rootBuilderIdentity(nativeDigest: string) {
   return identity.value;
 }
 
-function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }) {
-  return createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`).digest("hex");
+function localRootKey(source: string, info: { size: bigint; mtimeNs: bigint }, stamp: string | undefined) {
+  const hash = createHash("sha256").update(`fabric-root-1\0${source}\0${info.size}\0${info.mtimeNs}`);
+  if (stamp !== undefined) hash.update(`\0${stamp}`);
+  return hash.digest("hex");
 }
 
 function containerKey(source: string, kind: "root" | "archive") {
@@ -419,12 +421,12 @@ async function pinImage(image: string, cacheDir: string, key: string, expected: 
   } };
 }
 
-/** Lease a complete local build when its source is still the same path, size and mtime. */
+/** Lease a complete local build when its source is still the same path, file identity, size, link count and timestamps. */
 export async function cachedRootSource(archive: string, cacheDir: string) {
   const source = await realpath(archive);
   const info = await stat(source, { bigint: true });
   if (!info.isFile()) return;
-  const key = localRootKey(source, info);
+  const key = localRootKey(source, info, version(info));
   const directory = join(cacheDir, key);
   try { await requireDisk(cacheDir, cacheContents); }
   catch (error) {
@@ -438,7 +440,7 @@ export async function cachedRootSource(archive: string, cacheDir: string) {
   if (!facts) return;
   const manifest = await cached(directory, facts);
   if (!manifest || manifest.source.path !== source || manifest.source.bytes !== Number(info.size) ||
-      manifest.source.mtimeNs !== String(info.mtimeNs)) return;
+      manifest.source.mtimeNs !== String(info.mtimeNs) || manifest.source.version !== version(info)) return;
   const root = parseGuestRoot({ sha256: manifest.source.sha256, archiveBytes: manifest.source.bytes, imageBytes: manifest.image.bytes });
   if (!root.ok) return;
   const builder = rootBuilderIdentity(manifest.builtWith);
@@ -455,7 +457,7 @@ export async function inspectRootArchive(path: string, signal?: AbortSignal) {
   if (!info.isFile()) throw new RootArchiveError(`${path} is not a regular file. A root is an uncompressed tar archive.`);
   const scan = await scanArchive(path, signal);
   const current = await stat(path, { bigint: true });
-  if (current.ino !== info.ino || current.dev !== info.dev || current.size !== info.size || current.mtimeNs !== info.mtimeNs) {
+  if (!unchanged(current, info) || current.mtimeNs !== info.mtimeNs) {
     throw new RootArchiveError(`${path} changed while inspecting its root archive.`);
   }
   const archiveBytes = Number(info.size);
@@ -488,7 +490,8 @@ function manifestAt(value: unknown): RootManifest | undefined {
   if (!stamp && (image.ino !== undefined || image.mtimeNs !== undefined)) return;
   return { format: 1, architecture: value.architecture, filesystem: "ext2", builtWith: value.builtWith, buildMs: value.buildMs,
     builtAt: value.builtAt, image: { bytes: image.bytes, ...stamp },
-    source: { path: source.path, bytes: source.bytes, mtimeNs: source.mtimeNs, sha256: source.sha256, entries: source.entries } };
+    source: { path: source.path, bytes: source.bytes, mtimeNs: source.mtimeNs,
+      ...(typeof source.version === "string" && { version: source.version }), sha256: source.sha256, entries: source.entries } };
 }
 
 async function cacheEntryFile(directory: string, file: string) {
@@ -533,7 +536,7 @@ function rootAt(value: unknown, info: BigIntStats) {
 
 /**
  * The read-only root image for an uncompressed root filesystem tar, built on first use and kept
- * under `cacheDir`. A later call for the same path, size and mtime returns the image without
+ * under `cacheDir`. A later call for the same path, file identity, size, link count and timestamps returns the image without
  * reading the archive. Dispose the returned lease after every consumer has finished using its image.
  */
 export async function prepareRoot(archive: string, options: PrepareRootOptions): Promise<PreparedRoot> {
@@ -542,10 +545,10 @@ export async function prepareRoot(archive: string, options: PrepareRootOptions):
   const facts = () => stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
   const info = await facts();
   if (!info.isFile()) throw new RootArchiveError(`${archive} is not a regular file. A root is an uncompressed tar archive.`);
-  return prepare(localRootKey(source, info), source, archive, false, (_partial, _files, use) =>
+  return prepare(localRootKey(source, info, version(info)), source, archive, false, (_partial, _files, use) =>
     use(source, info, async () => {
       const now = await facts();
-      if (now.size !== info.size || now.mtimeNs !== info.mtimeNs) throw new RootArchiveError(`${archive} changed while its root image was being built.`);
+      if (!unchanged(now, info) || now.mtimeNs !== info.mtimeNs) throw new RootArchiveError(`${archive} changed while its root image was being built.`);
     }), options);
 }
 
@@ -666,7 +669,7 @@ export async function prepareContainerArchive(identity: string, platform: Contai
   return { archive: image, root: manifest.root, cache, [Symbol.asyncDispose]: dispose };
 }
 
-type UseArchive = (archive: string, facts: { size: bigint; mtimeNs: bigint }, verify?: () => Promise<void>) => Promise<RootManifest>;
+type UseArchive = (archive: string, facts: BigIntStats, verify?: () => Promise<void>) => Promise<RootManifest>;
 
 async function prepare(key: string, source: string, label: string,
   container: boolean, withArchive: (partial: string, files: StagedFiles, use: UseArchive) => Promise<RootManifest>,
@@ -689,7 +692,8 @@ async function prepare(key: string, source: string, label: string,
         await file.sync();
         const built = await file.stat({ bigint: true });
         const manifest: RootManifest = { format: 1, architecture: build.receipt.architecture, filesystem: "ext2",
-          source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs), sha256: scan.sha256, entries: scan.entries },
+          source: { path: source, bytes: Number(info.size), mtimeNs: String(info.mtimeNs),
+            ...(!container && { version: version(info) }), sha256: scan.sha256, entries: scan.entries },
           image: { bytes: size.bytes, ino: String(built.ino), mtimeNs: String(built.mtimeNs) },
           builtWith: build.imageDigest, buildMs: Math.round(performance.now() - started), builtAt: new Date().toISOString() };
         return manifest;
@@ -894,7 +898,7 @@ function manifestKey(manifest: RootManifest | ArchiveManifest) {
   if (source.path.startsWith("docker:")) {
     return containerKey(source.path, "root");
   }
-  if (source.path.startsWith("/")) return localRootKey(source.path, { size: BigInt(source.bytes), mtimeNs: BigInt(source.mtimeNs) });
+  if (source.path.startsWith("/")) return localRootKey(source.path, { size: BigInt(source.bytes), mtimeNs: BigInt(source.mtimeNs) }, source.version);
 }
 
 function version(info: BigIntStats) {
@@ -1020,15 +1024,13 @@ function inodeOf(info: BigIntStats) {
 type Inspected = NonNullable<Awaited<ReturnType<typeof inspectCachedImage>>>;
 
 /** The caller holds the key lock. Delete only the directory and files still matching the inventory. */
-function unlinkEntry({ entry: { path }, directory, keyPath, lock, files, data, file, pins }: Inspected, allowLivePins = false) {
+function unlinkEntry({ entry: { path }, directory, keyPath, lock, files, data, file, pins }: Inspected) {
   if (!unchanged(fileAt(path), directory) || !unchanged(fileAt(keyPath + ".build.lock"), lock) ||
       [...files].some(([name, info]) => !unchanged(fileAt(join(path, name)), info))) return false;
   if (data) {
     reapPins(pins, file, data);
     const current = fileAt(join(path, file));
-    const links = allowLivePins ? pins.filter(pin => !pin.dead && unchanged(fileAt(pin.path), pin.directory) &&
-      sameFile(fileAt(join(pin.path, file)), data)).length : 0;
-    if (!sameFile(current, data) || current!.nlink !== 1n + BigInt(links)) return false;
+    if (current?.nlink !== 1n || !sameFile(current, data)) return false;
   }
   for (const name of files.keys()) unlinkSync(join(path, name));
   rmdirSync(path);
@@ -1075,7 +1077,7 @@ async function sweep<M>(cache: string, key: string, recipe: CacheRecipe<M>) {
       if (!lock) continue;
       const current = await inspectCachedImage(cache, kind, other, await readdir(cache), prior.lock);
       if (!current?.manifest || current.entry.revision !== prior.entry.revision) continue;
-      if (recipe.replaces(current.manifest)) unlinkEntry(current, true);
+      if (recipe.replaces(current.manifest)) unlinkEntry(current);
       else if (current.data) reapPins(current.pins, current.file, current.data);
     } catch (error) { skipUnreadable(error, join(cache, other)); }
   }

@@ -794,10 +794,11 @@ test("an origin background exec arriving after root exit does not dispatch or re
   t.diagnostic("the root exits 0 and the late exec reaches no target");
 });
 
-test("a span report keeps each member's validated network and filesystem receipt metadata", async t => {
+test("a span report keeps each member's validated network, root and filesystem receipt metadata", async t => {
+  const image = { sha256: "c".repeat(64), cache: "miss", buildMs: 17 };
   const { members, result } = scripted(t, { alpha: 1, beta: 1 }, {
     receipt: name => name === "alpha"
-      ? { network: "direct", filesystem: { readBytes: 4096, writeBytes: 1024 } }
+      ? { root: image, network: "direct", filesystem: { readBytes: 4096, writeBytes: 1024 } }
       : { network: "direct", filesystem: { readBytes: 0, writeBytes: 0 } },
   });
   const [alpha, beta] = members.values();
@@ -806,6 +807,7 @@ test("a span report keeps each member's validated network and filesystem receipt
   const root = await alpha.next();
   await alpha.exit(root.id, { status: 0 });
   const report = await result;
+  assert.deepEqual(report.members.map(member => member.root), [image, undefined]);
   assert.deepEqual(report.members.map(({ provider, network, filesystem }) => ({ provider: provider.name, network, filesystem })), [
     { provider: "alpha", network: "direct", filesystem: { readBytes: 4096, writeBytes: 1024 } },
     { provider: "beta", network: "direct", filesystem: { readBytes: 0, writeBytes: 0 } },

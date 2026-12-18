@@ -61,7 +61,7 @@ test("prepared and fleet roots keep independent links through replacement until 
   assert.equal(await stamp(first.image), first.sha256);
   assert.equal(await stamp(cached.image), first.sha256);
   assert.equal(await stamp(replacement.image), replacement.sha256);
-  assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 1);
+  assert.equal((await readdir(cacheDir)).filter(name => /^[a-f0-9]{64}$/.test(name)).length, 2);
   await first[Symbol.asyncDispose]();
   await first[Symbol.asyncDispose]();
   await assert.rejects(stat(first.image), { code: "ENOENT" });
@@ -193,4 +193,20 @@ test("a pending local native startup holds its root through replacement and rele
     if (home === undefined) delete process.env.FABRIC_HOME;
     else process.env.FABRIC_HOME = home;
   }
+});
+
+test("a same-size replacement with restored mtime invalidates local and fleet root lookup", async t => {
+  const { archive, cacheDir } = await fixture(t);
+  const time = new Date("2026-01-01T00:00:00Z");
+  await fsPromises.utimes(archive, time, time);
+  await using first = await prepareRoot(archive, { cacheDir });
+  const next = archive + ".next";
+  await writeFile(next, tar([{ path: "version", data: "two" }]));
+  await fsPromises.utimes(next, time, time);
+  await fsPromises.rename(next, archive);
+  await using stale = await cachedRootSource(archive, cacheDir);
+  assert.equal(stale, undefined);
+  await using second = await prepareRoot(archive, { cacheDir });
+  assert.notEqual(second.sha256, first.sha256);
+  assert.equal(await stamp(second.image), second.sha256);
 });
