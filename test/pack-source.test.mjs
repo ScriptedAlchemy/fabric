@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { copyCompiled, publishedManifest, stageNativeSetup } from "../scripts/pack.mjs";
+import { checkPackagePaths, copyCompiled, publishedManifest, stageNativeSetup } from "../scripts/pack.mjs";
 import { published, root, selectedPackages } from "../scripts/package-scope.mjs";
 import { buildArguments } from "../scripts/build-packages.mjs";
 import { createPrerelease } from "../scripts/github-release.mjs";
@@ -286,4 +286,17 @@ test("release packaging accepts RC versions but rejects malformed prerelease ver
   ]) {
     assert.throws(() => pack(version), /experimental or RC build version with UTC timestamp and commit/, version);
   }
+});
+
+test("packing rejects machine paths and private endpoints even in native binaries", t => {
+  const stage = mkdtempSync(join(tmpdir(), "fabric-portable-"));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  const file = join(stage, "helper");
+  for (const value of [root, root.replace(/\W/g, "_") + "plugin_ts__rspack_import_1", "/Users/operator/src", "/home/operator", "/Volumes/work/src",
+    "peer.example.ts.net", "192.168.42.7", "172.20.1.3", "10.21.4.1", "100.99.2.3"]) {
+    writeFileSync(file, Buffer.from(`\0${value}\0`));
+    assert.throws(() => checkPackagePaths(stage), /Machine-specific path or network address in helper/);
+  }
+  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1");
+  checkPackagePaths(stage);
 });

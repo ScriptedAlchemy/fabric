@@ -157,6 +157,30 @@ export function stageNativeSetup(stage, sourceRoot = root) {
   }
 }
 
+const guestAddresses = new Set([
+  "10.0.2.0", "10.0.2.2", "10.0.2.3", "10.0.2.15",
+  "100.64.0.0", "100.64.0.1", "100.100.100.100",
+]);
+const privateAddress = /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b/g;
+const checkoutIdentifier = root.replace(/[^a-zA-Z0-9_$]/g, "_");
+const machinePath = /\/(?:Users|Volumes|home)\/[\w.-]+/g;
+const tailnet = /\b[\w-]+\.ts\.net\b/i;
+
+export function checkPackagePaths(stage) {
+  for (const entry of readdirSync(stage, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const path = relative(stage, file);
+    const text = path + "\n" + readFileSync(file, "latin1");
+    const guestDocs = path === "node_modules/unkernel/README.md";
+    if (text.includes(root) || text.includes(checkoutIdentifier) || tailnet.test(text) ||
+        text.matchAll(machinePath).some(([home]) => !guestDocs || home !== "/home/user") ||
+        text.matchAll(privateAddress).some(([ip]) => !guestAddresses.has(ip))) {
+      throw new Error(`Machine-specific path or network address in ${path}`);
+    }
+  }
+}
+
 /**
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
@@ -229,6 +253,7 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         manifest.bundleDependencies = ["unkernel"];
       }
       writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+      checkPackagePaths(stage);
       const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", resolve(out)], {
         // npm packs bundled dependencies only when it runs inside the package.
         cwd: stage, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],

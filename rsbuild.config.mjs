@@ -145,17 +145,32 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
     },
   },
   tools: {
-    rspack(config, { environment }) {
+    rspack(config, { environment, rspack }) {
+      if (["node", "web"].includes(environment.name)) {
+        config.entry = {};
+        config.plugins.push(new rspack.SwcJsMinimizerRspackPlugin({
+          test: /remoteEntry\.js$/,
+          extractComments: false,
+          minimizerOptions: { compress: false, mangle: true, format: { comments: "some" } },
+        }));
+      }
+      if (environment.name === "node") {
+        // Concatenation emits the absolute path of the shared fallback in chunk comments.
+        config.optimization.concatenateModules = false;
+        config.module.rules.push({ include: [resolve("packages/cli/src/build-dir.ts")], sideEffects: false });
+        config.plugins.push(new rspack.DefinePlugin({
+          "import.meta.url": 'require("node:url").pathToFileURL(__filename).href',
+        }));
+      }
       // `output.minify: false` only disables the minimizer. Production mode still
       // drops unused exports, including on the unminified web remote.
-      if (config.mode === "production") {
+      if (config.mode === "production" || environment.name === "node") {
         config.optimization ??= {};
         config.optimization.usedExports = true;
         config.optimization.sideEffects = true;
         config.optimization.providedExports = true;
         config.optimization.innerGraph = true;
       }
-      if (["node", "web"].includes(environment.name)) config.entry = {};
       config.module.rules.push({ resourceQuery: /^\?workerSource$/, type: "asset/source" });
       if (stateFile) config.module.rules.push({
         include: [stateFile], type: "asset/resource",
@@ -163,10 +178,10 @@ export const fabricConfig = ({ nodeExposes = {}, define = {} } = {}) => defineCo
       });
       config.module.rules.push({
         test: /(?:unkernel|sdk-[^/\\]+)[\\/]dist[\\/](node|web)\.mjs$/,
-        parser: { url: false },
+        parser: { url: false, ...(environment.name === "web" && { importMeta: false }) },
       }, {
         test: /(?:unkernel|sdk-[^/\\]+)[\\/]dist[\\/]_chunks[\\/]core\.mjs$/,
-        parser: { importDynamic: false },
+        parser: { importDynamic: false, ...(environment.name === "web" && { importMeta: false }) },
       });
     },
   },

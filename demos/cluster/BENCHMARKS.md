@@ -5,6 +5,11 @@ and competing workloads vary between experiments. Each range shows the
 smallest and largest measured values. The [README](../../README.md#numbers)
 summarizes the one-machine and two-machine results.
 
+Historical records use aliases for personal hostnames, account paths and
+private addresses. The aliases preserve which hosts communicated. Timings,
+byte counts and content digests retain their measured values. Commit IDs in
+the raw records identify the original builds before the history rewrite.
+
 ## Interpret the developer workload
 
 The [developer workload](../../scripts/developer-mix/README.md) runs three independent

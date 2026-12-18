@@ -5,6 +5,8 @@ These scripts reproduce the 2026-12-11 two-host measurements recorded in
 `../results/measure-peer-68-mixed-rocev2-2026-12-11.json`, and
 `../results/measure-peer-73-wake-latency-2026-12-11.json`.
 
+Hostnames and addresses below are examples. Use your own SSH alias and interface address.
+
 The lane used two ARM64 hosts on the direct `10.203.12.0/30` RoCEv2 cable.
 The first host is the Acer exporter at `10.203.12.2`; the second is
 `node-beta` at `10.203.12.1`. Provider homes and build clones were kept under
@@ -37,6 +39,8 @@ the two isolated clones:
 
 ```sh
 export PEER_HOST=node-beta
+export PEER_HOME=$(ssh "$PEER_HOST" 'printf "%s" "$HOME"')
+export PEER_ADDRESS=10.203.12.1
 export ACER_DIR_FILE=/tmp/measure-peer-acer-dir
 export PEER_DIR_FILE=/tmp/measure-peer-member-dir
 

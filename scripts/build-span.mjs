@@ -60,7 +60,7 @@ function compilerWorks(compiler) {
 function buildShimNative(out, name, sourceFiles, compiler, args = []) {
   mkdirSync(out, { recursive: true });
   const target = join(out, name);
-  execFileSync(compiler, [...args, "-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
+  execFileSync(compiler, [...args, "-static", "-s", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",
     ...sourceFiles.map(file => join(source, "shim", file)), "-o", target], { stdio: "inherit" });
   return target;
 }
@@ -77,7 +77,7 @@ function buildShimDocker(out, name, sourceFiles) {
   const command = [
     "sh", "-ec",
     `apt-get update && apt-get install -y --no-install-recommends ${packages} && ` +
-      `${compiler} -static -std=c11 -O2 -Wall -Wextra -Werror -pthread ` +
+      `${compiler} -static -s -std=c11 -O2 -Wall -Wextra -Werror -pthread ` +
       sourceFiles.map(file => `/src/shim/${file}`).join(" ") + ` -o /out/${name}`,
   ];
   execFileSync("docker", ["run", "--rm", "--network", "host",
