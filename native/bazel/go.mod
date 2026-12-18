@@ -3,7 +3,7 @@ module fabric-bazel
 go 1.26.0
 
 require (
-	cloud.google.com/go/longrunning v0.8.0
+	cloud.google.com/go/longrunning v0.13.0
 	github.com/bazelbuild/remote-apis v0.0.0-20261215222534-034bc9824afe
 	golang.org/x/sys v0.47.0
 	google.golang.org/genproto/googleapis/bytestream v0.0.0-20261214173527-5f09e1c32006
