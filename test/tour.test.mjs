@@ -17,7 +17,6 @@ import { needsFederationBuild } from "./built-checkout.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bin = join(root, "node_modules/.bin");
-// The walkthrough checks that commands work, not that ten JIT guest vCPUs boot within the default deadline.
 // Let the test's watchdog bound the walkthrough instead of setting a second, shorter Span startup deadline.
 const walkthroughMs = 240_000;
 

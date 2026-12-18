@@ -69,7 +69,7 @@ test("opted-in fleet, Span and named commands see only the network they requeste
   const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(job.receipt.network, "direct");
   const distributed = await fleet.run(["run", "--distributed", ...flags, "sh", "-ec",
-    `${probe}; echo split; FABRIC_SPAN=remote /bin/ls /sys/class/net </dev/null`]);
+    `FABRIC_SPAN=local ${probe}; echo split; FABRIC_SPAN=remote /bin/ls /sys/class/net </dev/null`]);
   const parts = distributed.stdout.split("split\n");
   assert.equal(parts.length, 2);
   parts.forEach(optedIn);

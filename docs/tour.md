@@ -102,7 +102,7 @@ Each line of `jobs.txt` is one guest shell command or one JSON job. When every j
 ## One command across guests
 
 ```sh
-FABRIC_HOME=$PWD/.a fabric span --provider alpha --provider beta --origin alpha --backend wasm --memory-mib 128 -- sh -c 'printf "hello from span\n"'
+FABRIC_HOME=$PWD/.a fabric span --provider alpha --provider beta --origin alpha --backend wasm --cpus 1 --memory-mib 128 -- sh -c 'printf "hello from span\n"'
 ```
 
 ```text
@@ -123,7 +123,7 @@ import { loadNodeRemote } from "@fabric/client/node";
 import { manifestUrl } from "@fabric/cli";
 
 const { openSpan } = await loadNodeRemote(manifestUrl(), "span");
-await using span = await openSpan({ providers: ["alpha", "beta"], backend: "wasm", cpus: 5, memoryMiB: 1024 });
+await using span = await openSpan({ providers: ["alpha", "beta"], backend: "wasm", cpus: 1, memoryMiB: 1024 });
 const jobs = await span.run("sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do sh -c 'echo $0' $i & done; wait"]);
 console.log(jobs.exitCode, jobs.stdout.split("\n").filter(Boolean).sort().join(" "));
 const again = await span.run("uname", ["-m"]);
