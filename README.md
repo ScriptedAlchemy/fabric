@@ -224,6 +224,7 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 - **Give guests a directory, or a fixed snapshot of one.** `fabric share ~/src --as src`, or add `--snapshot`. [Shares and snapshots](docs/operators/share-and-snapshots.md)
 - **Run Linux in a browser tab.** `fabric open`. [Browser guest](docs/operators/browser.md)
 - **Call Linux from Node or a Module Federation host.** [Node and Module Federation](docs/operators/node-and-federation.md)
+- **Request an iOS build from Linux.** Grant a VM or Span command one function on a Mac. [Host functions](docs/host-calls.md)
 - **Keep service state across calls.** [Application services](docs/operators/application-services.md)
 - **Enroll two machines and check where a job runs.** `fabric up`, `fabric join` and `fabric ls`. [Providers](docs/operators/providers.md)
 

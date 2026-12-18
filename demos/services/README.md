@@ -44,6 +44,10 @@ CHROME_CHANNEL=chrome npm run test:services -- "$archives"
 
 The test builds each publisher, launches its service, sends one request, takes a checkpoint, and builds the remote with its saved state. Separate HTTP servers host the two remotes. The test executes a custom command, cold-starts the service and resumes it on Node from disk and HTTP, and on Chromium over HTTP. It checks the original process ID, random instance UUID and request counter. Each test VM is stopped. The generated builds and checkpoints are temporary, and the two runtime archives remain in the supplied directory for reuse.
 
+## Request an iOS build from a guest
+
+[The iOS demo](ios-build.mjs) sends a request from isolated Linux to the submitting Mac or to a separately approved Mac provider. The guest hashes the returned executable. [Setup and commands](../../docs/host-calls.md#try-the-ios-build)
+
 ## Run a Python service in a guest
 
 [`guest-counter.py`](guest-counter.py) is an ordinary Python program that keeps a counter between calls. [`guest-counter.mjs`](guest-counter.mjs) opens a Span session on one provider, starts the program once in that guest and serves it as an application service with `createGuestServiceLoader` from `@fabric/application/guest-service`.

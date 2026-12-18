@@ -30,3 +30,4 @@ export type {
   LocalApplicationHostOptions,
 } from "./types.ts";
 export { createPeerApplicationHost, servePeerApplicationHost } from "./peer.ts";
+export { runWithHostCalls, type HostCallOptions } from "./host-calls.ts";

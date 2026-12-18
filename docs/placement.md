@@ -104,6 +104,8 @@ fabric on macos arm --workspace app -- xcodebuild -version
 
 Repeat `--workspace` to offer several worktrees. Fabric runs the command once, on the least busy matching workspace with a free slot. It copies nothing between machines, so each workspace you name must already hold the code you want to run. Changes stay in that worktree on that machine. A workspace needs as many free cores as `--cpus` asks for, one by default.
 
+For a Linux program that needs one operation on a Mac, [grant a host function](host-calls.md) through the SDK. The owner can send the request to a Mac outside the guest pool without sharing a host workspace.
+
 ### CUDA
 
 `cuda` needs a Linux host with the NVIDIA driver. The probe needs Python 3 on the host for direct commands or inside the image for container commands. Before your command, Fabric runs a short Python probe that loads `libcuda.so.1` through `ctypes`, calls `cuInit` and requires at least one device from `cuDeviceGetCount`. A workspace whose probe fails is skipped. If every probe fails, the job fails with each workspace's reason.
