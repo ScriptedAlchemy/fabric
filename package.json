@@ -52,7 +52,7 @@
     "obuild": "0.4.45",
     "pkg-pr-new": "0.0.95",
     "playwright": "1.66.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "ws": "8.23.3"
