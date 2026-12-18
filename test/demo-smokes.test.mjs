@@ -33,6 +33,14 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
   }
 });
 
+test("the canary builds, boots and verifies the same packages it publishes", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  const preview = workflow.split("\n  preview:\n")[1];
+  assert.match(preview, /needs: kernel/);
+  assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);
+  assert.match(preview, /sha256sum --check[\s\S]*npm install --global[\s\S]*fabric doctor[\s\S]*fabric run --preset portable/);
+});
+
 test("test:demos runs all demo smokes that need only the build", () => {
   const smokes = readdirSync(demos, { withFileTypes: true })
     .filter(entry => entry.isDirectory())

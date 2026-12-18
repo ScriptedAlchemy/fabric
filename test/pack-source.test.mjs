@@ -10,8 +10,6 @@ import { bundle } from "../third_party/unkernel/kernel/tools/bundle.mjs";
 import { checkPackagePaths, copyCompiled, publishedManifest, stageNativeSetup } from "../scripts/pack.mjs";
 import { published, root, selectedPackages } from "../scripts/package-scope.mjs";
 import { buildArguments } from "../scripts/build-packages.mjs";
-import { createPrerelease } from "../scripts/github-release.mjs";
-
 test("application packages include their workspace dependencies without a guest or kernel build", () => {
   assert.deepEqual(selectedPackages(["application"]), ["contract", "peer", "client", "application"]);
   assert.deepEqual(selectedPackages(["@fabric/application", "client"]), ["contract", "peer", "client", "application"]);
@@ -54,58 +52,7 @@ function fixture(t) {
 }
 
 const sha = "abcdef0123456789abcdef0123456789abcdef01";
-const timestamp = "20261215T012345Z";
-const experimental = `0.0.0-experimental.${timestamp}.g${sha.slice(0, 12)}`;
 const workspace = name => JSON.parse(readFileSync(join(root, "packages", name, "package.json"), "utf8"));
-
-test("npm installs all eight private packages from the CLI tarball and replays the lockfile offline", t => {
-  const { directory, stage, write } = fixture(t);
-  const assets = join(directory, "packages");
-  mkdirSync(assets);
-  // Use the real workspace graph without requiring a build or a registry for third-party dependencies.
-  for (const name of published) {
-    const source = workspace(name);
-    const manifest = publishedManifest(source, [], { experimental });
-    assert.equal(manifest.version, experimental);
-    assert.equal(manifest.private, true);
-    assert.equal(manifest.publishConfig, undefined);
-    for (const [dependency, spec] of Object.entries(source.dependencies ?? {})) {
-      if (dependency.startsWith("@fabric/")) {
-        assert.equal(manifest.dependencies[dependency], `file:./fabric-${dependency.split("/")[1]}-${experimental}.tgz`);
-      } else {
-        assert.equal(manifest.dependencies[dependency], spec);
-        delete manifest.dependencies[dependency];
-      }
-    }
-    assert.deepEqual(source, workspace(name));
-    write(join(stage, name, "package.json"), JSON.stringify(manifest));
-  }
-  const npm = (command, ...args) => execFileSync("npm", [
-    command, "--prefix", directory, "--cache", mkdtempSync(join(directory, "npm-cache-")),
-    "--offline", "--ignore-scripts", "--no-audit", "--no-fund", ...args,
-  ], { cwd: directory, encoding: "utf8", stdio: "pipe" });
-  npm("pack", "--pack-destination", assets, ...published.map(name => join(stage, name)));
-  npm("install", "--save", "--package-lock", `./packages/fabric-cli-${experimental}.tgz`);
-  const lock = JSON.parse(readFileSync(join(directory, "package-lock.json")));
-  assert.deepEqual(Object.keys(lock.packages[""].dependencies), ["@fabric/cli"]);
-  assert.equal(published.length, 8);
-  for (const name of published) {
-    const entry = lock.packages[`node_modules/@fabric/${name}`];
-    assert.ok(entry, `Missing @fabric/${name} in the lockfile`);
-    assert.equal(entry.resolved, `file:packages/fabric-${name}-${experimental}.tgz`);
-    assert.equal(entry.version, experimental);
-  }
-  npm("ci");
-  for (const name of published) {
-    const pkg = JSON.parse(readFileSync(join(directory, "node_modules/@fabric", name, "package.json")));
-    assert.equal(pkg.name, "@fabric/" + name);
-    assert.equal(pkg.version, experimental);
-    assert.equal(pkg.private, true);
-  }
-  const missing = `fabric-contract-${experimental}.tgz`;
-  rmSync(join(assets, missing));
-  assert.throws(() => npm("ci"), error => error.stderr.includes(missing));
-});
 
 test("local and hosted preview dependencies all resolve at their own origin and revision", () => {
   const repository = "local/fabric";
@@ -127,53 +74,14 @@ test("local and hosted preview dependencies all resolve at their own origin and 
   }
 });
 
-test("release packing rejects conflicting versions and invalid preview locations", () => {
+test("packing rejects invalid preview locations", () => {
   const source = workspace("cli");
   const preview = { repository: "local/fabric", sha };
   const pack = options => publishedManifest(source, [], options);
-  assert.throws(() => pack({ experimental, preview }), /either/);
-  assert.throws(() => pack({ experimental: "0.0.0" }), /experimental or RC build version/);
   assert.throws(() => pack({ preview: { ...preview, sha: "abc" } }), /full commit SHA/);
   assert.throws(() => pack({ preview: { ...preview, repository: "local/.." } }), /owner\/repository/);
   for (const origin of ["https://example.com", "http://0.0.0.0:8080", "http://127.0.0.1:65536", "http://127.0.0.1:80/path"]) {
     assert.throws(() => pack({ preview: { ...preview, origin } }), /loopback/);
-  }
-});
-
-test("manual releases require a private repository and known base, disclose changes and preserve latest", () => {
-  const repository = "ScriptedAlchemy/unkernel-runner-lab";
-  const build = { dirty: true, notes: "Local SDK changes", sha, timestamp, version: experimental, tag: "fabric-" + experimental };
-  const assets = [`fabric-cli-${experimental}.tgz`, "install.sh", "SHA256SUMS"];
-  const creates = [];
-  function github(visibility, commit) {
-    return (...args) => {
-      if (args[0] === "repo") {
-        assert.deepEqual(args, ["repo", "view", repository, "--json", "visibility", "--jq", ".visibility"]);
-        return visibility;
-      }
-      if (args[0] === "api") {
-        assert.equal(args[1], `repos/${repository}/commits/${sha}`);
-        return commit;
-      }
-      creates.push(args);
-    };
-  }
-  const run = github("PRIVATE", sha);
-  assert.throws(() => createPrerelease(run, { ...build, notes: " " }, assets), /--notes/);
-  assert.throws(() => createPrerelease(github("PUBLIC", sha), build, assets), /private GitHub/);
-  assert.throws(() => createPrerelease(github("PRIVATE", "other"), build, assets), /base commit/);
-  assert.deepEqual(creates, []);
-  const kernel = "f".repeat(64);
-  createPrerelease(run, build, assets, kernel);
-  assert.equal(creates.length, 1);
-  const [args] = creates;
-  assert.deepEqual(args.slice(0, 6), ["release", "create", build.tag, ...assets]);
-  assert.equal(args[args.indexOf("--repo") + 1], repository);
-  assert.equal(args[args.indexOf("--target") + 1], sha);
-  assert.ok(args.includes("--prerelease") && args.includes("--latest=false"));
-  const notes = args[args.indexOf("--notes") + 1];
-  for (const text of ["uncommitted changes", build.notes, sha, kernel, assets[0], "shasum -a 256 -c SHA256SUMS"]) {
-    assert.ok(notes.includes(text), text);
   }
 });
 
@@ -266,30 +174,6 @@ for (const missing of [".js", ".d.ts"]) {
     });
   });
 }
-
-test("release packaging accepts RC versions but rejects malformed prerelease versions", () => {
-  const source = workspace("cli");
-  const pack = version => publishedManifest(source, [], { experimental: version });
-  const rc = `0.0.0-rc.${timestamp}.g${sha.slice(0, 12)}`;
-  const manifest = pack(rc);
-  assert.equal(manifest.version, rc);
-  assert.equal(manifest.private, true);
-  assert.equal(
-    manifest.dependencies["@fabric/contract"],
-    `file:./fabric-contract-${rc}.tgz`,
-  );
-  for (const version of [
-    "0.0.0-rc",
-    "0.0.0-rc.20261215T012345Z",
-    "0.0.0-RC.20261215T012345Z.gabcdef012345",
-    "0.0.0-rc.2026-12-15T01:23:45Z.gabcdef012345",
-    `0.0.0-rc.${timestamp}.G${sha.slice(0, 12)}`,
-    `0.0.0-rc.${timestamp}.g${sha.slice(0, 11)}`,
-    "1.0.0-rc.20261215T012345Z.gabcdef012345",
-  ]) {
-    assert.throws(() => pack(version), /experimental or RC build version with UTC timestamp and commit/, version);
-  }
-});
 
 test("packing rejects machine paths and private endpoints even in native binaries", t => {
   const { directory: stage } = fixture(t);

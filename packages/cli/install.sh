@@ -3,13 +3,11 @@ set -eu
 umask 077
 
 fail() { echo "fabric install: $*" >&2; exit 1; }
-usage='sh packages/cli/install.sh [--github TAG | --release DIR | --preview COMMIT] [--native | --native-from CHECKOUT]'
-repository=ScriptedAlchemy/unkernel-runner-lab
+usage='sh packages/cli/install.sh [--release DIR | --preview COMMIT] [--native | --native-from CHECKOUT]'
+repository=ScriptedAlchemy/fabric
 packages='application bench cli client contract guest peer provider'
 native=0
 native_source=
-github_tag=
-github_selected=0
 release_dir=
 release_selected=0
 preview_commit=
@@ -44,12 +42,6 @@ while [ "$#" -gt 0 ]; do
       [ -f "$native_source/scripts/build-native-vm-image.sh" ] || fail "The checkout has no native VM image recipe."
       native=1
       shift 2 ;;
-    --github)
-      [ "$#" -ge 2 ] || fail "$usage"
-      [ -n "$2" ] || fail "--github needs a non-empty tag."
-      github_tag=$2
-      github_selected=1
-      shift 2 ;;
     --release)
       [ "$#" -ge 2 ] || fail "$usage"
       [ -n "$2" ] || fail "--release needs a non-empty directory."
@@ -67,17 +59,16 @@ while [ "$#" -gt 0 ]; do
 done
 
 mode_count=0
-[ "$github_selected" = 0 ] || mode_count=$((mode_count + 1))
 [ "$release_selected" = 0 ] || mode_count=$((mode_count + 1))
 [ "$preview_selected" = 0 ] || mode_count=$((mode_count + 1))
-[ "$mode_count" -le 1 ] || fail "--github, --release and --preview are mutually exclusive."
+[ "$mode_count" -le 1 ] || fail "--release and --preview are mutually exclusive."
 
 if [ "$mode_count" -eq 0 ]; then
   script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
   if [ -d "$script_dir/../../release" ]; then
     release_dir="$script_dir/../../release"
   else
-    preview_commit=$(git -C "$script_dir" rev-parse --verify HEAD 2>/dev/null) || fail "Supply --github TAG, --release DIR or --preview COMMIT."
+    preview_commit=$(git -C "$script_dir" rev-parse --verify HEAD 2>/dev/null) || fail "Supply --release DIR or --preview COMMIT."
   fi
 fi
 
@@ -109,12 +100,7 @@ elif [ -n "$preview_commit" ]; then
     native_commit_check preview "$preview_commit"
   fi
   set -- "https://pkg.pr.new/$repository/@fabric/cli@$preview_commit"
-elif [ -n "$github_tag" ]; then
-  case "$github_tag" in
-    -*|.*|/*|*[!A-Za-z0-9._/-]*|*..*|*//*|*/|*.|*/.*|*.lock) fail "Use a valid GitHub release tag." ;;
-  esac
-  [ "${#github_tag}" -le 128 ] || fail "Use a valid GitHub release tag."
-  command -v gh >/dev/null 2>&1 || fail "Install and authenticate the GitHub CLI (gh) before using --github."
+
 fi
 
 prefix=${FABRIC_INSTALL_PREFIX:-"$HOME/.local"}
@@ -139,94 +125,6 @@ scratch=$(mktemp -d "$install_dir/.setup.XXXXXXXX")
 TMPDIR="$scratch"
 export TMPDIR
 runtime="$install_dir/runtime/bin/node"
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum < "$1" | awk '{print $1}'
-  else
-    shasum -a 256 < "$1" | awk '{print $1}'
-  fi
-}
-if [ -n "$github_tag" ]; then
-  release="$install_dir/release"
-  mkdir "$release"
-  chmod 700 "$release"
-  gh release download "$github_tag" --repo "$repository" --dir "$release"
-  manifest="$release/SHA256SUMS"
-  [ -f "$manifest" ] && [ ! -L "$manifest" ] || fail "The GitHub release has no regular SHA256SUMS file."
-  release_version=
-  manifest_count=0
-  install_seen=0
-  install_expected_hash=
-  seen_packages=
-  while IFS= read -r line || [ -n "$line" ]; do
-    manifest_count=$((manifest_count + 1))
-    [ "$manifest_count" -le 9 ] || fail "SHA256SUMS must cover exactly eight tarballs and install.sh."
-    case "$line" in
-      *"  "*) ;;
-      *) fail "Malformed SHA256SUMS line." ;;
-    esac
-    expected_hash=${line%%  *}
-    asset=${line#*  }
-    [ "${#expected_hash}" = 64 ] || fail "Malformed SHA256SUMS hash for $asset."
-    case "$expected_hash" in *[!0-9a-f]*) fail "Malformed SHA256SUMS hash for $asset." ;; esac
-    case "$asset" in ''|.|..|*/*) fail "SHA256SUMS must name sibling files only: $asset." ;; esac
-    [ ! -L "$release/$asset" ] || fail "SHA256SUMS lists a symlink: $asset."
-    [ -f "$release/$asset" ] || fail "SHA256SUMS lists a missing file: $asset."
-    actual_hash=$(sha256_file "$release/$asset")
-    [ "$actual_hash" = "$expected_hash" ] || fail "SHA-256 mismatch for $asset."
-    if [ "$asset" = install.sh ]; then
-      install_seen=1
-      install_expected_hash=$expected_hash
-      continue
-    fi
-    asset_matched=0
-    for package in $packages; do
-      case "$asset" in
-        "fabric-$package-"*.tgz)
-          asset_matched=1
-          suffix=${asset#"fabric-$package-"}
-          case "$suffix" in .tgz|*[!a-zA-Z0-9.+-]*) fail "Invalid release tarball name: $asset." ;; esac
-          version=${suffix%.tgz}
-          [ -n "$version" ] || fail "Invalid release tarball name: $asset."
-          release_version=${release_version:-"$version"}
-          [ "$version" = "$release_version" ] || fail "Use eight tarballs from the same release. Check $asset."
-          case " $seen_packages " in
-            *" $package "*) fail "SHA256SUMS lists @fabric/$package more than once." ;;
-          esac
-          seen_packages=$seen_packages" $package"
-          ;;
-      esac
-    done
-    [ "$asset_matched" = 1 ] || fail "SHA256SUMS covers an unexpected asset: $asset."
-  done < "$manifest"
-  [ "$manifest_count" = 9 ] || fail "SHA256SUMS must cover exactly eight tarballs and install.sh."
-  [ "$install_seen" = 1 ] || fail "SHA256SUMS must cover install.sh."
-  for package in $packages; do
-    case " $seen_packages " in
-      *" $package "*) ;;
-      *) fail "SHA256SUMS is missing @fabric/$package." ;;
-    esac
-  done
-  [ "$github_tag" = "fabric-$release_version" ] || fail "The GitHub tag $github_tag does not match the release version fabric-$release_version."
-  [ -f "$0" ] || fail "Cannot read the running installer to verify it against SHA256SUMS install.sh."
-  running_hash=$(sha256_file "$0")
-  [ "$running_hash" = "$install_expected_hash" ] || fail "The running installer does not match the SHA256SUMS install.sh entry."
-  check_release_native_commit
-  inventory_count=0
-  for path in "$release"/* "$release"/.[!.]* "$release"/..?*; do
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    inventory_count=$((inventory_count + 1))
-    [ ! -L "$path" ] || fail "Release directory contains a symlink: ${path##*/}."
-    [ -f "$path" ] || fail "Release directory contains a non-file path: ${path##*/}."
-  done
-  [ "$inventory_count" = 10 ] || fail "Release directory must contain exactly SHA256SUMS, install.sh and eight tarballs."
-  set --
-  for package in $packages; do
-    found="$release/fabric-$package-$release_version.tgz"
-    [ -f "$found" ] && [ ! -L "$found" ] || fail "Missing tarball for @fabric/$package."
-    set -- "$@" "$found"
-  done
-fi
 check_node() { "$1" -e '
   const [major, minor] = process.versions.node.split(".").map(Number)
   process.exit((major > 24 || major === 24 && minor >= 20) && typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function" ? 0 : 1)

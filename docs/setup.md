@@ -1,35 +1,21 @@
 # Set up Fabric
 
-Install Fabric on the machine where you type commands. For a private canary or release candidate, [download a GitHub prerelease](../RELEASING.md#manual-private-github-prereleases). Keep its eight tarballs together and install the CLI tarball with npm, or use the included installer to set up Node as well.
+## Install a pkg.pr.new canary
 
-## Install a private GitHub prerelease
-
-Use this on a new machine with the GitHub CLI authenticated for `ScriptedAlchemy/unkernel-runner-lab`. Replace `TAG` with the exact tag from the [private release list](https://github.com/ScriptedAlchemy/unkernel-runner-lab/releases): an experimental prerelease such as `fabric-0.0.0-experimental.20261215T000000Z.g0123456789ab`, or a release candidate such as `fabric-0.0.0-rc.20261215T000000Z.g0123456789ab`. Experimental builds may include uncommitted changes described in their notes; release candidates come from a clean checkout. The command downloads only `SHA256SUMS` and `install.sh` through authenticated `gh`, checks the manifest entry and SHA-256 of `install.sh` before executing it, and never pipes an unauthenticated download into a shell. The installer then downloads all ten release assets through authenticated `gh`, verifies every entry in `SHA256SUMS`, and keeps the eight tarballs in the private installation for later `fabric add` bootstraps.
-
-```sh
-TAG='fabric-0.0.0-experimental.20261215T000000Z.g0123456789ab' sh -c '
-set -eu
-d=$(mktemp -d)
-trap "rm -rf -- \"$d\"" EXIT
-gh release download "$TAG" -R ScriptedAlchemy/unkernel-runner-lab -p SHA256SUMS -p install.sh -D "$d"
-expected=$(awk "\$2 == \"install.sh\" && NF == 2 { count += 1; hash = \$1 } END { if (count == 1) print hash; else exit 1 }" "$d/SHA256SUMS") || { echo "install.sh is missing or repeated in SHA256SUMS." >&2; exit 1; }
-[ -n "$expected" ] || { echo "install.sh has no valid SHA256SUMS entry." >&2; exit 1; }
-case "$expected" in *[!0-9a-f]*) echo "install.sh has no valid SHA256SUMS entry." >&2; exit 1 ;; esac
-[ "${#expected}" = 64 ] || { echo "install.sh has no valid SHA256SUMS entry." >&2; exit 1; }
-if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$d/install.sh"); else actual=$(shasum -a 256 "$d/install.sh"); fi
-[ "${actual%% *}" = "$expected" ] || { echo "install.sh SHA-256 mismatch." >&2; exit 1; }
-sh "$d/install.sh" --github "$TAG"
-'
-```
-
-After installation, add the private command directory to `PATH`:
+Use Node.js 24.20 or newer. Copy the full 40-character commit SHA from a
+successful [Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml).
+Use a commit you trust. Each Fabric dependency resolves to that same commit.
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
+COMMIT=REPLACE_WITH_FULL_COMMIT_SHA
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
 fabric doctor
+fabric run --preset portable --no-project -- uname -sm
 ```
 
-The GitHub release directory is stored under `~/.local/lib/fabric-cli/release` (or under your chosen install prefix) with owner-only permissions. The generated launcher sets `FABRIC_RELEASE_DIR` to it, so `fabric add beta` sends the same verified tarballs to a peer without requiring a checkout or a temporary download directory. You can also pass it explicitly as `fabric add beta --release "$FABRIC_RELEASE_DIR"`, or set `FABRIC_RELEASE_DIR` when starting the installed CLI another way. To choose another prefix, set `FABRIC_INSTALL_PREFIX` to an absolute path before the command.
+For a managed installation with a private runtime, use a trusted checkout
+of that commit and run `sh packages/cli/install.sh --preview "$COMMIT"`.
+Choose one installation method per prefix.
 
 In a Fabric checkout with the eight release tarballs in `release/`, run
 
@@ -59,15 +45,11 @@ When the SSH target needs Fabric, `add` installs from the installed release dire
 
 ## Update an installed CLI
 
-If you installed Fabric with `install.sh`, use the same GitHub CLI account that can read the private releases. Pick the exact tag you want.
-
-```sh
-gh release list --repo ScriptedAlchemy/unkernel-runner-lab
-fabric update --github TAG
-fabric doctor
-```
-
-Fabric verifies the installer against the release checksums before running it. The installer verifies the packages, rebuilds native support if present and runs `fabric doctor` in a private staging directory. A failed check leaves the current command in place. The checksums come from the same GitHub release, so choose a tag from a publisher you trust.
+For a global installation, repeat the npm command with the new commit SHA.
+For a managed installation created by the canary installer, run
+`fabric update --preview "$COMMIT"`. The installed script stages the new
+packages, checks all eight versions, rebuilds native support if present and
+runs `fabric doctor`. A failed check leaves the current command in place.
 
 The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. Update each host separately. If a provider runs from that installation, wait for its jobs to finish before restarting the service. Check `fabric status` before moving to the next host. Source checkouts and npm installs use their original installation method.
 
@@ -110,8 +92,8 @@ The portable installation runs the stock Linux guest in Wasm and is the default.
 sh packages/cli/install.sh --native --release ./release
 ```
 
-For a private GitHub installation, append `--native` to the installer call, so the documented command ends with `sh "$d/install.sh" --github "$TAG" --native`. To use a trusted checkout instead of the packaged setup tree, pass `--native-from /path/to/checkout`; the checkout's commit must match the installed release commit. The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS it uses Xcode tools to build and sign the host virtualization helper and uses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
+For a managed canary, run `sh packages/cli/install.sh --preview "$COMMIT" --native`. To use a trusted checkout instead of the packaged setup tree, pass `--native-from /path/to/checkout`; the checkout's commit must match the installed release commit. The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS it uses Xcode tools to build and sign the host virtualization helper and uses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
 
 ## Existing installations
 
-`fabric up`, `join` and `service` remain available. Setup recognizes a running provider for the requested fabric and leaves it running. To change a service's configuration, use the existing service commands. To [update a managed CLI](#update-an-installed-cli), use `fabric update --github TAG`. For a separate installation, choose a new prefix. The installer refuses to overwrite an existing command or installation directory. Removing the service with `fabric service uninstall` preserves enrollment and project files.
+`fabric up`, `join` and `service` remain available. Setup recognizes a running provider for the requested fabric and leaves it running. To change a service's configuration, use the existing service commands. To [update a managed CLI](#update-an-installed-cli), use `fabric update --preview COMMIT`. For a separate installation, choose a new prefix. The installer refuses to overwrite an existing command or installation directory. Removing the service with `fabric service uninstall` preserves enrollment and project files.

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { needsFederationBuild } from "../../../test/built-checkout.mjs";
 import { capability, Int, unary } from "@fabric/application/contract";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { startLoopbackFleet } from "../src/loopback-fleet.ts";
@@ -12,7 +13,7 @@ import { Counter } from "./support/service-host.mjs";
 const release = "b".repeat(64);
 const marker = "private-marker-7f3a";
 
-test("typed owner and observer sessions keep independent lifetimes and trace calls without private data", async t => {
+test("typed owner and observer sessions keep independent lifetimes and trace calls without private data", { skip: needsFederationBuild }, async t => {
   await using fleet = await startLoopbackFleet(t.signal);
   process.env.FABRIC_SERVICE_TEST_CALLER = (await providerIdentity(fleet.home)).id;
   await fleet.join("fleet-2", ["--application-host", join(import.meta.dirname, "support/service-host.mjs")]);

@@ -12,16 +12,12 @@ on:
         description: Publish a public package preview to pkg.pr.new
         type: boolean
         default: false
-      release_rc:
-        description: Publish a verified private Fabric release candidate from main
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: unkernel-${{ github.workflow }}-${{ github.ref }}-${{ inputs.release_rc && github.run_id || 'checks' }}
+  group: unkernel-${{ github.workflow }}-${{ github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}
   cancel-in-progress: true
 
 jobs:
@@ -47,21 +43,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - id: subtree
-        run: echo "tree=$(git rev-parse HEAD:third_party/unkernel)" >> "$GITHUB_OUTPUT"
+      - id: sources
+        run: |
+          inputs=$(git ls-tree -r HEAD -- third_party/unkernel scripts/build-kernel.sh scripts/build-kernel-common.sh scripts/extract-userland.mjs scripts/replace-kwbox.mjs package-lock.json | sha256sum | cut -d' ' -f1)
+          echo "digest=$inputs" >> "$GITHUB_OUTPUT"
+          if [[ "$inputs" == "$(cat .github/kernel/inputs)" ]]; then
+            echo "seed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the verified kernel pair for these inputs
+        if: steps.sources.outputs.seed == 'true'
+        run: |
+          mkdir -p build
+          for file in unkernel.wasm unkernel-memory64.wasm; do
+            gzip -dc ".github/kernel/$file.gz" > "build/$file"
+          done
+          sha256sum -c .github/kernel/SHA256SUMS
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.sources.outputs.seed != 'true'
         id: kernel-cache
         with:
-          key: kernel-pair-arm64-${{ steps.subtree.outputs.tree }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/build-kernel-common.sh', 'scripts/extract-userland.mjs', 'package-lock.json') }}
+          key: kernel-pair-arm64-${{ steps.sources.outputs.digest }}
           path: |
             build/unkernel.wasm
             build/unkernel-memory64.wasm
-      - if: steps.kernel-cache.outputs.cache-hit != 'true'
+      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
           package-manager-cache: false
-      - if: steps.kernel-cache.outputs.cache-hit != 'true'
+      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           npm ci --ignore-scripts
           JOBS="$(nproc)" scripts/build-kernel.sh
@@ -103,8 +113,8 @@ jobs:
         run: npm run test:demos
 
   preview:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_preview && !inputs.release_rc
-    needs: [checks, smoke]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview)
+    needs: kernel
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -124,6 +134,7 @@ jobs:
           name: subtree-kernel
           path: build
       - run: npm run build
+      - run: npm run test:preview
       - run: node scripts/pack.mjs preview --preview
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign preview checksums with GitHub Actions OIDC
@@ -147,39 +158,7 @@ jobs:
           done < <(jq -r '.packages[] | [.name, .url] | @tsv' preview.json)
           (cd "$downloads" && sha256sum --check "$GITHUB_WORKSPACE/preview/SHA256SUMS")
           cd "$(mktemp -d)"
-          npm install --no-audit --no-fund "$cli"
-          ./node_modules/.bin/fabric doctor
-          ./node_modules/.bin/fabric run --preset portable -- uname -sm | grep -Ex 'Linux [[:alnum:]_]+'
-          printf 'Verified install: npm install %s\n' "$cli" >> "$GITHUB_STEP_SUMMARY"
-
-  release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_rc
-    needs: [checks, smoke]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-          package-manager-cache: false
-      - run: npm ci --ignore-scripts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: subtree-kernel
-          path: build
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign and publish the RC, then verify its downloaded assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: npm run release:github -- --rc --publish
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: rc-checksum-signature
-          path: ${{ runner.temp }}/SHA256SUMS.sigstore.json
-          if-no-files-found: error
+          npm install --global --prefix "$PWD" --ignore-scripts --no-audit --no-fund "$cli"
+          ./bin/fabric doctor
+          ./bin/fabric run --preset portable -- uname -sm | grep -Ex 'Linux [[:alnum:]_]+'
+          printf 'Verified install: npm install -g --ignore-scripts %s\n' "$cli" >> "$GITHUB_STEP_SUMMARY"

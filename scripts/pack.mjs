@@ -35,17 +35,7 @@ function compiled(target) {
     [condition, condition === "types" ? file : compiled(file)]));
 }
 
-function distribution({ experimental, preview }) {
-  if (experimental !== undefined) {
-    if (preview !== undefined) throw new Error("Choose either an experimental release or a preview.");
-    if (typeof experimental !== "string" || !/^0\.0\.0-(?:experimental|rc)\.[0-9]{8}T[0-9]{6}Z\.g[0-9a-f]{12}$/.test(experimental)) {
-      throw new Error("Expected an experimental or RC build version with UTC timestamp and commit.");
-    }
-    return {
-      version: experimental, private: true,
-      dependency: name => `file:./fabric-${name.slice("@fabric/".length)}-${experimental}.tgz`,
-    };
-  }
+function distribution({ preview }) {
   if (preview === undefined) return;
   const { repository, sha, origin = "https://pkg.pr.new" } = preview;
   const local = origin !== "https://pkg.pr.new";
@@ -227,12 +217,12 @@ export function checkPackagePaths(stage) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview, experimental } = {}) {
+export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview } = {}) {
   const packages = selectedPackages(requested);
   const plans = packages.map(name => {
     const directory = join(root, "packages", name);
     const source = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-    return { name, directory, manifest: publishedManifest(source, [], { experimental, preview }) };
+    return { name, directory, manifest: publishedManifest(source, [], { preview }) };
   });
   const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {

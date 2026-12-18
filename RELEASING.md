@@ -1,59 +1,23 @@
 # Releasing Fabric
 
-`node scripts/release-pack.mjs` builds the checkout, packs the tarballs into `release/`, and checks that they install and run. It does not publish.
-
-## Manual private GitHub prereleases
-
-### Install a prerelease
-
-Choose an experimental tag from the [private release list](https://github.com/ScriptedAlchemy/unkernel-runner-lab/releases) and set `TAG` to that value. In a new directory, with Node 24.20 or newer, npm and `gh` authenticated for this repository, run
-
-```sh
-gh release download "$TAG" -R ScriptedAlchemy/unkernel-runner-lab -D packages &&
-  (cd packages && shasum -a 256 -c SHA256SUMS) &&
-  npm install --ignore-scripts ./packages/fabric-cli-*.tgz &&
-  ./node_modules/.bin/fabric doctor
-```
-
-On systems with GNU coreutils you can use `sha256sum -c SHA256SUMS`. Only `gh` needs GitHub access. npm reads the other seven Fabric tarballs beside the CLI through relative `file:` dependencies and fetches third-party dependencies from the registry. Keep all eight tarballs in `packages/` for future installs and `npm ci`. Use a fresh directory for each release.
-
-For a per-user command with automatic Node setup, download and verify the assets as above, then run `sh packages/install.sh --release packages` in place of the npm install. The [setup guide](docs/setup.md) explains how the installer reuses these files when adding another machine.
-
-### Check or publish a build
-
-Use a checkout with the build prerequisites and a current kernel. The build prefers a local ARM64 Linux compiler or Zig for the static Span shims. It uses Docker if neither is available. To check the build locally, run
-
-```sh
-npm run release:github
-```
-
-This builds eight private npm packages with one experimental version, stages `install.sh` and `SHA256SUMS`, and installs the CLI tarball in a temporary project with a fresh npm cache. It checks all eight versions and sibling references, verifies the installed kernel files byte-for-byte against the selected federation build artifacts, runs `doctor`, boots Linux and reads the job output through the SDK. The local check removes the temporary files and needs no GitHub access.
-
-### Release candidates
-
-Run `npm run release:github -- --rc` for a local check from a clean checkout. To publish the current commit on `main`, dispatch the [Unkernel smoke test](.github/workflows/unkernel.yml) with the release option enabled.
-
-```sh
-gh workflow run unkernel.yml --ref main -f release_rc=true
-```
-
-The release job runs after the checks and both smoke jobs. It signs the checksum manifest with GitHub Actions OIDC before upload. The workflow stores the Sigstore bundle in the `rc-checksum-signature` artifact. The GitHub release retains its ten-file layout. A release dispatch skips the separate commit preview.
-
-The version and tag are `0.0.0-rc.<UTC timestamp>.g<12-character SHA>` and `fabric-0.0.0-rc.<UTC timestamp>.g<12-character SHA>`. The checkout must be clean before the build and remains exact after the build; `--notes` cannot override that rule. RC publication still requires the private repository and the exact full SHA on GitHub. The release script ignores inherited `GIT_*` variables when it reads the checkout's commit and status, so an external Git environment cannot spoof the clean-checkout check or the commit named in the tag; it rechecks that exact commit and cleanliness after the build and before upload.
-
-RC verification adds three installed-package proofs to the experimental checks. A missing `--on` provider in an empty `FABRIC_HOME` must exit nonzero and record a refused job with no invented guest exit code. A portable project run must read a file through guest I/O, and the SDK must read that same successful job and retained output from the isolated history. The installed `fabric dashboard` must bind loopback with its private token and return the SDK job and its marker output through its jobs and logs endpoints. The checks run before publication and again from the downloaded release assets.
-
-Publishing repeats the local check, confirms the repository is still private, and uploads the assets as a prerelease without changing the latest stable release. It then downloads the release, compares every asset's SHA-256 and repeats the installation and guest checks with another fresh cache. RC downloads repeat the RC evidence as well. If the post-publish download, checksum, installation or guest verification fails, the script deletes the GitHub prerelease and its tag that this run created so unverified assets are not left published. Neither command publishes to npm or pkg.pr.new.
+Fabric publishes commit canaries through [pkg.pr.new](https://pkg.pr.new).
+Use the [installation instructions](docs/setup.md#install-a-pkgprnew-canary)
+with a verified SHA from the workflow summary.
 
 ## Temporary install URL
 
 After `npm run build`, run `npm run test:preview` to serve the eight packages on an ephemeral loopback port. It checks that `npm exec` fetched every Fabric package from that origin, ran the expected CLI version and booted Linux. npm still needs registry access for third-party dependencies.
 
-To try other commands, run `npm run test:preview -- --serve`. Copy the printed `npm exec` command into an empty directory in another terminal on the same machine. Replace the final `doctor` with `run --preset portable --no-project -- uname -sm` to try a guest. Ctrl-C in the first terminal stops the server and removes its staging directory. Each invocation generates new URLs. Use the private release tarballs for a lasting installation.
+To try other commands, run `npm run test:preview -- --serve`. Copy the printed `npm exec` command into an empty directory in another terminal on the same machine. Replace the final `doctor` with `run --preset portable --no-project -- uname -sm` to try a guest. Ctrl-C in the first terminal stops the server and removes its staging directory. Each invocation generates new URLs. Keep local tarballs for offline installation.
 
 ## Commit previews
 
-Only when manually dispatched on `main` with `publish_preview=true` and `release_rc=false`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
+On pushes to `main` or manual dispatch on `main` with `publish_preview=true`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
+
+The canary job checks a local installation and guest boot before publication.
+It runs alongside the full test jobs. CI restores the compressed Wasm pair in
+`.github/kernel` only when the source input digest matches. It verifies both
+uncompressed files against `SHA256SUMS`. Changed inputs use the source build.
 
 Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves them and the Sigstore bundle as the `preview-checksums` workflow artifact. It installs the published CLI in an empty directory and boots a portable Linux guest before reporting the link.
 
@@ -89,7 +53,7 @@ Module Federation tree-shakes a shared dependency when the installed package set
 
 ## What runs from an installed package
 
-Proven on every release pack: `fabric doctor`, `fabric run --preset portable -- COMMAND` (Wasm, emulated), `fabric bench portable --rounds 1` (the record goes to the working directory), and `fabric open --no-browser` serving the page, the web remote and its kernel, on the host and, when Docker is running, in a clean `node:24-bookworm` container. The pack checks fetch the page over HTTP. `fabric bench local` takes the same paths as `portable` and adds the native arm when the native VM is set up as below.
+The preview job verifies a global installation, runs `fabric doctor` and boots a portable Linux guest.
 
 Not shipped as prebuilt binaries or images, and how to get them today:
 
@@ -110,17 +74,12 @@ To use a native VM or helpers from an installed CLI without `--native`, set `UNK
 npm ci --ignore-scripts
 scripts/build-kernel.sh
 npm exec -- playwright install chromium
-node scripts/release-pack.mjs
+npm run build
+node scripts/pack.mjs release
+npm run test:preview
 ```
 
-The script lists each tarball's files and sizes, then in a fresh empty directory on this host and in `node:24-bookworm` (skipped with a message when Docker is not running) runs `npm install` of the tarballs, `npx fabric doctor` and `npx fabric run --preset portable -- uname -sm`, and checks for a ready Wasm kernel, a `Linux <machine>` line and a receipt. `npm install` fetches the third-party dependencies from the registry.
-
-The release pack also installs [hello](demos/hello/README.md),
-[application](demos/application/README.md), and
-[the Module Federation consumer](demos/consumer/README.md) in three fresh
-projects. They run the installed CLI, the kernel-free application service
-graph, and the Node and Chromium bundles against the installed CLI's remotes.
-To repeat just the demo checks after a build:
+Run the standalone demo checks against the local tarballs:
 
 ```sh
 node scripts/installed-demos.mjs       # npm
@@ -147,9 +106,3 @@ npm install /path/to/release/application/*.tgz
 All exports point to compiled JavaScript, including the worker bootstrap entry. The application demo builds and loads real Federation releases with `kernels: []`; these releases retain the same artifact pinning and byte verification as guest releases. [Application usage](packages/application/README.md)
 
 `--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The package builder and packer use the same transitive workspace dependency closure. The builder includes the guest vendor bundle or CLI command bundle when its selected packages need them. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs all eight packages.
-
-## Publish
-
-Registry publication is deferred. The checkout has no GitHub release Action for npm. Before a registry release, choose a version and distribution tag for the planned `@module-federation/fabric` release and configure trusted publishing through GitHub Actions with OIDC. Do not publish from a checkout or with a local token.
-
-Licensing: the owner accepted the current licensing on 2026-12-06. The `@fabric/cli` tarball ships the unkernel kernels, which are GPL-2.0 (Linux, BusyBox) under unkernel's own notices: `remote/node/LICENSE`, `remote/node/LICENSE-MIT` and `remote/node/THIRD-PARTY.md`, copied from `third_party/unkernel`, sit beside the kernels and say where their source is.

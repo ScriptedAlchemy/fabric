@@ -6,7 +6,7 @@
 
 ## First run
 
-Install the CLI from a private release candidate with the [verified GitHub command](docs/setup.md#install-a-private-github-prerelease) in the setup guide. Sign in to the GitHub CLI with an account that can read the repository. The installer sets up Node.js if needed. No source checkout is required.
+Install a [pkg.pr.new canary](docs/setup.md#install-a-pkgprnew-canary) with Node.js 24.20 or newer.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -283,12 +283,10 @@ Span demo passed on native-vm guests.
 
 ## Install
 
-The [setup guide](docs/setup.md) covers private GitHub releases, local tarballs, previews and optional native VM support. With the GitHub installer, `fabric add` reuses the verified tarballs on your first machine to install Fabric on a peer.
-
-To call Fabric from a Node project, install the same eight tarballs there. The GitHub installer keeps them in `~/.local/lib/fabric-cli/release`:
+The [setup guide](docs/setup.md) covers global and managed installs, local tarballs and native VM support. To use Fabric from a Node project, choose the full commit SHA from a successful preview and run:
 
 ```sh
-npm install ~/.local/lib/fabric-cli/release/*.tgz
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
 npx fabric doctor
 npx fabric run --preset portable -- uname -sm
 ```

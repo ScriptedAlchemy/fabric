@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { needsFederationBuild } from "../../../test/built-checkout.mjs";
 import { pathToFileURL } from "node:url";
 import { mainModule } from "../src/build-dir.ts";
 
@@ -53,7 +54,7 @@ function owner(state, id) {
   finally { db.close(); }
 }
 
-test("submit prints the registered job and wait returns its guest exit", async t => {
+test("submit prints the registered job and wait returns its guest exit", { skip: needsFederationBuild }, async t => {
   const state = await home(t);
   const secret = "submit-secret-" + randomUUID();
   const passed = await submit(state, ["--preset", "portable", "--no-project", "--env", `TOKEN=${secret}`, "--", "sh", "-c", 'echo "out $TOKEN"']);
@@ -79,7 +80,7 @@ test("submit prints the registered job and wait returns its guest exit", async t
   assert.deepEqual((await jobs(state)).map(job => job.id).sort(), [passed, failed].sort());
 });
 
-test("concurrent submissions each print the job their own run registered", async t => {
+test("concurrent submissions each print the job their own run registered", { skip: needsFederationBuild }, async t => {
   const state = await home(t);
   const labels = ["alpha", "bravo", "charlie", "delta"];
   const ids = await Promise.all(labels.map(label => submit(state, [...portable, "echo", label])));
@@ -91,7 +92,7 @@ test("concurrent submissions each print the job their own run registered", async
   assert.equal((await jobs(state)).length, labels.length);
 });
 
-test("wait fails without a guest exit when the job is cancelled, refused or its owner is lost", async t => {
+test("wait fails without a guest exit when the job is cancelled, refused or its owner is lost", { skip: needsFederationBuild }, async t => {
   const state = await home(t);
   const cancelled = await submit(state, [...portable, "sleep", "600"]);
   assert.equal((await call(state, ["cancel", cancelled])).status, 0);
@@ -116,7 +117,7 @@ test("wait fails without a guest exit when the job is cancelled, refused or its 
     [[cancelled, "cancelled"], [lost, "unknown"], [refused, "refused"]].sort());
 });
 
-test("stopping wait leaves the job running", async t => {
+test("stopping wait leaves the job running", { skip: needsFederationBuild }, async t => {
   const state = await home(t);
   const id = await submit(state, [...portable, "sleep", "600"]);
   const waiting = fabric(state, ["wait", id]);
