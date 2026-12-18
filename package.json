@@ -51,7 +51,7 @@
     "markdown-it": "15.1.0",
     "obuild": "0.4.45",
     "pkg-pr-new": "0.0.95",
-    "playwright": "1.66.0",
+    "playwright": "1.66.1",
     "typescript": "7.0.2"
   },
   "overrides": {
