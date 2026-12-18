@@ -60,7 +60,7 @@ type ProcessOutput = { send(stream: Stream, data: Buffer): Promise<void> };
 /**
  * How long a cancelled or timed-out process group has between SIGTERM and SIGKILL. A process that handles SIGTERM
  * needs to be scheduled to run its handler, and the hosts this runs on carry a load average of 20 to 50. At 500 ms a
- * test process that writes one file on SIGTERM was killed first, once, inside a full suite on the Acer.
+ * test process that writes one file on SIGTERM was killed first, once, inside a full suite under load.
  */
 export const terminationGraceMs = 5_000;
 

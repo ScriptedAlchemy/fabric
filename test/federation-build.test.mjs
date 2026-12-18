@@ -33,6 +33,7 @@ function checkout(t, files = {}) {
   for (const directory of ["packages/guest/vendor", "third_party/unkernel/js", "node_modules/unkernel/dist", "node_modules/@rsbuild"]) {
     mkdirSync(join(root, directory), { recursive: true });
   }
+  symlinkSync(fileURLToPath(new URL("../node_modules/adm-zip", import.meta.url)), join(root, "node_modules/adm-zip"), "dir");
   symlinkSync(fileURLToPath(new URL("../node_modules/@rsbuild/core", import.meta.url)), join(root, "node_modules/@rsbuild/core"), "dir");
   for (const file of ["scripts/federation-inputs.mjs", "scripts/build-federation.mjs", "scripts/build-native.mjs", "scripts/test.mjs",
     "scripts/pack.mjs", "scripts/package-scope.mjs", "scripts/native-image-check.mjs",

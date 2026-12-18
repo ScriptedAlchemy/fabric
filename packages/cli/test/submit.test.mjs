@@ -48,7 +48,7 @@ async function jobs(state) {
 }
 
 function owner(state, id) {
-  const db = new DatabaseSync(join(state, "jobs.sqlite"), { readOnly: true });
+  const db = new DatabaseSync(join(state, "jobs.sqlite"), { readOnly: true, timeout: 5000 });
   try { return Number(db.prepare("SELECT owner FROM jobs WHERE id=?").get(id).owner); }
   finally { db.close(); }
 }

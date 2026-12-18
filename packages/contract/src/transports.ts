@@ -90,7 +90,7 @@ export function invalidateTransportSelection(local: readonly LinkInterface[], pe
 
 /**
  * One connection handshake, timed by this process. The figure includes the wait for the event loop, so a busy
- * process reads high: on the Acer at a load average of 32 the cables read a median 2.4 ms against 0.105 ms in the kernel.
+ * process reads high: at a load average of 32 the cables read a median 2.4 ms against 0.105 ms in the kernel.
  * The selector starts every candidate's handshake in one turn, which keeps that wait common to them. Timing three
  * handshakes in turn and keeping the shortest read closer to the kernel, and put a LAN address above a cable in
  * 3 of 30 runs where one handshake did so in none.

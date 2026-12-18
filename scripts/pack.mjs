@@ -12,9 +12,12 @@
 //   node scripts/pack.mjs [out directory] [--packages application,client]
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
+import AdmZip from "adm-zip";
 import { federationDirectory } from "./federation-inputs.mjs";
 
 import { root, published, selectedPackages } from "./package-scope.mjs";
@@ -163,21 +166,60 @@ const guestAddresses = new Set([
 ]);
 const privateAddress = /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b/g;
 const checkoutIdentifier = root.replace(/[^a-zA-Z0-9_$]/g, "_");
-const machinePath = /\/(?:Users|Volumes|home)\/[\w.-]+/g;
+const machinePath = /\/(?:Users|(?i:Volumes)|home)\/[\w.-]+/g;
 const tailnet = /\b[\w-]+\.ts\.net\b/i;
+const uniqueLocal = /\bf[cd][\da-f]{2}:[\da-f:]+/gi;
+
+function decode(path, read) {
+  try { return read(); }
+  catch { throw new Error(`Cannot decode package content in ${path}`); }
+}
+
+function checkPayload(path, bytes, depth = 0, filename = path) {
+  const text = filename + "\n" + bytes.toString("latin1");
+  const guestDocs = path === "node_modules/unkernel/README.md";
+  if (text.includes(root) || text.includes(checkoutIdentifier) || tailnet.test(text) ||
+      text.matchAll(machinePath).some(([home]) => !guestDocs || home !== "/home/user") ||
+      text.matchAll(privateAddress).some(([ip]) => !guestAddresses.has(ip)) ||
+      text.matchAll(uniqueLocal).some(([ip]) => isIPv6(ip))) {
+    throw new Error(`Machine-specific path or network address in ${path}`);
+  }
+
+  // Scan archive metadata above and each decoded member separately below.
+  const magic = bytes.subarray(0, 4).toString("latin1");
+  const gzip = /\.(?:tgz|gz)$/i.test(filename) || magic.startsWith("\x1f\x8b");
+  const zip = /\.zip$/i.test(filename) || magic === "PK\x03\x04";
+  const wasm = magic === "\0asm";
+  if (!gzip && !zip && !wasm) return;
+  if (depth >= 4) throw new Error(`Too many nested archives in ${path}`);
+  if (wasm) {
+    // The kernel bundler embeds compressed boot files in custom sections.
+    const module = decode(path, () => new WebAssembly.Module(bytes));
+    for (const name of ["unkernel.initrd", "unkernel.datadisk"]) {
+      for (const section of WebAssembly.Module.customSections(module, name)) {
+        checkPayload(path + "!" + name, Buffer.from(section), depth + 1);
+      }
+    }
+  } else if (gzip) {
+    checkPayload(path + "!payload", decode(path, () => gunzipSync(bytes)), depth + 1);
+  } else {
+    const entries = decode(path, () => new AdmZip(bytes).getEntries());
+    for (const [index, entry] of entries.entries()) {
+      if (entry.isDirectory) continue;
+      // Scan member names without copying potentially private names into CI logs.
+      const member = path + "!entry-" + index;
+      checkPayload(member, decode(member, () => entry.getData()), depth + 1, entry.entryName);
+    }
+  }
+}
 
 export function checkPackagePaths(stage) {
   for (const entry of readdirSync(stage, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
+    if (entry.isDirectory()) continue;
     const file = join(entry.parentPath, entry.name);
     const path = relative(stage, file);
-    const text = path + "\n" + readFileSync(file, "latin1");
-    const guestDocs = path === "node_modules/unkernel/README.md";
-    if (text.includes(root) || text.includes(checkoutIdentifier) || tailnet.test(text) ||
-        text.matchAll(machinePath).some(([home]) => !guestDocs || home !== "/home/user") ||
-        text.matchAll(privateAddress).some(([ip]) => !guestAddresses.has(ip))) {
-      throw new Error(`Machine-specific path or network address in ${path}`);
-    }
+    if (!entry.isFile()) throw new Error(`Expected regular package file at ${path}`);
+    checkPayload(path, readFileSync(file));
   }
 }
 

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
+import AdmZip from "adm-zip";
+import { bundle } from "../third_party/unkernel/kernel/tools/bundle.mjs";
 import { checkPackagePaths, copyCompiled, publishedManifest, stageNativeSetup } from "../scripts/pack.mjs";
 import { published, root, selectedPackages } from "../scripts/package-scope.mjs";
 import { buildArguments } from "../scripts/build-packages.mjs";
@@ -289,14 +292,54 @@ test("release packaging accepts RC versions but rejects malformed prerelease ver
 });
 
 test("packing rejects machine paths and private endpoints even in native binaries", t => {
-  const stage = mkdtempSync(join(tmpdir(), "fabric-portable-"));
-  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  const { directory: stage } = fixture(t);
   const file = join(stage, "helper");
-  for (const value of [root, root.replace(/\W/g, "_") + "plugin_ts__rspack_import_1", "/Users/operator/src", "/home/operator", "/Volumes/work/src",
-    "peer.example.ts.net", "192.168.42.7", "172.20.1.3", "10.21.4.1", "100.99.2.3"]) {
+  for (const value of [root, root.replace(/[^a-zA-Z0-9_$]/g, "_") + "plugin_ts__rspack_import_1", "/Users/operator/src", "/home/operator", "/Volumes/work/src",
+    "/VOLUMES/work", "fd7a:1234:abcd::9", "fc00::12", "peer.example.ts.net", "192.168.42.7", "172.20.1.3", "10.21.4.1", "100.99.2.3"]) {
     writeFileSync(file, Buffer.from(`\0${value}\0`));
     assert.throws(() => checkPackagePaths(stage), /Machine-specific path or network address in helper/);
   }
-  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1");
+  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1 /users/42");
   checkPackagePaths(stage);
+});
+
+test("packing checks compressed kernels and individual ZIP members, including nested content", t => {
+  const { directory: stage } = fixture(t);
+  const file = join(stage, "artifact");
+  const leak = Buffer.from("/home/operator/workspace/".repeat(20));
+  function zip(data) {
+    const archive = new AdmZip();
+    archive.addFile("first.d.ts", Buffer.from("export {};"));
+    archive.addFile("second.d.ts", data);
+    return archive.toBuffer();
+  }
+  for (const bytes of [gzipSync(leak), zip(leak), zip(gzipSync(leak))]) {
+    assert.ok(!bytes.includes(leak.subarray(0, 14)));
+    writeFileSync(file, bytes);
+    assert.throws(() => checkPackagePaths(stage), /Machine-specific path or network address in artifact!/);
+  }
+  const named = new AdmZip();
+  named.addFile("private-name.txt", leak);
+  writeFileSync(file, named.toBuffer());
+  assert.throws(() => checkPackagePaths(stage), { message: "Machine-specific path or network address in artifact!entry-0" });
+  writeFileSync(file, Buffer.from([0x1f, 0x8b]));
+  assert.throws(() => checkPackagePaths(stage), /Cannot decode package content in artifact/);
+  writeFileSync(file, zip(gzipSync("10.0.2.15")));
+  checkPackagePaths(stage);
+  symlinkSync(file, join(stage, "link"));
+  assert.throws(() => checkPackagePaths(stage), /Expected regular package file at link/);
+});
+
+test("packing checks boot files embedded in raw and gzipped Wasm kernels", t => {
+  const { directory: stage } = fixture(t);
+  const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
+  const clean = gzipSync("guest");
+  const leak = gzipSync("/home/operator/workspace");
+  const file = join(stage, "kernel");
+  writeFileSync(file, bundle(wasm, clean, { datadisk: clean }).bytes);
+  checkPackagePaths(stage);
+  writeFileSync(file, bundle(wasm, leak).bytes);
+  assert.throws(() => checkPackagePaths(stage), /Machine-specific .*kernel!unkernel.initrd/);
+  writeFileSync(file, gzipSync(bundle(wasm, clean, { datadisk: leak }).bytes));
+  assert.throws(() => checkPackagePaths(stage), /Machine-specific .*kernel!payload!unkernel.datadisk/);
 });

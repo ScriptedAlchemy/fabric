@@ -95,12 +95,18 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   const other = offers.find(view => view !== holder);
   assert.deepEqual(holder.offer.roots.cached, [root.sha256]);
   assert.deepEqual(other.offer.roots.cached, []);
-  const ranked = [{ ...holder, offer: { ...holder.offer, freeSlots: 1 } }, other];
+  // Compare cache locality with enough idle CPU on both providers.
+  const ranked = [
+    { ...holder, offer: { ...holder.offer, freeSlots: 1, hostCpuPercent: 0 } },
+    { ...other, offer: { ...other.offer, hostCpuPercent: 0 } },
+  ];
   assert.equal(placeFleetJob(guest(root), ranked)?.view.capabilities.id, cold.provider.id);
   const tooLarge = { ...root, archiveBytes: 64 * 2 ** 30, imageBytes: 64 * 2 ** 30 };
   assert.equal(placeFleetJob(guest(tooLarge, { kind: "provider", id: other.capabilities.id }), ranked), undefined);
 
-  const warm = await cluster.run(["run", "--no-project", "--preset", "fleet", "--root", second, "--", "sh", "-c",
+  // Cache reuse and cancellation need the warmed image even if the host load changes.
+  const target = { kind: "provider", id: cold.provider.id };
+  const warm = await cluster.run(["run", "--no-project", "--on", cold.provider.name, "--root", second, "--", "sh", "-c",
     "test ! -e /work/overlay-write && tool"]);
   assert.equal(warm.stdout, "tool ran\n");
   assert.doesNotMatch(warm.stderr, /received .*root archive bytes/);
@@ -111,7 +117,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.deepEqual(await readdir(rootPath(cluster, other.capabilities.name)), []);
 
   // A caller with a different build-space estimate still identifies the existing image by digest.
-  const [verified] = await pool.schedule([guest({ ...root, imageBytes: root.imageBytes + 4096 })], {
+  const [verified] = await pool.schedule([guest({ ...root, imageBytes: root.imageBytes + 4096 }, target)], {
     signal: t.signal, rootArchive() { assert.fail("a warm provider must not request the body"); },
   });
   assert.equal(verified.outcome.status, "done", JSON.stringify(verified));
@@ -119,7 +125,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
 
   const abort = new AbortController();
   const stopped = new Error("caller cancelled the root guest");
-  const cancelled = pool.schedule([{ ...guest(root), command: "sleep", args: ["30"] }], {
+  const cancelled = pool.schedule([{ ...guest(root, target), command: "sleep", args: ["30"] }], {
     signal: AbortSignal.any([t.signal, abort.signal]),
     rootArchive() { assert.fail("a warm provider must not request the body"); },
     onEvent(_index, event) { if (event.type === "booted") abort.abort(stopped); },

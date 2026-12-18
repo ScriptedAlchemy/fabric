@@ -153,7 +153,7 @@ export async function measureSpeedHost(id: string, sizeMiB: number, signal: Abor
         continue;
       }
       // Write in chunks until the size is reached or the time is spent, and report the bytes written.
-      // A probe cannot size the write: on 2026-12-08 the Acer's disk took a 64 MiB probe at full speed and then
+      // A probe cannot size the write: on 2026-12-08 the test disk took a 64 MiB probe at full speed and then
       // spent over 60 seconds on the 2 GiB that followed, while other work used the disk.
       const chunk = Math.min(diskChunkMiB, sizeMiB);
       const writeChunk = async (first: boolean) => {
