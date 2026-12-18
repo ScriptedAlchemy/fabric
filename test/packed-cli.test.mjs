@@ -36,6 +36,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.ok(paths.has(bin));
   for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
     "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md",
+    "remote/bazel/manifest.json", "remote/bazel/darwin-arm64", "remote/bazel/darwin-x64", "remote/bazel/linux-arm64", "remote/bazel/linux-x64",
     "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json"]) {
     assert.ok(paths.has(file), file);
   }
@@ -155,6 +156,9 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(readFileSync(join(projectCache, ".gitignore"), "utf8"), "*\n");
   assert.match(readFileSync(join(projectCache, "CACHEDIR.TAG"), "utf8"), /^Signature: /);
 
+  const bazel = call("bazel", "--socket", "relative.sock");
+  assert.notEqual(bazel.status, 0);
+  assert.match(bazel.stderr, /absolute.*path/);
   const doctor = call("doctor");
   assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout);
   assert.match(doctor.stdout, /from the installed package at .*node_modules\/@fabric\/cli\n/);

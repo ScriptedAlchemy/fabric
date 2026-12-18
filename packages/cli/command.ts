@@ -80,7 +80,7 @@ const synopsis = `Usage
 ${bindgenUsage}
   fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]
-  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL
   fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
   fabric dev [NAME] [--setup | --prepare] [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]
@@ -117,6 +117,7 @@ ${environmentUsage}
   fabric open [--build-dir DIR] [--no-browser]
   ${shareUsage}
   fabric unshare NAME
+  fabric bazel --socket PATH [--jobs N] [--root ARCHIVE.tar] [--platform PLATFORM] [--cpus N] [--memory-mib N]
 ${benchUsage}
 ${shellUsage}
 ${membershipUsage}
@@ -124,6 +125,7 @@ ${serviceUsage}
   fabric --help`;
 
 const guides: Record<string, string> = {
+  bazel: "Serve Bazel remote execution on an absolute socket path in a private directory. Only trusted local clients should have access. The action cache lasts until shutdown.",
   build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
   tasks: "List static task metadata from enrolled providers without executing task JavaScript. Supply a trusted release pin via --pin or FABRIC_PIN.",
   bindgen: "Generate fabric.generated.ts with enrolled provider and workspace names. Supply one trusted --pin to add tasks and application contracts. --out changes the file name. --check checks for missing or stale bindings without writing files. Calls still require live approval and explicit workspace or project grants.",
@@ -165,7 +167,8 @@ Direct networking cannot use --auto. With --on NAME that provider must opt in wi
 A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 --auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
 --local stays here. --on pins one provider. --distributed runs a span across ready providers.
-Before a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Only fabric shell uses a trusted host workspace.
+--span -- pnpm test splits independent Vitest 5 files and cases using the last successful run. It shares this project read-only with eligible native providers unless you use --no-project with a prepared --root or --image.
+For other runs with a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Only fabric shell uses a trusted host workspace.
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
 fleet picks a ready enrolled provider with room for the guest. That provider runs it in its native VM
@@ -386,7 +389,10 @@ async function main([command, ...args]: string[]) {
     process.stdout.write(onboardingHelp);
     return 0;
   }
-  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  if (process.env.FABRIC_BAZEL_VERSION && process.env.FABRIC_BAZEL_VERSION !== (await import("./src/build-dir.ts")).version) {
+    throw new Error("Fabric changed during a Bazel session. Restart fabric bazel.");
+  }
+  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "bazel", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (topic === "all" && args.length === 1) {
@@ -445,6 +451,7 @@ async function main([command, ...args]: string[]) {
   if (command === "share") return (await import("./src/share.ts")).shareCommand(args);
   if (command === "unshare") return (await import("./src/share.ts")).unshareCommand(args);
   if (command === "shell") return (await import("./src/shell.ts")).shellCommand(args);
+  if (command === "bazel") return withJobSignals(async signal => (await import("./src/bazel.ts")).serveBazel(args, signal));
   if (command === "bench") return bench(args);
   if (command === "service") return (await import("./src/service.ts")).serviceCommand(args);
   if (membershipCommands.some(entry => entry === command)) return (await import("./src/membership.ts")).membershipCommand(command, args);

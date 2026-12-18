@@ -21,16 +21,39 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 | `fabric run --on beta sh check.sh` | One ready provider named beta. You can also give its full ID. |
 | `fabric run --preset fleet sh check.sh` | A provider with compatible capacity, possibly this one. |
 | `fabric run --distributed sh check.sh` | A [Span](span.md) across ready providers. Requires at least two. Eligible child processes can run on other members. |
+| `fabric run --span -- pnpm test` | [Split independent Vitest files and cases](#split-vitest-tests-across-providers) across Span members. |
 | `fabric run --auto sh check.sh` | Decide from this project's recent job history and current offers. |
 | `fabric run --requires arm,host=linux sh check.sh` | A ready provider that matches every [requirement term](placement.md#requirement-terms). |
 
 `fabric on arm -- COMMAND` takes the same terms without mounting the project. If no ready provider matches, the command stops before sharing anything. [Choose a machine](placement.md) lists the terms and what to check when nothing matches.
 
-A distributed command starts once. A single process sees its own guest's CPUs. To give the scheduler parallel work, run independent commands concurrently in the script. Use `--cpus` and `--memory-mib` to set each guest's size. [Sizing and backend limits](reference.md#four-presets) apply. Use `fabric span --provider NAME` with explicit exports to limit the set of members.
+With `--distributed`, the command starts once. A single process sees its own guest's CPUs. To give the scheduler parallel work, run independent commands concurrently in the script. Use `--cpus` and `--memory-mib` to set each guest's size. [Sizing and backend limits](reference.md#four-presets) apply. Use `fabric span --provider NAME` with explicit exports to limit the set of members.
 
-With `--auto`, Fabric first needs a successful local result. If the most recent matching run has an unknown or lost outcome, the next automatic run stays local. Check the earlier run for side effects before submitting another command. On a later invocation it checks available slots, CPU, guest RAM budget, memory headroom and backends. It can try distribution across the compatible providers and share the project with them. An incompatible or busy member can sit out. It compares elapsed times including startup from up to five recent runs of each kind, using successful results. The key covers the project path, command, arguments, requested resources, guest options, image reference and network choice. It does not fingerprint your source tree or the contents behind a mutable tag. After a failed distributed attempt or one without remote work it stays local until you explicitly try distribution again. No command is repeated for calibration. Use `fabric explain JOB` to see the decision.
+With `--auto`, Fabric first needs a successful local result. If the most recent matching run has an unknown or lost outcome, the next automatic run stays local. Check the earlier run for side effects before submitting another command. On a later invocation it checks available slots, CPU, guest RAM budget, memory headroom and backends. It can try distribution across the compatible providers and share the project with them. An incompatible or busy member can sit out. It compares the median elapsed time including startup for local runs and each available provider count, using up to five recent successful runs per choice. Ties favor local execution, then fewer providers. After three more comparable completions, Fabric can try a smaller unmeasured group on a later invocation. When only a subset is needed, it favors idle CPU capacity. Explicit `--span` Vitest runs learn their own timings separately. The key covers the project path, command, arguments, requested resources, guest options, image reference and network choice. It does not fingerprint your source tree or the contents behind a mutable tag. After a failed distributed attempt or one without remote work it stays local until you explicitly try distribution again. No command is repeated for calibration. Use `fabric explain JOB` to see the decision.
 
 Use `fabric run --project . --no-profile -- COMMAND` to mount the directory without reading `fabric.ts` or inferring a toolchain image. Choose the runtime explicitly if the stock guest lacks your tools. [Remote tasks](remote-tasks.md) use this mode when granted project files.
+
+### Split Vitest tests across providers
+
+Use `--span` only if both test files and individual cases can run independently. Fabric relies on you to check this. Each member can load the same module and repeat its setup and teardown. If tests depend on order, reset a shared database, or write the same files, use `fabric run --distributed pnpm test` to start the suite once. Span distributes test processes across guests. It cannot split a computation across GPUs.
+
+Prepare pnpm and the project's Linux dependencies before the run. The package must use Vitest 5 with the exact `test` script `vitest run` and no `pretest` or `posttest` hooks. Use `pnpm test` or `corepack pnpm test` without arguments. Omit `--stdin` and `--mount`. Fabric reserves `FABRIC_*`, `VITEST*`, `NODE_OPTIONS`, `CI`, and `TMPDIR` and rejects `--env` overrides for them.
+
+By default, `--span` shares the current directory read-only with all eligible members before test discovery. Use `--project DIR` to choose another directory. Each shard copies the working directory to its own guest disk. Its writes disappear at exit. Leave enough space for two copies per member if a file splits by case.
+
+```sh
+fabric run --span --project . -- pnpm test
+```
+
+To run without sharing the live directory, prepare a [root filesystem archive](operators/images-and-roots.md) with Node, pnpm, the project, and its dependencies. Set `--cwd` to the package directory inside the guest.
+
+```sh
+fabric run --span --no-project --root project.tar --cwd /app -- pnpm test
+```
+
+Fabric first assigns whole files to members. On later runs, Fabric uses timings from the latest successful matching job to decide whether to split the slowest file by case. It keeps files whole if the file list changes or the recorded case names or line numbers are ambiguous.
+
+If discovery fails or fewer than two files qualify, Fabric stops before running tests. Vitest runs in CI mode with snapshot updates and pnpm’s automatic dependency installation disabled. A failed shard or a missing, duplicate, or mismatched result fails the job. After launch, Fabric never retries the tests.
 
 ## Choose providers for a repository
 
@@ -154,3 +177,24 @@ A new independent distributed command also starts one bounded sweep for `span-ru
 ## Keep existing scripts
 
 For a project command, put program arguments after the program name, as in `fabric run npm test -- --runInBand`. If you need a leading separator, choose access explicitly with `fabric run --project . -- npm test` or `fabric run --no-project -- uname -sm`. The portable preset and explicit mounts already omit the automatic project mount. Every run records a job, including commands with a leading separator. Add `--project DIR` to request one. Use `--no-project` for a tracked job without the project. [Trusted workspace shells](operators/workspace-shell.md) run as the provider's OS user and require separate approval. `fabric env shell NAME` opens a guest terminal.
+
+## Run Bazel actions on Fabric
+
+Keep Bazel in charge of the build graph. A local helper accepts Remote Execution API v2 requests over a private Unix socket and submits each cache miss to an enrolled Linux guest. Run the helper outside your project and Fabric home. Choose a short path on a disk with room for the inputs, outputs and cache.
+
+```sh
+session=$(mktemp -d /tmp/fabric-bazel.XXXXXXXX)
+fabric bazel --socket "$session/exec.sock" --jobs 2
+```
+
+Use a disk-backed directory in place of `/tmp` on hosts where it is a memory filesystem. In another terminal set `socket` to the absolute path printed after `unix:`. From a project with Linux-compatible actions, run
+
+```sh
+bazel build --remote_executor="unix:$socket" --remote_cache="unix:$socket" \
+  --remote_instance_name= --noremote_cache_compression --remote_retries=0 \
+  --noremote_local_fallback --spawn_strategy=remote //:target
+```
+
+Only trusted local clients should have access. The helper creates a private writable project per action. Each guest needs the requested executable and any tools the action does not upload. Use `--root ARCHIVE.tar --platform linux/arm64` for a prepared ARM64 guest root. The action timeout includes staging and admission. A lost action has no confirmed exit. Check Fabric job history before retrying.
+
+The helper accepts SHA-256 blobs up to 64 MiB each, an empty instance name and uncompressed transfers. It rejects symlink inputs and outputs and platform requirements other than `OSFamily=linux`. Use the existing executor for incompatible actions. Stopping the helper removes its temporary cache. A checkout with Bazel 9 can verify a real action and cache hit with `node scripts/bazel-smoke.mjs "$socket"`.

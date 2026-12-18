@@ -14,6 +14,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { describe, openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
+import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
@@ -233,13 +234,18 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
 
 /** Run the request's command on a span opened for it, and close the span when the command exits. */
 export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, processLabel, ...io }: FleetSpanIo): Promise<SpanResult & { cleanup?: string }> {
+  request: GuestRequest, options: FleetSpanOptions & { vitest?: VitestRun }, { signal, diagnostic, processLabel, ...io }: FleetSpanIo): Promise<SpanResult & { cleanup?: string }> {
   const span = await openFleetSpan(fleet, binaries, providers, origin, request, options,
     { signal, ...(diagnostic && { diagnostic }), ...(processLabel && { processLabel }) });
-  const [ran, report] = await Promise.allSettled([span.run(rootCommand(request), io), span.close()]);
+  const command = rootCommand(request);
+  const run = options.vitest
+    ? runVitest(span, command, io, options.vitest)
+    : span.run(command, io).then(result => result.exit);
+  const close = () => span.close();
+  const [ran, report] = await Promise.allSettled([run, options.vitest ? run.then(close, close) : close()]);
   if (ran.status === "rejected") throw ran.reason;
   if (report.status === "rejected") throw report.reason;
-  return { exit: report.value.error ? { error: report.value.error } : ran.value.exit, ...report.value };
+  return { exit: report.value.error ? { error: report.value.error } : ran.value, ...report.value };
 }
 
 export async function spanCommand(args: string[], help: () => void) {

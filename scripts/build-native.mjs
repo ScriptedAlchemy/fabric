@@ -28,6 +28,7 @@ if (!existsSync(join(dist, "node/mf-manifest.json"))) {
   throw new Error(`Build the federation remote into ${dist} first`);
 }
 if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-span.mjs"), dist], { stdio: "inherit" });
+if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-bazel.mjs"), dist], { stdio: "inherit" });
 mkdirSync(out, { recursive: true });
 
 // The helper needs the verbs and connection-manager development files. For OpenSSL it needs only the runtime

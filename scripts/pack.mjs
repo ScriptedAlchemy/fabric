@@ -171,7 +171,7 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
   const cliBundle = "dist/cli/main.mjs";
   if (packages.includes("cli")) {
     requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
-    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/linux-arm64/mix-work", "span/linux-arm64/span-stub", "span/linux-arm64/span-start", "span/manifest.json"]) requireFile(join(buildDir, file), "Run npm run build first.");
+    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/linux-arm64/mix-work", "span/linux-arm64/span-stub", "span/linux-arm64/span-start", "span/manifest.json", "bazel/manifest.json", "bazel/darwin-arm64", "bazel/darwin-x64", "bazel/linux-arm64", "bazel/linux-x64"]) requireFile(join(buildDir, file), "Run npm run build first.");
   }
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
@@ -203,6 +203,7 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",
         });
+        cpSync(join(buildDir, "bazel"), join(stage, "remote/bazel"), { recursive: true });
         cpSync(join(buildDir, "span"), join(stage, "remote/span"), { recursive: true });
         // The kernels' licences and source pointer travel with them.
         for (const notice of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) {

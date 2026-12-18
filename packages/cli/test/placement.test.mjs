@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { digest, nativeBackend, offer, providerCapabilities, publisherId } from "../../contract/test/fixtures.ts";
-import { automaticPlacement, eligibleMembers, preferSpan } from "../src/placement.ts";
+import { automaticPlacement, automaticProjectPlacement, eligibleMembers, preferSpan } from "../src/placement.ts";
 import { hostCpuSampler } from "../src/host-cpu.ts";
 import { jobHighlights, localBaseline, refusalSummary, summarizeSpan } from "../src/job-summary.ts";
 import { spanFailure, spanGuest } from "../src/fleet.ts";
@@ -160,18 +160,97 @@ test("automatic AMD64 image or root placement refuses ARM64 distribution before 
   assert.match(choice.reason, /Native Span agents require an ARM64 guest/);
 });
 
+function provider(name, changes = {}) {
+  const id = "SHA256:" + name[0].repeat(64);
+  return { state: "ready", capabilities: { ...providerCapabilities, name, id }, offer: { ...offer, provider: id, ...changes } };
+}
+
+const localTiming = { id: "local", workload: "w", mode: "local", state: "succeeded", started: 0, finished: 100 };
+const smallGuest = { cpus: 2, memoryMiB: 512 };
+
+function spanTiming(width, elapsed, finished, changes = {}) {
+  const members = "abcdef".slice(0, width).split("").map(name => ({
+    provider: { name, id: provider(name).capabilities.id }, processes: 1,
+    timings: { admissionMs: 0, guest: { queuedMs: 0, bootMs: 0, execMs: 1, stopMs: 0 } },
+  }));
+  return { id: `span-${finished}`, workload: "w", mode: "span", state: "succeeded", exitCode: 0,
+    started: finished - elapsed, finished, remoteProcesses: width - 1,
+    receipt: { kind: "span", members, exit: { status: 0 } },
+    distribution: { providers: width, usedProviders: width, originProcesses: 1,
+      remoteProcesses: width - 1, successfulRemoteProcesses: width - 1 }, ...changes };
+}
+
+test("automatic placement compares separate medians and chooses the idlest eligible members", async () => {
+  const alpha = provider("alpha", { hostCpuPercent: 85 });
+  const beta = provider("beta", { freeCores: 6, hostCpuPercent: 10 });
+  const charlie = provider("charlie", { hostCpuPercent: 20 });
+  const dead = provider("delta", { freeSlots: 0, hostCpuPercent: 0 });
+  const jobs = [localTiming, spanTiming(2, 40, 200), spanTiming(2, 70, 400), spanTiming(2, 900, 1000),
+    spanTiming(3, 80, 1100), spanTiming(3, 1, 1200, { workload: "another-command" }),
+    spanTiming(3, 1, 1300, { receipt: { kind: "span", members: [] } }),
+    spanTiming(3, 1, 1400, { receipt: undefined })];
+  const choice = await automaticPlacement(jobs, "w", smallGuest, false, undefined, async () => [alpha, dead, beta, charlie]);
+  assert.deepEqual(choice.members?.map(member => member.name), ["charlie", "beta"]);
+  assert.match(choice.reason, /70 ms with 2 providers, 80 ms with 3 providers/);
+});
+
+test("automatic placement picks the fastest measured width that can run and keeps local on ties", async () => {
+  const views = [provider("alpha"), provider("beta"), provider("charlie")];
+  const choose = (jobs, count) => automaticPlacement(jobs, "w", smallGuest, false, undefined, async () => views.slice(0, count));
+  const three = spanTiming(3, 45, 300);
+  const two = spanTiming(2, 80, 200);
+  assert.equal((await choose([localTiming, two, three], 3)).members?.length, 3);
+  assert.equal((await choose([localTiming, two, three], 2)).members?.length, 2);
+  assert.equal((await choose([localTiming, three], 2)).members, undefined);
+  assert.equal((await choose([localTiming, two, spanTiming(3, 80, 300)], 3)).members?.length, 2);
+  assert.equal((await choose([localTiming, spanTiming(2, 100, 200)], 3)).members, undefined);
+});
+
+test("automatic placement spaces trials of smaller unmeasured widths across later invocations", async () => {
+  const providers = async () => [provider("alpha"), provider("beta"), provider("charlie"), provider("delta")];
+  const choose = jobs => automaticPlacement(jobs, "w", smallGuest, false, undefined, providers);
+  const moreLocal = (finished, changes = {}) => ({ ...localTiming, finished, started: finished - 100, ...changes });
+  const jobs = [localTiming];
+  assert.equal((await choose(jobs)).members?.length, 4);
+
+  jobs.push(spanTiming(4, 150, 300), moreLocal(500), moreLocal(700));
+  assert.equal((await choose([...jobs, moreLocal(900, { state: "failed" })])).members, undefined);
+  jobs.push(moreLocal(900));
+  const trial = await choose(jobs);
+  assert.equal(trial.members?.length, 2);
+  assert.match(trial.reason, /unmeasured 2-provider Span/);
+  assert.equal((await choose([...jobs, { ...spanTiming(2, 1, 950), state: "running", finished: undefined }])).members, undefined);
+  assert.equal((await choose([...jobs, spanTiming(2, 1, 950, { receipt: { kind: "span", members: [] } })])).members, undefined);
+
+  jobs.push(spanTiming(2, 85, 1100), spanTiming(2, 80, 1300), spanTiming(2, 90, 1500));
+  assert.equal((await choose(jobs)).members?.length, 2);
+  jobs.push(spanTiming(2, 85, 1700));
+  assert.equal((await choose(jobs)).members?.length, 3);
+  const lastTrial = spanTiming(3, 250, 2000);
+  assert.equal((await choose([...jobs, lastTrial])).members?.length, 2);
+  for (const state of ["failed", "unknown", "lost"]) {
+    assert.equal((await choose([...jobs, { ...lastTrial, state }])).members, undefined);
+  }
+});
+
+test("project automatic placement needs permission for an adaptive Span", async () => {
+  const providers = async () => [provider("alpha"), provider("beta"), provider("charlie")];
+  const jobs = [localTiming, spanTiming(2, 80, 200)];
+  const choose = allowSpan => automaticProjectPlacement(jobs, "w", smallGuest, { native: false, allowSpan }, providers);
+  assert.equal((await choose(false)).mode, "fleet");
+  const selected = await choose(true);
+  assert.equal(selected.mode, "span");
+  assert.equal(selected.members.length, 2);
+});
+
 test("automatic placement selects only providers that can admit the guest", () => {
-  const ready = (name, changes = {}) => {
-    const id = "SHA256:" + name[0].repeat(64);
-    return { state: "ready", capabilities: { ...providerCapabilities, name, id }, offer: { ...offer, provider: id, ...changes } };
-  };
-  const fleet = [ready("beta"), ready("delta", { freeSlots: 0 }), ready("alpha"),
-    ready("charlie", { freeMemoryMiB: 1 }), ready("echo", { freeCores: 1 }), { state: "unreachable" }];
+  const fleet = [provider("beta"), provider("delta", { freeSlots: 0 }), provider("alpha"),
+    provider("charlie", { freeMemoryMiB: 1 }), provider("echo", { freeCores: 1 }), { state: "unreachable" }];
   const size = { cpus: 2, memoryMiB: 512 };
   assert.deepEqual(eligibleMembers(fleet, size, false).map(view => view.capabilities.name), ["alpha", "beta"]);
   assert.deepEqual(eligibleMembers(fleet, size, true), []);
   assert.deepEqual(eligibleMembers(fleet, { memoryMiB: 4096 }, false), []);
-  const blocked = ready("bravo");
+  const blocked = provider("bravo");
   blocked.capabilities.backends = [...providerCapabilities.backends, nativeBackend];
   assert.deepEqual(eligibleMembers([blocked], size, false), [blocked]);
   blocked.capabilities.nativeAdmissionRefusal = "Cannot allocate work disks.";
