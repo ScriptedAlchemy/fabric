@@ -59,14 +59,14 @@ test.skipIf(Boolean(unavailable))("generated bindings follow workspace ownership
     compilerOptions: { module: "NodeNext", allowImportingTsExtensions: true, noEmit: true }, files: ["editor.mts"],
   }));
   const { stdout } = await run("--input-type=module", "-e", `
-    import { API } from "typescript/unstable/sync";
+    import { API } from "typescript/sync";
     import { resolve } from "node:path";
     const api = new API();
     try {
-      using snapshot = api.updateSnapshot({ openProjects: [resolve("tsconfig.json")] });
-      const { checker } = snapshot.getProjects()[0];
+      using snapshot = api.createSnapshot({ openProjects: [resolve("tsconfig.json")] });
+      const { languageService } = snapshot.getProjects()[0];
       console.log(JSON.stringify(Array.from(${JSON.stringify(snippet)}.matchAll(/""/g), match =>
-        checker.getCompletionsAtPosition(resolve("editor.mts"), match.index + 1)?.entries.map(e => e.name).sort())));
+        languageService.getCompletionsAtPosition(resolve("editor.mts"), match.index + 1)?.entries.map(e => e.name).sort())));
     } finally { api.close(); }
   `);
   assert.deepEqual(JSON.parse(stdout), [["repo.echo"], ["training"], ["training"], ["fleet-1", "fleet-2", "fleet-3"]]);
