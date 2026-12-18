@@ -6,17 +6,18 @@
 
 ## First run
 
-Install a [pkg.pr.new canary](docs/setup.md#install-a-pkgprnew-canary) with Node.js 24.20 or newer.
+Use Node.js 24.20 or newer. This installs a verified [pkg.pr.new canary](docs/setup.md#install-a-pkgprnew-canary) by its full commit SHA. Use a newer SHA from a successful preview job when one exists.
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
+COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
 fabric doctor
-fabric run --no-project uname -sm
+fabric run --preset portable --no-project -- uname -sm
 fabric logs last
 fabric explain last
 ```
 
-`doctor` lists the guests this machine can boot. The run prints Linux and the guest architecture without sharing any files or enrolling a machine. `logs` and `explain` show the saved output and where the job ran.
+`doctor` lists the guests this machine can boot. The run boots the Wasm guest and prints `Linux aarch64` without sharing any files or enrolling a machine. `logs` and `explain` show the saved output and where the job ran. The canary ships the Wasm kernels, so this works on any macOS or Linux host with that Node. Docker images and custom roots need [native VM support](docs/setup.md#enable-native-project-images).
 
 To work with files, preview the guest's access first. The second command gives the guest write access to the current directory at `/workspace`.
 
@@ -283,15 +284,16 @@ Span demo passed on native-vm guests.
 
 ## Install
 
-The [setup guide](docs/setup.md) covers global and managed installs, local tarballs and native VM support. To use Fabric from a Node project, choose the full commit SHA from a successful preview and run:
+The [setup guide](docs/setup.md) covers global and managed installs, updates and native VM support. To use Fabric from one Node project, install the same canary without `-g`:
 
 ```sh
+COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
 npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
 npx fabric doctor
-npx fabric run --preset portable -- uname -sm
+npx fabric run --preset portable --no-project -- uname -sm
 ```
 
-The last command prints `Linux aarch64`. [Build the tarballs or use a preview](RELEASING.md) · [Build from source](docs/reference.md#build-from-source)
+The last command prints `Linux aarch64`. [What a canary ships](RELEASING.md#what-runs-from-an-installed-package) · [Offline tarballs](RELEASING.md#make-the-tarballs) · [Build from source](docs/reference.md#build-from-source)
 
 ### The library
 

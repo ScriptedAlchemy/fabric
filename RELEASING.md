@@ -2,7 +2,8 @@
 
 Fabric publishes commit canaries through [pkg.pr.new](https://pkg.pr.new).
 Use the [installation instructions](docs/setup.md#install-a-pkgprnew-canary)
-with a verified SHA from the workflow summary.
+with a verified SHA from the workflow summary. Local tarballs remain for offline
+installs and for the tests below.
 
 ## Temporary install URL
 
@@ -19,7 +20,22 @@ It runs alongside the full test jobs. CI restores the compressed Wasm pair in
 `.github/kernel` only when the source input digest matches. It verifies both
 uncompressed files against `SHA256SUMS`. Changed inputs use the source build.
 
-Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves them and the Sigstore bundle as the `preview-checksums` workflow artifact. It installs the published CLI in an empty directory and boots a portable Linux guest before reporting the link.
+Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves `SHA256SUMS` and the Sigstore bundle as the `preview-checksums` workflow artifact. It downloads all eight published tarballs, checks them against `SHA256SUMS`, installs the CLI globally in an empty prefix and boots a portable Linux guest before reporting the link.
+
+To check a canary yourself, download the `preview-checksums` artifact of that run into an empty directory, verify the signature and fetch the tarballs under the names that `SHA256SUMS` lists.
+
+```sh
+gh run download RUN_ID --repo ScriptedAlchemy/fabric --name preview-checksums
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/ScriptedAlchemy/fabric/.github/workflows/unkernel.yml@refs/heads/main" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+for name in application bench cli client contract guest peer provider; do
+  curl -fsSL -o "fabric-$name-0.0.0-preview.$COMMIT.tgz" "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/$name@$COMMIT"
+done
+sha256sum --check SHA256SUMS
+```
+
+On macOS use `shasum -a 256 --check SHA256SUMS`.
 
 ## What a release contains
 
@@ -55,14 +71,23 @@ Module Federation tree-shakes a shared dependency when the installed package set
 
 The preview job verifies a global installation, runs `fabric doctor` and boots a portable Linux guest.
 
-Not shipped as prebuilt binaries or images, and how to get them today:
+`@fabric/cli` ships these prebuilt binaries. Fabric checks the Span and Bazel binaries against their SHA-256 manifests before it runs them.
 
-- **Native setup sources.** `@fabric/cli` ships the source inputs under `setup/` for the per-host native VM image, the macOS ARM64 virtualization helper and its scripts. Installing with `--native` builds them from that packaged tree without a source checkout; `--native-from CHECKOUT` uses a trusted checkout override whose commit must match the release commit. The [setup guide](docs/setup.md#enable-native-project-images) covers both options and leaves the portable Wasm default unchanged.
-- **The native VM helper (`unkernel-vz`, macOS ARM64).** It is built per host and signed ad hoc with the virtualization entitlement, so no tarball contains a prebuilt helper. `--native` builds it from the installed package's `setup/` tree; in a checkout `npm run build` builds it too.
-- **The RoCEv2 helper (Linux ARM64).** `npm run build` includes it when `pkg-config` finds the libibverbs and librdmacm development files. OpenSSL needs only its runtime library, `libcrypto.so.3`: without the development package the helper declares what it uses. `fabric doctor` says whether the transfer is ready and on which addresses. The provider needs access to an active RoCEv2 interface, a `FABRIC_HOME` on a disk filesystem and a locked-memory limit of at least 132 MiB for each link. The helper refuses to receive into a memory filesystem. The fleet uses its pinned TLS archive path wherever the helper is unavailable.
-- **The reference Linux image for the native VM.** `--native` builds it per host from the installed package's `setup/` tree; in a checkout, `scripts/build-native-vm-image.sh arm64` builds it with Docker, taking a few minutes. On Linux the hypervisor is the system QEMU with KVM.
+- **Wasm kernels** `unkernel.wasm`, `unkernel-memory64.wasm` and `unkernel-smp.wasm.gz` in `remote/node`. They run the portable guest on any macOS or Linux host with Node.js 24.20 or newer.
+- **Span guest programs** `fabric-span`, `span-stub`, `span-start` and `mix-work` in `remote/span/linux-arm64`. They run inside ARM64 Linux guests. The host can be any platform that boots such a guest.
+- **The Bazel helper** in `remote/bazel` for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`. `fabric bazel` runs the one for its host.
 
-To use a native VM or helpers from an installed CLI without `--native`, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` (for native helpers) and `FABRIC_NATIVE_IMAGE_DIR` to its `build/native-vm/arm64`. `fabric doctor` prints exactly this when the native VM is unavailable. The macOS path was run once from an installed CLI (`fabric run --no-project --preset local -- uname -sm` reported `native-vm` via `vz`); the Linux path was not run from an installed package.
+### Native components built on the host
+
+`@fabric/cli` ships the source inputs under `setup/` for the per-host native VM image, the macOS ARM64 virtualization helper and the Linux RoCEv2 sources. Installing with `--native` builds the image and, on macOS, the helper from that packaged tree without a source checkout. `--native-from CHECKOUT` uses a trusted checkout whose commit must match the release commit. The [setup guide](docs/setup.md#enable-native-project-images) covers both options and leaves the portable Wasm default unchanged.
+
+- **The reference Linux image for the native VM.** `--native` builds it per host with Docker. In a checkout, `scripts/build-native-vm-image.sh arm64` builds it in a few minutes. On Linux the hypervisor is the system QEMU with KVM. `fabric doctor` on a fresh install reports that the package does not ship this image.
+- **The native VM helper (`unkernel-vz`, macOS ARM64).** It is built per host and signed ad hoc with the virtualization entitlement. `--native` builds it with the Xcode command line tools. In a checkout `npm run build` builds it too.
+- **The RoCEv2 root helper (`fabric-rdma`) and peer addon (`fabric-peer-link.node`), Linux ARM64, optional.** Only `npm run build` in a checkout produces them, when `pkg-config` finds the libibverbs and librdmacm development files. The addon also needs Node's `node_api.h`. OpenSSL needs only its runtime library, `libcrypto.so.3`. `fabric doctor` says whether the transfer is ready and on which addresses. RoCEv2 needs an active RoCEv2 interface, a `FABRIC_HOME` on a disk filesystem and a locked-memory limit of at least 132 MiB for each link. The helper refuses to receive into a memory filesystem.
+
+Without these Linux binaries Fabric uses pinned TLS. Root staging sends a TLS archive, and peer sessions carry file frames over TLS with JavaScript file locks. A provider that finds the addon but lacks `libibverbs.so.1` or `librdmacm.so.1` also falls back to TLS. Any other addon load error stops the provider.
+
+To use an installed CLI with a built checkout at the same commit, set `UNKERNEL_BUILD_DIR` to the checkout's `dist` and `FABRIC_NATIVE_IMAGE_DIR` to its matching image directory, such as `build/native-vm/arm64`. Run `fabric doctor`, then `fabric run --no-project --preset local -- uname -sm`. A native receipt reports `native-vm` with `vz` on macOS or `kvm` on Linux.
 
 `fabric bench browser` and `fabric bench mount` find the installed remote and write their records to the working directory. The browser mode needs Playwright Chromium. The mount mode starts two loopback providers from the same CLI. `test/packed-cli.test.mjs` runs both modes in empty directories against the checkout and the packed CLI. Use `--build-dir` for browser, or `UNKERNEL_BUILD_DIR` for either mode, to select a different build.
 

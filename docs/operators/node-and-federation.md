@@ -2,7 +2,7 @@
 
 Fabric publishes its guest runtime as a Module Federation remote. A Node program loads the remote and boots a guest on its own machine. Use it when your own program, not a shell, decides what runs. Pick [Span](../span.md) when a command's processes should use a second machine.
 
-The output below came from `node-alpha` on December 14, 2026, at Fabric `ab02611f`. That run kept T3 Code in its own work directory, shown here as `~/src/t3code`. You need Node.js 24.20 or newer and a [built checkout](../reference.md#build-from-source), or a project with the Fabric release tarballs installed. The remote's `machine` expose has `run`, `runNativeJob`, `boot` and snapshots, `span` has `openSpan` for a [span from a program](../../demos/span/README.md), and `filesystem` has `openFilesystem`.
+The output below came from `node-alpha` on December 14, 2026, at Fabric `ab02611f`. That run kept T3 Code in its own work directory, shown here as `~/src/t3code`. You need Node.js 24.20 or newer and a [built checkout](../reference.md#build-from-source), or a project with a [Fabric canary](../reference.md#install-fabric) installed. The remote's `machine` expose has `run`, `runNativeJob`, `boot` and snapshots, `span` has `openSpan` for a [span from a program](../../demos/span/README.md), and `filesystem` has `openFilesystem`.
 
 ## Run a command from Node
 

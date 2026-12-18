@@ -99,7 +99,7 @@ Copy this file to the root of your repository as `t3.json`. It is a Vite project
 }
 ```
 
-Each command runs under `sh`, so it works the same when your T3 terminal runs zsh, bash or fish. It needs only `cksum`, `tr` and `cut`, which macOS and Linux both have. With the release tarballs installed in the project instead, replace `${FABRIC:-fabric}` with `${FABRIC:-${T3CODE_PROJECT_ROOT:-.}/node_modules/.bin/fabric}`.
+Each command runs under `sh`, so it works the same when your T3 terminal runs zsh, bash or fish. It needs only `cksum`, `tr` and `cut`, which macOS and Linux both have. With Fabric installed in the project instead of globally, replace `${FABRIC:-fabric}` with `${FABRIC:-${T3CODE_PROJECT_ROOT:-.}/node_modules/.bin/fabric}`.
 
 ### Preview the Vite server
 

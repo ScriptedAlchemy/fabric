@@ -2,7 +2,7 @@
 
 Fabric uses Module Federation in two ways. Fabric's own guest runtime is a Module Federation remote that the CLI and your programs load. A provider can also publish a sealed release, and an enrolled Node program can load one of its modules by name when it needs it. Install the Fabric packages once. Your program can fetch an approved release on demand without installing a package for each tool.
 
-To publish a command without writing a build, use a [task](remote-tasks.md). This page covers published releases first. You need Node.js 24.20 or newer and a [built checkout](reference.md#build-from-source), or the [Fabric release tarballs](reference.md#install-fabric) installed in your project.
+To publish a command without writing a build, use a [task](remote-tasks.md). This page covers published releases first. You need Node.js 24.20 or newer and a [built checkout](reference.md#build-from-source), or a [Fabric canary](reference.md#install-fabric) installed in your project.
 
 ## Pick and run affected tests with a published policy
 

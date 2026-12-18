@@ -6,7 +6,7 @@ The enrollment below ran on two GX10s on December 14, 2026, at Fabric `cd324051`
 
 ## Enroll a second machine
 
-Both machines need the same [Fabric build](../reference.md#build-from-source) with `fabric` on the `PATH`, the host tools in [Before you start](README.md#before-you-start) and a network path to each other. Each also needs the native VM image, which `scripts/build-native-vm-image.sh arm64` builds. Check that `fabric doctor` reports `native-vm` ready on both.
+Both machines need the same Fabric commit, from a [canary](../setup.md#install-a-pkgprnew-canary) or a [build](../reference.md#build-from-source), with `fabric` on the `PATH`, the host tools in [Before you start](README.md#before-you-start) and a network path to each other. Each also needs the native VM image, which a [`--native` install](../setup.md#enable-native-project-images) or `scripts/build-native-vm-image.sh arm64` builds. Check that `fabric doctor` reports `native-vm` ready on both.
 
 Choose a new private `FABRIC_HOME` on each machine. An existing home keeps its enrollment, and a span uses all ready providers by default. Export it in every terminal you open on that machine, including the terminals for `fabric share` and for the jobs you submit. A command with another `FABRIC_HOME` does not reach this provider. On alpha, make the home and start the seed. Leave it running.
 
@@ -76,6 +76,10 @@ These flags on `fabric up` and `fabric join` set what a provider admits:
 - `--max-jobs N` caps concurrent guest and workspace jobs.
 - `--max-runtime 8h` lets a job run for up to eight hours. The default is one hour. Set a whole number of seconds on each provider. The runtime can exceed 24 hours. Mount grants limit when a job can bind a mount, independently of how long the job can run. A shorter job timeout still applies. Check `fabric status` for each provider's limit.
 - `--work-disk-mib N` sizes each native guest's [work disk](../reference.md#work-disks). The provider allocates it before it admits the job. If the disk does not fit, the fleet can try another provider.
+
+Fabric reuses each host memory sample for 250 ms. On Linux it uses `MemAvailable`, capped by the provider's cgroup limit. On macOS it adds free, inactive and purgeable pages from `vm_stat`. macOS can reclaim some cached pages, so free pages alone understate available memory. Check Memory Pressure in Activity Monitor separately. A Mac under pressure can still report guest capacity. Raise the floor to reserve more for other work.
+
+If the sample fails, the provider reports zero headroom and refuses new guest jobs with `Unknown available host memory` until a later sample succeeds. Running guests continue.
 
 ## Remove a machine
 

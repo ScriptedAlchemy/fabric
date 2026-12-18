@@ -5,30 +5,54 @@
 Use Node.js 24.20 or newer. Copy the full 40-character commit SHA from a
 successful [Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml).
 Use a commit you trust. Each Fabric dependency resolves to that same commit.
+The commit below is a verified canary that runs these commands as written.
 
 ```sh
-COMMIT=REPLACE_WITH_FULL_COMMIT_SHA
+COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
 npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
 ```
 
-For a managed installation with a private runtime, use a trusted checkout
-of that commit and run `sh packages/cli/install.sh --preview "$COMMIT"`.
-Choose one installation method per prefix.
+npm puts `fabric` in its global bin directory, which a standard Node
+installation already has on the `PATH`. `doctor` reports `wasm (emulated) ready`
+and the last command prints `Linux aarch64`. To install into one project, drop
+`-g` and run `npx fabric`. The preview job signs `SHA256SUMS` for the eight
+package tarballs. [Check a canary](../RELEASING.md#commit-previews).
 
-In a Fabric checkout with the eight release tarballs in `release/`, run
+The canary ships the Wasm kernels and boots the portable guest on macOS and
+Linux. Native VM images, the macOS virtualization helper and the optional Linux
+RoCEv2 binaries are built on each host. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package).
+
+### Managed installation
+
+The managed installer keeps a private Node runtime for the launcher and the
+per-user service, and `fabric update` replaces it in one step. From a trusted
+checkout of that commit, run
+
+```sh
+sh packages/cli/install.sh --preview "$COMMIT"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Add the `PATH` line to your shell profile. Choose one installation method per
+prefix.
+
+The installer puts the CLI in `~/.local/bin` and its dependencies under `~/.local/lib/fabric-cli`. It keeps a private copy of compatible Node 24.20 or later with WebAssembly JSPI for the launcher and service. If it cannot reuse the host Node and npm, it downloads Node for ARM64 or x86-64 Linux or macOS and checks its archive against the official SHA-256 list over HTTPS. It runs `fabric doctor` before publishing the command. Installation needs network access to fetch missing runtime and npm dependencies. Set `FABRIC_INSTALL_PREFIX` to choose another prefix.
+
+### Offline installation from tarballs
+
+For a host without access to pkg.pr.new, [build the eight release tarballs](../RELEASING.md#make-the-tarballs) and copy them to `release/` in a Fabric checkout. Then run
 
 ```sh
 sh packages/cli/install.sh
 ```
 
-For another release directory, pass `--release /path/to/release`. Keep exactly one tarball per package, all from the same release. To install a published commit, pass `--preview` and the full 40-character commit from its successful preview workflow. With no release directory the installer tries the checkout's current commit. The workflow must have published it. [Build a release or find a preview](../RELEASING.md).
+For another release directory, pass `--release /path/to/release`. Keep exactly one tarball per package, all from the same release. With neither `--release` nor `--preview` and no `release/` directory, the installer tries the checkout's current commit as a preview. The workflow must have published it. npm still fetches third-party dependencies from its registry.
 
-The installer puts the CLI in `~/.local/bin` and its dependencies under `~/.local/lib/fabric-cli`. It keeps a private copy of compatible Node 24.20 or later with WebAssembly JSPI for the launcher and service. If it cannot reuse the host Node and npm, it downloads Node for ARM64 or x86-64 Linux or macOS and checks its archive against the official SHA-256 list over HTTPS. It runs `fabric doctor` before publishing the command. Installation needs network access to fetch missing runtime and npm dependencies. Set `FABRIC_INSTALL_PREFIX` to choose another prefix.
+## Enroll a second machine
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
 fabric init --name alpha
 fabric add beta --name beta
 fabric status
@@ -39,7 +63,7 @@ Here `beta` is an SSH host alias. SSH must already recognize its host key and au
 
 `fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. Both hosts must be able to reach each other's advertised address and port. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
 
-When the SSH target needs Fabric, `add` installs from the installed release directory named by `FABRIC_RELEASE_DIR`, the original local release directory, or the installed commit preview. Keep the release tarballs accessible for future installs, or supply `fabric add beta --release /path/to/release`. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
+When the SSH target needs Fabric, `add` installs from the installed release directory named by `FABRIC_RELEASE_DIR`, the original local release directory, or the installed commit preview. A global canary install counts as a commit preview, and the peer gets a managed installation of the same commit. If you installed from tarballs, keep them accessible for future installs or supply `fabric add beta --release /path/to/release`. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
 
 `add` checks a fresh signature from the peer’s Fabric key and sends a ten-minute, one-use guest invite over the same SSH connection. The peer saves its enrollment, removes its temporary invite and starts its service. Run `fabric status` on the seed to see the available CPUs and the separate limit for one guest. If a machine detects a native backend but cannot allocate work disks, the status also shows the reason. If the connection drops during enrollment, check that status and the peer's `fabric service logs` before trying again. A machine with another enrollment or installed service keeps its configuration. The provider guide covers manual starts, CPU and memory limits, scope approvals, logout behavior and revocation. [Manage providers](operators/providers.md).
 
@@ -86,13 +110,13 @@ Run `fabric status` on both machines. Check that the SSH account uses the same `
 
 ## Enable native project images
 
-The portable installation runs the stock Linux guest in Wasm and is the default. Docker project images and custom root archives need a native VM. Add `--native` during installation to build the native VM image and, on ARM64 macOS, the signed host virtualization helper from the `setup/` source tree packaged inside the installed `@fabric/cli` package. This needs no source checkout:
+The portable installation runs the stock Linux guest in Wasm and is the default. Docker project images and custom root archives need a native VM. A global npm install ships no native VM image. Use the managed installer with `--native` to build the native VM image and, on ARM64 macOS, the signed host virtualization helper from the `setup/` source tree packaged inside the installed `@fabric/cli` package:
 
 ```sh
-sh packages/cli/install.sh --native --release ./release
+sh packages/cli/install.sh --preview "$COMMIT" --native
 ```
 
-For a managed canary, run `sh packages/cli/install.sh --preview "$COMMIT" --native`. To use a trusted checkout instead of the packaged setup tree, pass `--native-from /path/to/checkout`; the checkout's commit must match the installed release commit. The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS it uses Xcode tools to build and sign the host virtualization helper and uses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
+For an offline release directory, run `sh packages/cli/install.sh --native --release ./release`. To use a trusted checkout instead of the packaged setup tree, pass `--native-from /path/to/checkout`. The checkout's commit must match the installed release commit. The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS it uses Xcode tools to build and sign the host virtualization helper and uses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The installer builds no RoCEv2 helper or peer addon on Linux. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
 
 ## Existing installations
 

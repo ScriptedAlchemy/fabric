@@ -109,4 +109,6 @@ Fabric estimates execution time from the median of up to five recent successful 
 
 Live projects, mounts, direct guest networking and Span stay on the primary enrollment. Setting `FABRIC_HOME` limits selection to that home.
 
-The optional `tailnet` field maps enrolled provider IDs to Tailscale host names. Fabric can use an online peer's address when the name has a unique match. The provider still has to authenticate with its enrolled key. Fabric reads Tailscale status without changing your DNS settings.
+The optional `tailnet` field maps enrolled provider IDs to Tailscale host names. Fabric can use an online peer's address when the name has a unique match. The provider still has to authenticate with its enrolled key. Fabric reads Tailscale status without changing your DNS settings. A tailnet address is an extra route beside the provider's enrolled address. When Tailscale stops, goes offline or loses that peer, Fabric drops the extra route and keeps using the enrolled address. The enrollment, grants and saved membership stay as they were.
+
+If the enrolled address itself is on the tailnet, losing Tailscale can hide that provider from `fabric status`. Check the affected home with `FABRIC_HOME=/path/to/home fabric status`. Use `tailscale ping HOST` to check reachability and key expiry. Restore connectivity before issuing any new invite. A provider with saved membership can reconnect with its existing identity.

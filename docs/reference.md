@@ -72,15 +72,18 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 
 ### Install Fabric
 
-With the eight release tarballs in one directory, run these commands in your Node project:
+Install a commit canary from pkg.pr.new by its full SHA. In a Node project, run
 
 ```sh
-npm install /path/to/release/*.tgz
+COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
 npx fabric doctor
-npx fabric run --preset portable -- uname -sm
+npx fabric run --preset portable --no-project -- uname -sm
 ```
 
-The last command prints `Linux aarch64` on stdout and a guest receipt on stderr. The tarballs include the Wasm kernels. For a commit preview, use the single install command in a successful preview job's summary, then run the same two CLI commands. [How to build tarballs and find a verified preview](../RELEASING.md)
+The last command prints `Linux aarch64` on stdout and a guest receipt on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The package includes the Wasm kernels, the ARM64 Span guest programs and the Bazel helpers. Native VM images and host helpers are built on each host. [Setup](setup.md#install-a-pkgprnew-canary) · [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
+
+For a host without access to pkg.pr.new, [build the eight release tarballs](../RELEASING.md#make-the-tarballs) and run `npm install /path/to/release/*.tgz` in the project.
 
 ### The library
 
