@@ -70,12 +70,11 @@ test("an image ID and platform are exported and read once, and a retag or anothe
   assert.equal(retagged.cache, "miss");
   assert.equal(exported.length, 3);
   assert.notEqual(retagged.root.sha256, first.root.sha256);
-  // The retag replaced the earlier ID's entry for this reference and platform. Its leases still read their bytes.
-  assert.equal((await entries()).length, 2);
+  assert.equal((await entries()).length, 3, "the leased archive stays discoverable until cleanup");
   assert.equal(createHash("sha256").update(await readFile(first.archive)).digest("hex"), expected);
   await using again = await prepareContainerArchive(identity("a"), arm, "app:latest", exportArchive, { cacheDir });
-  assert.equal(again.cache, "miss");
-  assert.equal(exported.length, 4);
+  assert.equal(again.cache, "hit");
+  assert.equal(exported.length, 3);
 });
 
 test("concurrent callers share one export", async t => {
@@ -297,4 +296,18 @@ test("an unreadable manifest or an unverified staging identity leaves other entr
   const abandoned = paths.find(path => path.startsWith(replaced.path + ".") && path.endsWith(".unverified"));
   assert.deepEqual(await readFile(join(abandoned, "root.tar")), await readFile(source));
   await lstat(metadata);
+});
+
+test("a superseded archive remains reclaimable after its lease owner dies", async t => {
+  const { cacheDir, source, exportArchive } = await fixture(t);
+  const owner = await archiveOwner(t, cacheDir, source, "a", "pin");
+  await using replacement = await prepareContainerArchive(identity("b"), arm, identity("a"), exportArchive, { cacheDir });
+  await lstat(owner.path);
+  await owner.kill();
+  const home = dirname(cacheDir);
+  const old = (await cachedImages(home)).find(entry => !entry.pinned);
+  assert.ok(old);
+  assert.equal(await removeCachedImage(home, old), true);
+  await assert.rejects(lstat(owner.path), { code: "ENOENT" });
+  await lstat(replacement.archive);
 });

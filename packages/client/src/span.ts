@@ -33,6 +33,7 @@ export interface SpanMemberReceipt {
   onlineCpus?: number;
   backend?: GuestReceipt["backend"];
   network?: GuestReceipt["network"];
+  root?: GuestReceipt["root"];
   /** Bytes the member's guest read and wrote through mounted filesystems, when its receipt reported them. */
   filesystem?: GuestReceipt["filesystem"];
   processes: number;
@@ -820,6 +821,7 @@ export function startSpan(options: SpanOptions): Span {
         const backend = member.receipt?.backend ?? member.backend;
         return { provider: member.provider, ...(member.hello && { member: member.hello.member, onlineCpus: member.hello.cpus }),
           ...(backend && { backend }), ...(receipt?.network !== undefined && { network: receipt.network }),
+          ...(receipt?.root && { root: receipt.root }),
           ...(receipt?.filesystem !== undefined && { filesystem: receipt.filesystem }),
           ...(member.warning && { warning: member.warning }), processes: used.length,
           cpuMs: used.reduce((total, record) => total + (record.userMs ?? 0) + (record.systemMs ?? 0), 0),

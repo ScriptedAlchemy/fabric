@@ -78,7 +78,7 @@ id=$(docker create "$image" true) &&
 	fabric run --no-project --root exported.tar --cpus 1 --memory-mib 512 -- cat /etc/os-release
 ```
 
-The guest printed `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"` and nine more lines. Later runs of the same tar reuse its image by path, size and modification time, and replacing the tar builds a new one. Live `--mount` paths work as with `--image`.
+The guest printed `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"` and nine more lines. Later runs of the same tar reuse its image by path, file identity, link count, size, modification time and change time, and replacing the tar builds a new one. Live `--mount` paths work as with `--image`.
 
 ## Stop and clean up
 

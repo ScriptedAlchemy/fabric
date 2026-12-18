@@ -1143,3 +1143,19 @@ test("the RoCEv2 receiver refuses a destination on a memory filesystem",
     assert.match(refused.reason, /could not be opened on disk/);
     assert.equal((await stat(target)).size, 0, "no payload byte reached the memory filesystem");
   });
+
+test("root offers distinguish cache capacity from reclaimable disk blocks", async t => {
+  const storage = await mkdtemp(join(temporaryDirectory, "fabric-sparse-"));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const file = join(storage, identity);
+  await writeFile(file, "root");
+  await fsp.truncate(file, 16 * MiB);
+  const allocated = (await stat(file)).blocks * 512;
+  let free = MiB;
+  const roots = await openGuestRoots(storage, {}, { floor: 0, cap: 20 * MiB, freeBytes: () => free });
+  assert.equal(roots.offer().stagingBytes, Math.min(20 * MiB, free + allocated));
+  await fsp.link(file, join(storage, "other-link"));
+  assert.equal(roots.offer().stagingBytes, free);
+  free = 50 * MiB;
+  assert.equal(roots.offer().stagingBytes, 20 * MiB);
+});
