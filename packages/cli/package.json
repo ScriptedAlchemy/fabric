@@ -27,6 +27,6 @@
     "@module-federation/node": "2.7.57",
     "@module-federation/runtime-tools": "2.9.7",
     "@rspack/core": "2.3.7",
-    "playwright": "1.66.0"
+    "playwright": "1.66.1"
   }
 }
