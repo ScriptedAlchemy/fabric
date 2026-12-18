@@ -348,6 +348,16 @@ export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "record
   return { state: "unknown", problem: `${exit.error} Check for side effects before retrying.` };
 }
 
+export function recordSpanResult(tracking: Pick<JobContext, "update" | "exited">, result: SpanResult, origin: ProviderId) {
+  const receipt = { kind: "span", members: result.members, exit: result.exit };
+  const failure = spanFailure(result);
+  const status = spanExitCode(result.exit);
+  if (!failure) tracking.exited(status);
+  const summary = summarizeSpan(result, origin);
+  tracking.update({ receipt, ...summary, ...failure });
+  return { receipt, failure, status, distribution: summary.distribution };
+}
+
 export function vitestMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"]) {
   const eligible = eligibleMembers(ready, size, true);
   if (eligible.length >= 2) return eligible;
@@ -414,15 +424,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
         output: (fd, bytes) => (fd === 1 ? stdout : stderr)(bytes),
         diagnostic: async (provider, bytes) => { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
       });
-    const receipt = { kind: "span", members: result.members, exit: result.exit };
-    const failure = spanFailure(result);
-    const status = spanExitCode(result.exit);
-    if (!failure) tracking.exited(status);
-    const summary = summarizeSpan(result, providers[0]!.id);
-    tracking.update({ receipt, ...summary, ...failure });
+    const { receipt, failure, status, distribution } = recordSpanResult(tracking, result, providers[0]!.id);
     if (failure) report(`fabric: ${failure.problem}`);
     if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
-    report(compact ? `fabric: processes ran on ${summary.distribution.usedProviders} of ${summary.distribution.providers} providers · fabric explain ${tracking.id}`
+    report(compact ? `fabric: processes ran on ${distribution.usedProviders} of ${distribution.providers} providers · fabric explain ${tracking.id}`
       : `fabric: receipt ${JSON.stringify(receipt)}`);
     return status;
   }

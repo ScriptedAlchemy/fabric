@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
@@ -8,10 +9,9 @@ import { startSpan } from "@fabric/client/span";
 import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanReport, SpanResult, SpanRunIo } from "@fabric/client/span";
 import { guestPlatform } from "@fabric/contract";
 import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
-import { spanExitCode } from "@fabric/contract/span";
 import { maxGrantTtlMs } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { describe, openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
+import { describe, openFleet, prepareFleetGuest, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
@@ -314,21 +314,40 @@ export async function spanCommand(args: string[], help: () => void) {
       throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
     }
     const binaries = await prepareSpanMembers(selected, pinnedBackend);
-    const result = await runFleetSpan(fleet, binaries, providers, origin.id, spanGuest(request, selected),
-      { home: fabricHome(), mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
-        signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
-        output: (fd, bytes) => fd === 1 ? write(process.stdout, bytes) : stderr(bytes),
-        async diagnostic(provider, bytes) { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
-        listenForSignals(listener) { send = listener; return () => { send = undefined; }; },
-      });
-    signal.throwIfAborted();
-    if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
-    for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) {
-      await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: warning: ${warning}\n`));
-    }
-    if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
-    await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify({ kind: "span", members: result.members, exit: result.exit })}\n`));
-    return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : spanExitCode(result.exit);
+    const guest = spanGuest(request, selected);
+    const { history } = await import("./jobs.ts");
+    using store = await history(fleet.home);
+    const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");
+    return await store.track({
+      mode: "span", program: basename(guest.command[0]), workload, requested: guest.size, network: network ?? "isolated",
+      placement: providers.map(provider => provider.name).join(", "), reason: `Span starts on ${origin.name} and places eligible child processes on its members.`,
+    }, signal, async job => {
+      let dispatched = false;
+      const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest,
+        { home: fleet.home, mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
+          signal: job.signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
+          processLabel() {
+            if (!dispatched) job.update({ state: "running" });
+            dispatched = true;
+            return undefined;
+          },
+          output(fd, bytes) {
+            job.output(bytes);
+            return fd === 1 ? write(process.stdout, bytes) : stderr(bytes);
+          },
+          async diagnostic(provider, bytes) { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
+          listenForSignals(listener) { send = listener; return () => { send = undefined; }; },
+        });
+      job.signal.throwIfAborted();
+      const { receipt, status } = recordSpanResult(job, result, origin.id);
+      if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
+      for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) {
+        await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: warning: ${warning}\n`));
+      }
+      if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
+      await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify(receipt)}\n`));
+      return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : status;
+    });
   } catch (error) {
     if (signal.aborted && exitingOn !== undefined) return 128 + exitingOn;
     throw error;

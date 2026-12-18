@@ -74,6 +74,14 @@ for (const backend of ["wasm", "native-vm"]) {
       const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr.toString())?.[1] ?? assert.fail(stderr.toString()));
       assert.deepEqual(receipt.exit, { status: 19 });
       assert.equal(receipt.members.length, 2);
+      const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+      assert.equal(job.mode, "span");
+      assert.equal(job.state, "failed");
+      assert.equal(job.exitCode, 19);
+      assert.deepEqual(job.receipt, receipt);
+      assert.equal(job.distribution.usedProviders, 2);
+      assert.deepEqual(job.requested, { cpus: 1, memoryMiB: 256 });
+      assert.match((await fleet.run(["logs", job.id])).stdout, /stdin reached the origin/);
       for (const member of receipt.members) {
         assert.equal(member.onlineCpus, 1);
         assert.equal(member.backend.kind, backend);
