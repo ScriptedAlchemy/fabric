@@ -82,7 +82,7 @@ export function summarizeSpan({ members, records }: SpanResult, origin: Provider
     ...(used.length && used.every(host => host.maxRssKiB !== undefined) &&
       { peakProcessRssKiB: Math.max(...used.map(host => host.maxRssKiB!)) }),
   };
-  return { resources, distribution, remoteProcesses };
+  return { resources, distribution };
 }
 
 export function refusalSummary(refusals: readonly FleetDiagnostic[]) {

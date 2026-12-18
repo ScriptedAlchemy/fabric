@@ -1,5 +1,5 @@
-import type { CreateKernelOptions, KernelHandle, KernelSource } from "unkernel";
-import type { PlatformBootOptions } from "./boot-options.ts";
+import type { CreateKernelOptions, KernelHandle } from "unkernel";
+import { checkBootOptions, type BootOptions } from "./boot-options.ts";
 import type { GuestCapabilities } from "./capabilities.ts";
 import { kernelAsset } from "./banked.ts";
 import { FabricUnavailableError } from "./errors.ts";
@@ -20,8 +20,9 @@ export async function runNativeJob() {
   throw new FabricUnavailableError("native-vm", (await probeNativeJob()).reason);
 }
 
-export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus, signal, memoryMiB: requestedMemory, kernel: _optionKernel, restore, ...options }: PlatformBootOptions & { onlineCpus?: never } = {}): Promise<KernelHandle> {
-  signal?.throwIfAborted();
+export async function boot(input: BootOptions & { onlineCpus?: never } = {}): Promise<KernelHandle> {
+  checkBootOptions(input, arguments.length);
+  let { kernel, cpus, onlineCpus, signal, memoryMiB: requestedMemory, restore, ...options } = input;
   if (onlineCpus !== undefined) throw new FabricUnavailableError("late-cpu-online", "this slice adds CPUs on Node hosts only");
   if (restore === undefined) {
     cpus ??= globalThis.navigator?.hardwareConcurrency ?? 1;

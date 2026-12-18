@@ -23,7 +23,7 @@ type MountableGuest = Parameters<typeof execPiped>[0] & {
 };
 
 interface Bootable {
-  boot(kernel: Uint8Array | WebAssembly.Module, options: Pick<BootOptions, "cpus" | "memoryMiB" | "signal" | "net">): Promise<MountableGuest>;
+  boot(options: Pick<BootOptions, "kernel" | "cpus" | "memoryMiB" | "signal" | "net">): Promise<MountableGuest>;
 }
 
 export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | WebAssembly.Module, mountFilesystem: MountGuest,
@@ -31,7 +31,7 @@ export async function runMountedGuest(machine: Bootable, kernel: Uint8Array | We
   const mounts = job.mounts ?? [];
   signal.throwIfAborted();
   const started = performance.now();
-  const vm = await machine.boot(kernel, { cpus: job.cpus, memoryMiB: job.memoryMiB, signal, ...guestNetworkOptions(job.network) });
+  const vm = await machine.boot({ kernel, cpus: job.cpus, memoryMiB: job.memoryMiB, signal, ...guestNetworkOptions(job.network) });
   const opened: { at: `/${string}`; fs: Awaited<ReturnType<typeof openPeerMount>> }[] = [];
   let stopping: Promise<number> | undefined;
   const stop = () => stopping ??= (async () => {

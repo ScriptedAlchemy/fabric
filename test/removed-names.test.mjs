@@ -29,7 +29,7 @@ test("removed boot options match object keys, not quoted CLI output", () => {
       `  ${word}: queued · alpha (ready): 0 free slots`]) {
       assert.doesNotMatch(line, removed);
     }
-    for (const line of [`boot(kernel, { ${word}: peers })`, `  ${word}: peers,`, `  ${word}: { transport },`, `  "${word}": { "transport": {} },`,
+    for (const line of [`boot({ kernel, ${word}: peers })`, `  ${word}: peers,`, `  ${word}: { transport },`, `  "${word}": { "transport": {} },`,
       `{"${word}":1}`, `'${word}': peers`, `options?.${word}`]) {
       assert.match(line, removed);
     }

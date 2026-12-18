@@ -240,7 +240,7 @@ function details(job) {
   if (job.network) fact("Network", job.network)
   const request = job.requested
   const size = requested(job)
-  if (size) fact("Requested", size)
+  if (size) fact(job.mode === "span" ? "Requested per guest" : "Requested", size)
   const observed = receipt?.placement
   if (observed && !job.resources?.length) fact("Guest saw", count(observed.onlineCpus,"vCPU")+" · "+memory(observed.memoryMiB))
   const notes = []
@@ -259,7 +259,6 @@ function details(job) {
     fact("Filesystem", "Read "+bytes(receipt.filesystem.readBytes)+" · Write "+bytes(receipt.filesystem.writeBytes))
   }
   if (job.highlights?.length) fact("Explanation", job.highlights.join("\n"))
-  else if (job.remoteProcesses != null) fact("Remote", count(job.remoteProcesses,"process","processes"))
   if (receipt?.kind === "span") {
     for (const m of receipt.members) {
       if (!job.resources?.length) fact(m.provider.name, count(m.processes,"process","processes")+(m.backend ? " · "+m.backend.kind : ""))

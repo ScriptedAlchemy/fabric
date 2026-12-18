@@ -1,5 +1,5 @@
-import type { CreateKernelOptions, KernelHandle, KernelSource } from "unkernel";
-import type { PlatformBootOptions } from "./boot-options.ts";
+import type { CreateKernelOptions, KernelHandle } from "unkernel";
+import { checkBootOptions, type BootOptions } from "./boot-options.ts";
 import type { CpuOnlineResult } from "./cpu-online.ts";
 import { availableParallelism, hostname } from "node:os";
 import { kernelAsset } from "./banked.ts";
@@ -18,8 +18,9 @@ export { readAsset, remoteBase } from "./assets.ts";
 export const hostName = hostname();
 
 /** A guest on this host, with optional local CPU-online support. */
-export async function boot(kernel: KernelSource | undefined, { cpus, onlineCpus, signal, memoryMiB: requestedMemory, kernel: _optionKernel, restore, ...options }: PlatformBootOptions = {}): Promise<KernelHandle & { onlineCpu?: (cpu: number) => Promise<CpuOnlineResult> }> {
-  signal?.throwIfAborted();
+export async function boot(input: BootOptions = {}): Promise<KernelHandle & { onlineCpu?: (cpu: number) => Promise<CpuOnlineResult> }> {
+  checkBootOptions(input, arguments.length);
+  let { kernel, cpus, onlineCpus, signal, memoryMiB: requestedMemory, restore, ...options } = input;
   if (restore === undefined) {
     cpus ??= availableParallelism();
     if (kernel === undefined && __UNKERNEL_BUNDLED_CPU_LIMIT__) cpus = Math.min(cpus, __UNKERNEL_BUNDLED_CPU_LIMIT__);

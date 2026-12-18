@@ -53,7 +53,6 @@ export interface Job extends JobSpec {
   verification?: CheckVerification;
   vitest?: ReturnType<typeof verifyVitest>;
   clipped?: boolean;
-  remoteProcesses?: number;
   distribution?: Distribution;
   refusals?: string[];
   resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number; successfulProcesses?: number }[];
@@ -278,7 +277,7 @@ export interface JobContext {
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "remoteProcesses" | "resources" | "distribution" | "refusals" | "verification" | "vitest">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "resources" | "distribution" | "refusals" | "verification" | "vitest">>): void;
 }
 
 function processSummary(host: NonNullable<Job["resources"]>[number]) {

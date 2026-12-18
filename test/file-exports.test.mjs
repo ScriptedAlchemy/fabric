@@ -401,7 +401,7 @@ test("a guest holds 4096 files on its provider's export and a peer export", {
       }
       const grant = await owner.post(key, "/v1/files/grants", { export: "fixtures", audience: key.id, job, mode: "ro" });
       assert.equal(grant.status, 200, JSON.stringify(grant.body));
-      const vm = await machine.boot(kernel, { cpus: 1, memoryMiB: 256, signal: t.signal });
+      const vm = await machine.boot({ kernel, cpus: 1, memoryMiB: 256, signal: t.signal });
       try {
         const fs = protocol ? await owner.mount(key, grant.body) : await localMount(owner, grant.body, t.signal);
         try {

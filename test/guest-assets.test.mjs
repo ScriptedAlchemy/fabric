@@ -113,6 +113,17 @@ test("already-cancelled public boots and artifact reads do not fetch or create a
   assert.equal(fixture.boots.length, 0);
 });
 
+test("Node and browser boots use the kernel in the options object", async t => {
+  globals(t, new URL("https://example.invalid/"));
+  const kernel = new Uint8Array([1, 2, 3]);
+  for (const target of [machine, browserMachine]) {
+    await target.boot({ kernel, cpus: 1 });
+    assert.equal(fixture.boots.at(-1).kernel, kernel);
+    await assert.rejects(target.boot(kernel), /options object/);
+    await assert.rejects(target.boot(undefined, { kernel }), /options object/);
+  }
+});
+
 test("cancelling public Node boot closes the default kernel body before VM creation", { timeout: 5000 }, async t => {
   const closed = Promise.withResolvers();
   const { base, requests } = await server(t, (_, response) => heldBody(response, closed));

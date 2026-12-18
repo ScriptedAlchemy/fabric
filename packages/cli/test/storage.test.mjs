@@ -16,7 +16,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   }
   return next(specifier, context);
 } });
-const { prepareRoot, prepareContainerArchive, removeCachedImage } = await import("@fabric/guest/root-image");
+const { cachedRootSource, prepareRoot, prepareContainerArchive, removeCachedImage } = await import("@fabric/guest/root-image");
 const { manageCache, storageOverview, storageCommand } = await import("../src/storage.ts");
 hooks.deregister();
 
@@ -236,14 +236,11 @@ test("an equal-sized replacement root, invalid manifest or linked cache lock nev
   const image = join(root.path, "root.img");
   const manifestFile = join(root.path, "root.json");
   const original = await readFile(manifestFile);
-  const legacy = JSON.parse(original);
-  legacy.image = { bytes: legacy.image.bytes };
-  await writeFile(manifestFile, JSON.stringify(legacy));
-  {
-    await using hit = await prepareRoot(source, { cacheDir: join(home, "roots") });
-    assert.equal(hit.cache, "hit");
-  }
-  assert.deepEqual((await manageCache(home, all, false)).actions, [], "a legacy manifest cannot identify the image inode");
+  const incomplete = JSON.parse(original);
+  incomplete.image = { bytes: incomplete.image.bytes };
+  await writeFile(manifestFile, JSON.stringify(incomplete));
+  assert.equal(await cachedRootSource(source, join(home, "roots")), undefined);
+  assert.deepEqual((await manageCache(home, all, false)).actions, []);
   await writeFile(manifestFile, original);
   const size = (await lstat(image)).size;
   await rename(image, join(home, "actual.img"));
