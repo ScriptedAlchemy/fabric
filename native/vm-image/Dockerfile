@@ -16,17 +16,32 @@ RUN cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go test -mod=readonl
 
 FROM ${DEBIAN_IMAGE} AS build
 ARG TARGETARCH
-ARG DEBIAN_SNAPSHOT=20261201T000000Z
+ARG DEBIAN_SNAPSHOT=20261218T000000Z
 ARG DEBIAN_INRELEASE_SHA256=bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870
+ARG DEBIAN_UPDATES_INRELEASE_SHA256=4d0ac917d1bc088ab2e6ed2cacb58b87aadb9f19352e3543f80fef76fefa115d
+ARG DEBIAN_SECURITY_INRELEASE_SHA256=1b3de5bf429f8d0cb1408dfee43717c288725dcb1c28f223288f822ead80bd5f
 ARG KERNEL_VERSION=6.12.120
 ARG KERNEL_SHA256=00cef364529fbbb19aa0b69b28292af615d60d395caff411c76c753e3292ac24
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-# The snapshot's signed index names the digest of every package apt installs,
-# so pinning the index pins the toolchain and BusyBox.
-RUN rm -f /etc/apt/sources.list.d/* && \
-    echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie main" > /etc/apt/sources.list && \
+# The snapshot's signed indexes name the digest of every package apt installs,
+# so pinning the indexes pins the toolchain and BusyBox. The base image was
+# built from one snapshot of the same three suites, so apt must read that
+# snapshot: an older one cannot install development packages for the newer
+# libraries the base already holds.
+RUN base="$({ grep -o 'snapshot\.debian\.org/archive/debian\(-security\)\?/[0-9]*T[0-9]*Z' /etc/apt/sources.list.d/debian.sources || true; } | sed 's|.*/||' | sort -u | paste -sd ' ' -)" && \
+    if [ "$base" != "${DEBIAN_SNAPSHOT}" ]; then \
+      echo "The base image was built from Debian snapshot '$base', not ${DEBIAN_SNAPSHOT}. Set DEBIAN_SNAPSHOT and the three InRelease digests to that snapshot." >&2; \
+      exit 1; \
+    fi && \
+    rm -f /etc/apt/sources.list.d/* && \
+    printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/%s/%s %s main\n' \
+      debian "${DEBIAN_SNAPSHOT}" trixie debian "${DEBIAN_SNAPSHOT}" trixie-updates debian-security "${DEBIAN_SNAPSHOT}" trixie-security > /etc/apt/sources.list && \
     apt-get -o Acquire::Retries=5 update && \
-    echo "${DEBIAN_INRELEASE_SHA256}  $(ls /var/lib/apt/lists/*_InRelease)" | sha256sum -c - && \
+    test "$(ls /var/lib/apt/lists/*_InRelease | wc -l)" -eq 3 && \
+    printf '%s  /var/lib/apt/lists/snapshot.debian.org_archive_%s_%s_dists_%s_InRelease\n' \
+      "${DEBIAN_INRELEASE_SHA256}" debian "${DEBIAN_SNAPSHOT}" trixie \
+      "${DEBIAN_UPDATES_INRELEASE_SHA256}" debian "${DEBIAN_SNAPSHOT}" trixie-updates \
+      "${DEBIAN_SECURITY_INRELEASE_SHA256}" debian-security "${DEBIAN_SNAPSHOT}" trixie-security | sha256sum -c - && \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       bc bison build-essential busybox-static ca-certificates curl flex libelf-dev libssl-dev perl xz-utils
 WORKDIR /work
@@ -105,6 +120,8 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo "    {\"kind\": \"container\", \"name\": \"golang\", \"reference\": \"${GO_IMAGE}\"},"; \
       echo "    {\"kind\": \"container\", \"name\": \"debian\", \"reference\": \"${DEBIAN_IMAGE}\"},"; \
       echo "    {\"kind\": \"apt-index\", \"name\": \"debian-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/dists/trixie/InRelease\", \"sha256\": \"${DEBIAN_INRELEASE_SHA256}\"},"; \
+      echo "    {\"kind\": \"apt-index\", \"name\": \"debian-updates-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/dists/trixie-updates/InRelease\", \"sha256\": \"${DEBIAN_UPDATES_INRELEASE_SHA256}\"},"; \
+      echo "    {\"kind\": \"apt-index\", \"name\": \"debian-security-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/dists/trixie-security/InRelease\", \"sha256\": \"${DEBIAN_SECURITY_INRELEASE_SHA256}\"},"; \
       echo "    {\"kind\": \"source\", \"name\": \"linux\", \"version\": \"${KERNEL_VERSION}\", \"url\": \"https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz\", \"sha256\": \"${KERNEL_SHA256}\"}"; \
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
