@@ -26,7 +26,7 @@ import { processMountRefusal } from "./mount-argument.ts";
 import { duration, guestAdmissionMs, UsageError } from "./usage.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
-import { eligibleMembers } from "./placement.ts";
+import { assertMembersBoot, eligibleMembers, memberBootRefusal, spanMemberSize } from "./placement.ts";
 import type { VitestRun } from "./vitest-run.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
@@ -355,8 +355,7 @@ export function spanGuest(request: GuestRequest, selected: readonly ReadyProvide
   }
   // An omitted root size uses the provider default and its startup working set.
   if (rooted) return request;
-  const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
-  return { ...request, size: { ...request.size, memoryMiB } };
+  return { ...request, size: spanMemberSize(request.size, selected, false) };
 }
 
 export function spanFailure({ exit, records }: Pick<SpanResult, "exit" | "records">) {
@@ -376,12 +375,14 @@ export function recordSpanResult(tracking: Pick<JobContext, "update" | "exited">
 }
 
 export function distributedMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"],
-  backend: GuestJob["backend"], root?: GuestRoot, flag = "--distributed", needsRoot = !!root) {
-  const eligible = eligibleMembers(ready, size, backend, root, needsRoot);
+  backend: GuestJob["backend"], root?: GuestRoot, flag = "--distributed", needsRoot = !!root, network?: GuestNetwork) {
+  const eligible = eligibleMembers(ready, size, backend, root, needsRoot, network);
   if (eligible.length >= 2) return eligible;
-  const excluded = ready.filter(view => !eligible.includes(view)).map(view => view.capabilities.name);
+  const excluded = ready.filter(view => !eligible.includes(view));
+  // A member that can never boot the guest also says why, so the caller does not wait for capacity.
+  const never = excluded.flatMap(view => memberBootRefusal(view, size, backend, network) ?? []);
   throw new UsageError(`${flag} needs two ready${flag === "--span" ? " native" : ""} providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
-    `${excluded.length ? `; ${excluded.join(", ")} cannot admit it now` : ""}. Check fabric status.`);
+    `${excluded.length ? `; ${excluded.map(view => view.capabilities.name).join(", ")} cannot admit it now` : ""}.${never.map(why => " " + why).join("")} Check fabric status.`);
 }
 
 export function spanMissingCommand(program: string) {
@@ -422,9 +423,11 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   if (distributed && !members) {
-    selected = distributedMembers(selected!, requested.size, spanBackend, undefined, spanFlag, roots);
+    selected = distributedMembers(selected!, requested.size, spanBackend, undefined, spanFlag, roots, network);
   } else if (distributed && selected!.length < 2) {
     throw new UsageError("--distributed needs two ready providers. Check fabric status.");
+  } else if (distributed) {
+    assertMembersBoot(selected!, requested.size, spanBackend, network, roots);
   }
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
@@ -436,7 +439,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
   if (distributed && !members && fleet.root) {
-    selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag);
+    selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag, undefined, network);
   }
   if (cacheEnv) {
     const arch = architecture ?? needs?.architecture;
