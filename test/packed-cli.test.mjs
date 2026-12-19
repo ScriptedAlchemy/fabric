@@ -40,10 +40,12 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json"]) {
     assert.ok(paths.has(file), file);
   }
-  assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
+  assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "local packs exclude the build host helper");
   for (const file of [
     "scripts/build-native-vm-image.sh", "scripts/build-native.mjs", "scripts/native-image-check.mjs",
     "native/vz/unkernel-vz.swift", "native/vz/unkernel-vz.entitlements", "native/vm-image/Dockerfile",
+    "native/vz/network/go.mod", "native/vz/network/go.sum", "native/vz/network/main.go",
+    "native/vz/network/network.go", "native/vz/network/dns.go", "native/vz/network/udp_dns.go", "native/vz/network/relay.go",
     "native/vm-image/archive.go", "native/vm-image/agent/main.go", "native/vm-image/agent/network.go",
     "native/vm-image/agent/port_linux.go", "native/vm-image/agent/workspace_changes.go",
     "native/vm-image/agent/go.mod", "native/vm-image/agent/go.sum",
@@ -54,7 +56,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   const setupPaths = [...paths].filter(path => path.startsWith("setup/"));
   assert.deepEqual(setupPaths.filter(path => path.endsWith("_test.go")), [], "native setup ships no Go tests");
   assert.deepEqual(setupPaths.filter(path => /(?:^|\/)build\//.test(path.slice("setup/".length))), [], "native setup ships no build output");
-  assert.deepEqual(setupPaths.filter(path => /\/test(?:data)?\//.test(path) || /\.(?:bin|o|node)$/.test(path)), [], "native setup ships no test or build artifacts");
+  assert.deepEqual(setupPaths.filter(path => /\/test(?:data)?\//.test(path) || /\.(?:a|bin|o|node)$/.test(path)), [], "native setup ships no test or build artifacts");
   assert.ok(![...paths].some(path => path.startsWith("setup/build/")));
   for (const file of ["remote/client/index.html", "remote/client/disk-worker.js", "remote/web/mf-manifest.json", "remote/web/remoteEntry.js"]) {
     assert.ok(paths.has(file), file);

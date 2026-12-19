@@ -77,12 +77,21 @@ The preview job verifies a global installation, runs `fabric doctor` and boots a
 - **Span guest programs** `fabric-span`, `span-stub`, `span-start` and `mix-work` in `remote/span/linux-arm64`. They run inside ARM64 Linux guests. The host can be any platform that boots such a guest.
 - **The Bazel helper** in `remote/bazel` for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`. `fabric bazel` runs the one for its host.
 
+- **Apple Silicon native guests in published previews.** The macOS job builds
+  and signs `unkernel-vz` with the virtualization entitlement. The ARM64 Linux
+  job builds the guest image from the same sources that ship under `setup/`.
+  The preview job checks the image and helper digests before packing both into
+  `@fabric/cli`. The package includes the native notices in
+  `remote/node/native/NOTICES.txt`. On macOS 13 or later a global npm install
+  can run native guests without developer tools or Docker.
+
 ### Native components built on the host
 
-`@fabric/cli` ships the source inputs under `setup/` for the per-host native VM image, the macOS ARM64 virtualization helper and the Linux RoCEv2 sources. Installing with `--native` builds the image and, on macOS, the helper from that packaged tree without a source checkout. `--native-from CHECKOUT` uses a trusted checkout whose commit must match the release commit. The [setup guide](docs/setup.md#enable-native-project-images) covers both options and leaves the portable Wasm default unchanged.
+A local pack excludes host binaries. Without the preview artifacts, `--native`
+builds the image with Docker and the Mac helper with the Xcode Command Line
+Tools and Go 1.26 or later. The [setup guide](docs/setup.md#enable-native-project-images)
+covers the matching checkout option. On Linux, native guests require QEMU and KVM.
 
-- **The reference Linux image for the native VM.** `--native` builds it per host with Docker. In a checkout, `scripts/build-native-vm-image.sh arm64` builds it in a few minutes. On Linux the hypervisor is the system QEMU with KVM. `fabric doctor` on a fresh install reports that the package does not ship this image.
-- **The native VM helper (`unkernel-vz`, macOS ARM64).** It is built per host and signed ad hoc with the virtualization entitlement. `--native` builds it with the Xcode command line tools. In a checkout `npm run build` builds it too.
 - **The RoCEv2 root helper (`fabric-rdma`) and peer addon (`fabric-peer-link.node`), Linux ARM64, optional.** Only `npm run build` in a checkout produces them, when `pkg-config` finds the libibverbs and librdmacm development files. The addon also needs Node's `node_api.h`. OpenSSL needs only its runtime library, `libcrypto.so.3`. `fabric doctor` says whether the transfer is ready and on which addresses. RoCEv2 needs an active RoCEv2 interface, a `FABRIC_HOME` on a disk filesystem and a locked-memory limit of at least 132 MiB for each link. The helper refuses to receive into a memory filesystem.
 
 Without these Linux binaries Fabric uses pinned TLS. Root staging sends a TLS archive, and peer sessions carry file frames over TLS with JavaScript file locks. A provider that finds the addon but lacks `libibverbs.so.1` or `librdmacm.so.1` also falls back to TLS. Any other addon load error stops the provider.

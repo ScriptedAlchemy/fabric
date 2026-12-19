@@ -258,7 +258,9 @@ fs.linkSync = (from, to) => {
   });
   assert.equal(interrupted.status, 1, interrupted.stderr);
   assert.equal((await stat(bin)).ino, (await stat(join(installDir, "fabric"))).ino);
-  assert.deepEqual(JSON.parse(execFileSync(bin, ["doctor"], { encoding: "utf8" })), ["doctor"]);
+  const doctorEnv = { ...process.env };
+  delete doctorEnv.FABRIC_NATIVE_IMAGE_DIR;
+  assert.deepEqual(JSON.parse(execFileSync(bin, ["doctor"], { env: doctorEnv, encoding: "utf8" })), ["doctor"]);
   assert.ok(!(await readdir(installDir)).some(name => name.startsWith(".setup.")));
 
   const competing = join(root, "competing");
@@ -285,6 +287,7 @@ test("the installed launcher and recorded service use private Node after the ori
   const prefix = join(root, "tools"), home = join(root, "home"), bin = join(prefix, "bin/fabric");
   const env = { ...process.env, PATH: binDir + ":" + process.env.PATH, npm_config_offline: "true",
     FABRIC_INSTALL_PREFIX: prefix, FABRIC_HOME: home, FABRIC_TEST_SERVICE_MODULE: new URL("../src/service.ts", import.meta.url).href };
+  delete env.FABRIC_NATIVE_IMAGE_DIR;
   const install = spawnSync("sh", [installer, "--release", release], { encoding: "utf8", env });
   assert.equal(install.status, 0, install.stderr);
   execFileSync(bin, ["install-service"], { env });
@@ -465,9 +468,32 @@ test("native installation verifies the image, builds the host helper and preserv
   await writeFile(join(image, "manifest.json"), JSON.stringify({ architecture, pageSize: variant === "arm64-64k" ? 65536 : 4096, sources }));
   const tools = join(root, "tools");
   await mkdir(tools);
-  await writeFile(join(tools, "xcrun"), "#!/bin/sh\nset -eu\ntest \"$1\" = swiftc\ntest \"$6\" = -o\necho compiled > \"$7\"\n", { mode: 0o700 });
+  await mkdir(join(checkout, "native/vz/network"), { recursive: true });
+  await writeFile(join(checkout, "native/vz/network/go.mod"), "module fixture\n");
+  await writeFile(join(tools, "go"), `#!/bin/sh
+set -eu
+test "$CGO_ENABLED:$GOOS:$GOARCH" = 1:darwin:arm64
+test "$GOPROXY" = off
+grep -qx "module fixture" go.mod
+for flag in build -buildmode=c-archive -mod=readonly -trimpath; do
+  case " $* " in *" $flag "*) ;; *) exit 2 ;; esac
+done
+while [ "$1" != -o ]; do shift; done
+echo archive > "$2"
+echo header > "\${2%.a}.h"
+`, { mode: 0o700 });
+  await writeFile(join(tools, "xcrun"), `#!/bin/sh
+set -eu
+test "$1" = swiftc
+while [ "$1" != -import-objc-header ]; do shift; done
+grep -qx header "$2"
+grep -qx archive "$3"
+test "$4" = -o
+echo compiled > "$5"
+`, { mode: 0o700 });
   await writeFile(join(tools, "codesign"), "#!/bin/sh\nset -eu\ncase \"$1\" in\n--force) echo signed >> \"$6\" ;;\n--verify) grep -qx signed \"$3\" ;;\n*) exit 2 ;;\nesac\n", { mode: 0o700 });
-  const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix, PATH: tools + ":" + process.env.PATH };
+  const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix, PATH: tools + ":" + process.env.PATH,
+    GO: join(tools, "go") };
   delete env.FABRIC_NATIVE_IMAGE_DIR;
   const install = spawnSync("sh", [installer, "--native-from", checkout, "--release", release], { encoding: "utf8", env });
   assert.equal(install.status, 0, install.stderr);
@@ -488,6 +514,15 @@ test("native installation verifies the image, builds the host helper and preserv
     assert.deepEqual(manifest, { "darwin-arm64": { "unkernel-vz": {
       file: "unkernel-vz", sha256: createHash("sha256").update(helper).digest("hex"),
     } } });
+    const scratch = join(root, "native scratch");
+    await mkdir(scratch);
+    await writeFile(join(tools, "xcrun"), "#!/bin/sh\nexit 3\n");
+    const failed = spawnSync(process.execPath, [join(checkout, "scripts/build-native.mjs"), "--vz-only", remote],
+      { encoding: "utf8", env: { ...env, TMPDIR: scratch } });
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /xcrun swiftc/);
+    assert.deepEqual(await readdir(scratch), []);
+    assert.deepEqual(JSON.parse(await readFile(join(remote, "node/native/manifest.json"), "utf8")), manifest);
   }
 
   await writeFile(join(recipe, patch), "changed patch");

@@ -3,7 +3,8 @@
 //   node scripts/build-native.mjs [dist directory] [--when-built | --vz-only]
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,13 +24,42 @@ const peerSanitizer = vzOnly ? undefined : process.env.FABRIC_PEER_SANITIZER;
 if (peerSanitizer !== undefined && !["address,undefined", "thread"].includes(peerSanitizer)) {
   throw new Error("FABRIC_PEER_SANITIZER must be address,undefined or thread");
 }
-if (!existsSync(join(dist, "node/mf-manifest.json"))) {
+if (!vzOnly && !existsSync(join(dist, "node/mf-manifest.json"))) {
   if (whenBuilt) process.exit(0);
   throw new Error(`Build the federation remote into ${dist} first`);
+}
+// Managed updates run the previous installer's --vz-only step against the new package.
+if (vzOnly && dist === resolve(root, "../remote") && existsSync(manifestPath)) {
+  const helper = join(out, "unkernel-vz");
+  const record = JSON.parse(readFileSync(manifestPath, "utf8"))[key]?.["unkernel-vz"];
+  if (record?.file !== "unkernel-vz" || record.sha256 !== createHash("sha256").update(readFileSync(helper)).digest("hex")) {
+    throw new Error("Invalid packaged unkernel-vz helper");
+  }
+  execFileSync("codesign", ["--verify", "--strict", helper], { stdio: "inherit" });
+  process.exit(0);
 }
 if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-span.mjs"), dist], { stdio: "inherit" });
 if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-bazel.mjs"), dist], { stdio: "inherit" });
 mkdirSync(out, { recursive: true });
+
+function buildVz(path) {
+  const source = join(root, "native/vz");
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "fabric-vz-"));
+  const archive = join(scratch.path, "network.a");
+  // Link the network stack into the signed launcher. Only this binary leaves the build.
+  execFileSync(process.env.GO ?? "go", ["build", "-mod=readonly", "-buildvcs=false", "-trimpath",
+    "-buildmode=c-archive", "-ldflags=-s -w", "-o", archive, "."], {
+    cwd: join(source, "network"), stdio: "inherit",
+    env: { ...process.env, CGO_ENABLED: "1", GOOS: "darwin", GOARCH: "arm64", GOFLAGS: "", GOWORK: "off",
+      GOTOOLCHAIN: "local", MACOSX_DEPLOYMENT_TARGET: "13.0",
+      ...(process.env.npm_config_offline === "true" && { GOPROXY: "off" }) },
+  });
+  execFileSync("xcrun", ["swiftc", "-O", "-target", "arm64-apple-macos13.0", join(source, "unkernel-vz.swift"),
+    "-import-objc-header", join(scratch.path, "network.h"), archive, "-o", path], { stdio: "inherit" });
+  execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", join(source, "unkernel-vz.entitlements"), path],
+    { stdio: "inherit" });
+  execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });
+}
 
 // The helper needs the verbs and connection-manager development files. For OpenSSL it needs only the runtime
 // library: without the development package it declares what it uses and links libcrypto.so.3 by name.
@@ -51,13 +81,7 @@ const targets = {
       ...(peerSanitizer ? ["-g", "-fno-omit-frame-pointer", `-fsanitize=${peerSanitizer}`] : []),
       ...["engine.c", "addon.c", "path.c", "locks.c"].map(file => join(root, "native/peer-link", file)), ...rdma.stdout.trim().split(/\s+/)],
   }] : [])] : [],
-  darwin: [
-    ...(process.arch === "arm64" ? [{
-      name: "unkernel-vz", file: "unkernel-vz",
-      command: ["xcrun", "swiftc", "-O", "-target", "arm64-apple-macos11.0", join(root, "native/vz/unkernel-vz.swift")],
-      entitlements: join(root, "native/vz/unkernel-vz.entitlements"),
-    }] : []),
-  ],
+  darwin: process.arch === "arm64" ? [{ name: "unkernel-vz", file: "unkernel-vz", build: buildVz }] : [],
 }[process.platform] ?? [];
 if (peerSanitizer && !targets.some(target => target.name === "fabric-peer-link")) {
   throw new Error("The peer sanitizer build needs Linux ARM64, Node headers and RDMA development files");
@@ -67,11 +91,10 @@ const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath
 manifest[key] = vzOnly ? (manifest[key] ?? {}) : {};
 for (const target of targets) {
   const path = join(out, target.file);
-  const [compiler, ...args] = target.command;
-  execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
-  if (target.entitlements) {
-    execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", target.entitlements, path], { stdio: "inherit" });
-    execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });
+  if (target.build) target.build(path);
+  else {
+    const [compiler, ...args] = target.command;
+    execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
   }
   const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
   manifest[key][target.name] = { file: target.file, sha256 };

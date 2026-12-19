@@ -63,7 +63,7 @@ export function computeMembership({ id, address, capabilities, offer, admissionR
         await verify(bearer(request), "discovery");
         const why = admissionRefusal?.();
         if (why) {
-          const { backends, unavailable, nativeAdmissionRefusal, ...provider } = capabilities();
+          const { backends, unavailable, nativeAdmissionRefusal, nativeNetworkRefusal, ...provider } = capabilities();
           result = {
             capabilities: { ...provider, backends: [], unavailable: [...unavailable, ...backends.map(({ kind }) => ({ kind, why }))] },
             offer: { ...offer(), freeCores: 0, freeSlots: 0 },

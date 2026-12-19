@@ -6,6 +6,7 @@ import test from "node:test";
 import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
 import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
 import { chooseFleet, uniqueMembers } from "../src/fleet-selection.ts";
+import { selectDirectNetworkingProviders } from "../src/fleet.ts";
 import { parseRunArgs } from "../src/run.ts";
 
 const secondId = `SHA256:${"c".repeat(64)}`;
@@ -44,6 +45,23 @@ test("only an unambiguous online tailnet name adds a route and the enrolled endp
   assert.equal(routeLinks([], names).route(original), original);
 });
 
+test("a LAN-only member stays on its enrolled route and drops out when unreachable", () => {
+  const inventory = tailInventory({ BackendState: "Running", TailscaleIPs: ["100.64.1.1"], Peer: {
+    other: { HostName: "laptop", Online: true, TailscaleIPs: ["100.64.1.2"] },
+  } });
+  const { route } = routeLinks([], new Map([[secondId, "laptop"]]), inventory);
+  const peer = { id: providerId, name: "laptop", url: "https://192.168.1.3:4567" };
+  assert.equal(route(peer), peer);
+  const member = { home: "/main", fabric: "local", refreshMs: 10,
+    view: { state: "ready", capabilities: { ...providerCapabilities, ...peer }, offer } };
+  const job = { size: {}, native: false, primaryOnly: false, transferBytes: 0 };
+  assert.equal(chooseFleet([member], member.home, job), member);
+  const away = { ...member, view: { ...peer, state: "unreachable" } };
+  assert.equal(chooseFleet([away], member.home, job), undefined);
+  assert.throws(() => chooseFleet([away], member.home, { ...job, target: peer.id }), /No ready provider/);
+  assert.equal(chooseFleet(uniqueMembers([[away], [member]]), member.home, { ...job, target: peer.id }), member);
+});
+
 test("additional fleets keep explicit placement and live workspace restrictions", () => {
   const member = (home, id, responseMs) => ({ home, fabric: home, refreshMs: 10, route: { responseMs, mbps: 1000 },
     view: { state: "ready", capabilities: { ...providerCapabilities, id }, offer: { ...offer, provider: id } } });
@@ -63,4 +81,14 @@ test("additional fleets keep explicit placement and live workspace restrictions"
   assert.equal(parseRunArgs(["--no-project", "true"], true).preset, "fleet");
   assert.equal(parseRunArgs(["--no-project", "--local", "true"], true).preset, "local");
   assert.equal(parseRunArgs(["--no-project", "true"]).preset, "local");
+});
+
+test("a direct native Span rejects an incompatible member before launch and keeps Wasm fallback available", () => {
+  const ready = { capabilities: { name: "ready", directNetworking: true } };
+  const blocked = { capabilities: { name: "blocked", directNetworking: true, nativeNetworkRefusal: "upgrade helper" } };
+  const members = [ready, blocked];
+  assert.throws(() => selectDirectNetworkingProviders(members, "direct", true, "span", true), /blocked: upgrade helper/);
+  assert.deepEqual(selectDirectNetworkingProviders(members, "direct", false, "fleet", true), [ready]);
+  assert.deepEqual(selectDirectNetworkingProviders(members, "direct", true, "span", false), members);
+  assert.deepEqual(selectDirectNetworkingProviders(members, "isolated", true, "span", true), members);
 });

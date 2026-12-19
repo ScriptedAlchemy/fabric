@@ -38,7 +38,7 @@ Both machines are ready, and Fabric selected the RoCE link between them. The lis
 
 ## Put your tools in an image
 
-Guests are isolated by default, so they cannot download a toolchain or a package. This walkthrough uses isolated guests. For explicit placements, `--network direct` with a provider's `--allow-guest-network` approval lets a guest reach networks available to its host. The runs on this page used one image with the compilers, the package managers and both projects' dependencies.
+Guests are isolated by default, so they cannot download a toolchain or a package. This walkthrough uses isolated guests. For explicit placements, [`--network direct`](project-commands.md#choose-a-toolchain-and-network) requests outbound access with the provider's `--allow-guest-network` approval. The runs on this page used one image with the compilers, the package managers and both projects' dependencies.
 
 Build the [current Fabric checkout](reference.md#build-from-source) for the CLI and providers. The pinned mix image separately needs the two Wasm kernel files from `a6f3cce`. Follow the [mix image instructions](../native/span/mix-work/README.md) in a separate checkout at that commit.
 

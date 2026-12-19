@@ -148,6 +148,9 @@ test("project exports reach the requested provider and span, then retire", { ski
   await assert.rejects(run("--on", "fleet-2", "sh", "-c", "exit 13"), { code: 13 });
   const [failure] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(failure.state, "failed");
+  const detail = (await fleet.run(["explain", failure.id])).stdout;
+  assert.match(detail, /Network: isolated \(no outbound connections\)/);
+  assert.match(detail, /sh on .*Job exit 13\. Check fabric logs/s);
   await withdrawn(failure.id);
   const running = run("--on", "fleet-2", "sh", "-ec", "echo ready; sleep 90");
   const finished = assert.rejects(running);
@@ -157,6 +160,8 @@ test("project exports reach the requested provider and span, then retire", { ski
   });
   assert.match(output.toString(), /ready/);
   const [live] = JSON.parse((await fleet.run(["top", "--json"])).stdout);
+  assert.equal(live.placement, "fleet-2");
+  assert.match((await fleet.run(["explain", live.id])).stdout, /Network: isolated/);
   await fleet.run(["cancel", live.id]);
   await finished;
   assert.equal(JSON.parse((await fleet.run(["inspect", live.id])).stdout).state, "cancelled");

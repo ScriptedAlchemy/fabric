@@ -788,7 +788,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       ] } });
     } else reply(response, refused.status, { error: refused.error });
   });
-  const server = createHttpsServer(tls, listener);
+  // Node's default five-minute body timeout can cut a root upload short
+  // while the admitted builder still has time left.
+  const server = createHttpsServer(roots ? { ...tls, requestTimeout: Math.max(300_000, config.maxSeconds * 1000) } : tls, listener);
   server.on("checkContinue", (request, response) => {
     if (request.url?.startsWith("/v1/guest-roots/")) listener(request, response);
     else { response.writeContinue(); listener(request, response); }

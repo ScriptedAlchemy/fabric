@@ -78,6 +78,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.equal(first.stdout, "yes 1000 /home/dev /work\n2\n");
   const readReceipt = ({ stderr }) => JSON.parse(/^fabric: receipt (.*)$/m.exec(stderr)[1]);
   const cold = readReceipt(first);
+  assert.match(first.stderr, /Preparing guest root · isolated network · 900s admission deadline/);
   assert.equal(cold.backend.kind, "native-vm");
   assert.equal(cold.root.sha256, root.sha256);
   assert.equal(cold.root.cache, "miss");

@@ -18,7 +18,7 @@ import type { SourceIdentity } from "./check-inputs.ts";
 import { freezeWorkspace, parseOutputs, publishOutputs } from "./frozen-check.ts";
 import { writeOutput } from "./output.ts";
 import { withdrawExport } from "./share.ts";
-import { duration, environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
+import { duration, environmentUsage, guestAdmissionMs, reportDescriptor, UsageError } from "./usage.ts";
 
 // The guest runs this before the command. A check passes each root's HEAD and base as the host read them, so the guest
 // refuses a workspace that moved between the host's read and its own. An empty expectation skips that comparison.
@@ -120,7 +120,7 @@ export async function checkEnvironment(directory: string, args: string[], signal
   const before = frozen ? undefined : await sample();
   const network = requested ? "isolated" : record.network ?? "isolated";
   const size = { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) };
-  const deadlineMs = deadline ?? (record.image ? 900_000 : 60_000);
+  const deadlineMs = deadline ?? guestAdmissionMs(!!record.image);
   using store = await history();
   return await store.track({
     mode: "fleet", program: basename(program), placement: target ?? members?.join(", ") ?? "fleet",

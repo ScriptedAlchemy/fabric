@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { nativeJobProtocol } from "@fabric/guest/native-job";
+import { stageMacAssets } from "../scripts/mac-assets.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,6 +104,7 @@ test("native setup stages its scripts and source trees without tests or build ou
   }
   write(join(source, "native/vm-image/agent/agent_test.go"));
   write(join(source, "native/vm-image/build/output"));
+  write(join(source, "native/vz/network/network.a"));
   write(join(source, "native/span/test/proof.sh"));
   write(join(source, "native/span/testdata/frames.json"));
   write(join(source, "native/span/shim/stub.bin"));
@@ -114,6 +118,7 @@ test("native setup stages its scripts and source trees without tests or build ou
   }
   assert.ok(statSync(join(stage, "setup/scripts/build-native-vm-image.sh")).mode & 0o100, "scripts keep executable mode");
   for (const file of ["setup/native/vm-image/agent/agent_test.go", "setup/native/vm-image/build/output",
+    "setup/native/vz/network/network.a",
     "setup/native/span/test/proof.sh", "setup/native/span/testdata/frames.json",
     "setup/native/span/shim/stub.bin", "setup/native/rdma/engine.o", "setup/native/peer-link/addon.node"]) {
     assert.ok(!files.includes(file), file);
@@ -226,4 +231,51 @@ test("packing checks boot files embedded in raw and gzipped Wasm kernels", t => 
   assert.throws(() => checkPackagePaths(stage), /Machine-specific .*kernel!unkernel.initrd/);
   writeFileSync(file, gzipSync(bundle(wasm, clean, { datadisk: leak }).bytes));
   assert.throws(() => checkPackagePaths(stage), /Machine-specific .*kernel!payload!unkernel.datadisk/);
+});
+
+test("Mac previews require the matching guest sources, intact binaries and production manifest", t => {
+  const { directory, stage } = fixture(t);
+  const assets = join(directory, "assets");
+  const image = join(assets, "arm64");
+  const native = join(assets, "node/native");
+  const helper = "darwin-arm64/unkernel-vz";
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  mkdirSync(image, { recursive: true });
+  mkdirSync(dirname(join(native, helper)), { recursive: true });
+  writeFileSync(join(native, helper), "signed");
+  writeFileSync(join(native, "manifest.json"), JSON.stringify({
+    "darwin-arm64": { "unkernel-vz": { file: "unkernel-vz", sha256: hash("signed") } },
+  }));
+  writeFileSync(join(assets, "NOTICES.txt"), "notices");
+  stageNativeSetup(stage);
+  const source = join(stage, "setup/native/vm-image");
+  const sources = {};
+  for (const file of readdirSync(source, { recursive: true })) {
+    if (statSync(join(source, file)).isFile()) sources[file] = hash(readFileSync(join(source, file)));
+  }
+  const files = {};
+  const defaults = "\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00";
+  for (const [name, data] of [["Image", "kernel"], ["initramfs.cpio.gz", gzipSync(defaults)]]) {
+    writeFileSync(join(image, name), data);
+    files[name] = { bytes: data.length, sha256: hash(data) };
+  }
+  const manifest = { format: 1, architecture: "arm64", pageSize: 4096, agentProtocol: nativeJobProtocol,
+    kernel: "Image", initramfs: "initramfs.cpio.gz", files, sources };
+  const save = extra => writeFileSync(join(image, "manifest.json"), JSON.stringify({ ...manifest, ...extra }));
+  for (const invalid of [{ localTestOnly: true }, { format: undefined }, { pageSize: 0 }, { agentProtocol: nativeJobProtocol - 1 }]) {
+    save(invalid);
+    assert.throws(() => stageMacAssets(stage, assets), /production ARM64/);
+  }
+  save({ sources: { ...sources, "agent/main.go": hash("old") } });
+  assert.throws(() => stageMacAssets(stage, assets), /agent\/main.go changed/);
+  save({});
+  stageMacAssets(stage, assets);
+  assert.ok(statSync(join(stage, "remote/node/native", helper)).mode & 0o100);
+  checkPackagePaths(stage);
+  writeFileSync(join(stage, "setup/build/native-vm/arm64/initramfs.cpio.gz"), gzipSync(defaults + "192.168.0.20"));
+  assert.throws(() => checkPackagePaths(stage), /Machine-specific/);
+  writeFileSync(join(native, helper), "changed");
+  assert.throws(() => stageMacAssets(stage, assets), /Invalid macOS helper/);
+  writeFileSync(join(image, "Image"), "changed");
+  assert.throws(() => stageMacAssets(stage, assets), /Invalid guest artifact Image/);
 });

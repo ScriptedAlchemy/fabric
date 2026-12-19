@@ -54,7 +54,7 @@ The first local run builds a read-only disk image under `FABRIC_HOME/roots`. Lat
 
 To build a `--root` tar from a JS setup script instead of a Dockerfile, see [build a root image with a script](image-build.md).
 
-Add `--preset fleet` to run on an enrolled native provider. A bare mount source such as `fixtures:/work` mounts a Fabric export in a native or Wasm fleet guest. With `--image`, the submitting machine exports the image through Docker for the one platform its ready native providers run, such as `linux/arm64`, and places the job only on providers of that platform. When they run several, it refuses before exporting anything and asks for `--platform linux/ARCH`. The export is kept in `FABRIC_HOME/image-archives` by image ID and platform, so a later run of the same image exports and reads nothing, and a new image ID for the same reference replaces it. A local run always uses this host's platform. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. For a large first upload or build, allow more time with `--deadline 5m`. The command's `--timeout` begins at guest admission.
+Add `--preset fleet` to run on an enrolled native provider. A bare mount source such as `fixtures:/work` mounts a Fabric export in a native or Wasm fleet guest. With `--image`, the submitting machine exports the image through Docker for the one platform its ready native providers run, such as `linux/arm64`, and places the job only on providers of that platform. When they run several, it refuses before exporting anything and asks for `--platform linux/ARCH`. The export is kept in `FABRIC_HOME/image-archives` by image ID and platform, so a later run of the same image exports and reads nothing, and a new image ID for the same reference replaces it. A local run always uses this host's platform. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. Admission defaults to 15 minutes with a root or image and 60 seconds otherwise. For a longer first upload or build, use `--deadline 30m`. The command's `--timeout` begins at guest admission.
 
 For live and snapshot exports, `--ttl` on `fabric share` sets how long a job has to bind its mount after the grant is issued. The default is 10 minutes and the maximum is 24 hours. A bound mount lasts until the job ends, the export is withdrawn, or the mount loses its membership lease or peer session. Removing a member ends its lease.
 
@@ -106,7 +106,7 @@ To run code from another machine's release, add `fabricRemotes({ cache, pins })`
 
 ### Build from source
 
-A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume.
+A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume. On Apple Silicon the build also needs macOS 13 or later, the Xcode Command Line Tools and Go 1.26 or later for the [native helper](setup.md#enable-native-project-images).
 
 ```sh
 npm ci --ignore-scripts
@@ -547,7 +547,7 @@ On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64
 `runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt. [Run a native VM job from Node](operators/node-and-federation.md#run-a-native-vm-job) has a program you can run.
 
 - The native image uses Linux 6.12 from a pinned kernel.org tarball and BusyBox.
-- Guests are isolated by default, with loopback as their only network interface, so processes cannot reach the internet and dependencies belong in the image. Explicit placement with `--network direct` and a provider started with `--allow-guest-network` gives a guest host network access, with a NAT interface and resolver on native guests.
+- Guests have only loopback by default, so include dependencies in the image. Explicit placement with [`--network direct`](project-commands.md#choose-a-toolchain-and-network) requests outbound access. Providers must opt in with `--allow-guest-network`.
 - The guest mounts cgroup v2 at `/sys/fs/cgroup`, its init reaps orphaned processes, and a missing command exits 127.
 
 <details>

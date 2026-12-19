@@ -432,12 +432,16 @@ export class EnrolledProviderPool {
           const rdma = offer && await rootRdma?.(offer, root, target, stop);
           return stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop, rdma, localLinks);
         })));
-        const prepared = Result.isSuccess(staged) && Option.isSome(staged.success) ? staged.success.value : undefined;
-        if (prepared?.status === "busy") return retry("root staging", prepared.reason);
-        if (prepared?.status !== "ready") {
-          const why = Result.isFailure(staged) ? message(staged.failure.cause) : prepared?.reason ?? "Queue deadline elapsed during root preparation";
-          return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
+        const refuseRoot = (why: string) => finish({ status: "refused",
+          reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
+        if (Result.isFailure(staged)) return refuseRoot(message(staged.failure.cause));
+        if (Option.isNone(staged.success)) {
+          return finish({ status: "queued", reason: [{ provider: provider.id, name: provider.name, state: "root staging",
+            why: "Queue deadline elapsed during root preparation" }] });
         }
+        const prepared = staged.success.value;
+        if (prepared.status === "busy") return retry("root staging", prepared.reason);
+        if (prepared.status !== "ready") return refuseRoot(prepared.reason);
         reservation.preparingRoot = false;
         if (prepared.transfer) {
           try { onRootTransfer?.({ provider: provider.name, ...prepared.transfer }); }

@@ -33,10 +33,20 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
   }
 });
 
+test("Linux checks run the VZ network tests with the race detector", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
+  assert.match(checks, /^    runs-on: ubuntu-/m);
+  assert.match(checks, /working-directory: native\/vz\/network\n        run: go test -race \.\/\.\.\.$/m);
+});
+
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];
-  assert.match(preview, /needs: kernel/);
+  assert.match(workflow, /mac-helper:\n    runs-on: macos-[\s\S]*build-mac-helper\.mjs mac/);
+  assert.match(workflow, /arm-image:\n    runs-on: ubuntu-[^\n]+-arm[\s\S]*build-native-vm-image\.sh arm64/);
+  assert.match(preview, /needs: \[kernel, mac-helper, arm-image\]/);
+  assert.match(preview, /FABRIC_MAC_ASSETS: mac[\s\S]*name: arm-image[\s\S]*name: mac-helper[\s\S]*npm run test:preview/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);
   assert.match(preview, /sha256sum --check[\s\S]*npm install --global[\s\S]*fabric doctor[\s\S]*fabric run --preset portable/);
 });

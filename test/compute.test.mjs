@@ -110,6 +110,11 @@ test("a job server requires enrolled membership, TLS and a provider identity", (
   assert.throws(() => createJobServer({ membership: {}, tls: {} }), /provider/i);
 });
 
+test("TLS root uploads allow the configured builder lifetime", async t => {
+  const { server } = await providerFixture(t, { roots: { offer: () => [] }, limits: { maxSeconds: 1800 } });
+  assert.equal(server.requestTimeout, 1_800_000);
+});
+
 test("an enrolled job server authenticates and streams a typed guest receipt on a peer session", { timeout: 10000 }, async t => {
   const provider = await providerFixture(t, { host: { name: "here", cores: 8, kernel: { cpuLimit: 2 } },
     limits: { maxCpus: 8 }, startGuest: async (_job, { onEvent }) => {

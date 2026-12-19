@@ -88,7 +88,7 @@ type job struct {
 	Mounts           []mount         `json:"mounts"`
 	Root             *rootSpec       `json:"root"`
 	Work             *workSpec       `json:"work"`
-	// "direct" when the host attached a NAT NIC and booted with ip=dhcp. Absent, the guest has only lo.
+	// "direct" when the kernel configures a private NIC at boot. Absent, the guest has only lo.
 	Network string `json:"network"`
 }
 
@@ -553,7 +553,11 @@ func mountExport(entry mount, flags uintptr) (func(), error) {
 	})
 	copyStream := func(dst, src *os.File) {
 		defer closeBridge()
-		n, err := io.Copy(dst, src)
+		var input io.Reader = src
+		if src == device {
+			input = exportReader{device}
+		}
+		n, err := io.Copy(dst, input)
 		if err != nil && !errors.Is(err, os.ErrClosed) {
 			logf("export %s stream %s to %s after %d bytes: %v", entry.Tag, src.Name(), dst.Name(), n, err)
 		}

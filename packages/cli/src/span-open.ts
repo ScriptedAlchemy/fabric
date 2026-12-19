@@ -7,6 +7,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
+import { guestAdmissionMs } from "./usage.ts";
 
 export interface OpenSpanOptions {
   /** Provider names or IDs, one member each. Every ready provider when absent. */
@@ -32,7 +33,7 @@ export interface OpenSpanOptions {
   mounts?: readonly { export: string; at: string; mode?: "ro" | "rw"; snapshot?: string }[];
   /** The FABRIC_HOME of the running provider whose enrollment submits the members. */
   home?: string;
-  /** How long admission and startup may take. */
+  /** Admission and startup budget. Defaults to 15 minutes with a root or image and 60 seconds otherwise. */
   deadlineMs?: number;
   /** Cancels the span and every command on it. */
   signal?: AbortSignal;
@@ -58,11 +59,12 @@ export interface OpenSpan {
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
 export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
-    deadlineMs = 60_000, onDiagnostic, agent, assetBase, network } = options;
+    onDiagnostic, agent, assetBase, network } = options;
   if (network !== undefined && network !== "direct" && network !== "isolated") throw new TypeError("network must be isolated or direct.");
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
   const native = image !== undefined || root !== undefined;
+  const deadlineMs = options.deadlineMs ?? guestAdmissionMs(native);
   if (native && backend === "wasm") throw new TypeError("A span with an image or a root needs native-vm.");
   const pinned = native ? "native-vm" : backend;
   const architecture = platform === undefined ? undefined : parseGuestPlatform(platform);
@@ -84,7 +86,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     const initial = await selectSpanProviders(fleet, names, explicit, signal);
     // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
     const selected = selectDirectNetworkingProviders(initial, network, true,
-      names?.length ? `span provider ${names.join(", ")}` : "the selected Span members");
+      names?.length ? `span provider ${names.join(", ")}` : "the selected Span members", pinned === "native-vm");
     const { request } = await prepareFleetGuest(fleet, requested, image, explicit, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));

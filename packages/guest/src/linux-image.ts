@@ -60,14 +60,9 @@ export interface LocalImage {
   append: string;
   cpus: number;
   memoryMiB: number;
-  /**
-   * "direct" attaches a virtio NIC behind the hypervisor's NAT, with no port forwards, and boots with ip=dhcp so the
-   * kernel configures it before init runs. Absent, the VM has no NIC.
-   */
+  /** Isolated jobs have no NIC. Each direct launcher configures its own private link. */
   network?: "direct";
 }
-
-export const bootAppend = ({ append, network }: Pick<LocalImage, "append" | "network">) => network === "direct" ? `${append} ip=dhcp` : append;
 
 interface SerialOptions {
   backend: Hypervisor;
@@ -137,7 +132,7 @@ export function qemuArguments(arch: string, image: LocalImage) {
     "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
     "-cpu", "host", "-smp", String(cpus), "-m", String(memoryMiB), "-no-reboot",
     "-chardev", "stdio,id=console,signal=off", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console",
-    "-kernel", kernel, "-append", bootAppend(image)];
+    "-kernel", kernel, "-append", image.network === "direct" ? `${image.append} ip=dhcp` : image.append];
   if (initrd) args.push("-initrd", initrd);
   for (const [index, { host, serial, readOnly, reserved }] of disks.entries()) {
     args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": `disk${index}`, "read-only": readOnly,

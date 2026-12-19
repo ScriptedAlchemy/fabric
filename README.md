@@ -318,7 +318,7 @@ console.log(result.exitCode, result.stdout.trim());   // 0 Linux aarch64
 - Guests share files and pipes. Each guest has its own memory. `/dev/shm` is private to each guest, and only one guest at a time can map a shared file writable.
 - A span's `/tmp` and every other shared directory refuse sockets and FIFOs. For a native program that needs a socket, such as Chromium, give just that program a fresh `TMPDIR` under [`/span-local`](docs/span.md#files) on its guest's work disk.
 - A span's `/tmp` is shared by every job. Give each heavy job its own shared directory on disk for `TMPDIR` and build output.
-- Guest networking defaults to isolated. [Direct networking](docs/project-commands.md#choose-a-toolchain-and-network) is opt-in: guests can reach networks accessible to their hosts, native guests get a NAT interface and resolver, and each provider must approve it with `--allow-guest-network`. `--auto` cannot use direct networking. Prepare dependencies in the image or on the host.
+- Guests have only loopback by default. [Direct networking](docs/project-commands.md#choose-a-toolchain-and-network) requests outbound access and requires each provider to opt in with `--allow-guest-network`. On macOS, the native helper uses the system resolver and ordinary outbound sockets. `--auto` cannot use direct networking. Prepare dependencies in the image or on the host.
 - A span fails when it loses a machine.
 
 [Every Span limit](docs/span.md#what-span-does-not-do) · [Why each guest runs on one machine](docs/reference.md#why-each-guest-runs-on-one-machine)

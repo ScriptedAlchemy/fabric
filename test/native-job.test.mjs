@@ -478,7 +478,7 @@ test("QEMU uses an independent control port, KVM and explicit read-only shares",
   assert.ok(x86.includes("virtio-balloon-pci,free-page-reporting=on"));
 });
 
-test("only a direct job gets a NAT NIC, the kernel's DHCP client and a network field in its job", () => {
+test("only direct jobs request networking, with DHCP confined to QEMU", () => {
   const image = { kernel: "Image", initrd: "initrd", append: "console=hvc0", cpus: 1, memoryMiB: 768 };
   const option = (args, name) => args[args.indexOf(name) + 1];
   const qemu = qemuJobArguments("arm64", image), vz = vzJobArguments(image);
@@ -494,8 +494,8 @@ test("only a direct job gets a NAT NIC, the kernel's DHCP client and a network f
   assert.ok(!qemu.includes("-global"));
   assert.ok(!qemuDirect.some(arg => arg.includes("hostfwd")));
   assert.equal(option(qemuDirect, "-append"), "console=hvc0 ip=dhcp");
-  assert.equal(option(vzDirect, "--network"), "nat");
-  assert.equal(option(vzDirect, "--append"), "console=hvc0 ip=dhcp");
+  assert.equal(option(vzDirect, "--network"), "direct");
+  assert.equal(option(vzDirect, "--append"), "console=hvc0");
   const field = options => JSON.parse(jobPayload("sh", [], options).toString()).network;
   assert.equal(field({}), undefined);
   assert.equal(field({ network: "isolated" }), undefined);
@@ -586,12 +586,12 @@ exit 0
 });
 
 test("the VZ probe reports direct networking only when the helper announces it", () => {
-  assert.deepEqual(vzProbeCapabilities({ nativeJobProtocol: 3, directNetwork: true }), { directNetwork: true });
+  assert.deepEqual(vzProbeCapabilities({ nativeJobProtocol: 3, hostSockets: true }), { directNetwork: true });
   const old = vzProbeCapabilities({ nativeJobProtocol: 3 });
   assert.equal(old.directNetwork, false);
   assert.match(old.directNetworkReason, /direct networking/i);
-  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 2, directNetwork: true }), /Unsupported native job helper protocol/);
-  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 3, directNetwork: "yes" }), /Invalid native job helper probe/);
+  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 2, hostSockets: true }), /Unsupported native job helper protocol/);
+  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 3, hostSockets: "yes" }), /Invalid native job helper probe/);
 });
 
 test("the Linux probe keeps isolated jobs available when QEMU lacks user networking and refuses direct jobs before a work disk", async t => {
@@ -618,7 +618,6 @@ cat >/dev/null
 exit 0
 `);
   await writeFile(mock, `export const kvmUnavailable = async () => undefined;
-export const bootAppend = ({ append, network }) => network === "direct" ? \`\${append} ip=dhcp\` : append;
 export const parentBound = (_name, executable, args) => args;
 export { qemuArguments, qemuNetworkArguments } from ${JSON.stringify(import.meta.resolve("@fabric/guest/linux-image"))};
 `);
@@ -687,9 +686,9 @@ exit 2
     return pathToFileURL(root.endsWith("/") ? root : root + "/").href;
   };
   const baseProbe = { supported: true, architecture: "arm64", nativeJobProtocol: 3, minCpus: 1, maxCpus: 8, minMemoryBytes: 1, maxMemoryBytes: 1 };
-  const oldBase = await asset("old", baseProbe);
-  const newBase = await asset("new", { ...baseProbe, directNetwork: true });
-  const invalidBase = await asset("invalid", { ...baseProbe, directNetwork: "yes" });
+  const oldBase = await asset("old", { ...baseProbe, directNetwork: true });
+  const newBase = await asset("new", { ...baseProbe, hostSockets: true });
+  const invalidBase = await asset("invalid", { ...baseProbe, hostSockets: "yes" });
   const result = runNodeChild(`
     Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
     Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
@@ -723,9 +722,11 @@ exit 2
   await assert.rejects(stat(workDir), { code: "ENOENT" });
 });
 
-test("the VZ helper probe announces direct NAT support", async () => {
+test("the VZ helper attaches only its private socket pair for direct guests", async () => {
   const source = await readFile(new URL("../native/vz/unkernel-vz.swift", import.meta.url), "utf8");
-  assert.match(source, /let directNetwork = true/);
+  assert.match(source, /let hostSockets = true/);
+  assert.match(source, /VZFileHandleNetworkDeviceAttachment/);
+  assert.doesNotMatch(source, /VZNATNetworkDeviceAttachment|VZBridgedNetworkDeviceAttachment/);
 });
 
 test("QEMU attaches each job disk as a virtio-blk device with its serial", async () => {
@@ -1098,6 +1099,24 @@ test("a running native guest sees host mount edits within 1.5 seconds", {
   t.diagnostic(`${probe.hypervisor}: observed host changes in ${elapsed.toFixed(1)} ms`);
 });
 
+vm("concurrent 9P reads keep the live export connected across empty virtio buffers", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-export-read-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const files = [65510, 65536, 262144].map((size, i) => Buffer.alloc(size, i + 1));
+  await Promise.all(files.map((data, i) => writeFile(join(directory, String(i)), data)));
+  await writeFile(join(directory, "sums"), files.map((data, i) => digest(data) + "  " + i + "\n").join(""));
+  const result = await runNativeJob("sh", ["-ec", `
+cd /workspace
+for reader in 1 2 3 4; do
+  (for pass in 1 2 3 4; do sha256sum -c sums >/dev/null || exit 1; done; echo done) &
+done
+wait
+sha256sum -c sums >/dev/null
+`], { cpus: 2, memoryMiB: 256, exportMounts: [{ fs: nodeFs(directory), guest: "/workspace" }], signal: t.signal });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.equal(result.stdout.toString(), "done\n".repeat(4), result.stderr.toString());
+});
+
 vm("a one-vCPU guest starts a command that lives on its export mount", async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-export-exec-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -1444,6 +1463,10 @@ vm("native guests get a default route and resolver only with direct networking",
   const direct = await inspect({ network: "direct" });
   assert.match(direct, /^default via \S+ dev (?!lo\b)\S+/m);
   assert.match(direct, /^nameserver\s+(?!127\.)\d+(?:\.\d+){3}/m);
+  if (probe.hypervisor === "vz") {
+    const gateway = /^default via (\S+)/m.exec(direct)[1];
+    assert.equal(/^nameserver\s+(\S+)/m.exec(direct)[1], gateway);
+  }
   assert.equal((await inspect({ network: "isolated" })).trim(), "lo");
   await assert.rejects(inspect({ network: "direct", mounts: [{ host: shared, guest: "/etc/resolv.conf", readOnly: true }] }),
     /Direct networking cannot mount \/etc\/resolv\.conf/);

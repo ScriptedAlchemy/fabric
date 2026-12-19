@@ -35,7 +35,15 @@ try {
   const sha = randomBytes(20).toString("hex");
   const repository = "local/fabric";
   const path = name => `/${repository}/${name}@${sha}`;
-  for (const pkg of packPackages(join(scratch, "packages"), { preview: { origin, repository, sha } })) {
+  for (const pkg of packPackages(join(scratch, "packages"), { preview: { origin, repository, sha }, macAssets: process.env.FABRIC_MAC_ASSETS })) {
+    if (process.env.FABRIC_MAC_ASSETS && pkg.name === "@fabric/cli") {
+      const paths = new Set(pkg.files.map(file => file.path));
+      for (const file of ["remote/node/native/darwin-arm64/unkernel-vz", "remote/node/native/manifest.json",
+        "remote/node/native/NOTICES.txt", "setup/native/vm-image/LGPL-2.1.txt", "setup/build/native-vm/arm64/Image",
+        "setup/build/native-vm/arm64/manifest.json", "setup/build/native-vm/arm64/initramfs.cpio.gz"]) {
+        assert.ok(paths.has(file), "Missing preview artifact " + file);
+      }
+    }
     files.set(path(pkg.name), pkg);
   }
   const url = origin + path("@fabric/cli");

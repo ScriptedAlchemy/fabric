@@ -11,7 +11,7 @@ struct Probe: Encodable {
     let supported = VZVirtualMachine.isSupported
     let architecture = "arm64"
     let nativeJobProtocol = 3
-    let directNetwork = true
+    let hostSockets = true
     let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
     let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
     let minMemoryBytes = VZVirtualMachineConfiguration.minimumAllowedMemorySize
@@ -50,7 +50,7 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
         config.storageDevices = try JSONDecoder().decode([Disk].self, from: Data(disks.utf8)).map { disk in
             let device = VZVirtioBlockDeviceConfiguration(attachment: try VZDiskImageStorageDeviceAttachment(
                 url: URL(fileURLWithPath: disk.host), readOnly: disk.readOnly))
-            if #available(macOS 12.3, *) { device.blockDeviceIdentifier = disk.serial }
+            device.blockDeviceIdentifier = disk.serial
             return device
         }
     }
@@ -59,7 +59,6 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
     // Linux writes to its console during boot. VZ can reject those writes while a multiport console is still closed.
     config.serialPorts = [console]
     if options["--job"] == "1" {
-        guard #available(macOS 13.0, *) else { fail("native jobs require macOS 13 or later") }
         let device = VZVirtioConsoleDeviceConfiguration()
         let control = VZVirtioConsolePortConfiguration()
         control.name = "fabric.control"
@@ -89,9 +88,22 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
         }
     }
     if let network = options["--network"] {
-        guard network == "nat" else { fail("--network must be nat", 2) }
+        guard network == "direct", options["--job"] == "1" else { fail("expected --network direct for a job", 2) }
+        // One Ethernet frame per datagram. Neither end is a host network interface.
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0 else { fail("cannot create the guest network socket pair") }
+        for fd in pair {
+            var send: Int32 = 16384
+            var receive = send * 4
+            let size = socklen_t(MemoryLayout<Int32>.size)
+            guard setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &send, size) == 0,
+                  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive, size) == 0 else { fail("cannot size the guest network buffers") }
+        }
+        guard let argument = FabricNetworkStart(pair[1]) else { fail("cannot start the guest network") }
+        defer { free(argument) }
+        loader.commandLine += " " + String(cString: argument)
         let nic = VZVirtioNetworkDeviceConfiguration()
-        nic.attachment = VZNATNetworkDeviceAttachment()
+        nic.attachment = VZFileHandleNetworkDeviceAttachment(fileHandle: FileHandle(fileDescriptor: pair[0], closeOnDealloc: true))
         config.networkDevices = [nic]
     }
     config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]

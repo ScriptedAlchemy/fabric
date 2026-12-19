@@ -119,9 +119,13 @@ fabric run --no-project --network direct cat /proc/net/dev
 
 Fabric options go before the executable. Everything after it goes to the program. The project forms of `node`, `npm`, `npx` and `corepack` infer `node:24-bookworm`. Python, Python 3 and pip infer `python:3.13-bookworm`. These [images](operators/images-and-roots.md) require Docker on the submitting machine and native VM support at the destination. Fabric can pull the image on the host. Prepare dependencies for Linux before running the command. Fabric does not install project dependencies. An explicit image or root wins. Other commands use the stock guest unless you supply a toolchain.
 
-Guests default to `--network isolated` and see only loopback. `--network direct` gives a guest outbound access to networks its provider's host can reach. Host loopback forwarding is disabled, so a host service must listen on an address the guest can reach.
+Guests default to `--network isolated` and see only loopback. Use `--network direct` to request outbound connections. Host routes, VPN policy and network filters still apply. Provider communication and image pulls use the host network independently.
 
-Direct networking works with local Wasm and native guests, Docker images, prepared roots, fleet jobs and Span members. A native direct guest gets a NAT interface, IPv4 default route and resolver in its private overlay. Image and root bytes stay unchanged. A Wasm direct guest uses host sockets. Provider communication and image pulls use the host network independently.
+- **Apple Virtualization** connects each guest to its own helper through a private socket pair. The helper uses the macOS system resolver for DNS A and AAAA queries. It opens ordinary host sockets for outbound IPv4 TCP and UDP. An AAAA response does not provide an IPv6 route. The helper rejects connections to loopback, link-local addresses and the Mac's own IP addresses. It opens no host listener, binds to no specific network interface and leaves host DNS and routes unchanged.
+- **QEMU** uses user-mode networking. DHCP supplies the guest's IPv4 route and resolver.
+- **Wasm** uses host sockets.
+
+Native guests store their resolver settings in a private overlay. Docker images and prepared roots stay unchanged.
 
 You cannot use `--network direct` with `--auto`. `--on NAME` requires that provider to opt in. `--preset fleet` considers only opted-in providers. Automatic `--distributed` selection skips providers without approval. Explicit lists and `fabric span` require approval from every selected member. Operators opt in with `fabric up --allow-guest-network`, `fabric join --allow-guest-network` or `fabric service install ... --allow-guest-network`. `fabric status` prints `direct network approved`, and JSON includes `directNetworking: true`. A provider refuses a direct job before reserving CPU or memory, allocating a work disk or booting. Guests receive only the requested network. Receipts include `network` when requested, and history records the choice.
 
@@ -145,11 +149,13 @@ Use `fabric logs last` and `fabric explain last` for the most recent job in this
 | --- | --- |
 | `fabric top` | Current provider reservations and active jobs. `--watch` refreshes the display. `--json` gives one snapshot of the active jobs. |
 | `fabric ps` | Active and recent jobs, status, elapsed time and placement. |
-| `fabric explain JOB` | Placement reason, elapsed time, failure and exit code when available. |
+| `fabric explain JOB` | Placement reason, network mode, elapsed time and the recorded job exit code when available. |
 | `fabric inspect JOB` | JSON including resource requests and any receipt, timings or process statistics. |
 | `fabric logs JOB` | Use `--follow` or `-f` to stream new bytes until the job ends or its log fills. The log retains combined stdout and stderr, up to the first 1 MiB. Live output to the original terminal continues past that limit. |
 | `fabric cancel JOB` | Ask that job's submitting process to stop it. Check the final state with `inspect`. |
 | `fabric dashboard` | A private [loopback dashboard](federated-control.md). Open the printed URL. |
+
+The first line names the submitted command or image. A launch failure or a wrapper can determine the job status. When you submit a shell script, Fabric reports the shell's exit code. A successful final `echo` can hide a failed test. Use `exec` for a single command or save the test status with `status=$?` and finish with `exit "$status"` after printing diagnostics.
 
 `fabric logs JOB --json` returns `output`, `encoding` and `clipped`. Valid UTF-8 uses `utf8`. For other bytes the CLI and dashboard label the output as `base64`. Plain `fabric logs JOB` writes the retained bytes unchanged.
 

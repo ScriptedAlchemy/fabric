@@ -26,11 +26,11 @@ test("direct guest mounts covering the native resolver are refused before work d
   assert.equal(provider.server.active.size, 0);
 });
 
-test("a native launcher without NAT support refuses pinned direct jobs before work disk and keeps unpinned direct jobs on Wasm", async t => {
+test("a native launcher without direct networking support refuses pinned direct jobs before work disk and keeps unpinned direct jobs on Wasm", async t => {
   let allocations = 0;
   const started = [];
   const provider = await providerFixture(t, {
-    allowGuestNetwork: true, nativeDirectNetwork: false, nativeDirectNetworkReason: "The installed helper has no NAT support",
+    allowGuestNetwork: true, nativeDirectNetwork: false, nativeDirectNetworkReason: "The installed helper has no direct networking support",
     guestBackends: [wasmBackend, nativeBackend],
     workDisks: { allocate() { allocations++; throw Error("unexpected work disk allocation"); } },
     startGuest(job) { started.push(job.network); return {}; },
@@ -43,7 +43,7 @@ test("a native launcher without NAT support refuses pinned direct jobs before wo
   assert.ok(placeFleetJob({ ...job, backend: "wasm" }, [view]));
   const pinned = await provider.submit({ where, backend: "native-vm", network: "direct" });
   assert.equal(pinned.status, 400);
-  assert.match(pinned.refusal.message, /installed helper has no NAT support/);
+  assert.match(pinned.refusal.message, /installed helper has no direct networking support/);
   assert.equal(allocations, 0);
   assert.deepEqual(started, []);
   assert.equal(provider.server.active.size, 0);
@@ -56,7 +56,7 @@ test("a native launcher without NAT support refuses pinned direct jobs before wo
   assert.deepEqual(started, ["direct"]);
 });
 
-test("an opted-in provider with a NAT-capable native launcher admits direct native work", async t => {
+test("an opted-in provider with a native launcher supporting direct networking admits direct native work", async t => {
   const started = [];
   const provider = await providerFixture(t, {
     allowGuestNetwork: true, nativeDirectNetwork: true, guestBackends: [wasmBackend, nativeBackend],

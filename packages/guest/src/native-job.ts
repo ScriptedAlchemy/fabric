@@ -9,8 +9,8 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
-import { bootAppend, kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
-import { nativeImageDirectory } from "./native-image.ts";
+import { kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
+import { nativeImageDirectory, nativeJobProtocol } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import { defaultWorkDiskDirectory, defaultWorkDiskMiB, openWorkDisks, pinWorkDisk, releaseWorkDisk, workDiskBytesPerInode, workDiskSerial } from "./work-disk.ts";
 import type { WorkDisk } from "./work-disk.ts";
@@ -61,7 +61,7 @@ export interface NativeJobOutcome {
 export type NativeProbe =
   | { available: false; reason: string }
   | { available: true; hypervisor: Hypervisor; executable: string; imageDir: string; kernel: string; imageDigest: string; pageSize: number;
-      /** Whether this launcher can attach the NAT NIC a direct-network job requests. */
+      /** Whether this launcher can attach a network interface for direct jobs. */
       directNetwork: boolean;
       directNetworkReason?: string };
 
@@ -90,8 +90,7 @@ interface PayloadOptions {
    */
   root?: { image: string };
   /**
-   * "direct" gives the guest a NIC behind the hypervisor's NAT (QEMU user networking or VZ NAT), an IPv4 address,
-   * default route and resolver from DHCP, before the command starts. The job fails if the guest gets no lease.
+   * "direct" gives the guest an IPv4 route and resolver via QEMU user networking or macOS host sockets.
    * "isolated", the default, leaves the guest only its loopback interface.
    */
   network?: "isolated" | "direct";
@@ -171,7 +170,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 11;
+export { nativeJobProtocol };
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
@@ -217,10 +216,10 @@ function startedFrame(data: Buffer) {
 
 export function vzProbeCapabilities(support: Record<string, unknown>): { directNetwork: boolean; directNetworkReason?: string } {
   if (support.nativeJobProtocol !== vzHelperLayout) throw new Error("Unsupported native job helper protocol");
-  if (support.directNetwork !== undefined && typeof support.directNetwork !== "boolean") {
+  if (support.hostSockets !== undefined && typeof support.hostSockets !== "boolean") {
     throw new Error("Invalid native job helper probe");
   }
-  return support.directNetwork === true ? { directNetwork: true } : {
+  return support.hostSockets === true ? { directNetwork: true } : {
     directNetwork: false,
     directNetworkReason: "The installed unkernel-vz helper does not support direct networking. Run node scripts/build-native.mjs to rebuild it",
   };
@@ -460,9 +459,9 @@ export function qemuJobArguments(arch: string, image: LocalImage, mounts: readon
 }
 
 export function vzJobArguments(image: LocalImage, mounts: readonly TransportMount[] = [], ports: readonly string[] = []) {
-  return ["boot", "--job", "1", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), "--append", bootAppend(image),
+  return ["boot", "--job", "1", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), "--append", image.append,
     "--cpus", String(image.cpus), "--memory-mib", String(image.memoryMiB), "--shares", JSON.stringify(mounts),
-    "--disks", JSON.stringify(image.disks ?? []), "--exports", JSON.stringify(ports), ...(image.network === "direct" ? ["--network", "nat"] : [])];
+    "--disks", JSON.stringify(image.disks ?? []), "--exports", JSON.stringify(ports), ...(image.network === "direct" ? ["--network", "direct"] : [])];
 }
 
 export function frame(kind: string, payload: Buffer = Buffer.alloc(0)) {
@@ -615,7 +614,10 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   signal?.throwIfAborted();
   emitter(options.onEvent)("boot", { cpus, memoryMiB });
   const start = performance.now();
-  const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio });
+  // A caller's Go debugging flags must not switch the Mac helper away from system DNS.
+  const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio,
+    ...(vz && image.network === "direct" && { env: { ...process.env, GODEBUG: "netdns=cgo" } }),
+  });
   return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, { ...options,
     onEvent(event) {
       if (!vz && event.type === "booted") void releaseWorkDisk(work);
