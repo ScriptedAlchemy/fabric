@@ -51,7 +51,7 @@ func parse(args []string) (config, error) {
 	if !c.probe {
 		f.BoolVar(&c.ownerCI, "owner-ci", false, "verify owner CI runs with gh (requires --repo and --workflow)")
 		f.BoolVar(&c.tokenStdin, "token-stdin", false, "read a GitHub access token from stdin instead of using a GitHub App")
-		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO for manual dispatches from main")
+		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO (defaults to manual dispatches from main)")
 		f.StringVar(&c.workflow, "workflow", "", "repository workflow filename (default fabric-actions.yml)")
 		f.StringVar(&c.org, "org", "", "GitHub organization with a restricted runner group")
 		f.StringVar(&c.group, "group", "", "organization runner group")
@@ -185,7 +185,7 @@ func serve(ctx context.Context, c config) (result error) {
 		},
 	}
 	if c.ownerCI {
-		pool.verifyRun = readWorkflowRun
+		pool.github = readGitHub
 	}
 	defer pool.stop()
 	fmt.Fprintf(os.Stderr, "Listening for %s jobs on GitHub scale set %d (limit %d)\n", c.label, set.ID, c.maxRunners)

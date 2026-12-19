@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared Docker build body. Callers select the output and an ordered patch list.
 set -euo pipefail
 : "${OUTPUT:?}" "${CPU_ONLINE:?}" "${KERNEL_PATCHES-x}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,7 +15,6 @@ bundles=("$OUTPUT")
 if [ "$CPU_ONLINE" = 0 ]; then bundles+=(unkernel-memory64.wasm); fi
 
 if [[ ${FABRIC_KERNEL_GUEST:-} == 1 ]]; then
-  # The isolated CI image already contains the build toolchain.
   bash "$root/scripts/build-kernel-body.sh" "$root" "$out/$stage/work" "$out/$stage"
 else
 docker run --rm --platform linux/arm64 \

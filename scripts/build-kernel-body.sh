@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# The Docker and Fabric builds share this compiler, patch and bundle sequence.
 set -euo pipefail
 lab="$1"
 work="$2"
 out="$3"
 mkdir -p "$out"
-# The vendored tree, with vendor/ (toolchain, Linux tree, build outputs) kept
-# on the volume between runs. A changed patch series needs a fresh Linux tree.
 mkdir -p "${work}/unkernel"
 rsync -a --delete --exclude /vendor/ "${lab}/third_party/unkernel/" "${work}/unkernel/"
 cd "${work}/unkernel"

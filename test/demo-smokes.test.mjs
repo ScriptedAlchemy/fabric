@@ -185,21 +185,25 @@ test("Fabric CI is opt-in and keeps untrusted work, x64 and publishing on hosted
     const route = spec.split("    timeout-minutes:")[0];
     assert.match(route, /vars\.FABRIC_CI_ARM64 == 'true'/);
     assert.match(route, /github\.actor_id == github\.repository_owner_id && github\.triggering_actor == github\.repository_owner/);
-    assert.match(route, /github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.id == github\.event\.repository\.id/);
+    assert.match(route, /github\.event_name == 'pull_request' && github\.event\.pull_request\.user\.id == github\.repository_owner_id &&\s+github\.event\.pull_request\.head\.repo\.id == github\.event\.repository\.id/);
     assert.match(route, /github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
     assert.match(route, /'fabric-ci-arm64' \|\| ('ubuntu-26\.04(-arm)?'|matrix\.runner)/);
     assert.match(spec, /timeout-minutes: 360/);
     assert.doesNotMatch(spec, /id-token:|secrets\.|contents: write/);
   }
   assert.match(job("smoke"), /matrix\.runner == 'ubuntu-24\.04-arm' &&/);
+  assert.match(job("smoke"), /if: matrix\.runner == 'ubuntu-24\.04'\n        run: npm exec -- playwright install --with-deps chromium/);
+  assert.match(job("smoke"), /if: runner\.environment == 'self-hosted'\n        run: npm exec -- playwright install --only-shell chromium[\s\S]*run: umask 022 && npm test/);
+  assert.match(job("smoke"), /if: matrix\.runner == 'ubuntu-24\.04' \|\| runner\.environment == 'self-hosted'\n        run: npm run test:demos/);
   assert.match(job("kernel"), /FABRIC_KERNEL_GUEST: .*runner\.environment == 'self-hosted'/);
+  assert.match(job("kernel"), /key: kernel-pair-arm64-\$\{\{ runner\.environment \}\}-/);
   assert.match(job("kernel"), /hashFiles\(.*build-kernel-body\.sh.*native\/actions\/Dockerfile/);
   for (const name of ["preview", "release"]) {
     assert.match(job(name), /runs-on: ubuntu-26\.04/);
     assert.doesNotMatch(job(name), /fabric-ci-arm64/);
   }
   for (const name of ["checks", "smoke"]) {
-    assert.match(job(name), /needs: kernel[\s\S]*download-artifact@[0-9a-f]{40}[\s\S]*npm run build[\s\S]*npm test/);
+    assert.match(job(name), /needs: kernel[\s\S]*download-artifact@[0-9a-f]{40}[\s\S]*npm run build[\s\S]*run: umask 022 && npm test/);
   }
 });
 

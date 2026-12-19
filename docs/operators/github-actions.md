@@ -78,11 +78,15 @@ The listener and steps start on alpha with `FABRIC_SPAN=local`. Set SPAN_UID to 
 
 ## Run this repository's CI on Fabric
 
-Use a separate single-guest pool for the `unkernel.yml` gate. It can run the kernel build, checks and ARM64 smoke job on a native ARM64 provider. The x64 browser and demo job, fork and non-owner runs, publishing and release jobs stay hosted. An unavailable hosted job still blocks a complete gate.
+Use a separate single-guest pool for the `unkernel.yml` gate. Fabric runs the kernel build, checks and ARM64 smoke job on a native ARM64 provider. The image includes Chromium's system libraries. The smoke job downloads the headless browser with the checkout's Playwright version and runs the browser tests and demos without sudo.
+
+The runner creates private files with `umask 077`. Only the two `npm test` steps use `umask 022` so their permission fixtures can create files with modes 0644 and 0755. Hosted and Fabric kernel builds have separate cache keys.
+
+The x64 smoke job runs the browser tests and demos independently on GitHub. Fork and non-owner runs, publishing and release jobs also stay hosted. An unavailable hosted job still blocks a complete gate.
 
 1. Enroll a dedicated provider with `--work-disk-mib 32768 --max-runtime 8h --max-jobs 1 --allow-guest-network`. Leave room for the disk floor and cached images. Do not expose project workspaces, the host Docker socket, or policy credentials. Restrict guest egress to GitHub and the build dependencies.
 2. Build the kernel target and probe the provider. The image includes Go, compilers, LLVM 22 and Zig. A short root setup mounts a new directory on the disposable VM's work disk at `/tmp`, then drops privileges before the runner reads its registration. The same kernel build script runs inside the guest without a Docker daemon. The `ci` image target omits the kernel toolchain.
-3. Authenticate the controller with a GitHub App as above or pipe a token with `--token-stdin`. The opt-in `--owner-ci` mode also calls `gh api` on the controller, so configure `gh` there with read access to workflow runs. Use a personal repository and an explicit workflow. This mode does not accept Span or organization pools.
+3. Authenticate the controller with a GitHub App as above or pipe a token with `--token-stdin`. The opt-in `--owner-ci` mode also calls `gh api` on the controller, so configure `gh` there with read access to workflow runs and pull requests. Use a personal repository and an explicit workflow. This mode does not accept Span or organization pools.
 
 ```sh
 docker build --platform linux/arm64 --target kernel -t fabric-actions:ci-arm64 native/actions
@@ -94,7 +98,7 @@ fabric actions start --repo OWNER/REPO --workflow unkernel.yml --owner-ci \
 
 After the controller starts listening, set the repository Actions variable `FABRIC_CI_ARM64` to `true`. Remove it to route future jobs back to hosted runners. Keep the pool running until any assigned jobs finish.
 
-The controller checks the original and triggering account IDs against the repository owner, plus the workflow path, run ID, event and source repository. Pushes and manual runs require main. Pull requests require a matching merge ref, PR number, source repository ID and head commit. Missing evidence refuses placement. Review code before triggering or rerunning CI. Keep the default manual-only controller for any workflow that receives an OIDC identity.
+The controller checks the original and triggering account IDs against the repository owner, plus the workflow path, run ID, event and source repository. Pushes and manual runs require main. For pull requests, the controller also reads the current PR from GitHub. It requires the owner as author and a matching merge ref, PR number, source repository ID and head commit. Editing a bot's PR leaves its checks on GitHub-hosted runners. Missing evidence refuses placement. Review code before triggering or rerunning CI. Keep the default manual-only controller for any workflow that receives an OIDC identity.
 
 ## Check access from GitHub-hosted runners
 

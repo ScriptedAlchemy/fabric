@@ -43,11 +43,24 @@ func TestOwnerCIRequiresIndependentRunEvidence(t *testing.T) {
 	if assign() {
 		t.Fatal("manual-only policy admitted PR")
 	}
-	p.verifyRun = func(_ context.Context, repo string, id int64) (workflowRun, error) {
-		if repo != "a/b" || id != 12 {
-			t.Fatal("lookup used untrusted name or wrong run")
+	const current = `{"number":7,"user":{"id":123},"head":{"repo":{"id":4},"sha":"abc"}}`
+	var pr pullRequest
+	var lookupErr error
+	p.github = func(_ context.Context, path string, result any) error {
+		switch path {
+		case "repos/a/b/actions/runs/12":
+			*result.(*workflowRun) = run
+			return nil
+		case "repos/a/b/pulls/7":
+			*result.(*pullRequest) = pr
+			return lookupErr
+		default:
+			t.Fatalf("unexpected GitHub lookup %s", path)
+			return nil
 		}
-		return run, nil
+	}
+	if err := json.Unmarshal([]byte(current), &pr); err != nil {
+		t.Fatal(err)
 	}
 	for _, change := range []func(*workflowRun){
 		func(r *workflowRun) { r.Actor.ID++ }, func(r *workflowRun) { r.TriggeringActor.ID++ },
@@ -71,6 +84,22 @@ func TestOwnerCIRequiresIndependentRunEvidence(t *testing.T) {
 	if !assign() {
 		t.Fatal("refused verified PR")
 	}
+	for _, change := range []func(*pullRequest){
+		func(r *pullRequest) { r.User.ID++ }, func(r *pullRequest) { r.User.ID = 0 },
+		func(r *pullRequest) { r.Head.SHA = "new" }, func(r *pullRequest) { r.Head.Repo.ID++ },
+		func(r *pullRequest) { r.Number++ },
+	} {
+		original := pr
+		change(&pr)
+		if assign() {
+			t.Fatalf("owner edit admitted a different author or revision: %+v", pr)
+		}
+		pr = original
+	}
+	lookupErr = errors.New("pull request unavailable")
+	if assign() {
+		t.Fatal("admitted a PR without independent author evidence")
+	}
 	for _, event := range []string{"push", "workflow_dispatch", "pull_request_target", "workflow_run"} {
 		job.EventName, run.Event = event, event
 		job.JobWorkflowRef = prefix + "heads/main"
@@ -83,7 +112,7 @@ func TestOwnerCIRequiresIndependentRunEvidence(t *testing.T) {
 			t.Fatal("wrong branch", event)
 		}
 	}
-	p.verifyRun = func(context.Context, string, int64) (workflowRun, error) { return run, errors.New("unavailable") }
+	p.github = func(context.Context, string, any) error { return errors.New("unavailable") }
 	run.Event, job.EventName, run.HeadBranch = "push", "push", "main"
 	if assign() {
 		t.Fatal("accepted a failed run lookup")

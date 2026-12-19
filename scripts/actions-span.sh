@@ -9,8 +9,7 @@ local_tests=$!
 
 status=0
 (
-  # Runner.Worker can leave descriptors open in a shell step. The peer needs
-  # only standard streams. Close the others in this child before placement.
+  # Runner.Worker can leave descriptors open that prevent Span from placing this child remotely.
   for path in /proc/self/fd/*; do
     fd=${path##*/}
     if (( fd > 2 )); then exec {fd}>&-; fi

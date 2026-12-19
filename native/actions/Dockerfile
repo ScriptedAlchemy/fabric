@@ -17,6 +17,9 @@ USER root
 WORKDIR /
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential python3 pkg-config zstd rsync cpio e2fsprogs xz-utils util-linux mount procps \
+    fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+    libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 \
+    libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}"
@@ -38,7 +41,6 @@ RUN curl -fsSL --retry 3 https://ziglang.org/download/0.16.0/zig-aarch64-linux-0
 ENV PATH="/opt/zig:/usr/lib/llvm-22/bin:${PATH}"
 
 FROM base AS runner
-# Fabric's shared Span scratch is owned by the submitting user's UID.
 ARG SPAN_UID=1000
 USER root
 RUN test "$SPAN_UID" -gt 0
