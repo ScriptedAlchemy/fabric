@@ -26,6 +26,7 @@ import { writeOutput } from "./output.ts";
 export const guestOptions = {
   mount: { type: "string", multiple: true },
   deadline: { type: "string" },
+  timeout: { type: "string" },
   cpus: { type: "string" },
   "memory-mib": { type: "string" },
   root: { type: "string" },
@@ -41,7 +42,7 @@ const runOptions = {
   placement: { type: "string" }, "no-profile": { type: "boolean" },
   requires: { type: "string", multiple: true },
   auto: { type: "boolean" }, "dry-run": { type: "boolean" }, json: { type: "boolean" }, network: { type: "string" }, project: { type: "string" }, "no-project": { type: "boolean" },
-  "report-fd": { type: "string" }, user: { type: "string" }, timeout: { type: "string" },
+  "report-fd": { type: "string" }, user: { type: "string" },
   stdin: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } as const;
 
@@ -123,7 +124,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
 }
 
 type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] extends { multiple: true } ? string[] : string }
-  & { user?: string; timeout?: string };
+  & { user?: string };
 export type RequestedGuest = Omit<GuestRequest, "command"> & { command?: GuestRequest["command"] };
 export type CacheEnvironment = (platform: `linux/${string}`) => Promise<Record<string, string>>;
 

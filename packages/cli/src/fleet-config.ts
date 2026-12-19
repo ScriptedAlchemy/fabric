@@ -57,8 +57,8 @@ function tailAddress(ips: unknown) {
 
 export function tailInventory(status: unknown) {
   const self = tailAddress(field(status, "TailscaleIPs"));
-  const peers = field(status, "Peer");
-  if (!self || field(status, "BackendState") !== "Running" || !peers || typeof peers !== "object") return;
+  const peers = field(status, "Peer") ?? {};
+  if (!self || field(status, "BackendState") !== "Running" || typeof peers !== "object") return;
   const addresses = new Map<string, string | undefined>();
   for (const peer of Object.values(peers)) {
     const ip = tailAddress(field(peer, "TailscaleIPs"));

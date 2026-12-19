@@ -39,6 +39,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
+      - run: go test -race ./...
+        working-directory: native/actions
 
   kernel:
     runs-on: ubuntu-26.04-arm

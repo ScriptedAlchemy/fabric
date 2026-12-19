@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import type { NetworkInterfaceInfo } from "node:os";
 import test from "node:test";
+import { parseProviderOptions } from "../src/provider-options.ts";
+import { tailInventory } from "../src/fleet-config.ts";
 import { listenAddress } from "../src/membership.ts";
 
 function ipv4(address: string, internal = false): NetworkInterfaceInfo {
@@ -89,3 +91,21 @@ test("a second interface on the main address's subnet is not declared as another
   assert.deepEqual(viaWifi.links.map(link => link.address), ["192.168.231.26", "10.203.12.2"]);
 });
 
+
+test("tailnet binds and advertises only the active Tailscale IPv4, even before a peer joins", async () => {
+  const ip = "100.64.8.12";
+  const inventory = async () => tailInventory({ BackendState: "Running", TailscaleIPs: ["fd00::1", ip] });
+  const bind = await listenAddress("tailnet:47401", interfaces, async () => assert.fail("LAN route was probed"), unknownSpeed, inventory);
+  assert.deepEqual(bind, { host: ip, advertise: ip, port: 47401, links: [{ address: ip, prefix: 10, mbps: null }] });
+  for (const command of ["up", "join"] as const) {
+    assert.equal(parseProviderOptions(command, ["--listen", "tailnet:0"]).values["no-announce"], true);
+    assert.throws(() => parseProviderOptions(command, ["--listen", "tailnet:65536"]), /--listen/);
+  }
+});
+
+test("tailnet refuses to fall back to the LAN when Tailscale is absent, stopped or has no Tailscale IPv4", async () => {
+  for (const status of [undefined, { BackendState: "Stopped", TailscaleIPs: ["100.64.8.12"] },
+    { BackendState: "Running", TailscaleIPs: ["fd00::1", "192.168.4.10"] }]) {
+    await assert.rejects(listenAddress("tailnet:0", interfaces, undefined, unknownSpeed, async () => tailInventory(status)), /running Tailscale/);
+  }
+});
