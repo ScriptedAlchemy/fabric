@@ -181,7 +181,8 @@ test("a linked worktree's Git directories reach fleet guests and span members re
   assert.equal(named.stdout, gitSeen(fixture));
   const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(job.receipt.provider.name, "fleet-2");
-  assert.deepEqual(job.receipt.mounts.map(mount => [mount.at, mount.mode]).sort(), [[common, "ro"], ["/workspace", "rw"]]);
+  // The guest ran on a copy holding the linked worktree's .git file, and reached Git through the same mounts.
+  assert.deepEqual(job.receipt.mounts.map(mount => [mount.at, mount.mode]).sort(), [["/fabric-project", "ro"], [common, "ro"]].sort());
   await assert.rejects(fleet.run(["unshare", `project-${job.id}-git0`]), /No export/);
 
   // A relative .git file names the same place in every guest, whatever the host path. A span member that runs a
@@ -197,6 +198,49 @@ test("a linked worktree's Git directories reach fleet guests and span members re
   await assert.rejects(readFile(join(common, "probe")), { code: "ENOENT" });
 });
 
+test("a single fleet guest runs on a copy of the project and hands back only declared outputs", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {
+  await using fleet = await startLoopbackFleet(t.signal);
+  await fleet.join("fleet-2");
+  const project = join(fleet.directory, "project");
+  await mkdir(join(project, "node_modules"), { recursive: true });
+  await writeFile(join(project, "input"), "hello");
+  await writeFile(join(project, "node_modules", "host"), "built for the submitting host");
+  const run = (...args) => fleet.run(["run", "--project", project, "--on", "fleet-2", ...size, ...args]);
+  const last = async () => JSON.parse((await fleet.run(["ps", "--json"])).stdout)[0];
+  const withdrawn = id => assert.rejects(fleet.run(["unshare", "project-" + id]), /No export/);
+
+  const copied = await run("sh", "-ec", "pwd; cat input; test ! -e node_modules; echo changed > input; echo new > created");
+  assert.equal(copied.stdout, "/workspace\nhello");
+  assert.match(copied.stderr, /copied to \/workspace on the guest's disk; writes stay in the guest/);
+  assert.match(copied.stderr, /copied 1 files, 5 bytes in \d+ ms, sha256 [0-9a-f]{64}/);
+  assert.equal(await readFile(join(project, "input"), "utf8"), "hello");
+  await assert.rejects(readFile(join(project, "created")), { code: "ENOENT" });
+  const job = await last();
+  assert.deepEqual(job.receipt.mounts.map(mount => [mount.at, mount.mode]), [["/fabric-project", "ro"]]);
+  assert.equal(job.verification.frozen.files, 1);
+  await withdrawn(job.id);
+
+  const published = await run("--output", "out/result.txt", "sh", "-ec", "mkdir out; tr a-z A-Z < input > out/result.txt; exit 0");
+  const directory = /published 1 outputs to (\S+)/.exec(published.stderr)?.[1];
+  assert.ok(directory, published.stderr);
+  assert.equal(await readFile(join(directory, "files", "out", "result.txt"), "utf8"), "HELLO");
+  const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
+  assert.deepEqual(manifest.outputs.map(output => output.path), ["out/result.txt"]);
+  assert.equal(manifest.input.digest, (await last()).verification.frozen.digest);
+  await assert.rejects(readFile(join(project, "out", "result.txt")), { code: "ENOENT" });
+  await withdrawn((await last()).id);
+
+  await assert.rejects(run("--output", "missing.txt", "true"), /declared outputs were not published: missing\.txt is missing/);
+  const incomplete = await last();
+  assert.equal(incomplete.state, "failed");
+  assert.equal(incomplete.verification.status, "incomplete");
+  await assert.rejects(run("--output", "out.txt", "sh", "-c", "echo partial > out.txt; exit 4"), { code: 4 });
+
+  await run("--live", "sh", "-ec", "echo kept > kept");
+  assert.equal(await readFile(join(project, "kept"), "utf8"), "kept\n");
+  assert.deepEqual(await readdir(join(fleet.home, "staging", "project-copy")), []);
+});
+
 test("project exports reach the requested provider and span, then retire", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {
   await using fleet = await startLoopbackFleet(t.signal);
   await fleet.join("fleet-2");
@@ -207,7 +251,10 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.deepEqual(status.machines.map(m => m.name), ["fleet-1", "fleet-2"]);
   assert.ok(status.machines.every(m => m.backends.includes("wasm")));
   assert.ok(status.machines.every(m => m.version === version), "status shows each provider's running version");
-  assert.match((await fleet.run(["status"])).stdout, new RegExp(`fleet-2 .* · Fabric ${version.replaceAll(".", "\\.")}`));
+  // Both loopback providers share this host, so the text status folds them into one row led by the larger offer.
+  const text = (await fleet.run(["status"])).stdout;
+  assert.match(text, new RegExp(`^fleet-[12] .* · Fabric ${version.replaceAll(".", "\\.")}`, "m"));
+  assert.match(text, /Same machine, counted once · also enrolled as fleet-[12]$/m);
   assert.doesNotMatch(JSON.stringify(status), /access|token|invite/);
   const run = (...args) => fleet.run(["run", "--project", project, ...size, ...args]);
   await assert.rejects(run("--on", "fleet-2", "--network", "direct", "touch", "unexpected"), /--allow-guest-network/);

@@ -9,7 +9,7 @@ export interface RunPlan {
   members?: string[];
   reason: string;
   filesystem: string;
-  files: { source: string; at: string; mode: "ro" | "rw" }[];
+  files: { source: string; at: string; mode: "ro" | "rw" | "copy" }[];
   network: GuestNetwork;
   requested: { cpus?: number; memoryMiB?: number };
   cwd?: string;
@@ -62,7 +62,7 @@ export function parseRunPlan(output: string): RunPlan {
     files: plan.files.map((value: unknown, i: number) => {
       const file = record(value, `$.files[${i}]`, ["source", "at", "mode"]);
       return { source: text(file.source, `$.files[${i}].source`), at: text(file.at, `$.files[${i}].at`),
-        mode: oneOf(file.mode, `$.files[${i}].mode`, ["ro", "rw"]) };
+        mode: oneOf(file.mode, `$.files[${i}].mode`, ["ro", "rw", "copy"]) };
     }),
     network: oneOf(plan.network, "$.network", ["isolated", "direct"]),
     requested: {

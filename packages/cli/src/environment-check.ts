@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { guestArchitecture } from "@fabric/contract";
-import { field } from "@fabric/contract/wire";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./enrollment.ts";
 import { active, interruptedSession } from "./environment-session.ts";
@@ -17,7 +16,7 @@ import type { SourceIdentity } from "./check-inputs.ts";
 import { freezeWorkspace, parseOutputs, publishOutputs } from "./frozen-check.ts";
 import { writeOutput } from "./output.ts";
 import { runReporter } from "./run.ts";
-import { withdrawExport } from "./share.ts";
+import { withdrawalConfirmed } from "./share.ts";
 import { duration, environmentUsage, guestAdmissionMs, reportDescriptor, UsageError } from "./usage.ts";
 
 // The guest runs this before the command. A check passes each root's HEAD and base as the host read them, so the guest
@@ -93,15 +92,6 @@ export function parseCheck(args: string[]) {
   const deadline = values.deadline === undefined ? undefined : duration("deadline", values.deadline);
   const outputs = parseOutputs(values.output ?? []);
   return { name, values, needs, expect, outputs, frozen: values.frozen === true, deadline, reportFd: reportDescriptor(values["report-fd"]) ?? 2, program, argv: args.slice(at + 2) };
-}
-
-async function withdrawalConfirmed(home: string, name: string, publicationId: string) {
-  try {
-    await withdrawExport(home, name, publicationId);
-    return true;
-  } catch (error) {
-    return ["ENOENT", "ECONNREFUSED"].includes(String(field(field(error, "cause"), "code")));
-  }
 }
 
 export async function checkEnvironment(directory: string, args: string[], signal: AbortSignal) {

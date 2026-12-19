@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, lstatSync, rmdirSync, unlinkSync } from "node:fs";
-import { link, lstat, mkdir, open, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { basename, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { decodeJsonText, guestRootBuilder, parseGuestRoot, parseSha256 } from "@fabric/contract";
 import type { GuestRoot } from "@fabric/contract";
@@ -448,21 +448,62 @@ export async function cachedRootSource(archive: string, cacheDir: string) {
   if (pin) return { ...pin, root: root.value, builder };
 }
 
-/** Inspect the archive before placement so a provider can reserve the exact staging footprint. */
-export async function inspectRootArchive(path: string, signal?: AbortSignal) {
-  const info = await stat(path, { bigint: true }).catch(error => {
-    throw new RootArchiveError(`Cannot read the root archive ${path}: ${String(field(error, "code") ?? error)}`);
-  });
+/**
+ * Inspect the archive before placement so a provider can reserve the exact staging footprint. With `digestDir`, the
+ * result is kept for the archive's real path, file identity, link count, size and timestamps, and a later call for the
+ * same version returns it without reading the archive. Any other version, such as a replaced or rewritten file, is read again.
+ */
+export async function inspectRootArchive(path: string, signal?: AbortSignal, digestDir?: string) {
+  const unreadable = (error: unknown) => new RootArchiveError(`Cannot read the root archive ${path}: ${String(field(error, "code") ?? error)}`);
+  const source = await realpath(path).catch(error => { throw unreadable(error); });
+  const info = await stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
   if (!info.isFile()) throw new RootArchiveError(`${path} is not a regular file. A root is an uncompressed tar archive.`);
-  const scan = await scanArchive(path, signal);
-  const current = await stat(path, { bigint: true });
+  const record = digestDir === undefined ? undefined : join(digestDir, `${createHash("sha256").update(source).digest("hex")}.json`);
+  const known = record === undefined ? undefined : await recordedDigest(record, source, info);
+  if (known) return known;
+  const scan = await scanArchive(source, signal);
+  const current = await stat(source, { bigint: true });
   if (!unchanged(current, info) || current.mtimeNs !== info.mtimeNs) {
     throw new RootArchiveError(`${path} changed while inspecting its root archive.`);
   }
   const archiveBytes = Number(info.size);
   const root = parseGuestRoot({ sha256: scan.sha256, archiveBytes, imageBytes: imageSize(archiveBytes, scan.entries).bytes });
   if (!root.ok) throw new RootArchiveError(`${path}: ${root.error.message}`);
+  // The record only saves a later read, so a home that cannot hold it costs nothing but that read.
+  if (record !== undefined) await recordDigest(record, { format: 1, path: source, version: version(info), mtimeNs: String(info.mtimeNs), root: root.value }).catch(() => {});
   return root.value;
+}
+
+async function recordedDigest(record: string, source: string, info: BigIntStats) {
+  let bytes: Buffer;
+  try {
+    await using file = await open(record, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const facts = await file.stat({ bigint: true });
+    if (!facts.isFile() || !owned(facts) || facts.size > 4096n) return;
+    bytes = await file.readFile();
+  } catch (error) {
+    if (missing(error) || field(error, "code") === "ELOOP") return;
+    throw error;
+  }
+  const value = decodeJsonText(bytes.toString("utf8"));
+  if (!value.ok || !isRecord(value.value)) return;
+  const { format, path, version: recorded, mtimeNs } = value.value;
+  if (format !== 1 || path !== source || recorded !== version(info) || mtimeNs !== String(info.mtimeNs)) return;
+  const root = parseGuestRoot(value.value.root);
+  return root.ok && root.value.archiveBytes === Number(info.size) ? root.value : undefined;
+}
+
+async function recordDigest(record: string, value: { format: 1; path: string; version: string; mtimeNs: string; root: GuestRoot }) {
+  const directory = dirname(record);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const staged = join(directory, `.${randomUUID()}.partial`);
+  try {
+    await writeFile(staged, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
+    await rename(staged, record);
+  } catch (error) {
+    await unlink(staged).catch(() => {});
+    throw error;
+  }
 }
 
 /** Build a staged fleet root. The upload owns these paths and publishes the image after this returns. */

@@ -5,6 +5,8 @@ import type { JobContext } from "./jobs.ts";
 import { refusalSummary, summarizeSpan } from "./job-summary.ts";
 import { projectExport } from "./project.ts";
 import type { ProjectGitDirectory } from "./project-git.ts";
+import { copiedCommand, copyArchiveAt, copyOutputsAt, gitTrust } from "./project-copy.ts";
+import type { ProjectCopy } from "./project-copy.ts";
 import { createReadStream } from "node:fs";
 import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
@@ -234,7 +236,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     if (archive !== undefined) throw new Error("The fleet already has a root.");
     if (source.lease) roots.use(source.lease);
     cached = roots.use(helper ? await cachedRootSource(source.archive, join(fleetHome, "roots")).catch(() => undefined) : undefined);
-    root = source.root ?? cached?.root ?? await inspectRootArchive(source.archive, signal);
+    root = source.root ?? cached?.root ?? await inspectRootArchive(source.archive, signal, join(fleetHome, "root-digests"));
     architecture = source.architecture;
     archive = source.archive;
   }
@@ -401,10 +403,12 @@ export function spanMissingCommand(program: string) {
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
+  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest, copy }: {
     home?: string; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
+    /** The project copy being staged. The guest unpacks it onto its own disk instead of mounting the project. */
+    copy?: Promise<ProjectCopy>;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
@@ -432,6 +436,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   } else if (distributed) {
     assertMembersBoot(selected!, requested.size, spanBackend, network, roots);
   }
+  if (copy && (distributed || vitest || workspaceOverlay || !project)) throw new Error("A project copy runs in one guest.");
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
     selected = selected!.filter(runsNative);
@@ -451,13 +456,26 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const platform = image?.platform ?? (arch ? guestPlatform(arch) : armOnly ? "linux/arm64" : undefined);
     if (platform) request.env = { ...request.env, ...await cacheEnv(platform) };
   }
+  const staged = await copy;
+  if (staged) {
+    report(`fabric: copied ${staged.input.files} files, ${staged.input.bytes} bytes in ${staged.stagedMs} ms, sha256 ${staged.input.digest}`);
+    request.command = copiedCommand(request.command, request.cwd ?? "/workspace");
+    request.cwd = "/";
+    if (staged.gitDirectory) request.env = gitTrust(request.env);
+  }
   await using publications = new AsyncDisposableStack();
   const recipients = project ? selected!.map(view => view.capabilities.id) : [];
-  const publication = project ? publications.use(await projectExport(fleet.home, project, recipients, "project-" + tracking.id, publicationId, workspaceOverlay || vitest ? "ro" : "rw")) : undefined;
-  const published = publication ? [publication.mount] : [];
+  const exportName = "project-" + tracking.id;
+  const share = async (directory: string, name: string, id: string | undefined, mode: Mount["mode"], at: Mount["at"]) =>
+    publications.use(await projectExport(fleet.home, directory, recipients, name, id, mode, at)).mount;
+  const publication = project ? await share(staged?.archiveDirectory ?? project, exportName, staged?.publications.archive ?? publicationId,
+    staged || workspaceOverlay || vitest ? "ro" : "rw", staged ? copyArchiveAt : "/workspace") : undefined;
+  const published = publication ? [publication] : [];
+  if (staged?.gitDirectory) published.push(await share(staged.gitDirectory, exportName + "-git", staged.publications.git, "ro", "/workspace/.git"));
+  if (staged?.outputs.length) published.push(await share(staged.outputsDirectory, exportName + "-out", staged.publications.outputs, "rw", copyOutputsAt));
   // A linked worktree's Git directories go read-only to the same providers, at the paths its .git file names.
   for (const [index, { host, guest }] of (publication ? projectGit : []).entries()) {
-    published.push(publications.use(await projectExport(fleet.home, host, recipients, `project-${tracking.id}-git${index}`, undefined, "ro", guest)).mount);
+    published.push(await share(host, `${exportName}-git${index}`, undefined, "ro", guest));
   }
   if (publication) {
     mounts = [...mounts, ...published];

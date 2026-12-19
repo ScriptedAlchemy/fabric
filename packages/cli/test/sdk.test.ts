@@ -464,9 +464,11 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
   { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } });
   assert.equal(cli.status, 0, cli.stderr);
   assert.deepEqual(planned, JSON.parse(cli.stdout));
-  assert.deepEqual(planned, { program: "echo", mode: "fleet", placement: "fleet", reason: "The scheduler selects a ready provider with capacity.",
-    filesystem: "stock Linux", files: [{ source: await realpath(project), at: "/workspace", mode: "rw" }], network: "direct",
+  assert.deepEqual(planned, { program: "echo", mode: "fleet", placement: "fleet",
+    reason: "The scheduler selects a ready provider with capacity. The guest runs on a copy of the project on its own disk and its writes are discarded.",
+    filesystem: "stock Linux", files: [{ source: await realpath(project), at: "/workspace", mode: "copy" }], network: "direct",
     requested: { cpus: 2, memoryMiB: 256 }, cwd: "/workspace", tracked: true });
+  assert.deepEqual((await fabric.plan("echo", [], { ...options, live: true })).files, [{ source: await realpath(project), at: "/workspace", mode: "rw" }]);
   assert.doesNotMatch(JSON.stringify(planned), /secret-argument|hunter2/);
   const prefix = ["run", "test"];
   const task = fabric.task("npm", prefix, { placement: { on: "box" } });

@@ -1,0 +1,31 @@
+name: Cancel CI for closed pull requests
+
+# A merged or closed pull request needs no more CI. Cancel its branch's
+# queued and running workflow runs so they stop holding runners.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Cancel the branch's unfinished runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          SELF: ${{ github.run_id }}
+        run: |
+          for status in queued in_progress waiting pending requested; do
+            gh api --paginate "repos/$REPO/actions/runs?branch=$(jq -rn --arg b "$BRANCH" '$b|@uri')&status=$status&per_page=100" \
+              --jq '.workflow_runs[].id'
+          done | sort -u | while read -r id; do
+            [ "$id" = "$SELF" ] && continue
+            gh api -X POST "repos/$REPO/actions/runs/$id/cancel" >/dev/null && echo "cancelled $id"
+          done

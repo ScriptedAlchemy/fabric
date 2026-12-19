@@ -20,12 +20,14 @@ It runs alongside the full test jobs, including the [fleet job](docs/operators/f
 `.github/kernel` only when the source input digest matches. It verifies both
 uncompressed files against `SHA256SUMS`. Changed inputs use the source build.
 
-Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves `SHA256SUMS` and the Sigstore bundle as the `preview-checksums` workflow artifact. It downloads all eight published tarballs, checks them against `SHA256SUMS`, installs the CLI globally in an empty prefix and boots a portable Linux guest before reporting the link.
+Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves `SHA256SUMS` and the Sigstore bundle as the `preview-checksums` workflow artifact. It downloads all eight published tarballs, checks them against `SHA256SUMS`, installs the CLI globally in an empty prefix and boots a portable Linux guest before reporting the link. Then it attaches both files to the prerelease `preview-COMMIT`, where `fabric update` and `fabric fleet update` read them without GitHub credentials.
 
-To check a canary yourself, download the `preview-checksums` artifact of that run into an empty directory, verify the signature and fetch the tarballs under the names that `SHA256SUMS` lists.
+To check a canary yourself, download the checksums and bundle from its release into an empty directory, verify the signature and fetch the tarballs under the names that `SHA256SUMS` lists.
 
 ```sh
-gh run download RUN_ID --repo ScriptedAlchemy/fabric --name preview-checksums
+for file in SHA256SUMS SHA256SUMS.sigstore.json; do
+  curl -fsSLO "https://github.com/ScriptedAlchemy/fabric/releases/download/preview-$COMMIT/$file"
+done
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/ScriptedAlchemy/fabric/.github/workflows/unkernel.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS

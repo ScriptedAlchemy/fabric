@@ -1,0 +1,3 @@
+# Include the hosted Ubuntu images that older actionlint versions predate.
+self-hosted-runner:
+  labels: [fabric-fleet, ubuntu-26.04, ubuntu-26.04-arm]

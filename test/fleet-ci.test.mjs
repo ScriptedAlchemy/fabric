@@ -30,7 +30,9 @@ test("the fleet job applies the same admission before GitHub assigns it a runner
   const condition = fleet.match(/^    if: >-\n((?:      .*\n)+)/m)?.[1].replace(/\s+/g, " ").trim();
   assert.equal(condition, "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || " +
     "((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')");
-  // No step checks out or runs repository code on the runner itself. Each one hands a command to a provider workspace.
+});
+
+test("only Fabric workspace commands run on the CI submitter", () => {
   assert.doesNotMatch(fleet, /uses:/);
   const runs = [...fleet.matchAll(/^        run: (.*)$/gm)].map(([, command]) => command);
   assert.ok(runs.length >= 2);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readlink, realpath, symlink, utimes } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -46,6 +46,100 @@ export async function worktreeIdentity(root: string, signal: AbortSignal) {
 function list(output: string, source: string) {
   if (output.includes("\uFFFD")) throw new UsageError(`${source} has a file name that is not UTF-8.`);
   return output.split("\0").filter(Boolean);
+}
+
+export interface GitFiles {
+  /** Tracked files whose working-tree content is the staged blob, which Git can stream without opening each file. */
+  readonly blobs: readonly { readonly path: string; readonly mode: number; readonly oid: string }[];
+  /** Files to read from disk: changed, untracked and unignored, converted on checkout, or submodules. */
+  readonly disk: readonly string[];
+}
+
+// Checkout writes these attributes' content differently from the staged blob.
+const converting = new Set(["filter", "ident", "working-tree-encoding"]);
+
+/**
+ * Git's own answer to which files a directory holds, tracked or untracked and unignored, relative to `directory`, or
+ * undefined outside a Git working tree. An untracked nested repository is listed with a trailing slash.
+ */
+export async function projectGitFiles(directory: string, signal: AbortSignal): Promise<GitFiles | undefined> {
+  const user = { userConfig: true };
+  const inside = await git(directory, ["rev-parse", "--is-inside-work-tree"], signal, { ...user, optional: true }).catch(() => "");
+  if (inside.trim() !== "true") return;
+  const [staged, changed, untracked, autocrlf, eol] = await Promise.all([
+    git(directory, ["ls-files", "-s", "-v", "-z"], signal, user),
+    git(directory, ["diff-files", "-z", "--name-only", "--relative"], signal, user),
+    git(directory, ["ls-files", "-o", "--exclude-standard", "-z"], signal, user),
+    git(directory, ["config", "--get", "core.autocrlf"], signal, { ...user, optional: true }),
+    git(directory, ["config", "--get", "core.eol"], signal, { ...user, optional: true }),
+  ]);
+  const disk = new Set([...list(changed, directory), ...list(untracked, directory)]);
+  const tracked = new Map<string, { mode: number; oid: string }>();
+  for (const line of list(staged, directory)) {
+    const [, tag, mode, oid, stage, path] = /^(\S) (\d+) ([0-9a-f]+) (\d)\t([^]+)$/.exec(line) ?? [];
+    if (!tag || !mode || !oid || !path) throw new Error(`git ls-files printed an index entry for ${directory} that Fabric cannot read.`);
+    if (tag === "S") continue;
+    // Unmerged, assumed unchanged and submodule entries say nothing reliable about the file on disk.
+    if (stage !== "0" || tag !== tag.toUpperCase() || mode === "160000") disk.add(path);
+    else tracked.set(path, { mode: parseInt(mode, 8), oid });
+  }
+  // Only these write CRLF on checkout. core.autocrlf=input converts on commit alone.
+  const textConverts = autocrlf.trim() === "true" || eol.trim() === "crlf";
+  const paths = [...tracked.keys()].filter(path => !disk.has(path));
+  if (paths.length) {
+    const attributes = list(await git(directory, ["check-attr", "-z", "--stdin", ...converting, "eol", "text"], signal,
+      { ...user, input: paths.join("\0") + "\0" }), directory);
+    for (let at = 0; at + 2 < attributes.length; at += 3) {
+      const [path, name, value] = [attributes[at]!, attributes[at + 1]!, attributes[at + 2]!];
+      if (value === "unspecified" || value === "unset") continue;
+      if (converting.has(name) || name === "eol" && value === "crlf" || name === "text" && textConverts) disk.add(path);
+    }
+  }
+  return {
+    blobs: [...tracked].filter(([path]) => !disk.has(path)).map(([path, { mode, oid }]) => ({ path, mode, oid })),
+    disk: [...disk].sort(),
+  };
+}
+
+/** Stream each object's content, in order, through one `git cat-file --batch`. */
+export async function* gitBlobs(directory: string, oids: readonly string[], signal: AbortSignal): AsyncGenerator<Buffer> {
+  // An empty line asks cat-file for an object with no name.
+  if (!oids.length) return;
+  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+  for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) env[name] = value;
+  const child = spawn("git", [...fixed, "cat-file", "--batch"], { cwd: directory, env, signal, stdio: ["pipe", "pipe", "pipe"] });
+  const exited = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  exited.catch(() => {});
+  let stderr = "";
+  child.stderr.on("data", (bytes: Buffer) => { stderr += bytes; });
+  child.stdin.on("error", () => {});
+  child.stdin.end(oids.join("\n") + "\n");
+  // Chunks wait in `parts` until the next header or body is complete, so a large blob is joined once.
+  let parts: Buffer[] = [], held = 0, needed = 0, index = 0;
+  try {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      parts.push(chunk);
+      held += chunk.length;
+      if (held < needed) continue;
+      let buffer = parts.length === 1 ? parts[0]! : Buffer.concat(parts, held);
+      for (;;) {
+        const end = buffer.indexOf(10);
+        if (end < 0) { needed = buffer.length + 1; break; }
+        const [oid, type, size] = buffer.subarray(0, end).toString().split(" ");
+        if (oid !== oids[index] || type === "missing" || size === undefined) throw new Error(`git cat-file could not read ${oids[index]} in ${directory}.`);
+        const length = Number(size);
+        if (buffer.length < end + 1 + length + 1) { needed = end + 1 + length + 1; break; }
+        yield buffer.subarray(end + 1, end + 1 + length);
+        buffer = buffer.subarray(end + 1 + length + 1);
+        index++;
+        needed = 0;
+      }
+      parts = buffer.length ? [buffer] : [];
+      held = buffer.length;
+    }
+    const code = await exited;
+    if (code !== 0 || index !== oids.length) throw new Error(`git cat-file failed in ${directory}: ${stderr.trim() || `exit ${code}`}`);
+  } finally { child.kill(); }
 }
 
 /** Everything the import reads from a source's Git state, compared again at the end to catch a moving source. */

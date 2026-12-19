@@ -1,5 +1,6 @@
 // A seed run from the checkout and a member installed by install.sh that runs as a Fabric service under a stand-in
-// service manager. Releases come from a stand-in npm that serves locally packed tarballs per commit.
+// service manager. Releases come from a stand-in npm that serves locally packed tarballs per commit, which a loopback
+// origin also publishes with checksums a test Sigstore signs.
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildDir, mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { launchdPlist, serviceLayout, systemdUnit } from "../packages/cli/src/service.ts";
+import { previewOrigin } from "../packages/cli/test/support/sigstore-preview.mjs";
 import { publishedManifest } from "../scripts/pack.mjs";
 
 const run = promisify(execFile);
@@ -33,6 +35,14 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
+if [ "$#" -eq 0 ]; then
+  # install.sh --release names the checked tarballs in package.json.
+  for archive in $(node -e 'for (const spec of Object.values(require(process.argv[1]).dependencies)) console.log(spec.slice(5))' "$prefix/package.json"); do
+    name=$(tar -xOf "$archive" package/package.json | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>process.stdout.write(JSON.parse(d).name.slice(8)))')
+    mkdir -p "$prefix/node_modules/@fabric/$name"
+    tar -xzf "$archive" -C "$prefix/node_modules/@fabric/$name" --strip-components=1
+  done
+fi
 for url in "$@"; do
   release="$FAKE_PREVIEW_ROOT/\${url##*@}"
   [ -d "$release" ] || { echo "no release for $url" >&2; exit 1; }
@@ -78,12 +88,13 @@ export async function managedProviderFixture(t) {
   const prefix = join(root, "prefix");
   await Promise.all([releases, fakeBin, state, user].map(path => mkdir(path, { recursive: true })));
   const layout = serviceLayout({ homeDirectory: user });
+  const origin = await previewOrigin(t, join(root, "origin"));
   await writeFile(join(fakeBin, "npm"), npm, { mode: 0o755 });
   for (const tool of ["systemctl", "launchctl", "systemd-run"]) {
     await writeFile(join(fakeBin, tool), `#!/bin/sh\nexec "${process.execPath}" "${manager}" ${tool} "$@"\n`, { mode: 0o755 });
   }
   const env = {
-    ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, HOME: user, FAKE_PREVIEW_ROOT: releases,
+    ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, HOME: user, FAKE_PREVIEW_ROOT: releases, FABRIC_PREVIEW_ORIGIN: origin.origin,
     FAKE_SERVICE_STATE: state, FAKE_SERVICE_RECORD: layout.recordPath,
   };
   delete env.FABRIC_INSTALL_PREFIX;
@@ -96,8 +107,8 @@ export async function managedProviderFixture(t) {
     await rm(root, { recursive: true, force: true });
   });
 
-  /** Packs the eight packages of one preview commit. A broken release cannot run guests. */
-  async function release(sha, { packageVersions = {}, broken = false } = {}) {
+  /** Packs and publishes the eight packages of one preview commit. A broken release cannot run guests. */
+  async function release(sha, { packageVersions = {}, broken = false, signed } = {}) {
     const directory = join(releases, sha);
     for (const name of packages) {
       const source = join(root, "source", sha, name, "package");
@@ -117,6 +128,7 @@ export async function managedProviderFixture(t) {
       await mkdir(directory, { recursive: true });
       await run("tar", ["-czf", join(directory, `fabric-${name}-${previewVersion(sha)}.tgz`), "-C", dirname(source), "package"]);
     }
+    await origin.publish(sha, new Map(packages.map(name => [name, join(directory, `fabric-${name}-${previewVersion(sha)}.tgz`)])), signed);
   }
 
   const seed = startProvider(["up", "--fabric-name", "updates", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce"], seedEnv);

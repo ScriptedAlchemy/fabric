@@ -1,9 +1,6 @@
-// The fleet runner runs this before every job, through ACTIONS_RUNNER_HOOK_JOB_STARTED in the runner's .env. A nonzero
-// exit fails the job before any step runs. The runner keeps its own copy outside the job workspace, so a pull request
-// that edits this file or the workflow cannot change the check. docs/operators/fleet-ci.md installs it.
+// The fleet runner runs this before every job, through ACTIONS_RUNNER_HOOK_JOB_STARTED.
 import { readFileSync } from "node:fs";
 
-/** Why this job may not run on the fleet, or undefined when it may. */
 export function fleetJobRefusal(env, event) {
   const repository = env.GITHUB_REPOSITORY;
   if (!repository || !env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/unkernel.yml@`)) {

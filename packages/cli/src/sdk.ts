@@ -49,6 +49,8 @@ export interface GuestCommandOptions extends CommandIO {
   placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | "project" | { on: string };
   network?: GuestNetwork;
   project?: string | false;
+  /** Mount the live project read-write. A single fleet guest otherwise runs on a copy and discards its writes. */
+  live?: boolean;
   image?: string;
   root?: string;
   cpus?: number;
@@ -153,7 +155,7 @@ function runFlags(options: GuestCommandOptions, project: string) {
     : placement === "fleet" || placement === "portable" ? ["--preset", placement]
     : placement ? [`--${placement}`] : [];
   const workspace = options.project === false || placement === "portable" && options.project === undefined ? ["--no-project"]
-    : ["--project", resolve(project, options.project ?? ".")];
+    : ["--project", resolve(project, options.project ?? "."), ...options.live ? ["--live"] : []];
   return [...where, ...workspace, ...flags({ requires: options.requires?.join(","), network: options.network, image: options.image, root: options.root, cpus: options.cpus,
     "memory-mib": options.memoryMiB, cwd: options.cwd, user: options.user, timeout: options.timeout, deadline: options.deadline }),
     ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
@@ -163,8 +165,9 @@ function runFlags(options: GuestCommandOptions, project: string) {
 function taskFlags(resources: ArtifactTask, io: TaskCallOptions, project: string) {
   const { execution, requires, image, cpus, memoryMiB } = resources;
   if (execution === "workspace") return ["on", ...requires!, ...flags({ workspace: io.workspace, image, cpus, "report-fd": 3 }), "--"];
+  // A task granted project files sees them live and read-write.
   return ["run", ...(io.project ? ["--no-profile"] : []), ...runFlags({
-    project: io.project ?? false, placement: execution === "span" ? "distributed" : "fleet",
+    project: io.project ?? false, ...(io.project && execution !== "span" && { live: true }), placement: execution === "span" ? "distributed" : "fleet",
     ...(requires && { requires }), ...(image && { image }), ...(cpus && { cpus }), ...(memoryMiB && { memoryMiB }),
   }, project)];
 }

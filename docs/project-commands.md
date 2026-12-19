@@ -7,7 +7,7 @@ fabric run sh -ec 'pwd; ls -a'
 fabric ps
 ```
 
-The first command runs in a fresh Linux guest. It sees your **live, writable** directory at `/workspace`, including hidden files, Git metadata and any secrets in the project. Writes survive the guest. Use `--project DIR` to choose another directory or `--no-project` to keep files out. For a private working copy that you can resume later, [create an environment](environments.md). Only give trusted machines access to project files.
+The first command runs in a fresh Linux guest. It sees your **live, writable** directory at `/workspace`, including hidden files, Git metadata and any secrets in the project. Writes survive the guest. A command sent to one fleet provider gets a [private copy](#copied-and-live-project-files) instead. Use `--project DIR` to choose another directory or `--no-project` to keep files out. For a private working copy that you can resume later, [create an environment](environments.md). Only give trusted machines access to project files.
 
 ## Linked Git worktrees
 
@@ -38,6 +38,22 @@ The command starts once. A single process sees its own guest's CPUs. To give the
 With `--auto`, Fabric first needs a successful local result. If the most recent matching run has an unknown or lost outcome, the next automatic run stays local. Check the earlier run for side effects before submitting another command. On a later invocation it checks available slots, CPU, guest RAM budget, memory headroom and backends. It can try distribution across the compatible providers and share the project with them. An incompatible or busy member can sit out. It compares the median elapsed time including startup for local runs and each available provider count, using up to five recent successful runs per choice. Only Span receipts with verified provider counts and successful remote processes contribute timings. Ties favor local execution, then fewer providers. After three more comparable completions, Fabric can try a smaller unmeasured group on a later invocation. When only a subset is needed, it favors idle CPU capacity. Explicit `--span` Vitest runs learn their own timings separately. The key covers the project path, command, arguments, requested resources, guest options, image reference and network choice. It does not fingerprint your source tree or the contents behind a mutable tag. After a failed distributed attempt or one without remote work it stays local until you explicitly try distribution again. No command is repeated for calibration. Use `fabric explain JOB` to see the decision.
 
 Use `fabric run --project . --no-profile -- COMMAND` to mount the directory without reading `fabric.ts` or inferring a toolchain image. Choose the runtime explicitly if the stock guest lacks your tools. [Remote tasks](remote-tasks.md) use this mode when granted project files.
+
+### Copied and live project files
+
+```sh
+fabric run --on gx10 --root dev.tar -- pnpm test
+fabric run --on gx10 --root dev.tar --output dist/report.json -- pnpm build
+fabric run --on gx10 --root dev.tar --live -- pnpm install
+```
+
+A command placed on one fleet provider, with `--on`, `--requires`, `--preset fleet` or an automatic fleet choice, runs on a private copy of the project. The guest unpacks it at `/workspace` on its own disk, so reading many small files costs no network round trips. Fabric prints `fabric: copied N files, B bytes in T ms, sha256 DIGEST` before the guest starts.
+
+The copy holds what Git shows: tracked files and untracked files no ignore rule covers, as they are on disk. Fabric streams unchanged tracked files from Git's object store and reads the rest from disk. A directory outside Git is copied whole except for `node_modules` directories. Ignored files such as `node_modules` and build output from this machine stay behind, so the root, image or command must supply Linux dependencies. A `.git` directory is mounted read-only at `/workspace/.git`, and a linked worktree keeps its `.git` file. Keep the project unchanged until the copy line appears. A file that changes while Fabric reads it refuses the run. The guest needs `/bin/sh`, `dd`, `stat` and `tar`, and a user that can create `/workspace`. A native VM keeps the copy on its work disk, and a Wasm guest keeps it in guest memory.
+
+Writes stay in the guest and disappear when it exits. Name each file you want back with `--output`. After the command exits 0, Fabric prints `fabric: published N outputs to DIR`, where `DIR` is `artifacts/JOB` in your Fabric home, as for a [frozen check](environments.md#check-a-frozen-copy-and-keep-its-outputs). An output missing after a zero exit fails the job, and the copy leaves out a declared output so that an old file cannot pass as a new one. `--live` mounts the directory itself read-write, as local runs, Spans, `fabric prepare` and [tasks granted project files](remote-tasks.md) always do.
+
+Copying is the default because it pays for itself on file-heavy work. From a Mac Studio to a GX10, the 1,591 tests of T3 Code's shared package took a median 117 s end to end over the live mount and 41 s on the copy, in [three alternating runs each](../demos/cluster/results/project-copy-t3-shared-2026-12-19.json). Vitest itself took 91 s and 10 s. Copying 42,055 files, 486 MB, took 15 to 34 s on the Mac, which shared a thread with hashing the 7 GB root archive. The copy alone took 3.9 s, and the guest fetched and unpacked it in about 3 s. Both machines carried other work, the GX10 at load 17 to 72 and the Mac at 18 to 53. The numbers do not show a quiet machine, a smaller project or one with large ignored outputs.
 
 ### Split Vitest tests across providers
 

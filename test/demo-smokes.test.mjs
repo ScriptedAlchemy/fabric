@@ -16,6 +16,16 @@ test("the smoke workflow invokes package scripts that exist", () => {
   }
 });
 
+test("closing a pull request cancels its branch's unfinished CI runs", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/cancel-closed-pr.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^  pull_request:\n    types: \[closed\]$/m);
+  assert.match(workflow, /^  actions: write$/m);
+  assert.match(workflow, /head\.repo\.full_name == github\.repository/);
+  assert.match(workflow, /status=\$status/);
+  assert.match(workflow, /actions\/runs\/\$id\/cancel/);
+  assert.match(workflow, /"\$id" = "\$SELF"/);
+});
+
 test("the smoke workflow checks stacked and retargeted pull requests without skipping validation jobs", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const pullRequest = workflow.match(/^  pull_request:\n((?:    .*\n|\n)*)/m)?.[1];
@@ -50,6 +60,9 @@ test("the canary builds, boots and verifies the same packages it publishes", () 
   assert.match(preview, /FABRIC_MAC_ASSETS: mac[\s\S]*name: arm-image[\s\S]*name: mac-helper[\s\S]*npm run test:preview/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);
   assert.match(preview, /sha256sum --check[\s\S]*npm install --global[\s\S]*fabric doctor[\s\S]*fabric run --preset portable/);
+  // fabric update reads the signed checksums from the preview's release only after the canary passes.
+  assert.match(preview, /fabric run --preset portable[\s\S]*gh release create "\$tag"[\s\S]*gh release upload "\$tag" --clobber preview\/SHA256SUMS preview\/SHA256SUMS\.sigstore\.json/);
+  assert.match(preview, /tag="preview-\$GITHUB_SHA"/);
 });
 
 test("test:demos runs all demo smokes that need only the build", () => {

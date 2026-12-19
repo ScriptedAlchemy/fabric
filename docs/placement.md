@@ -11,7 +11,7 @@ fabric on arm host=linux -- uname -sm
 fabric explain last
 ```
 
-The first command prints `Linux aarch64` from a native VM on a Linux ARM64 provider. `explain` names the provider and repeats the requirement in its reason. A guest launched by `fabric on` sees no project files by default. Add `--project .` to share this whole directory read-write at `/workspace` with eligible providers.
+The first command prints `Linux aarch64` from a native VM on a Linux ARM64 provider. `explain` names the provider and repeats the requirement in its reason. A guest launched by `fabric on` sees no project files by default. Add `--project .` to give the guest a [private copy](project-commands.md#copied-and-live-project-files) of this directory at `/workspace`, or `--project . --live` to share the directory itself read-write with eligible providers.
 
 To preview the request, add `--dry-run`. A dry run contacts no provider, so it shows the request and leaves matching to launch.
 
@@ -53,7 +53,7 @@ fabric: macos needs an approved host workspace. Use fabric on macos --workspace 
 
 ## Keep the requirement with the project
 
-`fabric run --requires` takes the same terms and mounts the project like any `fabric run`. Keep the requirement in `fabric.ts`, then pass `--placement project` to apply it.
+`fabric run --requires` takes the same terms and gives one guest a [private copy](project-commands.md#copied-and-live-project-files) of the project. Keep the requirement in `fabric.ts`, then pass `--placement project` to apply it.
 
 ```ts
 export const project = {

@@ -83,7 +83,7 @@ const synopsis = `Usage
 ${bindgenUsage}
   fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]
-  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL
   fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
   fabric dev [NAME] [--setup | --prepare] [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]
@@ -164,6 +164,9 @@ const guides: Record<string, string> = {
 };
 
 const notes = `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.
+One fleet guest (--on, --requires, --preset fleet) gets a private copy on its own disk instead and discards its writes.
+Name files to keep with --output PATH; they go to artifacts/JOB in your Fabric home. --live mounts the project itself.
+A --root archive chooses its own platform from its programs.
 Set defaults in fabric.ts with export const project = { cpus: 2, placement: "fleet" }.
 Use --placement project to apply the provider choice from fabric.ts. Project placement "auto" can select an eligible fleet guest or Span. Set cache: true to keep tool caches in .fabric-cache.
 Use --no-profile to skip project settings and toolchain inference. It cannot be combined with --placement project.
