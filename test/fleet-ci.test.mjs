@@ -32,6 +32,11 @@ test("the fleet job applies the same admission before GitHub assigns it a runner
     "((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')");
 });
 
+test("the fleet build and its guest fixtures use normal file modes even under a private provider", () => {
+  const script = readFileSync(new URL("../scripts/fleet-ci.sh", import.meta.url), "utf8");
+  assert.match(script.split("case $mode in")[0], /^umask 022$/m);
+});
+
 test("only Fabric workspace commands run on the CI submitter", () => {
   assert.doesNotMatch(fleet, /uses:/);
   const runs = [...fleet.matchAll(/^        run: (.*)$/gm)].map(([, command]) => command);

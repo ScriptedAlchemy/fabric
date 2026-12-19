@@ -20,6 +20,7 @@ export PATH=${FABRIC_CI_PATH:+$FABRIC_CI_PATH:}$PATH GOTOOLCHAIN=local KERNEL_VO
 run=$(mktemp -d "$workspace/run-XXXXXX")
 trap 'rm -rf -- "$run"' EXIT
 export FABRIC_HOME=$run/home
+umask 022
 
 echo "fleet-ci: $mode $sha on $(uname -m), $(getconf PAGESIZE)-byte pages, load $(cut -d' ' -f1-3 /proc/loadavg)"
 
