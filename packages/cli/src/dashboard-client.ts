@@ -40,7 +40,8 @@ el("add").onclick = () => {
   el("add").setAttribute("aria-expanded", String(!el("guide").hidden))
 }
 
-let machines = [], jobs = [], selected = "", pinned = "", lastJobs
+let machines = [], homes = [], jobs = [], selected = "", pinned = "", lastJobs
+const fabric = item => homes.length > 1 && item.home != null ? homes[item.home]?.name || homes[item.home]?.home : ""
 function firstRun() {
   const fleet = machines.some(m => m.state === "ready")
   el("example").textContent = fleet ? "fabric run --preset fleet --no-project uname -sm" : "fabric run --no-project uname -sm"
@@ -54,6 +55,8 @@ function metric(value, label, cls) {
 }
 function showMachines(data) {
   machines = data.machines
+  homes = data.homes ?? []
+  el("origin").textContent = homes.length > 1 ? "Submitted from "+homes.length+" Fabric homes" : "Submitted from this Fabric home"
   const ready = machines.filter(m => m.state === "ready")
   const total = key => ready.reduce((sum, m) => sum+m[key], 0)
   const free = total("freeSlots"), slots = total("slots")
@@ -71,6 +74,9 @@ function showMachines(data) {
   el("reserved").replaceChildren(ready.length ? String(slots-free) : "Unknown", text("small", ready.length ? " / "+slots : ""))
   el("free").textContent = ready.length ? count(free,"free job slot") : "No ready providers"
   el("message").textContent = data.message || "No machines connected. Check fabric service status or initialize a new fabric."
+  const stopped = machines.length ? homes.filter(home => home.message) : []
+  el("homes").hidden = !stopped.length
+  el("homes").replaceChildren(...stopped.map(home => text("p", home.home+" · "+home.message)))
   el("setup").hidden = machines.length > 0
   el("scope").hidden = !ready.length
   firstRun()
@@ -86,7 +92,7 @@ function showMachines(data) {
     const summary = document.createElement("summary")
     const content = text("div", "", "host-data stack")
     const available = m.state === "ready"
-    summary.append(metric(m.name, available ? [m.platform, m.architecture].join(" · ") : "Provider"),
+    summary.append(metric(m.name, (available ? [m.platform, m.architecture, fabric(m)] : ["Provider", fabric(m)]).filter(Boolean).join(" · ")),
       text("span", available ? "Ready" : "Unreachable", available ? "state" : "state bad"))
     if (available) {
       const reserved = m.slots-m.freeSlots
@@ -134,7 +140,7 @@ function list(refreshLogs=false) {
   const state = el("state").value
   const visible = jobs.filter(job => {
     if (state === "active" && !active(job) || state === "issues" && !issue(job) || state === "succeeded" && job.state !== state) return false
-    return [job.id,job.program,job.mode,job.state,jobLabel(job),job.placement,placement(job),job.problem].join(" ").toLowerCase().includes(filter)
+    return [job.id,job.program,job.mode,job.state,jobLabel(job),job.placement,placement(job),fabric(job),job.problem].join(" ").toLowerCase().includes(filter)
   })
   const showing = visible.length === jobs.length ? "" : visible.length+" of "
   el("count").textContent = showing+count(jobs.length,"job")+" · "+jobs.filter(active).length+" active · "+count(jobs.filter(issue).length,"issue")
@@ -149,7 +155,7 @@ function list(refreshLogs=false) {
     const item = text("button", "")
     item.dataset.id = j.id
     item.setAttribute("aria-pressed", String(job === j))
-    item.append(metric(j.program, j.id.slice(0,12)), metric(placement(j), elapsed(j), "where"),
+    item.append(metric(j.program, j.id.slice(0,12)), metric(placement(j), [fabric(j), elapsed(j)].filter(Boolean).join(" · "), "where"),
       text("span", jobLabel(j), "state"+(active(j) ? " live" : issue(j) ? " bad" : "")))
     item.onclick = () => {
       pinned = j.id
@@ -191,6 +197,7 @@ function details(job) {
   if (job.state === "admitted") fact("Progress", "The provider accepted the job. Waiting for the guest to boot.")
   if (job.state === "cancelling") fact("Progress", "Cancellation requested. Waiting for the job to stop.")
   fact(target ? "Target" : "Placement", [placement(job),job.mode !== job.placement && job.mode,receipt?.backend?.kind].filter(Boolean).join(" · "))
+  if (fabric(job)) fact("Fabric", fabric(job)+" · "+homes[job.home].home)
   fact("Reason", job.reason)
   if (job.network) fact("Network", job.network)
   const request = job.requested
@@ -280,6 +287,9 @@ function showJobs(data) {
 }
 
 function showStorage(data) {
+  el("storage").replaceChildren(...[data].flat().flatMap(homeStorage))
+}
+function homeStorage(data) {
   const {usage, policy, images, incomplete, unreadablePaths, reclaimable, protectedBytes} = data
   const overview = text("div", "", "row")
   overview.append(text("b", bytes(data.total)+(incomplete ? " counted in this home" : " in this home")),
@@ -318,7 +328,7 @@ function showStorage(data) {
     memory(policy.budgetMiB)+" cache budget · "+count(policy.days, "day")+" from build to expiry"
   const clean = text("p", "Preview eligible image cleanup with ")
   clean.append(text("code", "fabric clean --dry-run"), ". Environments and project files are excluded.")
-  el("storage").replaceChildren(...content, text("p", cache), clean)
+  return [...content, text("p", cache), clean]
 }
 
 el("filter").oninput = el("state").onchange = () => {

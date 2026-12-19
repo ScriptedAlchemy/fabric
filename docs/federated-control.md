@@ -2,6 +2,14 @@
 
 Run `fabric dashboard` and open the printed URL to see machine capacity, jobs, logs and local storage. The CPU offer counts schedulable cores. Host CPU shows the share of busy CPU time across the whole machine between provider samples, including processes outside Fabric. Keep the URL private. It includes the token for this dashboard session. Stop the dashboard with Ctrl+C.
 
+The dashboard shows one Fabric home, the one `FABRIC_HOME` selects. A machine can hold several, for example a private enrollment for CI runners beside your own. Jobs are recorded in the home that submitted them, so each home has its own history. To see them together, name each home:
+
+```sh
+fabric dashboard --home ~/.fabric --home ~/fabric-ci
+```
+
+The page then lists the machines of every named fabric and merges their jobs, newest first. Each machine and job is labelled with its fabric, and the job filter matches that label. A home whose provider is stopped is named under the machine list. Storage is reported per home. The dashboard reads homes on this machine only. It cannot show a home that lives on another machine.
+
 The dashboard’s Node process loads the read-only Module Federation expose `./control`. The browser requests views from that process over loopback. The web remote omits `./control`. You can use the same expose in your own trusted Node host without starting a guest or the dashboard server.
 
 ## Load the control module

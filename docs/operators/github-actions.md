@@ -138,6 +138,26 @@ The optional [Fabric tailnet check](../../.github/workflows/fabric-tailnet.yml) 
 3. Set Actions secrets `FABRIC_TS_CLIENT_ID`, `FABRIC_TS_AUDIENCE` and `FABRIC_TS_TAG` from that identity. Set `FABRIC_TS_PROVIDER_IP` to the provider's Tailscale IPv4 address and `FABRIC_TS_PROVIDER_ID` to its full `SHA256:…` ID obtained directly from the trusted provider.
 4. Dispatch **Fabric tailnet check** on `main`. A successful check verifies the network path and key. Fabric still requires enrollment before accepting jobs.
 
+## See runner activity
+
+Each runner guest is one Fabric job, recorded in the Fabric home the controller submits from. That is the private home you exported for the controller, so `fabric ps` and `fabric dashboard` in your own home show none of it. Read the controller's home instead, or show both in one page.
+
+```sh
+FABRIC_HOME="$HOME/.fabric-ci" fabric ps
+fabric dashboard --home "$HOME/.fabric" --home "$HOME/.fabric-ci"
+```
+
+The [dashboard](../federated-control.md) labels each machine and job with its fabric. It reads homes on the machine it runs on. A pool whose controller submits on another host, for example over SSH, keeps its history on that host.
+
+A row describes the runner guest. Its program is `start-runner` and its log holds what the runner printed, including the GitHub job's name and result.
+
+```text
+Running job: kernel
+Job kernel completed with result: Succeeded
+```
+
+When GitHub reports a job complete, the controller gives the runner 30 seconds to exit by itself before it cancels the guest. A single-use runner exits after its job, so the row ends as `succeeded` with exit 0. That status is the runner's exit. It was observed for a passing GitHub job. A failed GitHub job has not been observed and probably ends the same way, so read the result from the log or from GitHub. A row that ends as `cancelled` belongs to a runner that was stopped: by controller shutdown, by a pool scaled to zero, or after the 30 seconds.
+
 ## Size and stop the pool
 
 - Each guest defaults to 4 CPUs and 8192 MiB. Change these with `--cpus` and `--memory-mib`. `--max-runners` defaults to one job, which consumes one guest on each selected provider in Span mode.

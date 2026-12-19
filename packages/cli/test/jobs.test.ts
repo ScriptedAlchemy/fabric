@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
@@ -409,7 +410,7 @@ test("the dashboard serves only its own authenticated page and reads job output 
     job.exited(7);
     return 7;
   });
-  await using server = await serveDashboard(openControl({ home }));
+  await using server = await serveDashboard([{ home, control: openControl({ home }) }]);
   const { origin, hash } = server.url;
   const headers = { origin, authorization: "Bearer " + hash.slice(1) };
   const page = await fetch(origin);
@@ -425,6 +426,43 @@ test("the dashboard serves only its own authenticated page and reads job output 
   assert.deepEqual(Buffer.from(await log.arrayBuffer()), output);
   assert.equal((await read("/machines")).name, null);
   assert.equal((await read("/storage")).usage[0].owner, "history");
+});
+
+test("the dashboard merges several homes, names each job's home and reads its output from that home", async t => {
+  const { serveDashboard } = await import("../src/dashboard.ts");
+  const { openControl } = await import("../src/exposes/control.ts");
+  const homes = await Promise.all(["first", "second", "empty"].map(name => mkdtemp(join(tmpdir(), `fabric-ui-${name}-`))));
+  t.after(() => Promise.all(homes.map(home => rm(home, { recursive: true, force: true }))));
+  const ids: string[] = [];
+  for (const [index, home] of homes.slice(0, 2).entries()) {
+    using db = await history(home);
+    await db.track(spec, t.signal, async job => {
+      ids.push(job.id);
+      job.output(Buffer.from(`output ${index}`));
+      job.exited(index);
+      return index;
+    });
+  }
+  await using server = await serveDashboard(homes.map(home => ({ home, control: openControl({ home }) })));
+  const { origin, hash } = server.url;
+  const headers = { origin, authorization: "Bearer " + hash.slice(1) };
+  const post = (path: string) => fetch(origin + path, { method: "POST", headers });
+  const jobs = await (await post("/jobs")).json();
+  assert.ok(jobs[0].started >= jobs[1].started);
+  assert.deepEqual(jobs.map((job: { id: string; home: number; exitCode: number }) => [job.home, job.id, job.exitCode]).sort(),
+    [[0, ids[0], 0], [1, ids[1], 1]]);
+  for (const [index, id] of ids.entries()) assert.equal(await (await post("/logs/" + id)).text(), `output ${index}`);
+  const missing = await post("/logs/" + randomUUID());
+  assert.deepEqual([missing.status, (await missing.json()).error], [502, "No matching job."]);
+  const fleet = await (await post("/machines")).json();
+  assert.deepEqual([fleet.name, fleet.machines], [null, []]);
+  assert.deepEqual(fleet.homes.map((entry: { home: string; name: null }) => [entry.home, entry.name]), homes.map(home => [home, null]));
+  assert.match(fleet.homes[2].message, /No running provider/);
+  const storage = await (await post("/storage")).json();
+  assert.deepEqual(storage.map((entry: { usage: { owner: string }[] }) => entry.usage[0]?.owner), ["history", "history", undefined]);
+  const twice = spawnSync(process.execPath, [mainModule, "dashboard", "--home", homes[0]!, "--home", homes[0]!], { encoding: "utf8" });
+  assert.notEqual(twice.status, 0);
+  assert.match(twice.stderr, /each Fabric home once/);
 });
 
 test("preview explains project mounts and defaults without running code or creating state", async t => {

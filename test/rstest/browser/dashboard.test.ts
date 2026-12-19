@@ -162,6 +162,50 @@ browser("failed jobs show the exit, reason, resources and clipped output safely,
   expect(find("jobs").querySelectorAll("button")).toHaveLength(2);
 });
 
+browser("several homes share one page, with each machine, job and storage figure attributed to its home", skipReason(reason), async t => {
+  const ci = { ...alpha, name: "ci-arm", id: "machine-ci" };
+  const disk = (home: string, owner: string) => ({ home, total: 1024, available: 1, images: [], policy: { budgetMiB: 1, days: 1 },
+    usage: [{ name: "jobs.sqlite", owner, bytes: 1024 }] });
+  const replies: Record<string, unknown> = {
+    "/machines": { name: "studio + actions", machines: [{ ...alpha, home: 0 }, { ...ci, home: 1 }], homes: [
+      { home: "/homes/main", name: "studio" }, { home: "/homes/ci", name: "actions" },
+      { home: "/homes/idle", name: null, message: "No running provider." }] },
+    "/jobs": [{ ...build, id: "c", program: "start-runner", placement: ci.id, home: 1 }, { ...done, home: 0 }],
+    "/logs/c": "Running job: kernel",
+    "/logs/b": "ok",
+    "/storage": [disk("/homes/main", "history"), disk("/homes/ci", "runner history")],
+  };
+  const { find, filter, refresh } = await dashboard(t, replies);
+  const hosts = [...find("machines").querySelectorAll("summary")].map(host => host.textContent);
+  expect(hosts[0]).toContain("linux · arm64 · studio");
+  expect(hosts[1]).toContain("linux · arm64 · actions");
+  expect(find("homes").hidden).toBe(false);
+  expect(find("homes").textContent).toBe("/homes/idle · No running provider.");
+  expect(find("origin").textContent).toBe("Submitted from 3 Fabric homes");
+  const rows = () => [...find("jobs").querySelectorAll("button")].map(row => row.textContent);
+  expect(rows()[0]).toContain("ci-arm");
+  expect(rows()[0]).toContain("actions · ");
+  expect(rows()[1]).toContain("studio · ");
+  await expect.poll(() => find("output").textContent).toBe("Running job: kernel");
+  expect(find("facts").textContent).toContain("actions · /homes/ci");
+  filter("actions");
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toContain("start-runner");
+  find("usage").click();
+  await expect.poll(() => find("storage").textContent).toContain("runner history");
+  expect(find("storage").textContent).toContain("/homes/main");
+  expect(find("storage").textContent).toContain("/homes/ci");
+
+  replies["/machines"] = fleet;
+  replies["/jobs"] = [done];
+  filter("");
+  await refresh();
+  expect(rows()).toHaveLength(1);
+  expect(find("homes").hidden).toBe(true);
+  expect(find("origin").textContent).toBe("Submitted from this Fabric home");
+  expect(rows()[0]).not.toContain("studio");
+});
+
 browser("storage marks undercounts, names unreadable paths and clears the warning after recovery", skipReason(reason), async t => {
   const path = "/tmp/fabric/environments/<private>";
   const storage = {

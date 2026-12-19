@@ -215,6 +215,7 @@ const page = `<!doctype html>
         <div id="machines"></div>
       </div>
       <p id="scope" class="muted">Totals cover ready providers. Each guest must fit one machine. Offers reflect scheduling limits and memory headroom. Host CPU includes all processes and appears after two samples.</p>
+      <div id="homes" class="note stack" hidden></div>
     </div>
     <div id="setup" hidden>
       <p id="message" class="muted"></p>
@@ -231,7 +232,7 @@ const page = `<!doctype html>
     </div>
   </section>
   <section class="stack" aria-labelledby="jobs-heading">
-    <div class="row"><h2 id="jobs-heading">Jobs</h2><span class="muted">Submitted from this Fabric home</span></div>
+    <div class="row"><h2 id="jobs-heading">Jobs</h2><span class="muted" id="origin">Submitted from this Fabric home</span></div>
     <div id="job-error" class="error" role="alert"></div>
     <div class="panel pad stack" id="first-run" hidden>
       <h3>Try a Linux guest</h3>

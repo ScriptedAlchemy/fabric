@@ -80,7 +80,15 @@ type pool struct {
 	jit            func(context.Context, string) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
 	remove         func(context.Context, int64) error
 	run            func(context.Context, string) error
+	grace          func() <-chan time.Time
 	readiness      *readinessReporter
+}
+
+func (p *pool) exitGrace() <-chan time.Time {
+	if p.grace != nil {
+		return p.grace()
+	}
+	return time.After(30 * time.Second)
 }
 
 func (p *pool) verified(job scaleset.JobMessageBase) bool {
@@ -196,8 +204,13 @@ func (p *pool) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) e
 		delete(p.direct, assignment{job.WorkflowRunID, job.JobID})
 		if r != nil {
 			fmt.Fprintf(os.Stderr, "Runner %s finished job %s (%s)\n", job.RunnerName, job.JobID, job.Result)
-			r.cancel()
-			<-r.done
+			// A single-use runner exits after its job. Cancelling it first records the Fabric job as cancelled.
+			select {
+			case <-r.done:
+			case <-p.exitGrace():
+				r.cancel()
+				<-r.done
+			}
 			delete(p.active, job.RunnerName)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 )
@@ -123,6 +124,47 @@ func TestScaleByAssignment(t *testing.T) {
 	scale(finished, 1, 2)
 	scale(finished, 1, 2)
 	scale(&scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{}}, 0, 2)
+}
+
+func TestFinishedRunnerExitsBeforeCancellation(t *testing.T) {
+	for _, exits := range []bool{true, false} {
+		finish := make(chan struct{})
+		cancelled := make(chan bool, 1)
+		var name string
+		p := pool{
+			max: 1, active: make(map[string]*runner),
+			jit: func(_ context.Context, runner string) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+				name = runner
+				return &scaleset.RunnerScaleSetJitRunnerConfig{EncodedJITConfig: runner}, nil
+			},
+			run: func(ctx context.Context, _ string) error {
+				select {
+				case <-finish:
+				case <-ctx.Done():
+				}
+				cancelled <- ctx.Err() != nil
+				return ctx.Err()
+			},
+			grace: func() <-chan time.Time {
+				expired := make(chan time.Time)
+				if exits {
+					close(finish)
+				} else {
+					close(expired)
+				}
+				return expired
+			},
+		}
+		if err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{
+			JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: name}}, Statistics: &scaleset.RunnerScaleSetStatistic{},
+		})
+		if err != nil || len(p.active) != 0 || <-cancelled == exits {
+			t.Fatalf("exits=%v: err=%v active=%d", exits, err, len(p.active))
+		}
+	}
 }
 
 func TestLaunchFailureReleasesRegistrationAndIdlePollReplacesCapacity(t *testing.T) {

@@ -147,7 +147,7 @@ Use `fabric logs last` and `fabric explain last` for the most recent job in this
 | `fabric inspect JOB` | JSON including resource requests and any receipt, timings or process statistics. |
 | `fabric logs JOB` | Use `--follow` or `-f` to stream new bytes until the job ends or its log fills. The log retains combined stdout and stderr, up to the first 1 MiB. Live output to the original terminal continues past that limit. |
 | `fabric cancel JOB` | Ask that job's submitting process to stop it. Check the final state with `inspect`. |
-| `fabric dashboard` | A private [loopback dashboard](federated-control.md). Open the printed URL. |
+| `fabric dashboard [--home DIR]...` | A private [loopback dashboard](federated-control.md). Open the printed URL. Repeat `--home` to show several homes on this machine. |
 
 `fabric logs JOB --json` returns `output`, `encoding` and `clipped`. Valid UTF-8 uses `utf8`. For other bytes the CLI and dashboard label the output as `base64`. Plain `fabric logs JOB` writes the retained bytes unchanged.
 
