@@ -45,6 +45,47 @@ touch "$destination/Image" "$destination/initramfs.cpio.gz"
   }
 });
 
+test("the Debian recipes read apt from the snapshot their base image was built from", async t => {
+  // Catches a base image digest bump that leaves apt on an older snapshot, which cannot
+  // install development packages for the newer libc6 and libssl3t64 the base already holds.
+  const recipes = {
+    "native/vm-image/Dockerfile": undefined,
+    "native/span/mix-work/Dockerfile": undefined,
+  };
+  for (const file of Object.keys(recipes)) {
+    const recipe = await readFile(file, "utf8");
+    const snapshot = /(?:ARG DEBIAN_SNAPSHOT=|snapshot=)(\d{8}T\d{6}Z)/.exec(recipe)?.[1];
+    assert.ok(snapshot, `${file} pins no Debian snapshot`);
+    const digests = [...recipe.matchAll(/(?:INRELEASE_SHA256=|^\s+)([0-9a-f]{64})\b/gm)].map(match => match[1]);
+    assert.equal(digests.length, 3, `${file} does not pin three InRelease digests`);
+    const suites = /printf 'deb \[check-valid-until=no\][^\n]*\n\s*(.*) > \/etc\/apt\/sources\.list/.exec(recipe)?.[1];
+    assert.ok(suites, `${file} writes no snapshot sources`);
+    assert.deepEqual([...suites.matchAll(/(debian(?:-security)?) "\$\{?\w+\}?" (trixie\S*)/g)].map(match => `${match[1]} ${match[2]}`),
+      ["debian trixie", "debian trixie-updates", "debian-security trixie-security"], file);
+    const check = /base="\$\((.*)\)"/.exec(recipe)?.[1];
+    assert.ok(check?.includes("/etc/apt/sources.list.d/debian.sources"), `${file} does not read its base image's snapshot`);
+    recipes[file] = { snapshot, digests, check };
+  }
+  const [vmImage, mixWork] = Object.values(recipes);
+  assert.equal(mixWork.snapshot, vmImage.snapshot);
+  assert.deepEqual(mixWork.digests, vmImage.digests);
+
+  const scratch = await mkdtemp(join(tmpdir(), "fabric-debian-snapshot-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const sources = join(scratch, "debian.sources");
+  for (const { snapshot, check } of Object.values(recipes)) {
+    const read = async (debian, security) => {
+      await writeFile(sources, `Types: deb\n# http://snapshot.debian.org/archive/debian/${debian}\nURIs: http://deb.debian.org/debian\n\n` +
+        `Types: deb\n# http://snapshot.debian.org/archive/debian-security/${security}\nURIs: http://deb.debian.org/debian-security\n`);
+      const { stdout } = await execute("sh", ["-c", check.replace("/etc/apt/sources.list.d/debian.sources", sources)]);
+      return stdout.trim();
+    };
+    assert.equal(await read(snapshot, snapshot), snapshot);
+    assert.notEqual(await read(snapshot, "20991231T000000Z"), snapshot);
+    assert.notEqual(await read("20000101T000000Z", "20000101T000000Z"), snapshot);
+  }
+});
+
 test("native image provenance rejects changed sources with the same agent protocol", async t => {
   const scratch = await mkdtemp(join(tmpdir(), "fabric-image-sources-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
