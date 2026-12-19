@@ -14,6 +14,7 @@ import type { Fleet } from "./fleet.ts";
 import type { Command } from "./local.ts";
 import { publishExport, withdrawExport } from "./share.ts";
 import { duration, UsageError } from "./usage.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 interface GroupOutput {
   readonly path: string;
@@ -130,10 +131,8 @@ async function resolveProviders(fleet: Fleet, plan: GroupPlan, signal: AbortSign
   const ready = fleet.pool.registry.list().filter((view): view is ReadyProviderView => view.state === "ready");
   const native = ready.filter(view => view.capabilities.backends.some(backend => backend.kind === "native-vm"));
   const resolveProvider = (provider: string) => {
-    const matches = ready.filter(view => view.capabilities.id === provider || view.capabilities.name === provider);
-    if (!matches.length) throw new UsageError(`No ready provider named ${JSON.stringify(provider)}.`);
-    if (matches.length > 1) throw new UsageError(`Multiple ready providers are named ${JSON.stringify(provider)}. Use a provider ID.`);
-    const match = matches[0]!;
+    const id = namedReadyProvider(fleet.pool.registry.list(), provider).capabilities.id;
+    const match = ready.find(view => view.capabilities.id === id)!;
     if (!native.includes(match)) throw new UsageError(`Provider ${provider} does not offer native VM guests.`);
     return match;
   };

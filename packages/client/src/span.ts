@@ -98,6 +98,7 @@ interface Member {
   receipt?: GuestReceipt;
   backend?: GuestReceipt["backend"];
   ended: boolean;
+  rootStagingMs?: number;
   admissionMs?: number;
   bootedMs?: number;
   deliveryAt?: number;
@@ -154,6 +155,8 @@ export type SpanSubmit = (provider: SpanProvider, io: {
   signal: AbortSignal;
   span: SpanJob;
   agent: Uint8Array;
+  /** The provider is staging the member's root before admission. */
+  stagingRoot?(): void;
   admitted(): void;
   booted(backend: GuestReceipt["backend"]): void;
   onStdin(writer: PeerJobWriter): void;
@@ -168,6 +171,8 @@ export interface SpanOptions {
   submit: SpanSubmit;
   signal: AbortSignal;
   startupMs: number;
+  /** How the caller raises startupMs, named when members miss it. */
+  startupHint?: string;
   diagnostic?: (provider: SpanProvider, bytes: Buffer) => void | Promise<void>;
   /** Names a placed process for the record, from the environment its exec carried. */
   processLabel?: (env: readonly string[]) => string | undefined;
@@ -216,6 +221,19 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 const now = () => performance.timeOrigin + performance.now();
 const label = (member: Member) => `member ${member.hello?.member ?? member.provider.name} on provider ${member.provider.name} (${member.provider.id})`;
 const startupStderrBytes = 4096;
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/** Where a member that is not ready stopped, with the times since submission of the stages it passed. */
+function startupStage(member: Member) {
+  const at = (stage: string, ms: number | undefined) => ms === undefined ? [] : [`${stage} at ${seconds(ms)}`];
+  const passed = [...at("root staging began", member.rootStagingMs), ...at("admitted", member.admissionMs), ...at("booted", member.bootedMs)];
+  const stage = member.hello ? "waiting for provider links after hello"
+    : member.bootedMs !== undefined ? "booted, waiting for hello"
+    : member.admissionMs !== undefined ? "admitted, booting"
+    : member.rootStagingMs !== undefined ? "staging its root"
+    : "waiting for admission";
+  return passed.length ? `${stage} (${passed.join(", ")})` : stage;
+}
 
 export function startSpan(options: SpanOptions): Span {
   const { providers, agent, submit, diagnostic } = options;
@@ -249,9 +267,13 @@ export function startSpan(options: SpanOptions): Span {
   let routed = 0;
   let phase: Phase = "starting";
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  const startedAt = now();
   const startupTimer = setTimeout(() => {
-    const waiting = [...members.values()].filter(member => !member.hello || !member.linksReady).map(label).join(", ");
-    fail(undefined, `Span timed out waiting for ${waiting} to send hello and establish provider links`);
+    const waiting = [...members.values()].filter(member => !member.hello || !member.linksReady);
+    const elapsed = now() - startedAt;
+    fail(undefined, `Span timed out after ${seconds(elapsed)} of its ${seconds(options.startupMs)} startup deadline. ` +
+      `${waiting.length} of ${members.size} members are not ready. ${waiting.map(member => `${label(member)}: ${startupStage(member)}.`).join(" ")} ` +
+      (options.startupHint ?? "Raise startupMs to allow longer."));
   }, options.startupMs);
   const stopTimers = () => { clearTimeout(startupTimer); clearTimeout(drainTimer); };
   signal.addEventListener("abort", () => {
@@ -635,6 +657,7 @@ export function startSpan(options: SpanOptions): Span {
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
         signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength },
+        stagingRoot() { member.rootStagingMs ??= now() - submittedAt; },
         admitted() { member.admissionMs = now() - submittedAt; },
         booted(backend) { member.backend = backend; member.bootedMs = now() - submittedAt; },
         onStdin(writer) {

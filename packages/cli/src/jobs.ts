@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
-import { jobHighlights, localBaseline } from "./job-summary.ts";
+import { isolatedNetworkFailure, jobHighlights, localBaseline } from "./job-summary.ts";
 import type { Distribution } from "./job-summary.ts";
 import type { CheckVerification } from "./check-inputs.ts";
 import type { verifyVitest } from "./vitest-report.ts";
@@ -371,6 +371,10 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
         const hint = job.exitCode ? ` Check fabric logs ${job.id.slice(0, 12)}.` : "";
         console.log(`Job exit ${job.exitCode}.${hint}`);
       }
+      let output: Uint8Array = new Uint8Array();
+      try { output = store.logs(job.id); } catch { /* Expired logs cannot explain the failure. */ }
+      const network = isolatedNetworkFailure(job.network, job.state === "failed" || !!job.exitCode, output);
+      if (network) console.log(network);
     }
   }
   return 0;
