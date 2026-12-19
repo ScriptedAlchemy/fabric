@@ -207,7 +207,10 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.deepEqual(status.machines.map(m => m.name), ["fleet-1", "fleet-2"]);
   assert.ok(status.machines.every(m => m.backends.includes("wasm")));
   assert.ok(status.machines.every(m => m.version === version), "status shows each provider's running version");
-  assert.match((await fleet.run(["status"])).stdout, new RegExp(`fleet-2 .* · Fabric ${version.replaceAll(".", "\\.")}`));
+  // Both loopback providers share this host, so the text status folds them into one row led by the larger offer.
+  const text = (await fleet.run(["status"])).stdout;
+  assert.match(text, new RegExp(`^fleet-[12] .* · Fabric ${version.replaceAll(".", "\\.")}`, "m"));
+  assert.match(text, /Same machine, counted once · also enrolled as fleet-[12]$/m);
   assert.doesNotMatch(JSON.stringify(status), /access|token|invite/);
   const run = (...args) => fleet.run(["run", "--project", project, ...size, ...args]);
   await assert.rejects(run("--on", "fleet-2", "--network", "direct", "touch", "unexpected"), /--allow-guest-network/);

@@ -12,8 +12,8 @@ const alpha = {
   cores: 4, freeCores: 5, hostCpuPercent: 37, slots: 3, freeSlots: 2, freeMemoryMiB: 512, maxGuestMemoryMiB: 2048, sampledAt: 1,
 };
 /** The status reply for machines that each run on their own host. */
-const status = (name: string | null, machines: { id: string }[], extra = {}) =>
-  ({ name, machines, hosts: machines.map(m => ({ host: m.id, providers: [m.id] })), ...extra });
+const status = <M extends { id: string }, E extends object = {}>(name: string | null, machines: M[], extra?: E) =>
+  ({ name, machines, hosts: machines.map(m => ({ host: m.id, providers: [m.id] })), ...extra as E });
 const fleet = status("studio", [alpha, { name: "beta", id: "machine-b", state: "unreachable", why: "Offline", fix: "Check the service" }]);
 const build = { id: "a", program: "build", placement: alpha.id, mode: "fleet", started: 1, state: "running", reason: "Pinned" };
 const done = { id: "b", program: "test", placement: "beta", started: 2, finished: 9, state: "succeeded", reason: "Scheduled" };
