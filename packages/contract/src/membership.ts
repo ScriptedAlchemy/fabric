@@ -19,7 +19,9 @@ export interface ProviderLink {
 }
 export interface ProviderLocation { readonly url: string; readonly links?: readonly ProviderLink[] }
 export interface ProviderAddress extends ProviderLocation { readonly id: ProviderId }
-export interface Member extends ProviderAddress { readonly name: string; readonly scopes: readonly JobScope[] }
+/** A provider as the seed lists it: where it listens and the name it enrolled with. */
+export interface EnrolledProvider extends ProviderAddress { readonly name: string }
+export interface Member extends EnrolledProvider { readonly scopes: readonly JobScope[] }
 export interface MemberAccess { readonly id: ProviderId; readonly credential: string }
 export interface Enrollment { readonly fabricName: string; readonly seed: ProviderAddress; readonly access: MemberAccess }
 export interface Invite { readonly fabricName: string; readonly seed: ProviderAddress; readonly code: string }
@@ -166,6 +168,11 @@ export function providerAddress(value: unknown): ProviderAddress {
   return { id: membershipProviderId(address.id), ...providerLocation(address) };
 }
 
+function enrolledProvider(value: unknown): EnrolledProvider {
+  const entry = shape(value, ["id", "url", "name"], ["links"]);
+  return { id: membershipProviderId(entry.id), ...providerLocation(entry), name: membershipName(entry.name) };
+}
+
 function memberAccess(value: unknown): MemberAccess {
   const { id, credential } = object(value, "id", "credential");
   return { id: membershipProviderId(id), credential: membershipCredential(credential) };
@@ -239,7 +246,7 @@ function grantCheck(value: unknown) {
 
 function snapshot(value: unknown) {
   const { fabricName, self, providers } = object(value, "fabricName", "self", "providers");
-  return { fabricName: membershipName(fabricName), self: providerAddress(self), providers: list(providers, providerAddress) };
+  return { fabricName: membershipName(fabricName), self: enrolledProvider(self), providers: list(providers, enrolledProvider) };
 }
 
 function local(value: unknown) {

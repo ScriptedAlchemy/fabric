@@ -45,6 +45,7 @@ async function directory(t) {
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
   readAvailableMemoryMiB = () => 8192, hostCpuPercent, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
+  host = createHash("sha256").update(key.id).digest("hex"),
 } = {}) {
   const { id } = key;
   let address;
@@ -63,7 +64,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
-      schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
+      schema: 1, id, name, host, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
       backends: [...guestBackends, { kind: "process", cost: "host-user", user: "fixture" }],
       ...(allowGuestNetwork && { directNetworking: true }),
@@ -232,14 +233,16 @@ test("declared transports survive membership persistence and appear in every sna
   const joined = await redeemInvite(invite, seed.address, address, "beta", beta.key);
   const client = membershipClient(joined, direct, beta.key);
   const persisted = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
-  assert.deepEqual(persisted.providers(), [address]);
-  assert.deepEqual(await reader.providers(), [seed.address, address]);
+  // The seed lists each provider with the name it enrolled under, its own included.
+  const named = (location, name) => ({ ...location, name });
+  assert.deepEqual(persisted.providers(), [named(address, "beta")]);
+  assert.deepEqual(await reader.providers(), [named(seed.address, "seed"), named(address, "beta")]);
   const snapshot = await request(seed.address, "/v1/membership/providers", authority.self.credential);
-  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(snapshot, 65536)).providers, [address]);
+  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(snapshot, 65536)).providers, [named(address, "beta")]);
   await client.register(beta.peer.address.url);
-  assert.deepEqual(await reader.providers(), [seed.address, beta.peer.address]);
+  assert.deepEqual(await reader.providers(), [named(seed.address, "seed"), named(beta.peer.address, "beta")]);
   await client.register(address.url, links);
-  assert.deepEqual(await reader.providers(), [seed.address, address]);
+  assert.deepEqual(await reader.providers(), [named(seed.address, "seed"), named(address, "beta")]);
 });
 
 test("peer job calls enforce grant scope, audience and owner and deny revoked grants on admission", async t => {
@@ -1235,9 +1238,9 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
   const choice = JSON.parse(transport.stdout);
   assert.equal(choice.provider, beta.key.id);
   assert.deepEqual(choice.selected, { kind: "tcp", remote: "127.0.0.1", url: beta.peer.address.url, mbps: null });
-  // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
+  // A fresh ls never saw the stopped provider's capabilities. The seed's list still gives the name it enrolled under.
   await beta.peer.close();
-  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
+  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), ["beta", "unreachable", beta.key.id, "-"]);
 });
 
 test("an installed dry run checks provider names against the fleet and names the next step", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
@@ -1254,12 +1257,32 @@ test("an installed dry run checks provider names against the fleet and names the
   assert.equal(known.code, 0, known.stderr);
   assert.match(known.stdout, /fleet guest on beta/);
   await beta.peer.close();
-  // A fresh CLI never read the stopped provider's name, so its ID and reason are offered instead.
+  // A fresh CLI never reached the stopped provider, and still knows it by the name it enrolled under.
   const stopped = await plan("beta");
   assert.notEqual(stopped.code, 0);
-  assert.match(stopped.stderr, new RegExp(`Ready providers: seed\\. Unreachable providers whose names are unknown: ${beta.key.id} \\(`));
+  assert.match(stopped.stderr, /No ready provider named beta\. beta is enrolled but unreachable: .* Ready providers: seed\./);
   const byId = await plan(beta.key.id);
-  assert.match(byId.stderr, new RegExp(`No ready provider named ${beta.key.id}\\. ${beta.key.id} is enrolled but unreachable: `));
+  assert.match(byId.stderr, new RegExp(`No ready provider named ${beta.key.id}\\. beta is enrolled but unreachable: `));
+});
+
+test("installed fabric status counts a machine enrolled twice once and names both enrollments", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const host = "d".repeat(64);
+  const lan = await member("mac-lan", ["guest-jobs"], {}, { host });
+  const submit = await member("mac-submit", ["guest-jobs"], {}, { host });
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("status only reads the enrollment"));
+  const listed = JSON.parse((await call("status", "--json")).stdout);
+  assert.deepEqual(listed.machines.map(machine => machine.name), ["mac-lan", "mac-submit", "seed"]);
+  assert.deepEqual(listed.hosts.map(entry => entry.providers).sort(), [[lan.key.id, submit.key.id], [seed.address.id]].sort());
+  const printed = (await call("status")).stdout.split("\n");
+  assert.equal(printed[0], "fixture · 2 machines · available guest capacity");
+  assert.equal(printed.filter(line => /^mac-/.test(line)).length, 1, printed.join("\n"));
+  assert.ok(printed.includes("  Same machine, counted once · also enrolled as mac-submit"), printed.join("\n"));
+  // A stopped provider keeps the name it enrolled under in status. Without its capabilities it counts as its own machine.
+  await submit.peer.close();
+  const stopped = JSON.parse((await call("status", "--json")).stdout);
+  assert.deepEqual(stopped.machines.find(machine => machine.id === submit.key.id).name, "mac-submit");
+  assert.equal(stopped.hosts.length, 3);
 });
 
 test("job history records the selected provider's name for a job no provider admitted", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {

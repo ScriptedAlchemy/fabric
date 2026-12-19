@@ -11,7 +11,10 @@ const alpha = {
   unavailable: [{ kind: "native-vm", why: "KVM unavailable", fix: "Check permissions" }], workspaces: ["source"],
   cores: 4, freeCores: 5, hostCpuPercent: 37, slots: 3, freeSlots: 2, freeMemoryMiB: 512, maxGuestMemoryMiB: 2048, sampledAt: 1,
 };
-const fleet = { name: "studio", machines: [alpha, { name: "beta", id: "machine-b", state: "unreachable", why: "Offline", fix: "Check the service" }] };
+/** The status reply for machines that each run on their own host. */
+const status = (name: string | null, machines: { id: string }[], extra = {}) =>
+  ({ name, machines, hosts: machines.map(m => ({ host: m.id, providers: [m.id] })), ...extra });
+const fleet = status("studio", [alpha, { name: "beta", id: "machine-b", state: "unreachable", why: "Offline", fix: "Check the service" }]);
 const build = { id: "a", program: "build", placement: alpha.id, mode: "fleet", started: 1, state: "running", reason: "Pinned" };
 const done = { id: "b", program: "test", placement: "beta", started: 2, finished: 9, state: "succeeded", reason: "Scheduled" };
 
@@ -60,7 +63,7 @@ async function dashboard({ onTestFinished }: TestContext, replies: Record<string
 
 browser("the dashboard guides a new home through a private guest run and distinguishes reservations from offers", skipReason(reason), async t => {
   const replies: Record<string, unknown> = {
-    "/machines": { name: null, machines: [], message: "No running provider. Check fabric service status." },
+    "/machines": status(null, [], { message: "No running provider. Check fabric service status." }),
     "/jobs": [],
   };
   const { find, requests, refresh } = await dashboard(t, replies);
@@ -99,25 +102,43 @@ browser("the dashboard guides a new home through a private guest run and disting
   expect(find("machines").innerText).toContain("source");
   expect(find("machines").innerText).toContain("Per-guest limits");
   expect(find("machines").innerText).toContain("fabric run --on alpha --no-project uname -sm");
-  replies["/machines"] = { name: fleet.name, machines: [{ ...alpha, freeCores: 0, freeSlots: 0 }] };
+  replies["/machines"] = status(fleet.name, [{ ...alpha, freeCores: 0, freeSlots: 0 }]);
   await refresh();
   expect(find("machines").querySelector("details")!.open).toBe(true);
   expect(find("machines").querySelector(".slots meter")!.getAttribute("value")).toBe("3");
   expect(find("cores").textContent).toBe("0");
   expect(find("machines").textContent).not.toContain("CPUs reserved");
-  replies["/machines"] = { name: fleet.name, machines: [fleet.machines[1]] };
+  replies["/machines"] = status(fleet.name, [fleet.machines[1]!]);
   await refresh();
   expect(find("cores").textContent).toBe("Unknown");
   expect(find("memory").textContent).toBe("Unknown");
   expect(find("reserved").textContent).toBe("Unknown");
 });
 
+browser("a machine enrolled twice shows once with both names and counts its larger offer", skipReason(reason), async t => {
+  const lan = { ...alpha, name: "mac-lan", id: "mac-lan-id", freeCores: 8, freeSlots: 3, freeMemoryMiB: 4096 };
+  const submit = { ...alpha, name: "mac-submit", id: "mac-submit-id", freeCores: 12, freeSlots: 3, freeMemoryMiB: 8192 };
+  const machines = [lan, submit, alpha];
+  const hosts = [{ host: "studio", providers: [submit.id, lan.id] }, { host: alpha.id, providers: [alpha.id] }];
+  const { find } = await dashboard(t, { "/machines": { name: null, machines, hosts }, "/jobs": [] });
+  expect(find("ready").innerText).toContain("2 of 2 ready");
+  expect(find("cores").textContent).toBe(String(submit.freeCores + alpha.freeCores));
+  expect(find("reserved").textContent).toBe("1 / 6");
+  const rows = find("machines").querySelectorAll("details");
+  expect(rows.length).toBe(2);
+  expect(rows[0]!.querySelector("summary")!.innerText).toContain("mac-submit + mac-lan");
+  expect(rows[0]!.dataset.id).toBe(submit.id);
+  rows[0]!.querySelector("summary")!.click();
+  expect(rows[0]!.innerText).toContain("Same machine, counted once · also enrolled as mac-lan");
+  expect(rows[0]!.innerText).toContain(lan.id);
+});
+
 browser("the fleet omits enrollment names and distinguishes a withdrawn offer from a busy host", skipReason(reason), async t => {
   const quiet = { ...alpha, name: "paused", id: "paused", freeSlots: 0, backends: [],
     unavailable: [{ kind: "wasm", why: "Maintenance" }], hostCpuPercent: undefined };
   const replies = {
-    "/machines": { name: "private enrollment", message: "Partial discovery", machines: [quiet,
-      { ...alpha, hostCpuPercent: 0, freeGuestBudgetMiB: 1024, nativeAdmissionRefusal: "Work disk full" }] },
+    "/machines": status("private enrollment", [quiet,
+      { ...alpha, hostCpuPercent: 0, freeGuestBudgetMiB: 1024, nativeAdmissionRefusal: "Work disk full" }], { message: "Partial discovery" }),
     "/jobs": [],
   };
   const { frame, find, refresh } = await dashboard(t, replies);
