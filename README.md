@@ -226,6 +226,7 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 - **Call Linux from Node or a Module Federation host.** [Node and Module Federation](docs/operators/node-and-federation.md)
 - **Request an iOS build from Linux.** Grant a VM or Span command one function on a Mac. [Host functions](docs/host-calls.md)
 - **Keep service state across calls.** [Application services](docs/operators/application-services.md)
+- **Try GitHub Actions on a private fleet.** Run an ephemeral runner in one VM or split tests across two guests with Span. [GitHub Actions experiment](docs/operators/github-actions.md)
 - **Enroll two machines and check where a job runs.** `fabric up`, `fabric join` and `fabric ls`. [Providers](docs/operators/providers.md)
 
 ## How it works

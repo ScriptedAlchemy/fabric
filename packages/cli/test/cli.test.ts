@@ -439,3 +439,20 @@ test("fabric run --root refuses to fall back to wasm when the native VM is unava
   assert.match(result.stderr, /^fabric: --root needs the native-vm guest, which is unavailable here\. \S/m);
   assert.doesNotMatch(result.stderr, /Falling back/);
 });
+
+test("actions uses the optional controller installed in the selected Fabric home", () => {
+  const home = mkdtempSync(join(missing, "actions-"));
+  const run = (...args: string[]) => spawnSync(process.execPath, [bin, "actions", ...args], {
+    env: { ...process.env, FABRIC_HOME: home }, encoding: "utf8",
+  });
+  assert.match(run("--help").stdout, /fabric actions probe .*--span/);
+  const absent = run("probe", "--image", "runner");
+  assert.equal(absent.status, 1);
+  assert.ok(absent.stderr.includes(join(home, "bin", "fabric-actions")));
+  mkdirSync(join(home, "bin"));
+  writeFileSync(join(home, "bin", "fabric-actions"), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 17\n', { mode: 0o700 });
+  const args = ["start", "--image", "runner", "--group", "CI team"];
+  const result = run(...args);
+  assert.equal(result.status, 17, result.stderr);
+  assert.deepEqual(result.stdout.trim().split("\n"), [process.execPath, bin, ...args]);
+});

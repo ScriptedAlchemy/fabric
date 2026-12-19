@@ -74,6 +74,8 @@ Explore
 `;
 
 const synopsis = `Usage
+  fabric actions start (--repo OWNER/REPO | --org ORG --group GROUP) --label fabric-NAME --image REF [--max-runners N] [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N]
+  fabric actions probe --image REF [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N]
   fabric build [--wasm] [--json] [TASK_FILE ...]
   fabric tasks [--pin PUBLISHER@DIGEST] [--from NAME] [--json]
   fabric call TASK [--pin PUBLISHER@DIGEST] [--from NAME] [--project DIR | --workspace NAME] [--dry-run [--json]] [-- ARG ...]
@@ -125,6 +127,7 @@ ${serviceUsage}
   fabric --help`;
 
 const guides: Record<string, string> = {
+  actions: "Experimental GitHub Actions scale set for trusted workflows. Install the optional fabric-actions helper in FABRIC_HOME/bin. Probe boots the runner without registering with GitHub. Start reads FABRIC_ACTIONS_CLIENT_ID, FABRIC_ACTIONS_INSTALLATION_ID and FABRIC_ACTIONS_KEY_FILE. Guests have direct network access. Use --span with two ARM64 providers, origin first.",
   bazel: "Serve Bazel remote execution on an absolute socket path in a private directory. Only trusted local clients should have access. The action cache lasts until shutdown.",
   build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
   tasks: "List static task metadata from enrolled providers without executing task JavaScript. Supply a trusted release pin via --pin or FABRIC_PIN.",
@@ -392,7 +395,7 @@ async function main([command, ...args]: string[]) {
   if (process.env.FABRIC_BAZEL_VERSION && process.env.FABRIC_BAZEL_VERSION !== (await import("./src/build-dir.ts")).version) {
     throw new Error("Fabric changed during a Bazel session. Restart fabric bazel.");
   }
-  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "bazel", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  const commands = ["actions", "build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "bazel", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (topic === "all" && args.length === 1) {
@@ -406,6 +409,19 @@ async function main([command, ...args]: string[]) {
   if (commands.includes(command) && helpRequested(args)) {
     process.stdout.write(commandUsage(command));
     return 0;
+  }
+  if (command === "actions") {
+    if (args[0] !== "start" && args[0] !== "probe") throw new UsageError(commandUsage("actions"));
+    const { fabricHome } = await import("@fabric/provider/provider-identity");
+    const { mainModule } = await import("./src/build-dir.ts");
+    const { join } = await import("node:path");
+    const { access, constants } = await import("node:fs/promises");
+    const helper = join(fabricHome(), "bin", "fabric-actions");
+    if (!process.execve) throw new Error("fabric actions needs Node.js on Linux or macOS.");
+    await access(helper, constants.X_OK).catch(() => {
+      throw new Error(`Install the optional runner controller at ${helper}. See docs/operators/github-actions.md.`);
+    });
+    return process.execve(helper, [helper, process.execPath, mainModule, ...args]);
   }
   if (command === "init" || command === "add") return withJobSignals(async signal =>
     (await import("./src/setup.ts")).setupCommand(command, args, signal).catch(usageFromArguments));

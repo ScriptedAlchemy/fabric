@@ -1,0 +1,143 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/actions/scaleset"
+)
+
+func TestScopeAndPlacement(t *testing.T) {
+	start := []string{"node", "cli", "start", "--image", "runner", "--label", "fabric-test"}
+	for _, flags := range []string{
+		"", "--repo ../repo", "--repo enterprises/name", "--org org", "--org org --group DEFAULT",
+		"--repo a/b --org org --group team", "--repo a/b --label self-hosted", "--repo a/b --max-runners 0",
+		"--repo a/b --span", "--repo a/b --provider a --provider b",
+		"--repo a/b --span --provider a --provider a", "--repo a/b --span --provider a --provider b --platform linux/amd64",
+	} {
+		if _, err := parse(append(start, strings.Fields(flags)...)); err == nil {
+			t.Errorf("accepted %q", flags)
+		}
+	}
+	for _, flags := range []string{"--repo a/b", "--org org --group restricted"} {
+		if _, err := parse(append(start, strings.Fields(flags)...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFabricCommand(t *testing.T) {
+	t.Setenv("FABRIC_HOME", "/private/fleet")
+	t.Setenv("FABRIC_ACTIONS_KEY_FILE", "/secret")
+	t.Setenv("GITHUB_TOKEN", "secret")
+	for _, test := range []struct{ args, placement, suffix string }{
+		{"probe", "run --no-project --preset fleet", "-- /usr/local/bin/start-runner --probe"},
+		{"start --repo a/b --label fabric-a --provider first", "run --no-project --on first", "--stdin -- /usr/local/bin/start-runner"},
+		{"start --repo a/b --label fabric-a --span --provider first --provider second", "span --provider first --provider second", "--stdin -- /usr/local/bin/start-runner --span"},
+	} {
+		c, err := parse(strings.Fields("node cli " + test.args + " --image runner"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := c.command(t.Context(), "secret")
+		want := "node cli " + test.placement + " --network direct --image runner --platform linux/arm64 --cpus 4 --memory-mib 8192 --deadline 5m " + test.suffix
+		if strings.Join(cmd.Args, " ") != want || strings.Contains(strings.Join(cmd.Environ(), " "), "secret") || !slices.Contains(cmd.Env, "FABRIC_HOME=/private/fleet") {
+			t.Fatal("unexpected placement, arguments or credential forwarding")
+		}
+		if c.probe {
+			if cmd.Stdin != nil {
+				t.Fatal("probe received credentials")
+			}
+		} else if data, err := io.ReadAll(cmd.Stdin); err != nil || string(data) != "secret\n" {
+			t.Fatal("JIT configuration missing from stdin")
+		}
+	}
+}
+
+func TestScaleByAssignment(t *testing.T) {
+	var names []string
+	p := pool{
+		max: 2, active: make(map[string]*runner),
+		acquire: func(_ context.Context, ids []int64) ([]int64, error) {
+			if !slices.Equal(ids, []int64{7}) {
+				t.Fatalf("acquiring %v", ids)
+			}
+			return ids, nil
+		},
+		jit: func(_ context.Context, name string) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+			names = append(names, name)
+			return &scaleset.RunnerScaleSetJitRunnerConfig{EncodedJITConfig: name}, nil
+		},
+		run: func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() },
+	}
+	defer p.stop()
+	scale := func(msg *scaleset.RunnerScaleSetMessage, active, total int) {
+		t.Helper()
+		if err := p.Scale(t.Context(), msg); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.active) != active || len(names) != total {
+			t.Fatalf("active=%d created=%d", len(p.active), len(names))
+		}
+	}
+	scale(&scaleset.RunnerScaleSetMessage{JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 7}}}}, 0, 0)
+	assigned := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 3}}
+	scale(assigned, 2, 2)
+	scale(assigned, 2, 2)
+	scale(&scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{RunnerName: names[0]}}}, 2, 2)
+	first := p.active[names[0]]
+	first.cancel()
+	<-first.done
+	scale(nil, 2, 2)
+	finished := &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: names[0]}}, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}
+	scale(finished, 1, 2)
+	scale(finished, 1, 2)
+	scale(&scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{}}, 0, 2)
+}
+
+func TestLaunchFailureReleasesRegistrationAndIdlePollReplacesCapacity(t *testing.T) {
+	var names []string
+	removed := make(chan int64, 2)
+	p := pool{
+		max: 1, active: make(map[string]*runner),
+		jit: func(_ context.Context, name string) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+			names = append(names, name)
+			return &scaleset.RunnerScaleSetJitRunnerConfig{EncodedJITConfig: name, Runner: &scaleset.RunnerReference{ID: len(names), Name: name}}, nil
+		},
+		run:    func(context.Context, string) error { return errors.New("no provider") },
+		remove: func(_ context.Context, id int64) error { removed <- id; return nil },
+	}
+	defer p.stop()
+	if err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	<-p.active[names[0]].done
+	if err := p.Scale(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 || names[0] == names[1] || <-removed != 1 {
+		t.Fatal("failed runner reused or leaked")
+	}
+}
+
+func TestNoLaunchAfterAcquireOrJITError(t *testing.T) {
+	p := pool{
+		max: 1, active: make(map[string]*runner),
+		acquire: func(context.Context, []int64) ([]int64, error) { return nil, errors.New("acquire failed") },
+		jit: func(context.Context, string) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
+			return &scaleset.RunnerScaleSetJitRunnerConfig{EncodedJITConfig: "invalid\ninput"}, nil
+		},
+	}
+	msg := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}, JobAvailableMessages: []*scaleset.JobAvailable{{}}}
+	if err := p.Scale(t.Context(), msg); err == nil || err.Error() != "acquire failed" {
+		t.Fatal(err)
+	}
+	msg.JobAvailableMessages = nil
+	if err := p.Scale(t.Context(), msg); err == nil || len(p.active) != 0 {
+		t.Fatal("accepted invalid JIT config")
+	}
+}

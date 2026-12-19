@@ -9,6 +9,7 @@ Each guide covers one Fabric workflow. Field reports name the hosts and checkout
 | Enroll two machines | [Providers](providers.md) | `fabric join` | Every multi-machine mode starts here |
 | Run one Linux command on this machine | [Local guests](local-guests.md) | `fabric run` | The command needs one machine |
 | Boot your Docker image with your checkout mounted | [Images and roots](images-and-roots.md) | `fabric run --image` | One guest with your tools is enough |
+| Run a trusted GitHub Actions job | [GitHub Actions](github-actions.md) | `fabric actions` | Use a single guest or opt into Span |
 | Run independent commands on machines with room | [Fleet jobs](fleet-jobs.md) | `fabric run --preset fleet`, `fabric batch` | Jobs share no processes |
 | Run builds in private copies and publish checked outputs | [Groups](groups.md) | `fabric groups` | Jobs must not see each other's writes |
 | Run host commands in each machine's worktree | [Workspace shell](workspace-shell.md) | `fabric shell` | The command needs the host's network or tools |

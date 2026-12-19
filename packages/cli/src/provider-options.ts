@@ -32,7 +32,7 @@ export function parseProviderListen(value: string) {
   const match = /^([^:]+):(\d+)$/.exec(value);
   const host = match?.[1];
   const port = Number(match?.[2]);
-  if (!host || !isIPv4(host) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT");
+  if (!host || (host !== "tailnet" && !isIPv4(host)) || !Number.isSafeInteger(port) || port > 65535) throw new Error("--listen requires IPv4:PORT or tailnet:PORT");
   return { host, port };
 }
 
@@ -58,7 +58,7 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
   if ((command === "up" && values["invite-file"] !== undefined) || (command === "join" && values["fabric-name"] !== undefined)) {
     throw new Error("Use an invite to choose the fabric when joining");
   }
-  parseProviderListen(values.listen ?? "0.0.0.0:0");
+  if (parseProviderListen(values.listen ?? "0.0.0.0:0").host === "tailnet") values["no-announce"] = true;
   const name = membershipName(values.name ?? hostname().split(".")[0]);
   if (values["fabric-name"] !== undefined) membershipName(values["fabric-name"]);
   const pairs = (values.workspace ?? []).map(spec => {

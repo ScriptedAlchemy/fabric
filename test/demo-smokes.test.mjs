@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { buildArguments } from "../scripts/build-packages.mjs";
@@ -141,4 +142,22 @@ test("the span smoke leaves the backend to openSpan, which runs native members o
   // The span agent is Linux ARM64. On 2026-12-10 the smoke pinned native-vm on any host whose native probe passed, x64 included.
   const smoke = readFileSync(new URL("span/smoke.mjs", demos), "utf8");
   assert.doesNotMatch(smoke, /\bBACKEND\b|checkNative/);
+});
+
+test("the manual Fabric experiment checks out main with read-only permissions and runs the Span script", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/fabric-actions.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^on: workflow_dispatch\n\npermissions:\n  contents: read\n\njobs:/m);
+  assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'\n    runs-on: fabric-span-arm64/);
+  assert.match(workflow, /actions\/checkout@[0-9a-f]{40} .*\n        with:\n          persist-credentials: false/);
+  assert.match(workflow, /run: bash scripts\/actions-span\.sh/);
+});
+
+test("the Actions experiment rejects a local fallback even if the origin tests succeed", { skip: process.platform !== "linux" }, () => {
+  const result = spawnSync("bash", ["scripts/actions-span.sh"], {
+    encoding: "utf8", cwd: new URL("../", import.meta.url), env: { PATH: process.env.PATH },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Span did not dispatch the peer tests to another guest/);
+  assert.match(result.stdout, /pass [1-9]/);
+  assert.match(result.stdout, /fail 0/);
 });

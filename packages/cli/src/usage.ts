@@ -11,7 +11,7 @@ export function parseNetworkOption(value: unknown): GuestNetwork {
 
 export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
 
-const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]";
+const providerUsage = "[--name NAME] [--listen IPv4:PORT|tailnet:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]";
 
 export const membershipUsage = `  fabric up [--fabric-name NAME] ${providerUsage}
   fabric invite --out FILE [--workspace-commands]
@@ -82,4 +82,5 @@ fabric dev --setup prints the workspace path without booting. --prepare runs the
 --from-task takes settings from pinned task metadata without running task code. Reopen the saved environment by name.
 Live checks verify each --expect before and after execution. --frozen checks a private copy and publishes only declared outputs with input and output digests after success.`;
 
-export const membershipNotes = `fabric up, fabric join and fabric service install accept --allow-guest-network to approve direct guest networking requested with --network direct. Guests are isolated by default; a provider without this opt-in refuses a direct job before reserving a guest, allocating a work disk or booting.`;
+export const membershipNotes = `fabric up, fabric join and fabric service install accept --allow-guest-network to approve direct guest networking requested with --network direct. Guests are isolated by default; a provider without this opt-in refuses a direct job before reserving a guest, allocating a work disk or booting.
+Use --listen tailnet:PORT to bind only to the local Tailscale IPv4 address and disable LAN announcements. Startup fails if Tailscale is unavailable.`;

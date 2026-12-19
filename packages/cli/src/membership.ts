@@ -51,6 +51,7 @@ import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
+import { tailscale } from "./fleet-config.ts";
 import { quietState } from "./quiet.ts";
 import { discoverMembership, localControl, locator } from "./enrollment.ts";
 import { publicationIdHeader, validPublicationId } from "./share.ts";
@@ -76,8 +77,14 @@ export async function listenAddress(
   interfaces?: ReturnType<typeof networkInterfaces>,
   routeSource = defaultRouteSource,
   speed = interfaceSpeedMbps,
+  tailnet = tailscale,
 ): Promise<{ host: string; port: number; advertise: string; links: readonly LinkInterface[] }> {
   const { host, port } = parseProviderListen(value);
+  if (host === "tailnet") {
+    const address = (await tailnet())?.self;
+    if (!address) throw new Error("--listen tailnet:PORT needs a running Tailscale client with an IPv4 address.");
+    return { host: address, port, advertise: address, links: [{ address, prefix: 10, mbps: null }] };
+  }
   const available = hostLinks(interfaces, speed);
   if (host !== "0.0.0.0") return { host, port, advertise: host, links: available.filter(link => link.address === host) };
   const addresses = Object.entries(interfaces ?? networkInterfaces()).flatMap(([name, entries]) =>
