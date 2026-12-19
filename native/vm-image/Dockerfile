@@ -3,7 +3,7 @@
 # is named below with its digest; a mismatch fails the build. The final stage
 # holds only the kernel, the initial RAM filesystem and manifest.json.
 ARG GO_IMAGE=docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56
-ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 
 FROM ${GO_IMAGE} AS tools
 ARG TARGETARCH
@@ -16,17 +16,18 @@ RUN cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go test -mod=readonl
 
 FROM ${DEBIAN_IMAGE} AS build
 ARG TARGETARCH
-ARG DEBIAN_SNAPSHOT=20261201T000000Z
+ARG DEBIAN_SNAPSHOT=20261217T000000Z
 ARG DEBIAN_INRELEASE_SHA256=bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870
+ARG DEBIAN_SECURITY_INRELEASE_SHA256=59383bc0d3498518c263749f8e554747dd9f8d694b6a2c230c94abb0dbfb08d0
 ARG KERNEL_VERSION=6.12.120
 ARG KERNEL_SHA256=00cef364529fbbb19aa0b69b28292af615d60d395caff411c76c753e3292ac24
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-# The snapshot's signed index names the digest of every package apt installs,
-# so pinning the index pins the toolchain and BusyBox.
 RUN rm -f /etc/apt/sources.list.d/* && \
     echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie main" > /etc/apt/sources.list && \
+    echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT} trixie-security main" >> /etc/apt/sources.list && \
     apt-get -o Acquire::Retries=5 update && \
-    echo "${DEBIAN_INRELEASE_SHA256}  $(ls /var/lib/apt/lists/*_InRelease)" | sha256sum -c - && \
+    echo "${DEBIAN_INRELEASE_SHA256} " /var/lib/apt/lists/*_dists_trixie_InRelease | sha256sum -c - && \
+    echo "${DEBIAN_SECURITY_INRELEASE_SHA256} " /var/lib/apt/lists/*_dists_trixie-security_InRelease | sha256sum -c - && \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       bc bison build-essential busybox-static ca-certificates curl flex libelf-dev libssl-dev perl xz-utils
 WORKDIR /work
@@ -103,6 +104,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo "    {\"kind\": \"container\", \"name\": \"golang\", \"reference\": \"${GO_IMAGE}\"},"; \
       echo "    {\"kind\": \"container\", \"name\": \"debian\", \"reference\": \"${DEBIAN_IMAGE}\"},"; \
       echo "    {\"kind\": \"apt-index\", \"name\": \"debian-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/dists/trixie/InRelease\", \"sha256\": \"${DEBIAN_INRELEASE_SHA256}\"},"; \
+      echo "    {\"kind\": \"apt-index\", \"name\": \"debian-security-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/dists/trixie-security/InRelease\", \"sha256\": \"${DEBIAN_SECURITY_INRELEASE_SHA256}\"},"; \
       echo "    {\"kind\": \"source\", \"name\": \"linux\", \"version\": \"${KERNEL_VERSION}\", \"url\": \"https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz\", \"sha256\": \"${KERNEL_SHA256}\"}"; \
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
