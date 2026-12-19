@@ -12,11 +12,14 @@ const missing = mkdtempSync(join(tmpdir(), "fabric-cli-empty-"));
 const hostArchitecture = process.arch === "x64" ? "amd64" : process.arch;
 const foreignArchitecture = hostArchitecture === "arm64" ? "amd64" : "arm64";
 test.after(() => rmSync(missing, { recursive: true }));
+// The CLI records jobs, even refused ones, in FABRIC_HOME, so a direct run of
+// this file must not reach the caller's home.
+const isolated = { ...process.env, FABRIC_HOME: join(missing, "home"), UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing };
 
 function call(...args: string[]) {
   const result = spawnSync(process.execPath, [bin, ...args], {
     encoding: "utf8",
-    env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+    env: isolated,
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
@@ -314,7 +317,7 @@ test("a read-only report descriptor is rejected before a workload", () => {
     const result = spawnSync(process.execPath, [bin, "run", "--report-fd", "3", "--", "true"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe", fd],
-      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+      env: isolated,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 2);
@@ -326,7 +329,7 @@ test("a read-only report descriptor is rejected before a workload", () => {
     const closed = spawnSync(process.execPath, [bin, "run", "--report-fd", "200", "--", "true"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+      env: isolated,
     });
     assert.ifError(closed.error);
     assert.equal(closed.status, 2);

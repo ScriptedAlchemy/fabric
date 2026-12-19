@@ -1,11 +1,12 @@
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { guestPlatform } from "@fabric/contract";
-import type { GuestArchitecture, GuestJob, GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
-import { nativeVmMinimumMiB } from "@fabric/contract/membership";
+import type { GuestArchitecture, GuestJob, GuestNetwork, GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestSize } from "./local.ts";
 import type { Job } from "./jobs.ts";
 import { localBaseline, median } from "./job-summary.ts";
 import { spanWidth } from "./span-width.ts";
+import { UsageError } from "./usage.ts";
 
 type Choice = { distributed: false; reason: string; uncertain?: string }
   | { distributed: true; reason: string; width?: number };
@@ -71,11 +72,64 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
   };
 }
 
-export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot, needsRoot = !!root) {
+/** Why a direct guest cannot use this provider's native VM, which leaves an unpinned member on Wasm. */
+const nativeNetworkBlock = ({ capabilities }: ReadyProviderView, network: GuestNetwork | undefined) =>
+  network === "direct" ? capabilities.nativeNetworkRefusal : undefined;
+
+/**
+ * Why a Span member can never boot this guest, whatever capacity it frees. A member boots a native VM on ARM64 unless
+ * the job pins Wasm, the guest is below the native minimum, or a direct guest finds no native network. Otherwise it
+ * boots Wasm, which has its own RAM and CPU-state limits. A native guest never falls back to Wasm when its work disk
+ * cannot be made.
+ */
+export function memberBootRefusal(view: ReadyProviderView, size: GuestSize, required: GuestJob["backend"], network?: GuestNetwork) {
+  const { name, architecture, backends, limits, nativeAdmissionRefusal } = view.capabilities;
+  const sentence = (text: string) => text.endsWith(".") ? text : text + ".";
+  const blocked = nativeNetworkBlock(view, network);
+  const memory = size.memoryMiB ?? Math.min(wasmGuestMaximumMiB, limits.maxGuestMemoryMiB);
+  const runsNative = architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
+  const diskRefusal = nativeAdmissionRefusal ? sentence(`${name}: ${nativeAdmissionRefusal}`) : undefined;
+  if (size.cpus !== undefined && size.cpus > limits.cores) return `${name} allows at most ${limits.cores} vCPUs per guest.`;
+  if (memory > limits.maxGuestMemoryMiB) return `${name} allows at most ${limits.maxGuestMemoryMiB} MiB per guest.`;
+  if (required === "native-vm") {
+    if (blocked) return sentence(`${name}: ${blocked}`);
+    if (!runsNative) return `${name} cannot boot an ARM64 native VM guest.`;
+    if (memory < nativeVmMinimumMiB) return `A native VM guest needs at least ${nativeVmMinimumMiB} MiB and this one has ${memory} MiB.`;
+    return diskRefusal;
+  }
+  if (required !== "wasm" && !blocked && runsNative && memory >= nativeVmMinimumMiB) return diskRefusal;
+  const why = memory > wasmGuestMaximumMiB ? `A Wasm guest takes at most ${wasmGuestMaximumMiB} MiB and this one needs ${memory} MiB`
+    : wasmCpuStateRefusal(size.cpus ?? 1, memory);
+  if (!why) return undefined;
+  return blocked ? `${sentence(`${name}: ${blocked}`)} Its Wasm fallback cannot boot the guest. ${sentence(why)}`
+    : `${name} runs this Span member in Wasm. ${sentence(why)}`;
+}
+
+/**
+ * The size every member of a Span receives. A rootless guest with no memory takes the smallest member limit, capped at
+ * the Wasm maximum. A rooted guest keeps an omitted memory, so each provider applies its own default.
+ */
+export function spanMemberSize(size: GuestSize, selected: readonly ReadyProviderView[], rooted: boolean): GuestSize {
+  if (rooted || size.memoryMiB !== undefined) return size;
+  return { ...size, memoryMiB: Math.min(wasmGuestMaximumMiB, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB)) };
+}
+
+/** Refuses an explicit member list before anything is published or started when a member can never boot the guest. */
+export function assertMembersBoot(selected: readonly ReadyProviderView[], size: GuestSize, required: GuestJob["backend"], network: GuestNetwork | undefined,
+  rooted: boolean) {
+  const common = spanMemberSize(size, selected, rooted);
+  const refusals = selected.flatMap(view => memberBootRefusal(view, common, required, network) ?? []);
+  if (refusals.length) throw new UsageError(`Every selected Span member must be able to boot this guest. ${refusals.join(" ")} Choose other providers or a smaller guest.`);
+}
+
+export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot, needsRoot = !!root,
+  network?: GuestNetwork) {
   return views.filter((view): view is ReadyProviderView => {
     if (view.state !== "ready") return false;
     const { architecture, backends } = view.capabilities;
-    const canBootNative = required !== "wasm" && architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
+    // The provider falls back to Wasm for an unpinned direct guest when its native launcher has no network.
+    const canBootNative = required !== "wasm" && !nativeNetworkBlock(view, network) && architecture === "arm64" &&
+      backends.some(backend => backend.kind === "native-vm");
     const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
     if (required === "native-vm" && (!canBootNative || memory < nativeVmMinimumMiB)) return false;
     if (needsRoot && (!view.offer.roots || (size.memoryMiB !== undefined && memory > view.offer.freeMemoryMiB))) return false;
@@ -83,7 +137,7 @@ export function eligibleMembers(views: readonly ProviderView[], size: GuestSize,
     if (canBootNative && memory >= nativeVmMinimumMiB && view.capabilities.nativeAdmissionRefusal) return false;
     const backend = canBootNative ? required : "wasm";
     return !!placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],
-      ...size, ...(backend && { backend }), ...(root && { root }) }, [view]);
+      ...size, ...(backend && { backend }), ...(root && { root }), ...(network && { network }) }, [view]);
   }).sort((a, b) => a.capabilities.name.localeCompare(b.capabilities.name) || a.capabilities.id.localeCompare(b.capabilities.id));
 }
 

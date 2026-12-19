@@ -90,7 +90,8 @@ export async function prepareWasm() {
 }
 
 export async function localWasm({ command, size, cwd, env, user, timeoutMs, network }: GuestRequest,
-  { signal: cancelled, stdout, stderr, onStdin, onDispatch }: GuestIo, project?: string) {
+  { signal: cancelled, stdout, stderr, onStdin, onDispatch }: GuestIo, project?: string,
+  projectGit: readonly { host: string; guest: string }[] = []) {
   const started = performance.now();
   const timeout = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
   const signal = timeout ? AbortSignal.any([cancelled, timeout]) : cancelled;
@@ -112,6 +113,7 @@ export async function localWasm({ command, size, cwd, env, user, timeoutMs, netw
     if (project) {
       const { nodeFs } = await import("@fabric/guest/filesystem");
       await vm.mount("/workspace", nodeFs(project));
+      for (const { host, guest } of projectGit) await vm.mount(guest, nodeFs(host), { readOnly: true });
     }
     const probe = await vm.exec(...guestProbe, { signal });
     if (probe.exitCode !== 0) throw new Error(`Could not read Wasm guest CPU and memory: ${probe.stderr}`);

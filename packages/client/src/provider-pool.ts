@@ -116,6 +116,25 @@ function holdsRoot(job: FleetFit, offer: Offer) {
   return job.root !== undefined && offer.roots?.cached.includes(job.root.sha256) === true;
 }
 
+/**
+ * The backend the provider will run this job on, as its admission decides before the job starts.
+ * Root and architecture jobs need native-vm. An unpinned job runs on Wasm when native-vm is absent, too small
+ * for it, or refuses its direct networking. Otherwise the provider picks native-vm, and a published native admission
+ * refusal means it would refuse the job rather than fall back.
+ */
+function effectiveBackend(job: FleetFit, capabilities: ReadyProviderView["capabilities"], memoryMiB: number) {
+  const pinned = job.root || job.architecture ? "native-vm" : job.backend;
+  if (pinned) return { backend: pinned, pinned: true };
+  const native = capabilities.backends.some(backend => backend.kind === "native-vm");
+  const networkRefused = job.network === "direct" && !!capabilities.nativeNetworkRefusal;
+  return { backend: !native || memoryMiB < nativeVmMinimumMiB || networkRefused ? "wasm" as const : "native-vm" as const, pinned: false };
+}
+
+function wasmRefusal(cpus: number, memoryMiB: number) {
+  if (memoryMiB > wasmGuestMaximumMiB) return `Would run this job in a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB`;
+  return wasmCpuStateRefusal(cpus, memoryMiB);
+}
+
 function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const { capabilities } = view;
   if (job.network === "direct" && capabilities.directNetworking !== true) {
@@ -124,17 +143,25 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");
-  const nativeRefusal = job.network === "direct" && capabilities.nativeNetworkRefusal;
-  const requiredBackend = job.root || job.architecture ? "native-vm" : job.backend ?? (nativeRefusal ? "wasm" : undefined);
-  if (requiredBackend === "native-vm" && nativeRefusal) return { why: nativeRefusal };
-  if (!backends.some(backend => requiredBackend === undefined || requiredBackend === backend.kind)) {
-    return { why: `No ${requiredBackend ?? "guest"} backend` };
-  }
+  const { backend, pinned } = effectiveBackend(job, capabilities, memoryMiB);
+  if (!backends.length) return { why: "No guest backend" };
+  if (!backends.some(candidate => candidate.kind === backend)) return { why: `No ${backend} backend` };
   if (job.architecture && job.architecture !== capabilities.architecture) {
     return { why: `Runs ${guestPlatform(capabilities.architecture)} guests and the job needs ${guestPlatform(job.architecture)}` };
   }
+  if (backend === "native-vm") {
+    if (job.network === "direct" && capabilities.nativeNetworkRefusal) return { why: capabilities.nativeNetworkRefusal };
+    if (memoryMiB < nativeVmMinimumMiB) {
+      return { why: job.root ? `A root guest needs at least ${nativeVmMinimumMiB} MiB`
+        : `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${memoryMiB} MiB` };
+    }
+    const refusal = capabilities.nativeAdmissionRefusal;
+    if (refusal) {
+      const wasm = !pinned && backends.some(candidate => candidate.kind === "wasm") && !wasmRefusal(cpus, memoryMiB);
+      return { why: `Native guests are blocked on this provider. ${refusal}${wasm ? " Request the wasm backend to run this job here." : ""}` };
+    }
+  }
   if (job.root) {
-    if (memoryMiB < 128) return { why: "A root guest needs at least 128 MiB" };
     if (!offer.roots) return { why: "No enrolled root storage" };
     if (!holdsRoot(job, offer)) {
       const reuseImage = offer.roots.rdma && imageOnly?.(offer.roots.rdma, capabilities.id);
@@ -149,9 +176,8 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
     }
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
-  if (requiredBackend === "wasm" || requiredBackend === undefined && (memoryMiB < nativeVmMinimumMiB || !backends.some(backend => backend.kind === "native-vm"))) {
-    if (memoryMiB > wasmGuestMaximumMiB) return { why: `Would run this job in a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB` };
-    const refused = wasmCpuStateRefusal(cpus, memoryMiB);
+  if (backend === "wasm") {
+    const refused = wasmRefusal(cpus, memoryMiB);
     if (refused) return { why: refused };
   }
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
+import { existsSync, globSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,11 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
+import { isNativeSetupInput, readNativeImage } from "../scripts/native-image-check.mjs";
+import { stageNativeSetup } from "../scripts/pack.mjs";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
+
+const checkout = fileURLToPath(new URL("../", import.meta.url));
 
 const execute = promisify(execFile);
 
@@ -92,7 +97,7 @@ test("native image provenance rejects changed sources with the same agent protoc
   await mkdir(join(scratch, "agent"));
   await mkdir(join(scratch, "patches"));
   const patch = "patches/9p.patch";
-  const files = ["agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
+  const files = ["Dockerfile", "agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
   const sources = {};
   for (const file of files) {
     await writeFile(join(scratch, file), file);
@@ -113,9 +118,49 @@ test("native image provenance rejects changed sources with the same agent protoc
   await writeFile(join(scratch, "kernel.arm64-64k.config"), "changed config");
   assert.throws(() => readCurrentNativeImage(scratch, scratch),
     /kernel\.arm64-64k\.config changed\. Run scripts\/build-native-vm-image\.sh arm64-64k/);
+  await writeFile(join(scratch, "kernel.arm64-64k.config"), "kernel.arm64-64k.config");
+  await writeFile(join(scratch, "Dockerfile"), "changed recipe");
+  assert.throws(() => readCurrentNativeImage(scratch, scratch), /Dockerfile changed/);
+  await writeFile(join(scratch, "Dockerfile"), "Dockerfile");
+  const { Dockerfile: _recipe, ...withoutRecipe } = sources;
+  await writeFile(join(scratch, "manifest.json"), JSON.stringify({ ...manifest, sources: withoutRecipe }));
+  assert.throws(() => readCurrentNativeImage(scratch, scratch), /no hash for Dockerfile/);
+  await writeFile(join(scratch, "manifest.json"), JSON.stringify(manifest));
   await writeFile(join(scratch, "agent/main.go"), "agent/main.go\n");
   assert.throws(() => readCurrentNativeImage(scratch, scratch),
     /agent\/main\.go changed\. Run scripts\/build-native-vm-image\.sh arm64-64k/);
+});
+
+test("an image built from the checkout matches its packaged sources", async t => {
+  const scratch = await mkdtemp(join(tmpdir(), "fabric-image-packaged-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const recipe = join(checkout, "native/vm-image");
+  assert.ok(existsSync(join(recipe, "agent/port_linux_test.go")), "the checkout has agent tests");
+  const sources = {};
+  for (const file of globSync("**/*", { cwd: recipe })) {
+    if (isNativeSetupInput(file) && statSync(join(recipe, file)).isFile()) {
+      sources[file] = createHash("sha256").update(readFileSync(join(recipe, file))).digest("hex");
+    }
+  }
+  const image = join(scratch, "image");
+  await mkdir(image);
+  await writeFile(join(image, "manifest.json"), JSON.stringify({ architecture: "arm64", pageSize: 4096, sources }));
+  stageNativeSetup(join(scratch, "stage"));
+  assert.ok(readNativeImage(image, recipe, "arm64"));
+  assert.ok(readNativeImage(image, join(scratch, "stage/setup/native/vm-image"), "arm64"));
+});
+
+test("the image recipe records the agent sources the packer ships", async () => {
+  // The Dockerfile's shell pattern must keep the same files as isNativeSetupInput.
+  const dockerfile = await readFile(join(checkout, "native/vm-image/Dockerfile"), "utf8");
+  const pattern = dockerfile.match(/^\s*(\*\/build\S*)\) continue ;;/m)?.[1];
+  assert.ok(pattern, "the Dockerfile filters its recorded agent sources");
+  const paths = ["agent/main.go", "agent/go.sum", "agent/port_linux_test.go", "agent/testdata/x", "agent/test",
+    "agent/build/out", "agent/tests/a.go", "agent/x.o", "agent/x.a", "agent/x.bin", "agent/x.obj", "agent/x.node",
+    "agent/builder.go", "agent/latest.go", "agent/sub/test_helper.go"];
+  const { stdout } = await execute("sh", ["-c", `for file in "$@"; do case "/$file" in ${pattern}) ;; *) echo "$file" ;; esac; done`,
+    "sh", ...paths]);
+  assert.deepEqual(stdout.trim().split("\n"), paths.filter(isNativeSetupInput));
 });
 
 test("the built arm64-64k image declares its architecture and guest page size", async t => {

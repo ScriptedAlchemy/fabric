@@ -77,11 +77,13 @@ RUN case "$TARGETARCH" in \
     echo "$target" > /work/kernel.name
 COPY --from=tools /out/fabric-agent /out/archive /work/tools/
 COPY agent/ /work/sources/agent/
-COPY archive.go /work/sources/
+COPY archive.go Dockerfile /work/sources/
 ARG GO_IMAGE
 ARG DEBIAN_IMAGE
 # Linux opens /dev/console before starting init. Go opens /dev/null for any
 # missing standard descriptors if the virtio console is still registering.
+# The recorded agent sources skip what isNativeSetupInput in
+# scripts/native-image-check.mjs skips, so a packaged installation can check them.
 RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run rootfs/sys rootfs/tmp && \
     mknod -m 0600 rootfs/dev/console c 5 1 && \
     mknod -m 0666 rootfs/dev/null c 1 3 && \
@@ -124,8 +126,14 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
       echo '  "sources": {'; \
-      for file in sources/agent/*; do echo "    \"${file#sources/}\": \"$(digest "$file")\","; done; \
+      for file in $(cd sources && find agent -type f | LC_ALL=C sort); do \
+        case "/$file" in \
+          */build|*/build/*|*/test|*/test/*|*/tests|*/tests/*|*/testdata|*/testdata/*|*_test.go|*.a|*.bin|*.o|*.obj|*.node) continue ;; \
+        esac; \
+        echo "    \"$file\": \"$(digest "sources/$file")\","; \
+      done; \
       echo "    \"archive.go\": \"$(digest sources/archive.go)\","; \
+      echo "    \"Dockerfile\": \"$(digest sources/Dockerfile)\","; \
       echo "    \"kernel.config\": \"$(digest kernel.config)\","; \
       echo "    \"kernel.$TARGETARCH.config\": \"$(digest "kernel.$TARGETARCH.config")\","; \
       if [ "$NATIVE_VM_VARIANT" = arm64-64k ]; then \

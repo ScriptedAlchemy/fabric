@@ -17,6 +17,8 @@ import type { Timing } from "./vitest-plan.ts";
 import type { GuestRequest } from "./local.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { projectDirectory } from "./project.ts";
+import { checkProjectGitPlacement, projectGitDirectories, projectGitEnv } from "./project-git.ts";
+import type { ProjectGitDirectory } from "./project-git.ts";
 import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
 import { requirements } from "./requirements.ts";
 import { duration, guestAdmissionMs, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
@@ -234,10 +236,12 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   let projectAuto = false;
   let projectCache = false;
   let members: string[] | undefined;
+  let projectGit: ProjectGitDirectory[] | undefined;
   if (options.project) {
     const directory = await projectDirectory(options.project);
     if (options.preset === "local") options.localMounts.at(-1)!.host = directory;
     options = { ...options, project: directory };
+    projectGit = await projectGitDirectories(directory);
     const explicitRuntime = options.image !== undefined || options.request.root !== undefined;
     const profile = original && options.profile
       ? await resolveProjectProfile(directory, original, action, explicitRuntime) : undefined;
@@ -267,6 +271,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
       }
     }
     if (profile?.image && options.defaultDeadline) options = { ...options, deadlineMs: guestAdmissionMs(true) };
+    if (projectGit) options.request.env = projectGitEnv(projectGit, options.request.env);
   }
   const { needs } = options;
   if (needs?.architecture && options.architecture && needs.architecture !== options.architecture) {
@@ -324,6 +329,11 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   if (projectReason) reason += " " + projectReason;
   const mode = options.distributed ? "span" : options.preset;
   const placement = options.target ?? mode;
+  const gitMounts = projectGit ?? [];
+  if (options.project) {
+    checkProjectGitPlacement(options.project, gitMounts,
+      [...options.localMounts.map(mount => mount.guest), ...options.mounts.map(mount => mount.at)], options.distributed);
+  }
   if (options.dryRun) {
     const { request, network, project, image, localMounts, mounts } = options;
     const filesystem = image ?? request.root ?? "stock Linux";
@@ -332,6 +342,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     for (const m of localMounts) files.push({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" });
     for (const m of mounts) files.push({ source: m.export, at: m.at, mode: m.mode });
     if (project && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: options.span ? "ro" : "rw" });
+    for (const { host, guest } of gitMounts) files.push({ source: host, at: guest, mode: "ro" });
     if (options.json) console.log(JSON.stringify({ program, mode, placement, ...(members && { members }), reason, filesystem, files,
       network, requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true } satisfies RunPlan));
     else {
@@ -375,7 +386,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const reports = runReporter(options.reportFd);
   try {
     return await reports.finish(store, cancelled, store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size },
-      cancelled, job => execute(options, reports.started(job), reports, members, cacheEnv, selectedHome, vitest)));
+      cancelled, job => execute(options, reports.started(job), reports, members, cacheEnv, selectedHome, vitest, gitMounts)));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => reports.report(`fabric: cache cleanup failed ${error.message}`));
@@ -437,7 +448,7 @@ export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt,
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
 async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<typeof runReporter>, members?: string[],
-  cacheEnv?: CacheEnvironment, home?: string, vitest?: { previous: readonly Timing[] }) {
+  cacheEnv?: CacheEnvironment, home?: string, vitest?: { previous: readonly Timing[] }, gitMounts: readonly ProjectGitDirectory[] = []) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
@@ -481,6 +492,7 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
     }
   };
   report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + (options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace") : "no automatic project mount"}`);
+  for (const { host, guest } of gitMounts) report(`fabric: Git directory ${host} mounted read-only at ${guest}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can initiate outbound connections through their hosts.");
   let dispatched = false;
   const io = { signal, stdout, stderr, report, ...(reportReceipt && { receipt: reportReceipt }), onMissingCommand: imageHint, ...(onStdin && { onStdin }),
@@ -499,7 +511,7 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
       return await runFleet(requested, reference, architecture, io, { ...(home && { home }), mounts, deadlineMs, target: options.target, distributed: options.distributed,
-        ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job,
+        ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, projectGit: gitMounts, stdin: !!options.stdin, job,
         ...(vitest && { vitest: { previous: vitest.previous, verified: result => job.update({ vitest: result }) } }) });
     }
     const { request, image } = await resolveGuestRequest(requested,
@@ -512,7 +524,8 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
     let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {
       try {
-        native = await localNative(await requestFor(guestPlatform(hostArchitecture)), io, localMounts, image);
+        native = await localNative(await requestFor(guestPlatform(hostArchitecture)), io,
+          [...localMounts, ...gitMounts.map(({ host, guest }) => ({ host, guest, readOnly: true }))], image);
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof Error && "stage" in error &&
@@ -529,7 +542,7 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
-    const result = native ?? await localWasm(await requestFor("linux/arm64"), io, options.project);
+    const result = native ?? await localWasm(await requestFor("linux/arm64"), io, options.project, gitMounts);
     signal.throwIfAborted();
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);

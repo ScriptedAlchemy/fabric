@@ -13,7 +13,9 @@ export function startRootRdma(_helper, args) {
   return { lines: { async next() { await sent; return { value: "OK 1", done: false }; } }, completion, stop() {} };
 }
 export async function selectSpanProviders() {
-  return [{ capabilities: { id: self.id, name: "fixture", limits: { maxGuestMemoryMiB: 512 } } }];
+  // A rooted span needs an ARM64 native member; the CLI checks that every member can boot before it starts any.
+  return [{ capabilities: { id: self.id, name: "fixture", architecture: "arm64", backends: [{ kind: "native-vm" }],
+    limits: { cores: 4, maxGuestMemoryMiB: 512 } } }];
 }
 export async function prepareSpanMembers() { return { agent: new Uint8Array(1), wasmOnly: new Set() }; }
 export async function openFleetSpan() { control.opened?.resolve(); return control.span; }

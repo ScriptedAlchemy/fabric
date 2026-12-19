@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { nativeSourceDigest } from "./native-image-check.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const directory = process.argv.slice(2).find(argument => !argument.startsWith("--"));
@@ -81,7 +82,7 @@ const targets = {
       ...(peerSanitizer ? ["-g", "-fno-omit-frame-pointer", `-fsanitize=${peerSanitizer}`] : []),
       ...["engine.c", "addon.c", "path.c", "locks.c"].map(file => join(root, "native/peer-link", file)), ...rdma.stdout.trim().split(/\s+/)],
   }] : [])] : [],
-  darwin: process.arch === "arm64" ? [{ name: "unkernel-vz", file: "unkernel-vz", build: buildVz }] : [],
+  darwin: process.arch === "arm64" ? [{ name: "unkernel-vz", file: "unkernel-vz", build: buildVz, source: join(root, "native/vz") }] : [],
 }[process.platform] ?? [];
 if (peerSanitizer && !targets.some(target => target.name === "fabric-peer-link")) {
   throw new Error("The peer sanitizer build needs Linux ARM64, Node headers and RDMA development files");
@@ -97,7 +98,8 @@ for (const target of targets) {
     execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
   }
   const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
-  manifest[key][target.name] = { file: target.file, sha256 };
+  // The packer refuses a helper whose recorded sources differ from the ones it ships.
+  manifest[key][target.name] = { file: target.file, sha256, ...(target.source && { source: nativeSourceDigest(target.source) }) };
   console.log(`${key}/${target.file} ${sha256}`);
 }
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
