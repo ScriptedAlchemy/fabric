@@ -4,13 +4,24 @@ FROM docker.io/library/node:26.15.1-trixie-slim@sha256:93330489917cc57bb5e8a42be
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY --from=go /usr/local/go /usr/local/go
 
-# The signed snapshot index pins Chromium, GCC, zstd's build tools and all apt dependencies.
+# The signed snapshot indexes pin Chromium, GCC, zstd's build tools and all apt dependencies.
+# apt reads the snapshot the base image was built from, as native/vm-image/Dockerfile does.
 RUN set -eu; \
+    snapshot=20261218T000000Z; \
+    base="$({ grep -o 'snapshot\.debian\.org/archive/debian\(-security\)\?/[0-9]*T[0-9]*Z' /etc/apt/sources.list.d/debian.sources || true; } | sed 's|.*/||' | sort -u | paste -sd ' ' -)"; \
+    if [ "$base" != "$snapshot" ]; then \
+      echo "The base image was built from Debian snapshot '$base', not $snapshot. Set the snapshot and the three InRelease digests to that snapshot." >&2; \
+      exit 1; \
+    fi; \
     rm -f /etc/apt/sources.list.d/*; \
-    echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261201T000000Z trixie main' > /etc/apt/sources.list; \
+    printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/%s/%s %s main\n' \
+      debian "$snapshot" trixie debian "$snapshot" trixie-updates debian-security "$snapshot" trixie-security > /etc/apt/sources.list; \
     apt-get -o Acquire::Retries=5 update; \
-    set -- /var/lib/apt/lists/*_InRelease; test "$#" -eq 1; \
-    echo "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870  $1" | sha256sum -c -; \
+    test "$(ls /var/lib/apt/lists/*_InRelease | wc -l)" -eq 3; \
+    printf '%s  /var/lib/apt/lists/snapshot.debian.org_archive_%s_%s_dists_%s_InRelease\n' \
+      bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870 debian "$snapshot" trixie \
+      4d0ac917d1bc088ab2e6ed2cacb58b87aadb9f19352e3543f80fef76fefa115d debian "$snapshot" trixie-updates \
+      1b3de5bf429f8d0cb1408dfee43717c288725dcb1c28f223288f822ead80bd5f debian-security "$snapshot" trixie-security | sha256sum -c -; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       build-essential ca-certificates chromium curl fonts-liberation git gzip pigz pkg-config poppler-utils xz-utils; \
     rm -rf /var/lib/apt/lists/*
