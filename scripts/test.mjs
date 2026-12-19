@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { globSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, matchesGlob, relative, resolve } from "node:path";
+import { globSync } from "node:fs";
+import { matchesGlob, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readCurrentNativeImage } from "../test/native-image-check.mjs";
 
@@ -85,14 +84,14 @@ if (import.meta.main) {
   const argv = process.argv.slice(2);
   if (argv.length === 1 && ["--help", "-h"].includes(argv[0])) console.log(usage);
   else {
-    let home;
     try {
       const commands = testCommands(argv);
       readCurrentNativeImage();
       const { configuredFederationDirectory } = await import("./federation-inputs.mjs");
-      home = mkdtempSync(join(tmpdir(), "fabric-test-home-"));
+      // Both runners share one private home, which the module removes when this process exits.
+      await import("../test/private-home.mjs");
       for (const args of commands) {
-        const env = runnerEnvironment(args, configuredFederationDirectory, home);
+        const env = runnerEnvironment(args, configuredFederationDirectory, process.env.FABRIC_HOME);
         const { status, error, signal } = spawnSync(process.execPath, args, { cwd: root, stdio: "inherit", env });
         if (error) throw error;
         if (signal) console.error(`Test runner exited on ${signal}`);
@@ -101,8 +100,6 @@ if (import.meta.main) {
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
-    } finally {
-      if (home) rmSync(home, { recursive: true, force: true });
     }
   }
 }

@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MAX_PUBLISHED_CAPABILITIES_PER_RELEASE, MAX_PUBLISHED_RELEASES } from "../src/capabilities.ts";

@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import fs, { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { registerHooks, syncBuiltinESMExports } from "node:module";

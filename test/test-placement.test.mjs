@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
@@ -37,8 +38,18 @@ function misplaced(file, source, workerSource) {
   const inProject = directory ? file.startsWith(directory) : !file.startsWith("test/rstest/");
   const correctRunner = imports(source, runner === "node:test" ? /^node:test$/ : /^@rstest\/core$/);
   const wrongRunner = imports(source, runner === "node:test" ? /^@rstest\/core$/ : /^node:test$/);
-  return inProject && correctRunner && !wrongRunner ? undefined
-    : `${file} belongs ${directory ? `under ${directory}` : "in the Node suite outside test/rstest/"} and must import ${runner}`;
+  if (!inProject || !correctRunner || wrongRunner) {
+    return `${file} belongs ${directory ? `under ${directory}` : "in the Node suite outside test/rstest/"} and must import ${runner}`;
+  }
+  if (runner === "node:test" && !importsPrivateHomeFirst(file, source)) {
+    return `${file} must import test/private-home.mjs first, so a direct node --test run cannot reach the caller's Fabric home`;
+  }
+}
+
+/** Rstest projects take the home from rstest.config.mjs; node:test files run alone and need their own. */
+function importsPrivateHomeFirst(file, source) {
+  const first = /^import\s*(?:[^"';]*?\bfrom\s*)?(["'])([^"']+)\1/m.exec(source)?.[2];
+  return first !== undefined && posix.join(posix.dirname(file), first) === "test/private-home.mjs";
 }
 
 test("test placement reports the correct project and rejects mixed test runner imports", () => {
@@ -49,6 +60,19 @@ test("test placement reports the correct project and rejects mixed test runner i
     /under test\/rstest\/browser\//);
   assert.match(misplaced("test/rstest/federation/parser.test.ts", declarations("node:test", "@rstest/core")),
     /Node suite outside test\/rstest\/ and must import node:test/);
+});
+
+test("node:test files import the private home before anything else", () => {
+  const body = 'import test from "node:test";';
+  assert.equal(misplaced("packages/cli/test/cli.test.ts", `import "../../../test/private-home.mjs";\n${body}`), undefined);
+  assert.match(misplaced("packages/cli/test/cli.test.ts", body), /must import test\/private-home\.mjs first/);
+  assert.match(misplaced("test/cli.test.mjs", `${body}\nimport "./private-home.mjs";`), /must import test\/private-home\.mjs first/);
+  assert.match(misplaced("test/cli.test.mjs", `import "../private-home.mjs";\n${body}`), /must import test\/private-home\.mjs first/);
+});
+
+test("the Rstest config gives every project a private home", () => {
+  const source = readFileSync(new URL("../rstest.config.mjs", import.meta.url), "utf8");
+  assert.ok(importsPrivateHomeFirst("rstest.config.mjs", source), "rstest.config.mjs must import ./test/private-home.mjs first");
 });
 
 test("CLI tests use the bundled command even when a source entry is available", () => {

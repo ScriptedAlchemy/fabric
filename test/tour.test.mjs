@@ -3,6 +3,7 @@
 // Each line runs under /bin/sh with the checkout's fabric bin first on PATH.
 // Free ports replace the tour's, fabric open gets --no-browser, and Span
 // startup uses the walkthrough's own budget.
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";

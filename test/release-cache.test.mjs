@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { appendFile, chmod, cp, mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";

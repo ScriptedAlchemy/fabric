@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { testSpanGo } from "../scripts/build-span.mjs";
 import { rm } from "node:fs/promises";

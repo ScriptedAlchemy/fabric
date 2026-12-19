@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -12,9 +13,7 @@ const missing = mkdtempSync(join(tmpdir(), "fabric-cli-empty-"));
 const hostArchitecture = process.arch === "x64" ? "amd64" : process.arch;
 const foreignArchitecture = hostArchitecture === "arm64" ? "amd64" : "arm64";
 test.after(() => rmSync(missing, { recursive: true }));
-// The CLI records jobs, even refused ones, in FABRIC_HOME, so a direct run of
-// this file must not reach the caller's home.
-const isolated = { ...process.env, FABRIC_HOME: join(missing, "home"), UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing };
+const isolated = { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing };
 
 function call(...args: string[]) {
   const result = spawnSync(process.execPath, [bin, ...args], {

@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import { createExportFileTables } from "../src/file-locks.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
