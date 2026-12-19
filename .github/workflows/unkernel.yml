@@ -8,6 +8,10 @@ on:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
+      use_fabric:
+        description: Use enabled Fabric pools for this manual run even if their last heartbeat is stale
+        type: boolean
+        default: false
       publish_preview:
         description: Publish a public package preview to pkg.pr.new
         type: boolean
@@ -27,13 +31,23 @@ concurrency:
 jobs:
   checks:
     needs: kernel
-    runs-on: >-
-      ${{ vars.FABRIC_CI_ARM64 == 'true' &&
+    name: ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - { name: checks, runner: ubuntu-26.04, pool: fabric-ci-arm64, flag: FABRIC_CI_ARM64 }
+    runs-on: &ci-runner >-
+      ${{ github.run_attempt == 1 && vars[matrix.flag] == 'true' &&
           github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner &&
           ((github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id &&
-            github.event.pull_request.head.repo.id == github.event.repository.id) ||
-           (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')) &&
-          'fabric-ci-arm64' || 'ubuntu-26.04' }}
+            github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.updated_at &&
+            github.event.pull_request.updated_at < fromJSON(vars[format('{0}_READY', matrix.flag)] || '{}').iso) ||
+           (github.ref == 'refs/heads/main' &&
+            ((github.event_name == 'push' && github.event.repository.pushed_at > 0 &&
+              github.event.repository.pushed_at < fromJSON(vars[format('{0}_READY', matrix.flag)] || '{}').unix) ||
+             (github.event_name == 'workflow_dispatch' && inputs.use_fabric &&
+              fromJSON(vars[format('{0}_READY', matrix.flag)] || '{}').unix > 0)))) &&
+          matrix.pool || matrix.runner }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -56,13 +70,12 @@ jobs:
         working-directory: native/actions
 
   kernel:
-    runs-on: >-
-      ${{ vars.FABRIC_CI_ARM64 == 'true' &&
-          github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner &&
-          ((github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id &&
-            github.event.pull_request.head.repo.id == github.event.repository.id) ||
-           (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')) &&
-          'fabric-ci-arm64' || 'ubuntu-26.04-arm' }}
+    name: ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - { name: kernel, runner: ubuntu-26.04-arm, pool: fabric-ci-arm64, flag: FABRIC_CI_ARM64 }
+    runs-on: *ci-runner
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -99,19 +112,18 @@ jobs:
 
   smoke:
     needs: kernel
+    name: smoke (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: >-
-      ${{ vars.FABRIC_CI_ARM64 == 'true' && matrix.runner == 'ubuntu-24.04-arm' &&
-          github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner &&
-          ((github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id &&
-            github.event.pull_request.head.repo.id == github.event.repository.id) ||
-           (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')) &&
-          'fabric-ci-arm64' || matrix.runner }}
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, pool: fabric-ci-x64, flag: FABRIC_CI_X64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64, pool: fabric-ci-arm64, flag: FABRIC_CI_ARM64 }
+    runs-on: *ci-runner
     timeout-minutes: 360
     steps:
+      - name: Verify smoke architecture
+        run: uname -m | grep -Fx '${{ matrix.arch }}'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -124,7 +136,7 @@ jobs:
         with:
           name: subtree-kernel
           path: build
-      - if: matrix.runner == 'ubuntu-24.04'
+      - if: runner.environment == 'github-hosted' && matrix.runner == 'ubuntu-24.04'
         run: npm exec -- playwright install --with-deps chromium
       - if: runner.environment == 'self-hosted'
         run: npm exec -- playwright install --only-shell chromium

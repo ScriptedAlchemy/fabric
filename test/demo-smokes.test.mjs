@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+import { Evaluator, Lexer, Parser, data } from "@actions/expressions";
+import { parse } from "yaml";
 import { buildArguments } from "../scripts/build-packages.mjs";
 import { gateEnvironment, gateFailureReport, gateSkips } from "../scripts/gate.mjs";
 
@@ -177,30 +179,81 @@ test("only the owner on main can dispatch the experiments and only a fresh hoste
   }
 });
 
-test("Fabric CI is opt-in and keeps untrusted work, x64 and publishing on hosted runners", () => {
+function evaluate(expression, contexts) {
+  const { tokens } = new Lexer(expression.replace(/^\$\{\{|\}\}$/g, "")).lex();
+  const parsed = new Parser(tokens, Object.keys(contexts), []).parse();
+  return new Evaluator(parsed, JSON.parse(JSON.stringify(contexts), data.reviver)).evaluate().value;
+}
+
+test("Fabric CI routes each job by owner, source, architecture and controller expiry", () => {
+  const { jobs } = parse(readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8"));
+  const rows = ["kernel", "checks", "smoke"].flatMap(name => {
+    const job = jobs[name];
+    return job.strategy.matrix.include.map(matrix => ({ expression: job["runs-on"], matrix }));
+  });
+  const owner = { actor_id: "1", repository_owner_id: "1", triggering_actor: "owner", repository_owner: "owner", run_attempt: "1" };
+  const iso = "2026-12-19T01:03:00Z";
+  const unix = Date.parse(iso) / 1000;
+  const ready = JSON.stringify({ iso, unix });
+  const expired = JSON.stringify({ iso: "2026-12-19T01:02:00Z", unix: unix - 60 });
+  const pr = { user: { id: 1 }, head: { repo: { id: 10 } }, updated_at: "2026-12-19T01:02:59Z" };
+  const pull = (change = {}) => ({ event_name: "pull_request", ref: "refs/pull/2/merge",
+    event: { repository: { id: 10 }, pull_request: { ...pr, ...change } } });
+  const push = (time = unix - 1) => ({ event_name: "push", ref: "refs/heads/main", event: { repository: { pushed_at: time } } });
+  const manual = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
+  function routes(event, overrides = {}, inputs = {}) {
+    const vars = { FABRIC_CI_ARM64: "true", FABRIC_CI_X64: "true", FABRIC_CI_ARM64_READY: ready, FABRIC_CI_X64_READY: ready, ...overrides };
+    return rows.map(({ expression, matrix }) => evaluate(expression, { github: { ...owner, ...event }, matrix, vars, inputs }));
+  }
+  const arm = "fabric-ci-arm64";
+  const x64 = "fabric-ci-x64";
+  const fabric = [arm, arm, x64, arm];
+  const hosted = ["ubuntu-26.04-arm", "ubuntu-26.04", "ubuntu-24.04", "ubuntu-24.04-arm"];
+  for (const event of [push(), pull()]) {
+    assert.deepEqual(routes(event), fabric);
+    assert.deepEqual(routes(event, { FABRIC_CI_X64: "" }), [arm, arm, hosted[2], arm]);
+    assert.deepEqual(routes(event, { FABRIC_CI_ARM64: "false" }), [hosted[0], hosted[1], x64, hosted[3]]);
+    assert.deepEqual(routes(event, { FABRIC_CI_X64_READY: expired }), [arm, arm, hosted[2], arm]);
+    assert.deepEqual(routes(event, { FABRIC_CI_ARM64_READY: expired }), [hosted[0], hosted[1], x64, hosted[3]]);
+    assert.deepEqual(routes(event, { FABRIC_CI_ARM64_READY: "", FABRIC_CI_X64_READY: "{}" }), hosted);
+    assert.deepEqual(routes({ ...event, run_attempt: "2" }), hosted);
+    assert.deepEqual(routes({ ...event, actor_id: "2" }), hosted);
+    assert.deepEqual(routes({ ...event, triggering_actor: "other" }), hosted);
+  }
+  for (const event of [
+    pull({ user: { id: 2 } }), pull({ head: { repo: { id: 11 } } }), pull({ updated_at: iso }),
+    pull({ updated_at: null }), push(unix), push(null), { ...push(), ref: "refs/heads/feature" }, manual,
+  ]) assert.deepEqual(routes(event), hosted, JSON.stringify(event));
+  assert.deepEqual(routes(manual, {}, { use_fabric: true }), fabric);
+  assert.deepEqual(routes({ ...manual, ref: "refs/heads/feature" }, {}, { use_fabric: true }), hosted);
+  assert.deepEqual(routes(manual, { FABRIC_CI_X64_READY: "{}" }, { use_fabric: true }), [arm, arm, hosted[2], arm]);
+});
+
+test("Fabric CI keeps publishing hosted and installs Chromium without sudo on both guest architectures", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const job = name => workflow.split("\n  " + name + ":\n")[1].split(/\n  \w+:\n/)[0];
   for (const name of ["checks", "kernel", "smoke"]) {
-    const spec = job(name);
-    const route = spec.split("    timeout-minutes:")[0];
-    assert.match(route, /vars\.FABRIC_CI_ARM64 == 'true'/);
-    assert.match(route, /github\.actor_id == github\.repository_owner_id && github\.triggering_actor == github\.repository_owner/);
-    assert.match(route, /github\.event_name == 'pull_request' && github\.event\.pull_request\.user\.id == github\.repository_owner_id &&\s+github\.event\.pull_request\.head\.repo\.id == github\.event\.repository\.id/);
-    assert.match(route, /github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'/);
-    assert.match(route, /'fabric-ci-arm64' \|\| ('ubuntu-26\.04(-arm)?'|matrix\.runner)/);
-    assert.match(spec, /timeout-minutes: 360/);
-    assert.doesNotMatch(spec, /id-token:|secrets\.|contents: write/);
+    assert.match(job(name), /timeout-minutes: 360/);
+    assert.doesNotMatch(job(name), /id-token:|secrets\.|contents: write/);
   }
-  assert.match(job("smoke"), /matrix\.runner == 'ubuntu-24\.04-arm' &&/);
-  assert.match(job("smoke"), /if: matrix\.runner == 'ubuntu-24\.04'\n        run: npm exec -- playwright install --with-deps chromium/);
-  assert.match(job("smoke"), /if: runner\.environment == 'self-hosted'\n        run: npm exec -- playwright install --only-shell chromium[\s\S]*run: umask 022 && npm test/);
-  assert.match(job("smoke"), /if: matrix\.runner == 'ubuntu-24\.04' \|\| runner\.environment == 'self-hosted'\n        run: npm run test:demos/);
+  const { smoke } = parse(workflow).jobs;
+  for (const matrix of smoke.strategy.matrix.include) {
+    assert.equal(matrix.arch, matrix.runner === "ubuntu-24.04" ? "x86_64" : "aarch64");
+    for (const environment of ["github-hosted", "self-hosted"]) {
+      const runs = smoke.steps.filter(step => step.run && (!step.if || evaluate(step.if, { runner: { environment }, matrix }))).map(step => step.run);
+      const chromium = runs.filter(run => run.includes("playwright install"));
+      const guest = environment === "self-hosted";
+      const browser = guest || matrix.runner === "ubuntu-24.04";
+      assert.deepEqual(chromium, browser ? [`npm exec -- playwright install ${guest ? "--only-shell" : "--with-deps"} chromium`] : []);
+      assert.equal(runs.includes("npm run test:demos"), browser);
+    }
+  }
   assert.match(job("kernel"), /FABRIC_KERNEL_GUEST: .*runner\.environment == 'self-hosted'/);
   assert.match(job("kernel"), /key: kernel-pair-arm64-\$\{\{ runner\.environment \}\}-/);
   assert.match(job("kernel"), /hashFiles\(.*build-kernel-body\.sh.*native\/actions\/Dockerfile/);
   for (const name of ["preview", "release"]) {
     assert.match(job(name), /runs-on: ubuntu-26\.04/);
-    assert.doesNotMatch(job(name), /fabric-ci-arm64/);
+    assert.doesNotMatch(job(name), /fabric-ci-|\*ci-runner/);
   }
   for (const name of ["checks", "smoke"]) {
     assert.match(job(name), /needs: kernel[\s\S]*download-artifact@[0-9a-f]{40}[\s\S]*npm run build[\s\S]*run: umask 022 && npm test/);

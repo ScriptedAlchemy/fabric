@@ -38,6 +38,7 @@
     "unkernel": "0.3.0-261208-e33fa0c"
   },
   "devDependencies": {
+    "@actions/expressions": "0.3.62",
     "@module-federation/dts-plugin": "2.9.7",
     "@module-federation/enhanced": "2.9.7",
     "@module-federation/rsbuild-plugin": "2.9.7",
@@ -53,7 +54,8 @@
     "obuild": "0.4.45",
     "pkg-pr-new": "0.0.96",
     "playwright": "1.66.1",
-    "typescript": "7.1.2"
+    "typescript": "7.1.2",
+    "yaml": "2.9.1"
   },
   "overrides": {
     "ws": "8.23.4",

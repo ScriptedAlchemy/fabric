@@ -78,27 +78,56 @@ The listener and steps start on alpha with `FABRIC_SPAN=local`. Set SPAN_UID to 
 
 ## Run this repository's CI on Fabric
 
-Use a separate single-guest pool for the `unkernel.yml` gate. Fabric runs the kernel build, checks and ARM64 smoke job on a native ARM64 provider. The image includes Chromium's system libraries. The smoke job downloads the headless browser with the checkout's Playwright version and runs the browser tests and demos without sudo.
+Use one single-guest pool per architecture for the [CI workflow](../../.github/workflows/unkernel.yml). Each pool can run or fall back independently.
 
-The runner creates private files with `umask 077`. Only the two `npm test` steps use `umask 022` so their permission fixtures can create files with modes 0644 and 0755. Hosted and Fabric kernel builds have separate cache keys.
+| Job | Fabric pool | GitHub-hosted fallback |
+|---|---|---|
+| Kernel build | `fabric-ci-arm64` | `ubuntu-26.04-arm` |
+| Checks | `fabric-ci-arm64` | `ubuntu-26.04` |
+| ARM64 smoke | `fabric-ci-arm64` | `ubuntu-24.04-arm` |
+| x64 smoke | `fabric-ci-x64` | `ubuntu-24.04` |
 
-The x64 smoke job runs the browser tests and demos independently on GitHub. Fork and non-owner runs, publishing and release jobs also stay hosted. An unavailable hosted job still blocks a complete gate.
+Each smoke guest downloads the headless browser for its Playwright version and runs the browser tests and demos without sudo. Hosted x64 also installs Chromium's system dependencies. Hosted and Fabric kernel builds use separate cache keys. Publishing, release jobs, forks and non-owner runs stay on GitHub. A hosted fallback needs GitHub Actions capacity and available billing for private repositories.
 
-1. Enroll a dedicated provider with `--work-disk-mib 32768 --max-runtime 8h --max-jobs 1 --allow-guest-network`. Leave room for the disk floor and cached images. Do not expose project workspaces, the host Docker socket, or policy credentials. Restrict guest egress to GitHub and the build dependencies.
-2. Build the kernel target and probe the provider. The image includes Go, compilers, LLVM 22 and Zig. A short root setup mounts a new directory on the disposable VM's work disk at `/tmp`, then drops privileges before the runner reads its registration. The same kernel build script runs inside the guest without a Docker daemon. The `ci` image target omits the kernel toolchain.
-3. Authenticate the controller with a GitHub App as above or pipe a token with `--token-stdin`. The opt-in `--owner-ci` mode also calls `gh api` on the controller, so configure `gh` there with read access to workflow runs and pull requests. Use a personal repository and an explicit workflow. This mode does not accept Span or organization pools.
+### Prepare each pool
+
+1. Enroll a dedicated provider with `--work-disk-mib 32768 --max-runtime 8h --max-jobs 1 --allow-guest-network` and enough memory and CPUs for the guest. Leave room for the disk floor and cached images. Keep project workspaces, the host Docker socket and policy credentials out of the guest.
+2. On each controller, configure the scale set credentials described above. The separate `gh` login needs read access to workflow runs and pull requests and write access to repository Actions variables. Keep these permissions off the runner.
+3. Build and probe the matching image. Both targets mount a private directory from the guest work disk at `/tmp` and drop privileges before reading the runner registration. Only the ARM64 kernel target adds LLVM 22 and Zig for the kernel build.
+
+On the ARM64 controller, use the provider called `alpha` in this example.
 
 ```sh
 docker build --platform linux/arm64 --target kernel -t fabric-actions:ci-arm64 native/actions
 fabric actions probe --provider alpha --image fabric-actions:ci-arm64
+gh variable set FABRIC_CI_ARM64_READY --repo OWNER/REPO --body '{}'
 fabric actions start --repo OWNER/REPO --workflow unkernel.yml --owner-ci \
   --provider alpha --image fabric-actions:ci-arm64 --label fabric-ci-arm64 \
-  --cpus 14 --memory-mib 32768
+  --readiness-variable FABRIC_CI_ARM64_READY --cpus 14 --memory-mib 32768
 ```
 
-After the controller starts listening, set the repository Actions variable `FABRIC_CI_ARM64` to `true`. Remove it to route future jobs back to hosted runners. Keep the pool running until any assigned jobs finish.
+On the x64 controller, select a native x86-64 provider and specify `linux/amd64` for both the probe and the listener. The x64 image includes the cross-compiler and static C library that the package build needs for its ARM64 Span helpers.
 
-The controller checks the original and triggering account IDs against the repository owner, plus the workflow path, run ID, event and source repository. Pushes and manual runs require main. For pull requests, the controller also reads the current PR from GitHub. It requires the owner as author and a matching merge ref, PR number, source repository ID and head commit. Editing a bot's PR leaves its checks on GitHub-hosted runners. Missing evidence refuses placement. Review code before triggering or rerunning CI. Keep the default manual-only controller for any workflow that receives an OIDC identity.
+```sh
+docker build --platform linux/amd64 --target ci -t fabric-actions:ci-x64 native/actions
+fabric actions probe --provider beta --platform linux/amd64 --image fabric-actions:ci-x64
+gh variable set FABRIC_CI_X64_READY --repo OWNER/REPO --body '{}'
+fabric actions start --repo OWNER/REPO --workflow unkernel.yml --owner-ci \
+  --provider beta --platform linux/amd64 --image fabric-actions:ci-x64 --label fabric-ci-x64 \
+  --readiness-variable FABRIC_CI_X64_READY --cpus 12 --memory-mib 24576
+```
+
+When the corresponding `_READY` variable shows a future expiry, set the repository Actions variable `FABRIC_CI_ARM64` or `FABRIC_CI_X64` to `true`. Remove that switch to route future jobs to GitHub. Leave the controller running until assigned work finishes.
+
+### When Fabric is unavailable
+
+The controller renews its variable after successful GitHub polls while the selected provider reports the requested native architecture and direct networking. A busy provider can still accept queued work. An unavailable provider clears readiness. If the listener or its connection stops, the last heartbeat expires after three minutes.
+
+GitHub chooses runners from the event time. The workflow compares a PR's `updated_at` or a push's `repository.pushed_at` against the expiry. A missing or expired heartbeat sends new events to the hosted label. Manual dispatch has no equivalent event clock and defaults to hosted. Select `use_fabric` only after checking both pools because it accepts a stale heartbeat.
+
+A pool can fail after the last heartbeat or while a run waits for the kernel. GitHub cannot move a queued job between labels. Cancel a stuck run and rerun it to select hosted runners. All reruns use hosted runners. The controller never submits a second copy of a started job to GitHub.
+
+The controller independently checks the original and triggering account IDs against the repository owner, plus the workflow path, run ID, event and source repository. Pushes and manual runs require main. For pull requests, the controller also reads the current PR from GitHub. It requires the owner as author and a matching merge ref, PR number, source repository ID and head commit. Editing a bot's PR leaves its checks on GitHub. Review changes pushed by others to your own PR branch before editing or reopening it. The author check applies to the PR as a whole. Keep the default manual-only controller for any workflow that receives an OIDC identity.
 
 ## Check access from GitHub-hosted runners
 
