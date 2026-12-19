@@ -16,6 +16,16 @@ test("the smoke workflow invokes package scripts that exist", () => {
   }
 });
 
+test("closing a pull request cancels its branch's unfinished CI runs", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/cancel-closed-pr.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^  pull_request:\n    types: \[closed\]$/m);
+  assert.match(workflow, /^  actions: write$/m);
+  assert.match(workflow, /head\.repo\.full_name == github\.repository/);
+  assert.match(workflow, /status=\$status/);
+  assert.match(workflow, /actions\/runs\/\$id\/cancel/);
+  assert.match(workflow, /"\$id" = "\$SELF"/);
+});
+
 test("the smoke workflow checks stacked and retargeted pull requests without skipping validation jobs", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const pullRequest = workflow.match(/^  pull_request:\n((?:    .*\n|\n)*)/m)?.[1];
