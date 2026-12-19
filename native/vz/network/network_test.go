@@ -59,14 +59,14 @@ func testGuest(t *testing.T, n network) (*stack.Stack, *testWire) {
 	}
 	addr := tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4(guest.As4()), PrefixLen: prefixBits},
+		AddressWithPrefix: netip.PrefixFrom(guest, prefixBits),
 	}
 	if err := client.AddProtocolAddress(nic, addr, stack.AddressProperties{}); err != nil {
 		t.Fatal(err)
 	}
 	client.SetRouteTable([]tcpip.Route{
-		{Destination: addr.AddressWithPrefix.Subnet(), NIC: nic},
-		{Destination: header.IPv4EmptySubnet, NIC: nic, Gateway: tcpip.AddrFrom4(gateway.As4())},
+		{Destination: addr.AddressWithPrefix.Masked(), NIC: nic},
+		{Destination: header.IPv4EmptySubnet, NIC: nic, Gateway: gateway},
 	})
 	linkCtx, cancel := context.WithCancel(ctx)
 	connectLink(linkCtx, cancel, b, client, link)
@@ -80,7 +80,7 @@ func TestGuestDNS(t *testing.T) {
 		}
 		return []netip.Addr{remotePeer.Addr()}, nil
 	}})
-	server := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(gateway.As4()), Port: 53}
+	server := tcpip.FullAddress{NIC: nic, Addr: gateway, Port: 53}
 	q := dnsQuestion(t, dnsmessage.TypeA)
 	// More distinct source ports than the TCP/UDP relay pool. DNS must
 	// release capacity as soon as each answer is sent.
@@ -160,7 +160,7 @@ func TestGuestSockets(t *testing.T) {
 		go func() { defer b.Close(); io.Copy(b, b) }()
 		return a, nil
 	}})
-	remote := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(remotePeer.Addr().As4()), Port: 443}
+	remote := tcpip.FullAddress{NIC: nic, Addr: remotePeer.Addr(), Port: 443}
 	tcpConn, err := gonet.DialContextTCP(t.Context(), s, remote, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestGuestSockets(t *testing.T) {
 		c.Close()
 		t.Fatal("acknowledged refused host dial")
 	}
-	remote.Addr = tcpip.AddrFrom4(gateway.As4())
+	remote.Addr = gateway
 	if c, err := gonet.DialContextTCP(t.Context(), s, remote, ipv4.ProtocolNumber); err == nil {
 		c.Close()
 		t.Fatal("accepted gateway connection")
@@ -201,7 +201,7 @@ func TestHostResetIsNotGuestEOF(t *testing.T) {
 	s, _ := testGuest(t, network{dial: func(context.Context, string, string) (net.Conn, error) {
 		return host, nil
 	}})
-	remote := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(remotePeer.Addr().As4()), Port: 443}
+	remote := tcpip.FullAddress{NIC: nic, Addr: remotePeer.Addr(), Port: 443}
 	client, err := gonet.DialContextTCP(t.Context(), s, remote, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
@@ -252,7 +252,7 @@ func TestGuestResetInterruptsBlockedHostWrite(t *testing.T) {
 	ready, connected := waiter.NewChannelEntry(waiter.WritableEvents)
 	q.EventRegister(&ready)
 	defer q.EventUnregister(&ready)
-	remote := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(remotePeer.Addr().As4()), Port: 443}
+	remote := tcpip.FullAddress{NIC: nic, Addr: remotePeer.Addr(), Port: 443}
 	if err := ep.Connect(remote); err != nil {
 		if _, ok := err.(*tcpip.ErrConnectStarted); !ok {
 			t.Fatal(err)

@@ -32,6 +32,16 @@
       ],
       "allowedVersions": "<25",
       "description": "Fabric supports Node.js 24 and later, and the Sparks run Node 24. CI and @types/node stay on the oldest supported major so code cannot use newer APIs unnoticed (PR #16)"
+    },
+    {
+      "matchPackageNames": [
+        "gvisor.dev/gvisor"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "enabled": false,
+      "description": "Renovate pins gVisor commits from master, which does not build with plain Go. Bump by hand to a commit on gVisor's go branch (PR #13)"
     }
   ]
 }
