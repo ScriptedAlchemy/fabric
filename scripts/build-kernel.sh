@@ -28,5 +28,5 @@ if [ "$cpu_online" = 1 ]; then
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export OUTPUT="$output" CPU_ONLINE="$cpu_online"
-export KERNEL_PATCHES="${patches[*]}"
+export KERNEL_PATCHES="${patches[*]-}"
 exec bash "$root/scripts/build-kernel-common.sh"

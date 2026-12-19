@@ -87,7 +87,7 @@ export async function tailscale() {
 export function routeLinks(local: readonly LinkInterface[], names: ReadonlyMap<string, string>, inventory?: ReturnType<typeof tailInventory>) {
   // Tailscale installs host routes. Only explicitly associated members get a link on this virtual network.
   const links = inventory ? [...local, { address: inventory.self, prefix: 10, mbps: null }] : local;
-  function route(peer: ProviderAddress): ProviderAddress {
+  function route<T extends ProviderAddress>(peer: T): T {
     const ip = inventory?.addresses.get(names.get(peer.id) ?? "");
     if (!ip) return peer;
     const endpoint = new URL(peer.url);

@@ -13,7 +13,7 @@ The first command runs in a fresh Linux guest. It sees your **live, writable** d
 
 Try `fabric run --dry-run npm test` to preview the runtime, mount permissions, placement and network without starting a guest, recording a job or pulling an image. Add `--json` for a machine-readable plan. The plan makes no reservation. Admission, image availability and file access are checked at launch.
 
-After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots, memory and reasons a machine is unavailable. Each of the following examples submits one command.
+After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots, memory and reasons a machine is unavailable. A machine that runs a provider for two fabrics counts once, under both enrollment names. Each of the following examples submits one command.
 
 | Command | Placement |
 | --- | --- |

@@ -7,7 +7,7 @@ import type { Control } from "./exposes/control.ts";
 import { manifestUrl } from "./build-dir.ts";
 import { dashboardPage, dashboardScript, dashboardStyle } from "./dashboard-page.ts";
 import { jobHighlights } from "./job-summary.ts";
-import { configuredFleet, machineStatus } from "./status.ts";
+import { configuredFleet, machineHosts, machineStatus } from "./status.ts";
 
 const hash = (body: string) => "'sha256-" + createHash("sha256").update(body).digest("base64") + "'";
 const policy = `default-src 'none'; script-src ${hash(dashboardScript)}; style-src ${hash(dashboardStyle)}; ` +
@@ -71,7 +71,7 @@ export function dashboardControl(home: string, local: Control): Control {
       if (!fleet) return local.status();
       const machines = fleet.providers.map(({ view }) => machineStatus(view)).sort((a, b) => a.name.localeCompare(b.name));
       const message = fleet.warnings.length ? "Some providers could not be discovered. Run fabric status for details." : "";
-      return { name: null, machines, message };
+      return { name: null, machines, hosts: machineHosts(machines), message };
     },
   };
 }

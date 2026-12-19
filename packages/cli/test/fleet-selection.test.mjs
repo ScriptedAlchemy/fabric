@@ -8,7 +8,7 @@ import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src
 import { chooseFleet, fleetMembers, uniqueMembers } from "../src/fleet-selection.ts";
 import { providerListing } from "../src/membership.ts";
 import { unknownProviderMessage } from "../src/provider-names.ts";
-import { fleetMachines } from "../src/status.ts";
+import { fleetMachines, machineHosts } from "../src/status.ts";
 import { selectDirectNetworkingProviders } from "../src/fleet.ts";
 import { parseRunArgs } from "../src/run.ts";
 
@@ -89,12 +89,12 @@ test("additional fleets keep explicit placement and live workspace restrictions"
 test("a refused provider name lists ready names, close matches and why a known provider is not ready", () => {
   const ready = (name, id) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id }, offer });
   const views = [ready("ubuntu-main", providerId), ready("mac-lan", secondId),
-    { state: "unreachable", id: `SHA256:${"d".repeat(64)}`, name: "gx10-a", why: "connect ECONNREFUSED", fix: "Start fabric join on gx10-a.", lastSeen: 0 }];
+    { state: "unreachable", id: `SHA256:${"d".repeat(64)}`, name: "builder-a", why: "connect ECONNREFUSED", fix: "Start fabric join on builder-a.", lastSeen: 0 }];
   const member = view => ({ home: "/main", fabric: "lab", refreshMs: 1, view });
   assert.equal(unknownProviderMessage(views, "ubuntu-mian"),
     "No ready provider named ubuntu-mian. Did you mean ubuntu-main? Ready providers: mac-lan, ubuntu-main. Check fabric status.");
-  assert.equal(unknownProviderMessage(views, "gx10-a"),
-    "No ready provider named gx10-a. gx10-a is enrolled but unreachable: connect ECONNREFUSED. Start fabric join on gx10-a. Ready providers: mac-lan, ubuntu-main.");
+  assert.equal(unknownProviderMessage(views, "builder-a"),
+    "No ready provider named builder-a. builder-a is enrolled but unreachable: connect ECONNREFUSED. Start fabric join on builder-a. Ready providers: mac-lan, ubuntu-main.");
   assert.equal(unknownProviderMessage(views, "no-such-box"), "No ready provider named no-such-box. Ready providers: mac-lan, ubuntu-main. Check fabric status.");
   assert.match(unknownProviderMessage([ready("twin", providerId), ready("twin", secondId)], "twin"), new RegExp(`Use a provider ID: ${providerId}, ${secondId}`));
   assert.throws(() => chooseFleet(views.map(member), "/main", { size: {}, native: false, primaryOnly: false, transferBytes: 0, target: "mac" }),
@@ -107,7 +107,7 @@ test("fabric ls and fabric status list the same providers across configured home
   const homes = {
     "/main": [ready("ubuntu-main", providerId), ready("mac-lan", secondId)],
     // The extra home repeats the primary's provider, and lists one it was not configured to use.
-    "/extra": [ready("ubuntu-main", providerId), ready("gx10-b", thirdId), ready("stranger", `SHA256:${"f".repeat(64)}`)],
+    "/extra": [ready("ubuntu-main", providerId), ready("builder-b", thirdId), ready("stranger", `SHA256:${"f".repeat(64)}`)],
   };
   const discover = async home => ({ enrollment: { fabricName: home.slice(1) }, refreshMs: 1, self: { id: providerId },
     registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
@@ -129,6 +129,27 @@ test("fabric ls and fabric status list the same providers across configured home
     else process.env.FABRIC_HOME = previous;
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("a machine enrolled in two fleets counts once, with its larger offer and both names", async () => {
+  const studio = "a".repeat(64), builders = "b".repeat(64), builder = "f".repeat(64);
+  const ready = (name, id, host, freeCores) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id, host }, offer: { ...offer, provider: id, freeCores } });
+  const [lan, submit, builderA, builderB] = ["d", "e", "1", "2"].map(c => `SHA256:${c.repeat(64)}`);
+  const homes = {
+    "/lab": [ready("mac-lan", lan, studio, 8), ready("builder-a", builderA, builders, 20)],
+    "/ubuntu": [ready("mac-submit", submit, studio, 12), ready("ubuntu-main", providerId, builder, 96),
+      { state: "unreachable", id: builderB, name: "builder-b", why: "connect ECONNREFUSED", lastSeen: 0 }],
+  };
+  const discover = async home => ({ enrollment: { fabricName: home.slice(1) }, refreshMs: 1, self: { id: providerId },
+    registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
+  const machines = fleetMachines(await fleetMembers([{ home: "/lab" }, { home: "/ubuntu" }], discover));
+  assert.equal(machines.length, 5);
+  const hosts = machineHosts(machines);
+  // Five enrollments, four machines: the studio's two providers offer the same hardware.
+  assert.deepEqual(hosts.map(host => host.providers), [[builderA], [builderB], [submit, lan], [providerId]]);
+  assert.equal(hosts[2].host, studio);
+  // A stopped provider states no host, so it stands alone under its ID.
+  assert.equal(hosts[1].host, builderB);
 });
 
 test("a direct native Span rejects an incompatible member before launch and keeps Wasm fallback available", () => {
