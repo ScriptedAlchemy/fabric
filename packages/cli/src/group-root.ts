@@ -17,10 +17,10 @@ export type WorkspaceEntry =
   | { readonly kind: "symlink"; readonly target: string };
 
 const block = 512;
-const zeros = Buffer.alloc(2 * block);
+export const zeros = Buffer.alloc(2 * block);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const noFollow = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-type Owner = { uid: number; gid: number };
+export type Owner = { uid: number; gid: number };
 
 function tarHeader(path: Buffer, type: string, mode: number, size: number, owner: Owner, target?: Buffer) {
   const header = Buffer.alloc(block);
@@ -46,11 +46,11 @@ function tarHeader(path: Buffer, type: string, mode: number, size: number, owner
   return header;
 }
 
-function padding(size: number) {
+export function padding(size: number) {
   return zeros.subarray(0, (block - size % block) % block);
 }
 
-function* tarEntry(name: string, type: string, mode: number, size: number, owner: Owner, link?: Buffer) {
+export function* tarEntry(name: string, type: string, mode: number, size: number, owner: Owner, link?: Buffer) {
   const path = Buffer.from(name);
   // BusyBox reads GNU long names and link targets. The payload includes a terminating NUL.
   for (const [field, kind] of [[link, "K"], [path, "L"]] as const) {

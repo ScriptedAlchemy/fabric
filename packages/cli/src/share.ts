@@ -7,6 +7,7 @@ import { maxGrantTtlMs, membershipBodyLimit, membershipProviderId, membershipWir
 import { membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { ExportAudience } from "@fabric/provider/file-exports";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { field } from "@fabric/contract/wire";
 import { requestControl } from "./control-socket.ts";
 import { shareUsage, UsageError } from "./usage.ts";
 
@@ -181,6 +182,16 @@ export async function withdrawExport(home: string, name: string, publicationId?:
     throw new UsageError(`The provider refused to remove ${JSON.stringify(name)}.`);
   }
   return true;
+}
+
+/** Whether the export is gone: withdrawn now or earlier, or its provider no longer runs to serve it. */
+export async function withdrawalConfirmed(home: string, name: string, publicationId: string) {
+  try {
+    await withdrawExport(home, name, publicationId);
+    return true;
+  } catch (error) {
+    return ["ENOENT", "ECONNREFUSED"].includes(String(field(field(error, "cause"), "code")));
+  }
 }
 
 export async function unshareCommand(args: readonly string[]) {

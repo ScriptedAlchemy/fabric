@@ -256,7 +256,8 @@ export async function history(home = fabricHome()) {
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
         } else if (exitCode !== undefined) {
           job.exitCode = exitCode;
-          job.state = exitCode || executionFailed ? "failed" : "succeeded";
+          // A command that exited 0 still fails when its declared outputs could not be verified.
+          job.state = exitCode || executionFailed || job.verification?.status === "incomplete" ? "failed" : "succeeded";
         } else if (job.state === "starting") {
           job.state = "refused";
         } else if (job.state === "admitted" || job.state === "running") {

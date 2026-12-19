@@ -169,12 +169,39 @@ test("project placement is opt-in and preserves the selected providers in run an
       const chosen = plan(action, ...select, "--platform", "linux/arm64", "node");
       assert.deepEqual(parseRunPlan(JSON.stringify(chosen)), chosen);
       assert.deepEqual([chosen.mode, chosen.placement, chosen.members, chosen.network], [mode, target, providers, "isolated"]);
-      assert.deepEqual(chosen.files, local.files);
+      // One fleet guest runs on a copy. Spans and preparation keep the live, writable directory.
+      const copied = action === "run" && mode === "fleet";
+      assert.deepEqual(chosen.files, local.files.map(file => copied ? { ...file, mode: "copy" } : file));
     }
   }
   const pinned = plan("run", "--on", "override", "node");
   assert.deepEqual([pinned.mode, pinned.placement, pinned.members], ["fleet", "override", undefined]);
   assert.deepEqual(await readdir(root), ["project"]);
+});
+
+test("a single fleet guest previews a private copy of the project unless --live keeps the writable mount", async t => {
+  const { root, cwd, plan, cli } = await fixture(t);
+  const access = preview => preview.files.map(file => `${file.at} ${file.mode}`);
+  assert.deepEqual(access(plan("run", "--on", "beta", "sh", "-c", "true")), ["/workspace copy"]);
+  assert.deepEqual(access(plan("run", "--preset", "fleet", "--output", "dist/app.js", "sh", "-c", "true")), ["/workspace copy"]);
+  assert.match(plan("run", "--on", "beta", "sh", "-c", "true").reason, /copy of the project on its own disk/);
+  assert.deepEqual(access(plan("run", "--on", "beta", "--live", "sh", "-c", "true")), ["/workspace rw"]);
+  assert.deepEqual(access(plan("run", "--distributed", "sh", "-c", "true")), ["/workspace rw"]);
+  assert.deepEqual(access(plan("run", "--local", "sh", "-c", "true")), ["/workspace rw"]);
+  await writeFile(join(cwd, "package.json"), "{}\n");
+  assert.deepEqual(access(plan("prepare", "--on", "beta", "npm")), ["/workspace rw"]);
+  for (const [args, refusal] of [
+    [["--local", "--output", "out.txt"], /--output needs a project copy/],
+    [["--on", "beta", "--live", "--output", "out.txt"], /Remove --live/],
+    [["--no-project", "--live"], /--live needs a project/],
+    [["--on", "beta", "--output", "../out.txt"], /--output needs a relative file path/],
+  ]) {
+    const refused = cli("run", ...args, "sh", "-c", "true");
+    assert.equal(refused.status, 2, refused.stdout);
+    assert.match(refused.stderr, refusal);
+  }
+  assert.deepEqual(await readdir(root), ["project"]);
+  assert.deepEqual(await readdir(cwd), ["package.json"]);
 });
 
 test("project placement refuses conflicting or missing project access and ambiguous provider selections", async t => {

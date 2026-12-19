@@ -1,0 +1,166 @@
+{
+  "title": "Copied versus live project files for one fleet guest: T3 Code shared-package Vitest",
+  "date": "2026-12-19",
+  "scope": "Hardware. One Mac Studio submitting to gx10-6a8d (ARM64 KVM, 4 KiB pages, THP madvise, kernel 7.0.0-1027-nvidia) over its 10 GbE LAN link and pinned TLS. Both hosts carried other work: the GX10 at load 17 to 72 and the Mac at 18 to 53. It shows end-to-end and in-guest times of one file-heavy test suite. It does not show a quiet machine, a smaller project, a project with large ignored outputs, RoCEv2, or any other provider.",
+  "method": [
+    "T3 Code at 61ea339c5e (origin/main), a linked worktree without node_modules. Guest root: Debian trixie with Node 26.14.0, pnpm 12.26.0 and Linux node_modules under /opt/t3code, built by the recipe in T3 Code's unpushed commit 004c0048 and staged on gx10-6a8d before the series.",
+    "Each run: fabric run --project . --on gx10-6a8d --root t3-root.tar --cpus 8 --memory-mib 16384 [--live] -- bash -c GUEST, where GUEST bind-mounts the root's node_modules over /workspace and runs vp test run --config ../../vite.config.ts --dir . in packages/shared.",
+    "Three rounds, each a live run then a copied run, under one guard timed window on gx10-6a8d. The CLI was this branch's build. wallS is the submitting command's wall time on the Mac; vitestS and guestSetupS are measured inside the guest; stagedMs is the CLI's copy of the project.",
+    "Afterwards, two alternating pairs of copied runs at 8 vCPUs with the default 2 GiB and with 16 GiB, then one copied run at the default size (1 vCPU, 2 GiB). Their command exit was 1 only because the appended /proc/pressure probe failed after Vitest passed."
+  ],
+  "kernelSha256": "319b2604139d9e25e31422c293b6a8fd1482c08c749d31e82d18a6428a98edde",
+  "rootSha256": "d2b850ad863f847981f11250e3acd50079ff55da8572ba9d31bb04d64f36dfde",
+  "project": {
+    "files": 42055,
+    "bytes": 485984074
+  },
+  "summary": {
+    "liveMedianWallS": 117.11,
+    "copyMedianWallS": 40.51,
+    "liveMedianVitestS": 90.5927,
+    "copyMedianVitestS": 10.3984,
+    "copyStagedMsRange": [
+      15085.0,
+      33757.0
+    ],
+    "allRunsPassed": true
+  },
+  "runs": [
+    {
+      "arm": "live",
+      "round": 1,
+      "exit": 0,
+      "wallS": 171.91,
+      "macLoad1": 41.96,
+      "hostLoad1": 71.68,
+      "stagedMs": null,
+      "execMs": 118324.361,
+      "bootMs": 296.2613729983568,
+      "guestSetupS": 8.65473,
+      "vitestS": 109.608,
+      "tests": "1588 passed | 3 skipped (1591)",
+      "provider": "gx10-6a8d"
+    },
+    {
+      "arm": "copy",
+      "round": 1,
+      "exit": 0,
+      "wallS": 74.7,
+      "macLoad1": 28.81,
+      "hostLoad1": 32.71,
+      "stagedMs": 33757.0,
+      "execMs": 14218.363,
+      "bootMs": 251.8829010054469,
+      "guestSetupS": 0.189639,
+      "vitestS": 10.3984,
+      "tests": "1588 passed | 3 skipped (1591)",
+      "provider": "gx10-6a8d"
+    },
+    {
+      "arm": "live",
+      "round": 2,
+      "exit": 0,
+      "wallS": 91.82,
+      "macLoad1": 26.61,
+      "hostLoad1": 29.98,
+      "stagedMs": null,
+      "execMs": 82859.239,
+      "bootMs": 290.9511459991336,
+      "guestSetupS": 4.56017,
+      "vitestS": 78.2633,
+      "tests": "1588 passed | 3 skipped (1591)",
+      "provider": "gx10-6a8d"
+    },
+    {
+      "arm": "copy",
+      "round": 2,
+      "exit": 0,
+      "wallS": 40.51,
+      "macLoad1": 17.95,
+      "hostLoad1": 23.58,
+      "stagedMs": 24322.0,
+      "execMs": 10959.75,
+      "bootMs": 218.12201899290085,
+      "guestSetupS": 0.226519,
+      "vitestS": 7.67015,
+      "tests": "1588 passed | 3 skipped (1591)",
+      "provider": "gx10-6a8d"
+    },
+    {
+      "arm": "live",
+      "round": 3,
+      "exit": 0,
+      "wallS": 117.11,
+      "macLoad1": 24.47,
+      "hostLoad1": 16.96,
+      "stagedMs": null,
+      "execMs": 94967.539,
+      "bootMs": 205.6376729980111,
+      "guestSetupS": 4.33548,
+      "vitestS": 90.5927,
+      "tests": "1588 passed | 3 skipped (1591)",
+      "provider": "gx10-6a8d"
+    },
+    {
+      "arm": "copy",
+      "round": 3,
+      "exit": 0,
+      "wallS": 35.99,
+      "macLoad1": 53.28,
+      "hostLoad1": 29.12,
+      "stagedMs": 15085.0,
+      "execMs": 16716.999,
+      "bootMs": 251.1628829985857,
+      "guestSetupS": 0.20696,
+      "vitestS": 12.2088,
+      "tests": "1588 passed | 3 skipped (1591)",
+      "provider": "gx10-6a8d"
+    }
+  ],
+  "memoryRuns": [
+    {
+      "label": "8cpu-16g-1",
+      "vitestS": 14.5223,
+      "nproc": 8,
+      "memTotalKiB": 16373244,
+      "tests": "1588 passed | 3 skipped",
+      "execMs": 19462.658
+    },
+    {
+      "label": "8cpu-16g-2",
+      "vitestS": 12.7384,
+      "nproc": 8,
+      "memTotalKiB": 16373244,
+      "tests": "1588 passed | 3 skipped",
+      "execMs": 18455.86
+    },
+    {
+      "label": "8cpu-default-mem-1",
+      "vitestS": 18.5226,
+      "nproc": 8,
+      "memTotalKiB": 2037028,
+      "tests": "1588 passed | 3 skipped",
+      "execMs": 25038.696
+    },
+    {
+      "label": "8cpu-default-mem-2",
+      "vitestS": 18.9708,
+      "nproc": 8,
+      "memTotalKiB": 2037028,
+      "tests": "1588 passed | 3 skipped",
+      "execMs": 24989.447
+    },
+    {
+      "label": "default-size",
+      "vitestS": 57.06,
+      "nproc": 1,
+      "memTotalKiB": 2037600,
+      "tests": "1588 passed | 3 skipped",
+      "execMs": 61687.141
+    }
+  ],
+  "notes": [
+    "Inside a run the copy shares the CLI's thread with the root archive's SHA-256, which took 9.4 s alone for this 7.0 GB root at Mac load 21. The copy alone took 3.9 s at the same load.",
+    "Copied runs fetch and unpack the archive in the guest: execMs minus guestSetupS and vitestS is about 3 s."
+  ]
+}
