@@ -383,6 +383,8 @@ async function launch({ command, args, home }: Launch) {
         ...(Object.keys(workspaces).length ? [{ kind: "process", cost: "host-user", user: userInfo().username }] : [])],
       unavailable: native.available ? [] : [{ kind: "native-vm", why: native.reason }],
       ...(allowGuestNetwork && { directNetworking: true }),
+      ...(allowGuestNetwork && native.available && !native.directNetwork && {
+        nativeNetworkRefusal: native.directNetworkReason ?? "The native launcher does not support direct networking" }),
       ...(workDisks && !workDisks.supported && { nativeAdmissionRefusal: workDisks.refusal.message }),
       limits: { cores: maxJobCpus, capacitySlots: concurrency, maxGuestMemoryMiB: maxMemoryMiB, maxSeconds },
       workspaces: Object.keys(workspaces),

@@ -113,6 +113,11 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.equal(readReceipt(warm).provider.id, cold.provider.id);
   assert.deepEqual(readReceipt(warm).root, { sha256: root.sha256, cache: "hit" });
   assert.deepEqual(readReceipt(warm).transfers.map(transfer => transfer.kind), ["job"]);
+  const prepared = ["run", "--no-project", "--on", cold.provider.name, "--root", second, "--"];
+  await assert.rejects(cluster.run([...prepared, "/usr/local/bin/missing-tool"]),
+    error => error.code === 127 && /Check PATH.*fabric image build/.test(error.stderr));
+  await assert.rejects(cluster.run([...prepared, "sh", "-c", "echo 'fabric: sh: command not found' >&2; exit 127"]),
+    error => error.code === 127 && !error.stderr.includes("fabric image build"));
   assert.deepEqual(await readdir(rootPath(cluster, cold.provider.name)), [root.sha256]);
   assert.deepEqual(await readdir(rootPath(cluster, other.capabilities.name)), []);
 
@@ -201,4 +206,18 @@ test("fabric run --preset fleet --root refuses a Wasm-only provider", {
   await assert.rejects(fleet.run(["run", "--no-project", "--preset", "fleet", "--deadline", "1s", "--root", archive, "--", "true"]),
     error => error.code === 1 && error.stdout === "" && /No native-vm backend/.test(error.stderr));
   assert.equal(existsSync(rootPath(fleet, "fleet-1")), false);
+});
+
+test("a cached root cannot outrank the requested RAM or another pending reservation", () => {
+  const root = { sha256: "a".repeat(64), archiveBytes: 2048, imageBytes: 4096 };
+  const job = { ...guest(root), memoryMiB: 16384 };
+  const member = (id, freeMemoryMiB, cached) => ({ state: "ready",
+    capabilities: { id, limits: { cores: 8, maxGuestMemoryMiB: 65536 }, backends: [{ kind: "native-vm" }] },
+    offer: { freeSlots: 3, freeCores: 8, freeMemoryMiB, freeGuestBudgetMiB: 65536, roots: { cached, stagingBytes: 6144 } } });
+  const cold = member("cold", 24576, []);
+  const warm = member("warm", 12000, [root.sha256]);
+  const first = placeFleetJob(job, [warm, cold]);
+  assert.equal(first.view, cold);
+  assert.equal(placeFleetJob(job, [warm, cold], [{ ...first, provider: "cold" }]), undefined);
+  assert.equal(placeFleetJob(job, [member("free", 16384, [])]).memoryMiB, 16384);
 });

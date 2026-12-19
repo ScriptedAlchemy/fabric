@@ -70,7 +70,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
   if (flags.help) return { help: true } as const;
-  const placements = [flags.auto, flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, flags.preset === "fleet" ? undefined : flags.requires].filter(v => v !== undefined);
+  const placements = [flags.auto, flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, flags.preset === "fleet" || flags.distributed ? undefined : flags.requires].filter(v => v !== undefined);
   if (placements.length > 1) {
     throw new UsageError("Choose one of --auto, --local, --distributed, --span, --on NAME, --preset, --requires or --placement project.");
   }
@@ -442,10 +442,15 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
   };
 
   const compact = reportFd === 2 && process.stderr.isTTY === true;
+  const imageHint = () => {
+    if (requested.root && reportFd === 2) {
+      report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
+    }
+  };
   report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + (options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace") : "no automatic project mount"}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can reach networks accessible to their hosts.");
   let dispatched = false;
-  const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }),
+  const io = { signal, stdout, stderr, report, onMissingCommand: imageHint, ...(onStdin && { onStdin }),
     onDispatch() {
       if (dispatched) return;
       dispatched = true;
@@ -500,6 +505,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     else job.exited(exitCode);
     const receipt = parseReceipt({
       kind: "guest",
+      ...(native && !native.commandStarted && exitCode === 127 && { commandNotFound: true }),
       job: job.id,
       provider: { id, name: hostname() },
       backend,
@@ -514,6 +520,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     const detail = receipt.value;
     if (detail.kind !== "guest") throw new Error("Expected a local guest receipt.");
     report(recordReceipt(job, detail, compact, native?.usage));
+    if (native && !native.commandStarted && exitCode === 127) imageHint();
     return exitCode;
   } catch (error) {
     job.signal.throwIfAborted();

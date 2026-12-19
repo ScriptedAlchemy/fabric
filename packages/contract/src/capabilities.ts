@@ -271,7 +271,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
-    ["schema", "id", "name", "platform", "architecture", "release", "publishedReleases", "backends", "unavailable", "directNetworking", "nativeAdmissionRefusal", "limits", "workspaces"],
+    ["schema", "id", "name", "platform", "architecture", "release", "publishedReleases", "backends", "unavailable", "directNetworking", "nativeNetworkRefusal", "nativeAdmissionRefusal", "limits", "workspaces"],
     path,
   );
   if (unexpected) return unexpected;
@@ -344,6 +344,11 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (Object.hasOwn(record.value, "directNetworking") && directNetworking !== true) {
     return fail(child(path, "directNetworking"), "invalid-value", "Expected true when direct guest networking is enabled.");
   }
+  const networkRefusal = optionalStringField(record.value, "nativeNetworkRefusal", path);
+  if (!networkRefusal.ok) return networkRefusal;
+  if (networkRefusal.value && (!directNetworking || !availableKinds.has("native-vm"))) {
+    return fail(child(path, "nativeNetworkRefusal"), "invalid-value", "A native network refusal requires an approved provider with a native backend.");
+  }
   const limitsPath = child(path, "limits");
   const limitsRecord = requiredAt(record.value, "limits", path, recordAt);
   if (!limitsRecord.ok) return limitsRecord;
@@ -396,6 +401,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     unavailable: unavailable.value,
     ...(directNetworking === true && { directNetworking }),
     ...(refusal.value && { nativeAdmissionRefusal: refusal.value }),
+    ...(networkRefusal.value && { nativeNetworkRefusal: networkRefusal.value }),
     limits: {
       cores: limits.cores!,
       capacitySlots: limits.capacitySlots!,

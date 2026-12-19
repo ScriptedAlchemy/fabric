@@ -374,7 +374,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const spans = connectSpanPeer && spanStreams(self, connectSpanPeer);
   const architecture = guestArchitecture(process.arch);
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
-  const active = new Map<string, { cpus: number; memoryMiB: number; bootedAt?: number;
+  const active = new Map<string, { cpus: number; memoryMiB: number; workingSetMiB: number; bootedAt?: number;
     controller: AbortController; member: ProviderId; scope: JobScope }>();
   const peerJobs = new WeakMap<PeerSession, Map<number, { controller: AbortController; input?: ReturnType<typeof jobStdin>;
     settled?: Promise<void> }>>();
@@ -408,7 +408,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     let startingMiB = roots?.pinnedMiB() ?? 0;
     // A sample taken before boot may not account for the guest's resident pages yet.
     for (const slot of active.values()) {
-      if (slot.bootedAt === undefined || slot.bootedAt >= at) startingMiB += guestWorkingSetMiB(slot.memoryMiB);
+      if (slot.bootedAt === undefined || slot.bootedAt >= at) startingMiB += slot.workingSetMiB;
     }
     return { availableMiB, startingMiB, headroomMiB: Math.max(0, (availableMiB ?? 0) - memoryFloorMiB - startingMiB) };
   }
@@ -421,7 +421,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
   function admit(id: JobId, scope: JobScope, member: ProviderId,
     requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
-    cpuLimit = maxJobCpus) {
+    cpuLimit = maxJobCpus, sizedRoot = false) {
     const reason = membership.admissionRefusal?.();
     if (reason || busy()) {
       retry();
@@ -436,9 +436,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       retry();
       throw failure(429, "Busy", `This provider has ${memory} MiB of unreserved guest memory in its ${config.memoryBudgetMiB} MiB budget; the guest requires ${memoryMiB} MiB`);
     }
+    const workingSetMiB = guestWorkingSetMiB(memoryMiB, sizedRoot);
     if (scope === "guest-jobs") {
       const { availableMiB, startingMiB, headroomMiB } = liveMemory();
-      const workingSetMiB = guestWorkingSetMiB(memoryMiB);
       if (headroomMiB < workingSetMiB) {
         retry();
         const hostAvailable = availableMiB === undefined ? "Unknown available host memory" : `${availableMiB} MiB available host memory`;
@@ -455,7 +455,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     }, timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, memoryMiB, controller, scope, member });
+    active.set(id, { cpus, memoryMiB, workingSetMiB, controller, scope, member });
     return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearTimeout(timer); active.delete(id); } };
   }
 
@@ -592,6 +592,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       return async (cpus, context, send, root, workDisk, span) => {
         send({ type: "accepted", job: id, provider: self });
         span?.admitted();
+        let launchFailed = false;
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
           ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image } }), ...(workDisk && { workDisk }) },
@@ -601,6 +602,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
               if (span && event.stream === "stdout") return span.output(data);
               return send({ type: "output", stream: event.stream, data });
             }
+            if (event.type === "started") launchFailed = event.pid === undefined;
             if (event.type !== "booted") return;
             const slot = active.get(id);
             if (slot) slot.bootedAt ??= performance.now();
@@ -611,6 +613,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         const direct = await span?.finish();
         const receipt = parseReceipt({ kind: "guest", job: id, provider: { id: self, name: hostName },
           ...(job.network !== undefined && { network: job.network }),
+          ...(launchFailed && result.backend?.kind === "native-vm" && result.exitCode === 127 ? { commandNotFound: true } : {}),
           backend: result.backend ?? defaultBackend, ...(result.fallback && { fallback: result.fallback }), placement: { onlineCpus: observed?.onlineCpus, cpuList: observed?.online,
             memoryMiB: observed?.linuxMemTotalMiB }, timings: { queuedMs: 0, bootMs: result.timing?.bootMs,
             execMs: result.timing?.execMs, stopMs: result.timing?.stopMs },
@@ -732,7 +735,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       // A submitter that abandoned this call before admission sends a cancel nobody would receive.
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
-      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit);
+      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit,
+        !!job.root && job.memoryMiB !== undefined);
       const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
       let root: GuestRootImage | undefined;
       let workDisk: WorkDisk | undefined;

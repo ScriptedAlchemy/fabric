@@ -337,7 +337,9 @@ export async function prepareFleetGuest(fleet: Fleet, requested: RequestedGuest,
   return { request, image: undefined };
 }
 
-export function spanGuest(request: GuestRequest, selected: readonly ReadyProviderView[]) {
+export function spanGuest(request: GuestRequest, selected: readonly ReadyProviderView[], rooted = !!request.root) {
+  // An omitted root size uses the provider default and its startup working set.
+  if (rooted) return request;
   const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
   return { ...request, size: { ...request.size, memoryMiB } };
 }
@@ -358,16 +360,29 @@ export function recordSpanResult(tracking: Pick<JobContext, "update" | "exited">
   return { receipt, failure, status, distribution: summary.distribution };
 }
 
-export function vitestMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"]) {
-  const eligible = eligibleMembers(ready, size, true);
+export function distributedMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"],
+  backend: GuestJob["backend"], root?: GuestRoot, flag = "--distributed", needsRoot = !!root) {
+  const eligible = eligibleMembers(ready, size, backend, root, needsRoot);
   if (eligible.length >= 2) return eligible;
   const excluded = ready.filter(view => !eligible.includes(view)).map(view => view.capabilities.name);
-  throw new UsageError(`--span needs two ready native providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
+  throw new UsageError(`${flag} needs two ready${flag === "--span" ? " native" : ""} providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
     `${excluded.length ? `; ${excluded.join(", ")} cannot admit it now` : ""}. Check fabric status.`);
 }
 
+export function spanMissingCommand(program: string) {
+  const message = Buffer.from(`fabric-span: ${program}: no such file or directory\n`);
+  let matched = 0;
+  return {
+    observe(bytes: Uint8Array) {
+      if (matched < 0) return;
+      matched = message.subarray(matched, matched + bytes.length).equals(bytes) ? matched + bytes.length : -1;
+    },
+    complete: () => matched === message.length,
+  };
+}
+
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch }: GuestIo, { home, compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
+  { signal, stdout, stderr, report, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
     home?: string; compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
@@ -384,13 +399,27 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   if (network === "direct") {
-    const explicit = !!(target || distributed || members);
+    const explicit = !!(target || members);
     selected = selectDirectNetworkingProviders(selected ?? [], network, explicit,
       target ? `provider ${target}` : "the selected Span members");
     if (!explicit) allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
-  if (vitest) selected = vitestMembers(selected!, requested.size);
-  if (distributed && selected!.length < 2) throw new UsageError("--distributed needs two ready providers. Check fabric status.");
+  const spanBackend = roots || vitest ? "native-vm" : needs?.backend;
+  const spanFlag = vitest ? "--span" : "--distributed";
+  if (network === "direct" && (spanBackend === "native-vm" || workspaceOverlay)) {
+    const blocked = selected!.find(view => view.capabilities.nativeNetworkRefusal);
+    if (blocked && (target || members)) {
+      throw new UsageError(`${blocked.capabilities.name}: ${blocked.capabilities.nativeNetworkRefusal}`);
+    }
+    selected = selected!.filter(view => !view.capabilities.nativeNetworkRefusal);
+    if (!selected.length) throw new UsageError("No ready native provider supports direct networking.");
+    allowedProviders = new Set(selected.map(view => view.capabilities.id));
+  }
+  if (distributed && !members) {
+    selected = distributedMembers(selected!, requested.size, spanBackend, undefined, spanFlag, roots);
+  } else if (distributed && selected!.length < 2) {
+    throw new UsageError("--distributed needs two ready providers. Check fabric status.");
+  }
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
     selected = selected!.filter(runsNative);
@@ -399,6 +428,9 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
+  if (distributed && !members && fleet.root) {
+    selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag);
+  }
   if (cacheEnv) {
     const arch = architecture ?? needs?.architecture;
     const armOnly = distributed || needs?.backend === "wasm" || selected?.every(view => view.capabilities.architecture === "arm64");
@@ -413,15 +445,20 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
-    const backend = roots || vitest ? "native-vm" : undefined;
+    const backend = spanBackend;
     const binaries = await span.prepareSpanMembers(selected, backend);
-    const guest = spanGuest(request, selected);
+    const guest = spanGuest(request, selected, !!fleet.root);
     tracking.update({ placement: providers.map(provider => provider.name).join(", ") });
+    const missing = requested.root && !vitest && onMissingCommand ? spanMissingCommand(request.command[0]) : undefined;
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, guest,
       { home: fleet.home, mounts, deadlineMs, backend, ...(vitest && { vitest }) }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
         processLabel: () => { onDispatch?.(); return undefined; },
-        output: (fd, bytes) => (fd === 1 ? stdout : stderr)(bytes),
+        output: (fd, bytes) => {
+          if (fd === 1) return stdout(bytes);
+          missing?.observe(bytes);
+          return stderr(bytes);
+        },
         diagnostic: async (provider, bytes) => { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
       });
     const { receipt, failure, status, distribution } = recordSpanResult(tracking, result, providers[0]!.id);
@@ -429,6 +466,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
     report(compact ? `fabric: processes ran on ${distribution.usedProviders} of ${distribution.providers} providers · fabric explain ${tracking.id}`
       : `fabric: receipt ${JSON.stringify(receipt)}`);
+    if (status === 127 && missing?.complete()) onMissingCommand?.();
     return status;
   }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
@@ -468,6 +506,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
       ? { ...receipt, root: { ...receipt.root, image } }
       : receipt;
     report(recordReceipt(tracking, detail, compact));
+    if (outcome.status === "done" && outcome.exitCode === 127 && detail.kind === "guest" && detail.commandNotFound) onMissingCommand?.();
     if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }
   if (outcome.status !== "done") report(`fabric: ${problem}`);

@@ -46,6 +46,7 @@ export interface GuestIo {
   stderr: WriteOutput;
   onStdin?: (writer: PeerJobWriter) => void;
   onDispatch?: () => void;
+  onMissingCommand?: () => void;
   report: (line: string) => void;
 }
 type Machine = typeof import("@fabric/guest/machine");

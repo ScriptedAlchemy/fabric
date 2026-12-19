@@ -413,3 +413,15 @@ test("a workspace overlay is true on a native job over one live read-only /works
     errorAt(parseJob(invalid), "$.workspaceOverlay");
   }
 });
+
+test("native network refusal and missing executable markers have distinct scopes", () => {
+  const direct = { ...providerCapabilities, backends: [nativeBackend], unavailable: [], directNetworking: true,
+    nativeNetworkRefusal: "No NAT" };
+  assert.deepEqual(parseProviderCapabilities(direct), { ok: true, value: direct });
+  errorAt(parseProviderCapabilities({ ...providerCapabilities, nativeNetworkRefusal: "No NAT" }), "$.nativeNetworkRefusal");
+  errorAt(parseProviderCapabilities({ ...direct, nativeNetworkRefusal: "" }), "$.nativeNetworkRefusal");
+  const missing = { ...guestReceipt, backend: nativeBackend, commandNotFound: true };
+  assert.deepEqual(parseReceipt(missing), { ok: true, value: missing });
+  errorAt(parseReceipt({ ...guestReceipt, commandNotFound: true }), "$.commandNotFound");
+  errorAt(parseReceipt({ ...missing, commandNotFound: false }), "$.commandNotFound");
+});

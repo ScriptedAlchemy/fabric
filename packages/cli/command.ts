@@ -168,7 +168,7 @@ Networking defaults to isolated. --network direct lets a guest reach networks ac
 Direct networking cannot use --auto. With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
 A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 --auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
---local stays here. --on pins one provider. --distributed runs a span across ready providers.
+--local stays here. --on pins one provider. --distributed runs a span on providers with room for the guest. Combine it with --requires to narrow the pool.
 --span -- pnpm test splits independent Vitest 5 files and cases using the last successful run. It shares this project read-only with eligible native providers unless you use --no-project with a prepared --root or --image.
 For other runs with a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Only fabric shell uses a trusted host workspace.
 local prefers a native VM and reports when it falls back to Wasm.
