@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { buffer } from "node:stream/consumers";
@@ -14,6 +14,7 @@ import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { discoverMembership } from "../packages/cli/src/enrollment.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { exitLineJob } from "./job-receipt.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const native = await checkNative();
@@ -193,7 +194,7 @@ test("fabric run --stdin passes binary input through each preset", { skip: built
     const [stdout, stderr, [code, signal]] = await Promise.all([buffer(child.stdout), buffer(child.stderr), closed]);
     assert.deepEqual([code, signal], [0, null], stderr.toString());
     assert.equal(stdout.toString().trim(), "61 00 62 0a 0d ff");
-    assert.ok(stderr.includes(`"kind":"${backend}"`), stderr.toString());
+    assert.match(stderr.toString(), new RegExp(`\\nfabric: exit 0 · \\S+ ${backend} · \\d+\\.\\d s · fabric explain [0-9a-f]{8}\\n$`));
     t.diagnostic(`${preset} ${backend} ${stdout.toString().trim()}`);
   }
   const closedOutput = spawn(process.execPath, [bin, "run", "--no-project", "--preset", "fleet", "--stdin", "--cpus", "1", "--memory-mib", "96",
@@ -202,6 +203,10 @@ test("fabric run --stdin passes binary input through each preset", { skip: built
   closedOutput.stdin.end();
   closedOutput.stdout.once("data", () => closedOutput.stdout.destroy());
   const [stderr, [code]] = await Promise.all([buffer(closedOutput.stderr), closed]);
-  assert.equal(code, 1, stderr.toString());
-  assert.match(stderr.toString(), /EPIPE/);
+  // The local reader going away stops only the local copy. The guest finishes and its job keeps the log.
+  assert.equal(code, 0, stderr.toString());
+  assert.doesNotMatch(stderr.toString(), /EPIPE/);
+  const job = JSON.parse(execFileSync(process.execPath, [bin, "inspect", exitLineJob(stderr.toString()), "--json"],
+    { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home } }));
+  assert.deepEqual([job.state, job.exitCode, job.readerClosed], ["succeeded", 0, ["stdout"]]);
 });

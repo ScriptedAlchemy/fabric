@@ -176,7 +176,7 @@ The one-machine run and the two-machine run differ in commit and in the load on 
 
 ## See what ran where
 
-The receipt on stderr lists each guest. The [helper in the Span guide](span.md#count-the-cores) prints it as a table:
+The receipt lists each guest. Pass `--report-fd 3` to write it to descriptor 3, or read it later with `fabric inspect JOB --json`. The [helper in the Span guide](span.md#count-the-cores) prints it as a table:
 
 ```text
 alpha vCPUs 20 processes 1

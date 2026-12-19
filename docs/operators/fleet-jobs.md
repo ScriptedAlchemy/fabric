@@ -40,7 +40,7 @@ work=$(mktemp -d "$HOME/fabric-fleet.XXXXXX") && cd "$work" && {
 
 Every job printed `exit 0`, in the order they finished. If any job fails, its line shows its exit status, the loop prints `failed=1` and the block's status is 1, whatever `grep` finds. The ten `Tests` lines added up to 1,257 passing tests, from 58 in `provider-muse` to 239 in `source-control-github`. The recorded run also printed each guest's boot ID and disks before its tests.
 
-- Alpha ran four jobs and beta ran six. A replay at `cd324051` on December 14 split them five and five. Each job's last `fabric: receipt` line in `PKG.err` names its provider. The split depends on which provider has room, so yours will differ.
+- Alpha ran four jobs and beta ran six. A replay at `cd324051` on December 14 split them five and five. Each job's last line in `PKG.err` names its provider. The split depends on which provider has room, so yours will differ.
 - Each job booted its own guest with its own boot ID. Its `/tmp` and home stayed on that guest's disk. Only `/work` is shared, so pick jobs that do not write the same files.
 - Beta's receipts list a `mount` transfer at `/work` over RoCEv2. Alpha's mounts stayed local.
 - One job on each provider reported `"cache":"miss"` and carried the image's root there. The other eight reported `"cache":"hit"`.

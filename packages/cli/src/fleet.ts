@@ -401,8 +401,8 @@ export function spanMissingCommand(program: string) {
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, compact = false, mounts, deadlineMs, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
-    home?: string; compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
+  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
+    home?: string; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
   }) {
@@ -483,11 +483,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
         },
         diagnostic: async (provider, bytes) => { await stderr(Buffer.concat([Buffer.from(`[${provider.name}] `), bytes])); },
       });
-    const { receipt, failure, status, distribution } = recordSpanResult(tracking, result, providers[0]!.id);
+    const { receipt, failure, status } = recordSpanResult(tracking, result, providers[0]!.id);
     if (failure) report(`fabric: ${failure.problem}`);
     if (result.cleanup) report(`fabric: warning: ${result.cleanup}`);
-    report(compact ? `fabric: processes ran on ${distribution.usedProviders} of ${distribution.providers} providers · fabric explain ${tracking.id}`
-      : `fabric: receipt ${JSON.stringify(receipt)}`);
+    reportReceipt?.(receipt);
     if (status === 127 && missing?.complete()) onMissingCommand?.();
     return status;
   }
@@ -529,7 +528,8 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const detail = image && receipt.kind === "guest" && receipt.root
       ? { ...receipt, root: { ...receipt.root, image } }
       : receipt;
-    report(recordReceipt(tracking, detail, compact));
+    recordReceipt(tracking, detail);
+    reportReceipt?.(detail);
     if (outcome.status === "done" && outcome.exitCode === 127 && detail.kind === "guest" && detail.commandNotFound) onMissingCommand?.();
     if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
   }

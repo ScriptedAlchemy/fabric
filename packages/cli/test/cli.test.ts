@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -391,6 +392,8 @@ test("doctor names missing build inputs and portable refuses to run without them
   assert.equal(run.status, 1);
   assert.equal(run.stdout, "");
   assert.match(run.stderr, /mf-manifest\.json.*npm run build/);
+  // A run without a guest exit status ends with its job state on the last line, after the problem.
+  assert.match(run.stderr, /npm run build\.\nfabric: refused · \S+ · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
 });
 
 test("doctor and a provider refuse the Wasm guest on a Node.js without JSPI", t => {
@@ -425,6 +428,27 @@ for (const preset of ["local", "portable"]) {
   });
 }
 
+
+/** Run the CLI as `fabric ARGS | head -c1` does: read the first output, then close the pipe. */
+async function firstChunk(...args: string[]) {
+  const child = spawn(process.execPath, [bin, ...args], {
+    env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  child.stdout.once("data", () => child.stdout.destroy());
+  const [status] = await once(child, "close");
+  return { status, stderr };
+}
+
+test("a reader that exits early ends output quietly instead of an EPIPE stack", async () => {
+  // help all writes about 30 KiB in one call, more than a pipe holds; doctor writes line by line after its probes.
+  const help = await firstChunk("help", "all");
+  assert.deepEqual(help, { status: 0, stderr: "" });
+  const doctor = await firstChunk("doctor");
+  assert.equal(doctor.stderr, "");
+  assert.equal(doctor.status, 1, "doctor still reports the missing build through its status");
+});
 
 test("fabric run --root refuses to fall back to wasm when the native VM is unavailable", t => {
   const home = mkdtempSync(join(tmpdir(), "fabric-cli-root-"));
