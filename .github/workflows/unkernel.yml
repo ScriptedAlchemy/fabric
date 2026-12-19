@@ -43,6 +43,33 @@ jobs:
         working-directory: native/vz/network
         run: go test -race ./...
 
+  # The tests GitHub-hosted runners skip, for KVM, native VM images, RDMA, /dev/shm and two physical machines, run on
+  # the owner's ARM64 fleet. The runner only drives `fabric`: each step is a host process in a provider workspace.
+  # Fork pull requests never reach it. This condition and the runner's job hook both refuse them.
+  # docs/operators/fleet-ci.md
+  fleet:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
+    runs-on: [self-hosted, fabric-fleet]
+    timeout-minutes: 240
+    env:
+      REPO: https://github.com/${{ github.repository }}.git
+      SHA: ${{ github.sha }}
+      # Bring the workspace checkout to the commit, then hand over to that commit's scripts/fleet-ci.sh.
+      BOOT: >-
+        exec 7>checkout.lock; flock 7;
+        test -d checkout/.git || git init -q checkout;
+        git -C checkout fetch -q --no-tags "$1" "$2";
+        git -C checkout checkout -q -f --detach "$2";
+        exec bash checkout/scripts/fleet-ci.sh "$3" "$2"
+    steps:
+      - name: Gate on the less busy ARM64 KVM host
+        run: fabric on arm host=linux --workspace fleet-a --workspace fleet-b --timeout 180m -- /bin/sh -ec "$BOOT" fleet-ci "$REPO" "$SHA" gate
+      # fleet-a's host starts one native Span member and its peer, a second physical machine, the other.
+      - name: Span probes across two physical machines
+        run: fabric on arm host=linux --workspace fleet-a --timeout 50m -- /bin/sh -ec "$BOOT" fleet-ci "$REPO" "$SHA" span
+
   kernel:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 240
