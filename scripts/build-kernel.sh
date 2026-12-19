@@ -21,12 +21,12 @@ for arg in "$@"; do
   esac
 done
 output=unkernel.wasm
-patches=()
+patches=
 if [ "$cpu_online" = 1 ]; then
   output=unkernel-cpu-online.wasm
-  patches+=(third_party/unkernel/kernel/experiments/fabric-cpu-online.patch)
+  patches=third_party/unkernel/kernel/experiments/fabric-cpu-online.patch
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 export OUTPUT="$output" CPU_ONLINE="$cpu_online"
-export KERNEL_PATCHES="${patches[*]-}"
+export KERNEL_PATCHES="$patches"
 exec bash "$root/scripts/build-kernel-common.sh"

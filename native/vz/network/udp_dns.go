@@ -13,7 +13,7 @@ import (
 )
 
 func (n network) listenDNS(ctx context.Context, s *stack.Stack) error {
-	addr := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(gateway.As4()), Port: 53}
+	addr := tcpip.FullAddress{NIC: nic, Addr: gateway, Port: 53}
 	conn, err := gonet.DialUDP(s, &addr, nil, ipv4.ProtocolNumber)
 	if err != nil {
 		return err

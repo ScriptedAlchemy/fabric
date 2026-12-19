@@ -9,6 +9,10 @@ fabric ps
 
 The first command runs in a fresh Linux guest. It sees your **live, writable** directory at `/workspace`, including hidden files, Git metadata and any secrets in the project. Writes survive the guest. Use `--project DIR` to choose another directory or `--no-project` to keep files out. For a private working copy that you can resume later, [create an environment](environments.md). Only give trusted machines access to project files.
 
+## Linked Git worktrees
+
+In a linked worktree, `.git` is a file that names a Git directory outside the project. Fabric also shares that directory and the repository's common Git directory with the same machines, **read-only**, at the paths the `.git` file and its `commondir` name, so `git status`, `git log` and `git diff` in the guest see what you see on the host. Commands that write Git state, such as `git commit`, `git fetch` or `git checkout`, fail with a read-only error, and the common directory also exposes the repository's other branches and worktrees. Guest Git trusts only `/workspace` and those directories. The dry run lists them. If a Git directory overlaps a path the guest needs, such as `/tmp` in a Span, Fabric refuses before it shares anything. Use [`fabric dev`](environments.md) there for a private copy with its own Git directory.
+
 ## Choose where to run
 
 Try `fabric run --dry-run npm test` to preview the runtime, mount permissions, placement and network without starting a guest, recording a job or pulling an image. Add `--json` for a machine-readable plan. The plan makes no reservation. Admission, image availability and file access are checked at launch.
