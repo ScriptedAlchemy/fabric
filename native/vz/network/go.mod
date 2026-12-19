@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	golang.org/x/net v0.63.0
-	gvisor.dev/gvisor v0.0.0-20261219030106-caae24cd475f
+	gvisor.dev/gvisor v0.0.0-20261219030908-6fcb1ebe3be3
 )
 
 require (
