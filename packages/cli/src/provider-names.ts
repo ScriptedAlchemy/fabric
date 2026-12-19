@@ -68,10 +68,13 @@ export class ProviderNames {
   }
 
   see(views: Iterable<ProviderView>) {
-    for (const view of views) {
-      const { id, name } = identity(view);
-      if (name !== id) this.#names.set(id, name);
-    }
+    for (const view of views) this.remember(identity(view));
+    return this;
+  }
+
+  /** Keeps a name a receipt or scheduler reported. A name that is only the ID adds nothing. */
+  remember({ id, name }: { readonly id: string; readonly name: string }) {
+    if (name !== id) this.#names.set(id, name);
     return this;
   }
 

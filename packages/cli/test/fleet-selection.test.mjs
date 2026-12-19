@@ -7,7 +7,7 @@ import { offer, providerCapabilities, providerId } from "../../contract/test/fix
 import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
 import { chooseFleet, fleetMembers, uniqueMembers } from "../src/fleet-selection.ts";
 import { providerListing } from "../src/membership.ts";
-import { unknownProviderMessage } from "../src/provider-names.ts";
+import { ProviderNames, unknownProviderMessage } from "../src/provider-names.ts";
 import { fleetMachines } from "../src/status.ts";
 import { selectDirectNetworkingProviders } from "../src/fleet.ts";
 import { parseRunArgs } from "../src/run.ts";
@@ -89,16 +89,28 @@ test("additional fleets keep explicit placement and live workspace restrictions"
 test("a refused provider name lists ready names, close matches and why a known provider is not ready", () => {
   const ready = (name, id) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id }, offer });
   const views = [ready("ubuntu-main", providerId), ready("mac-lan", secondId),
-    { state: "unreachable", id: `SHA256:${"d".repeat(64)}`, name: "gx10-a", why: "connect ECONNREFUSED", fix: "Start fabric join on gx10-a.", lastSeen: 0 }];
+    { state: "unreachable", id: `SHA256:${"d".repeat(64)}`, name: "arm-west", why: "connect ECONNREFUSED", fix: "Start fabric join on arm-west.", lastSeen: 0 }];
   const member = view => ({ home: "/main", fabric: "lab", refreshMs: 1, view });
   assert.equal(unknownProviderMessage(views, "ubuntu-mian"),
     "No ready provider named ubuntu-mian. Did you mean ubuntu-main? Ready providers: mac-lan, ubuntu-main. Check fabric status.");
-  assert.equal(unknownProviderMessage(views, "gx10-a"),
-    "No ready provider named gx10-a. gx10-a is enrolled but unreachable: connect ECONNREFUSED. Start fabric join on gx10-a. Ready providers: mac-lan, ubuntu-main.");
+  assert.equal(unknownProviderMessage(views, "arm-west"),
+    "No ready provider named arm-west. arm-west is enrolled but unreachable: connect ECONNREFUSED. Start fabric join on arm-west. Ready providers: mac-lan, ubuntu-main.");
   assert.equal(unknownProviderMessage(views, "no-such-box"), "No ready provider named no-such-box. Ready providers: mac-lan, ubuntu-main. Check fabric status.");
   assert.match(unknownProviderMessage([ready("twin", providerId), ready("twin", secondId)], "twin"), new RegExp(`Use a provider ID: ${providerId}, ${secondId}`));
   assert.throws(() => chooseFleet(views.map(member), "/main", { size: {}, native: false, primaryOnly: false, transferBytes: 0, target: "mac" }),
     /No ready provider named mac\. Did you mean mac-lan\?/);
+});
+
+test("a provider keeps the name selection saw after a registry lists it only by ID", () => {
+  const ready = { state: "ready", capabilities: { ...providerCapabilities, id: secondId, name: "mac-lan" }, offer };
+  // A registry that never reached a provider names it by its ID.
+  const lost = { state: "unreachable", id: secondId, name: secondId, why: "write EPIPE", lastSeen: 0 };
+  assert.equal(new ProviderNames([ready]).name(secondId, [lost]), "mac-lan");
+  assert.equal(new ProviderNames([lost]).name(secondId), secondId);
+  assert.equal(new ProviderNames().name(secondId, [{ ...lost, name: "mac-lan" }]), "mac-lan");
+  // A receipt that names a provider only by its ID keeps the selected name; one that names it adds the name.
+  assert.equal(new ProviderNames([ready]).remember({ id: secondId, name: secondId }).name(secondId), "mac-lan");
+  assert.equal(new ProviderNames().remember({ id: secondId, name: "mac-lan" }).name(secondId), "mac-lan");
 });
 
 test("fabric ls and fabric status list the same providers across configured homes", async () => {
@@ -107,7 +119,7 @@ test("fabric ls and fabric status list the same providers across configured home
   const homes = {
     "/main": [ready("ubuntu-main", providerId), ready("mac-lan", secondId)],
     // The extra home repeats the primary's provider, and lists one it was not configured to use.
-    "/extra": [ready("ubuntu-main", providerId), ready("gx10-b", thirdId), ready("stranger", `SHA256:${"f".repeat(64)}`)],
+    "/extra": [ready("ubuntu-main", providerId), ready("arm-east", thirdId), ready("stranger", `SHA256:${"f".repeat(64)}`)],
   };
   const discover = async home => ({ enrollment: { fabricName: home.slice(1) }, refreshMs: 1, self: { id: providerId },
     registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });

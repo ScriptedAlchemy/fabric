@@ -435,7 +435,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
-  const names = new ProviderNames(fleet.pool.registry.list()).see(selected ?? []);
+  const names = new ProviderNames(selected);
   if (pinned) tracking.update({ placement: names.name(pinned) });
   if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
@@ -506,7 +506,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking.update({
     ...(refusals.length && { refusals }),
-    ...(job.provider && { placement: names.name(job.provider.id, fleet.pool.registry.list()) }),
+    ...(job.provider && { placement: names.remember(job.provider).name(job.provider.id) }),
     ...(outcome.status !== "done" && { state: outcome.status, problem }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {

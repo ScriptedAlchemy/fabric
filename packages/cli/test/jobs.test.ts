@@ -10,7 +10,6 @@ import { mainModule } from "../src/build-dir.ts";
 import { history, readHistory } from "../src/jobs.ts";
 import { jobHighlights } from "../src/job-summary.ts";
 import { parseRunArgs } from "../src/run.ts";
-import { ProviderNames } from "../src/provider-names.ts";
 import { projectDirectory } from "../src/project.ts";
 
 const spec = { program: "echo", placement: "local", reason: "pinned", workload: "abc" };
@@ -362,17 +361,6 @@ test("human explain reports per-host successful process counts when recorded and
   const json = JSON.parse(cli("explain", id, "--json").stdout);
   assert.equal(json.resources[0].successfulProcesses, 2);
   assert.equal(json.resources[0].processes, 3);
-});
-
-test("a provider keeps the name selection saw after a registry lists it only by ID", () => {
-  const id = `SHA256:${"b".repeat(64)}`;
-  const ready = { state: "ready", capabilities: { id, name: "mac-lan" } } as unknown as import("@fabric/contract").ProviderView;
-  // A registry that never reached a provider names it by its ID.
-  const lost = { state: "unreachable", id, name: id, why: "write EPIPE", lastSeen: 0 } as unknown as import("@fabric/contract").ProviderView;
-  const names = new ProviderNames([ready]);
-  assert.equal(names.name(id, [lost]), "mac-lan");
-  assert.equal(new ProviderNames([lost]).name(id), id);
-  assert.equal(new ProviderNames().name(id, [{ ...lost, name: "mac-lan" } as typeof lost]), "mac-lan");
 });
 
 test("job highlights surface guest filesystem payload totals when present", () => {
