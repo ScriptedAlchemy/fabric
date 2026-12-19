@@ -46,12 +46,7 @@ func (c config) command(ctx context.Context, jit string) *exec.Cmd {
 	if !c.probe {
 		cmd.Stdin = strings.NewReader(jit + "\n")
 	}
-	cmd.Env = []string{}
-	for _, key := range []string{"HOME", "PATH", "TMPDIR", "FABRIC_HOME", "FABRIC_NATIVE_IMAGE_DIR", "UNKERNEL_BUILD_DIR", "DOCKER_CONFIG", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} {
-		if value, ok := os.LookupEnv(key); ok {
-			cmd.Env = append(cmd.Env, key+"="+value)
-		}
-	}
+	cmd.Env = scrubbedEnv()
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 30 * time.Second
 	return cmd
@@ -85,6 +80,7 @@ type pool struct {
 	jit            func(context.Context, string) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
 	remove         func(context.Context, int64) error
 	run            func(context.Context, string) error
+	readiness      *readinessReporter
 }
 
 func (p *pool) verified(job scaleset.JobMessageBase) bool {
@@ -231,6 +227,9 @@ func (p *pool) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) e
 		if err := p.start(ctx); err != nil {
 			return err
 		}
+	}
+	if p.readiness != nil {
+		p.readiness.contact()
 	}
 	return nil
 }

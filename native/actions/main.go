@@ -25,6 +25,7 @@ type config struct {
 	providers                                                     []string
 	cpus, memory, maxRunners                                      int
 	span, probe, tokenStdin, ownerCI                              bool
+	readinessVariable                                             string
 }
 
 func parse(args []string) (config, error) {
@@ -50,6 +51,7 @@ func parse(args []string) (config, error) {
 	})
 	if !c.probe {
 		f.BoolVar(&c.ownerCI, "owner-ci", false, "verify owner CI runs with gh (requires --repo and --workflow)")
+		f.StringVar(&c.readinessVariable, "readiness-variable", "", "update a pre-created GitHub repository readiness variable")
 		f.BoolVar(&c.tokenStdin, "token-stdin", false, "read a GitHub access token from stdin instead of using a GitHub App")
 		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO (defaults to manual dispatches from main)")
 		f.StringVar(&c.workflow, "workflow", "", "repository workflow filename (default fabric-actions.yml)")
@@ -84,6 +86,14 @@ func parse(args []string) (config, error) {
 	}
 	if c.ownerCI && (c.repo == "" || c.workflow == "" || c.span) {
 		return c, errors.New("--owner-ci requires --repo, an explicit --workflow and a single guest")
+	}
+	if c.readinessVariable != "" {
+		if err := validateReadinessName(c.readinessVariable); err != nil {
+			return c, err
+		}
+		if !c.ownerCI || len(c.providers) != 1 {
+			return c, errors.New("--readiness-variable requires --owner-ci and exactly one pinned --provider")
+		}
 	}
 	if c.repo != "" {
 		if c.workflow == "" {
@@ -174,10 +184,15 @@ func serve(ctx context.Context, c config) (result error) {
 	if err != nil {
 		return err
 	}
+	var readiness *readinessReporter
+	if c.readinessVariable != "" {
+		readiness = newReadinessReporter(c)
+	}
 	pool := &pool{
 		max: c.maxRunners, active: make(map[string]*runner),
 		repo: c.repo, workflow: c.workflow, acquired: make(map[int64]bool),
 		acquire: session.AcquireJobs, run: c.run, remove: api.RemoveRunner,
+		readiness: readiness,
 		jit: func(ctx context.Context, name string) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
 			return api.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{
 				Name: name, WorkFolder: "/tmp/fabric-actions-work",
@@ -189,11 +204,16 @@ func serve(ctx context.Context, c config) (result error) {
 	}
 	defer pool.stop()
 	fmt.Fprintf(os.Stderr, "Listening for %s jobs on GitHub scale set %d (limit %d)\n", c.label, set.ID, c.maxRunners)
-	err = l.Run(ctx, pool)
-	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+	runErr := l.Run(ctx, pool)
+	if readiness != nil {
+		if clearErr := readiness.stop(context.Background()); clearErr != nil {
+			fmt.Fprintln(os.Stderr, clearErr)
+		}
+	}
+	if ctx.Err() != nil && errors.Is(runErr, context.Canceled) {
 		return nil
 	}
-	if err != nil {
+	if runErr != nil {
 		return fmt.Errorf("GitHub listener stopped for scale set %d", set.ID)
 	}
 	return nil

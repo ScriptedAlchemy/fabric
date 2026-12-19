@@ -15,7 +15,10 @@ WORKDIR /tmp
 FROM base AS ci
 USER root
 WORKDIR /
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG TARGETARCH
+RUN set -eu; set --; \
+    if [ "$TARGETARCH" = amd64 ]; then set -- gcc-aarch64-linux-gnu libc6-dev-arm64-cross; fi; \
+    apt-get update && apt-get install -y --no-install-recommends "$@" \
     build-essential python3 pkg-config zstd rsync cpio e2fsprogs xz-utils util-linux mount procps \
     fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
     libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 \
