@@ -78,17 +78,13 @@ type pool struct {
 	max, target    int
 	repo, workflow string
 	acquired       map[int64]bool
+	github         func(context.Context, string, any) error
 	direct         map[assignment]bool
 	active         map[string]*runner
 	acquire        func(context.Context, []int64) ([]int64, error)
 	jit            func(context.Context, string) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
 	remove         func(context.Context, int64) error
 	run            func(context.Context, string) error
-}
-
-func (p *pool) trusted(job scaleset.JobMessageBase) bool {
-	return job.EventName == "workflow_dispatch" && job.OwnerName+"/"+job.RepositoryName == p.repo &&
-		job.JobWorkflowRef == p.repo+"/.github/workflows/"+p.workflow+"@refs/heads/main"
 }
 
 func (p *pool) verified(job scaleset.JobMessageBase) bool {
@@ -143,8 +139,8 @@ func (p *pool) start(ctx context.Context) error {
 func (p *pool) acquireAvailable(ctx context.Context, jobs []*scaleset.JobAvailable) error {
 	ids := make([]int64, 0, len(jobs))
 	for _, job := range jobs {
-		if p.repo != "" && (!p.trusted(job.JobMessageBase) || job.RunnerRequestID <= 0) {
-			fmt.Fprintln(os.Stderr, "Declining job outside the trusted repository workflow on main")
+		if p.repo != "" && (!p.trusted(ctx, job.JobMessageBase) || job.RunnerRequestID <= 0) {
+			fmt.Fprintln(os.Stderr, "Declining job outside the trusted repository workflow")
 			continue
 		}
 		ids = append(ids, job.RunnerRequestID)
@@ -178,7 +174,7 @@ func (p *pool) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) e
 		if p.repo == "" || p.acquired[job.RunnerRequestID] {
 			continue
 		}
-		if job.RunnerRequestID != 0 || job.WorkflowRunID <= 0 || job.JobID == "" || !p.trusted(job.JobMessageBase) {
+		if job.RunnerRequestID != 0 || job.WorkflowRunID <= 0 || job.JobID == "" || !p.trusted(ctx, job.JobMessageBase) {
 			return errors.New("GitHub assigned an unverified repository request")
 		}
 		if p.direct == nil {

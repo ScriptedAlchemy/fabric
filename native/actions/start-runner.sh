@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
+unset ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT
 export FABRIC_SPAN=local DOTNET_EnableDiagnostics=0
 private=/tmp
 if [[ ${1-} == --span ]]; then

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,4 +73,48 @@ tar -C "$KERNEL_BUILD_FIXTURE" -cf - userland "$@"
   symlinkSync(moved, out);
   assert.notEqual(run().status, 0);
   assert.throws(() => statSync(join(moved, "userland")), { code: "ENOENT" });
+});
+
+test("a Fabric guest builds both kernels in private scratch without Docker", t => {
+  const dir = mkdtempSync(join(tmpdir(), "kernel guest "));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const put = (name, content) => {
+    const file = join(dir, name);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content, { mode: 0o755 });
+  };
+  for (const script of ["build-kernel.sh", "build-kernel-common.sh", "build-kernel-body.sh"]) {
+    put("scripts/" + script, readFileSync(new URL("../scripts/" + script, import.meta.url)));
+  }
+  put("docker", "#!/bin/sh\nexit 12\n");
+  put("rsync", '#!/bin/sh\ncp -R "$5/." "$6"\n');
+  put("scripts/extract-userland.mjs", `
+    import { mkdirSync, writeFileSync } from "node:fs";
+    const path = process.argv[3];
+    mkdirSync(path);
+    for (const name of ["initrd.cpio.gz", "kwdata.kwsparse.gz", "cmdline.txt"]) writeFileSync(path + "/" + name, name);
+  `);
+  put("scripts/replace-kwbox.mjs", "");
+  const source = "third_party/unkernel/";
+  put(source + "guest/base/kwbox.sh", 'echo tool > "$1"\n');
+  put(source + "kernel/patches/linux/fixture", "patch");
+  put(source + "kernel/build.sh", `#!/bin/sh
+set -eu
+mkdir -p vendor/build/kernel-smp
+echo CONFIG_NR_CPUS=4 > vendor/build/kernel-smp/.config
+echo "$1" >> stages
+`);
+  put(source + "kernel/tools/bundle.mjs", `
+    import { readFileSync, writeFileSync } from "node:fs";
+    writeFileSync(process.argv[process.argv.indexOf("-o") + 1], readFileSync("stages"));
+  `);
+  const out = join(dir, "output");
+  const result = spawnSync("bash", [join(dir, "scripts/build-kernel.sh")], {
+    encoding: "utf8", env: { ...process.env, FABRIC_KERNEL_GUEST: "1", KERNEL_OUT: out, PATH: dir + ":" + process.env.PATH },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  for (const kernel of ["unkernel.wasm", "unkernel-memory64.wasm"]) {
+    assert.equal(readFileSync(join(out, kernel), "utf8"), "toolchain\nbinaryen\nkernel\nsmp\n");
+  }
+  assert.deepEqual(readdirSync(out).sort(), ["unkernel-memory64.wasm", "unkernel.wasm", "userland"]);
 });

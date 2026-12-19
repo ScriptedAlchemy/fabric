@@ -26,8 +26,15 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    needs: kernel
+    runs-on: >-
+      ${{ vars.FABRIC_CI_ARM64 == 'true' &&
+          github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id &&
+            github.event.pull_request.head.repo.id == github.event.repository.id) ||
+           (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')) &&
+          'fabric-ci-arm64' || 'ubuntu-26.04' }}
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -37,14 +44,26 @@ jobs:
           node-version: '26'
           package-manager-cache: false
       - run: npm ci --ignore-scripts
-      - run: npm run typecheck
-      - run: npm test
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: subtree-kernel
+          path: build
+      - run: npm run build
+      - run: umask 022 && npm test
+        env:
+          FABRIC_TEST_CONCURRENCY: '5'
       - run: go test -race ./...
         working-directory: native/actions
 
   kernel:
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 240
+    runs-on: >-
+      ${{ vars.FABRIC_CI_ARM64 == 'true' &&
+          github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id &&
+            github.event.pull_request.head.repo.id == github.event.repository.id) ||
+           (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')) &&
+          'fabric-ci-arm64' || 'ubuntu-26.04-arm' }}
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -54,7 +73,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: kernel-cache
         with:
-          key: kernel-pair-arm64-${{ steps.subtree.outputs.tree }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/build-kernel-common.sh', 'scripts/extract-userland.mjs', 'package-lock.json') }}
+          key: kernel-pair-arm64-${{ runner.environment }}-${{ steps.subtree.outputs.tree }}-${{ hashFiles('scripts/build-kernel.sh', 'scripts/build-kernel-common.sh', 'scripts/build-kernel-body.sh', 'scripts/extract-userland.mjs', 'scripts/replace-kwbox.mjs', 'native/actions/Dockerfile', 'package-lock.json') }}
           path: |
             build/unkernel.wasm
             build/unkernel-memory64.wasm
@@ -64,6 +83,8 @@ jobs:
           node-version: '26'
           package-manager-cache: false
       - if: steps.kernel-cache.outputs.cache-hit != 'true'
+        env:
+          FABRIC_KERNEL_GUEST: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
         run: |
           npm ci --ignore-scripts
           JOBS="$(nproc)" scripts/build-kernel.sh
@@ -82,8 +103,14 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    runs-on: >-
+      ${{ vars.FABRIC_CI_ARM64 == 'true' && matrix.runner == 'ubuntu-24.04-arm' &&
+          github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner &&
+          ((github.event_name == 'pull_request' && github.event.pull_request.user.id == github.repository_owner_id &&
+            github.event.pull_request.head.repo.id == github.event.repository.id) ||
+           (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')) &&
+          'fabric-ci-arm64' || matrix.runner }}
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -99,9 +126,13 @@ jobs:
           path: build
       - if: matrix.runner == 'ubuntu-24.04'
         run: npm exec -- playwright install --with-deps chromium
+      - if: runner.environment == 'self-hosted'
+        run: npm exec -- playwright install --only-shell chromium
       - run: npm run build
-      - run: npm test
-      - if: matrix.runner == 'ubuntu-24.04'
+      - run: umask 022 && npm test
+        env:
+          FABRIC_TEST_CONCURRENCY: '5'
+      - if: matrix.runner == 'ubuntu-24.04' || runner.environment == 'self-hosted'
         run: npm run test:demos
 
   preview:

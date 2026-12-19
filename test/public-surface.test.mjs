@@ -79,7 +79,7 @@ test("public code never imports from the lab", () => {
 
 test("public kernel builds name no lab flavour or lab patch", () => {
   const labFlavour = /--(?:fabric-group|numa|numa-locality|numa-residency|numa-residency-memory64|numa-memory64)(?:\s|["'|)])/;
-  for (const file of ["scripts/build-kernel.sh", "scripts/build-kernel-common.sh"]) {
+  for (const file of ["scripts/build-kernel.sh", "scripts/build-kernel-common.sh", "scripts/build-kernel-body.sh"]) {
     const path = resolve(root, file);
     const source = existsSync(path) ? readFileSync(path, "utf8") : "";
     assert.doesNotMatch(source, labFlavour, `${file} names a distributed-only kernel flavour`);

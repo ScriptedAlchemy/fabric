@@ -1,13 +1,47 @@
-FROM node:26-bookworm@sha256:6b66aa7127c32ec7d85f8848f27144d574d5a8dae9616489ade726b912329eae
-ARG TARGETARCH
-RUN set -eu; case "$TARGETARCH" in \
-    arm64) arch=arm64; sha=e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0 ;; \
-    amd64) arch=x64; sha=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f ;; \
-    *) exit 1 ;; esac; \
-    curl -fsSL --retry 3 "https://github.com/actions/runner/releases/download/v2.339.1/actions-runner-linux-$arch-2.339.1.tar.gz" -o /runner.tar.gz; \
-    echo "$sha  /runner.tar.gz" | sha256sum -c -; \
-    mkdir /opt/runner; tar -xzf /runner.tar.gz -C /opt/runner; rm /runner.tar.gz
+FROM node:26-bookworm@sha256:6b66aa7127c32ec7d85f8848f27144d574d5a8dae9616489ade726b912329eae AS node
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS go
+FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f AS base
+USER root
+WORKDIR /
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    ln -s /home/runner /opt/runner && rm -f /usr/bin/sudo
 COPY --chmod=755 start-runner.sh /usr/local/bin/start-runner
-RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
-USER node
+USER runner
 WORKDIR /tmp
+
+FROM base AS ci
+USER root
+WORKDIR /
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential python3 pkg-config zstd rsync cpio e2fsprogs xz-utils util-linux mount procps \
+    fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+    libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 \
+    libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
+COPY --chmod=755 start-ci.sh /usr/local/bin/start-runner
+COPY --chmod=755 start-runner.sh /usr/local/bin/run-as-runner
+
+FROM ci AS kernel
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gnupg cmake ninja-build flex bison bc m4 perl zlib1g-dev libelf-dev libssl-dev kmod \
+    && curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /tmp/llvm.asc \
+    && test "$(gpg --show-keys --with-colons /tmp/llvm.asc | awk -F: '$1=="fpr" {print $10;exit}')" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421 \
+    && gpg --dearmor -o /usr/share/keyrings/llvm.gpg /tmp/llvm.asc \
+    && echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' > /etc/apt/sources.list.d/llvm.list \
+    && apt-get update && apt-get install -y --no-install-recommends clang-22 lld-22 llvm-22 \
+    && rm -rf /var/lib/apt/lists/* /tmp/llvm.asc
+RUN curl -fsSL --retry 3 https://ziglang.org/download/0.16.0/zig-aarch64-linux-0.16.0.tar.xz -o /tmp/zig.tar.xz \
+    && echo 'ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17  /tmp/zig.tar.xz' | sha256sum -c - \
+    && mkdir /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz
+ENV PATH="/opt/zig:/usr/lib/llvm-22/bin:${PATH}"
+
+FROM base AS runner
+ARG SPAN_UID=1000
+USER root
+RUN test "$SPAN_UID" -gt 0
+USER ${SPAN_UID}

@@ -24,7 +24,7 @@ type config struct {
 	deadline, timeout                                             time.Duration
 	providers                                                     []string
 	cpus, memory, maxRunners                                      int
-	span, probe, tokenStdin                                       bool
+	span, probe, tokenStdin, ownerCI                              bool
 }
 
 func parse(args []string) (config, error) {
@@ -49,8 +49,9 @@ func parse(args []string) (config, error) {
 		return nil
 	})
 	if !c.probe {
+		f.BoolVar(&c.ownerCI, "owner-ci", false, "verify owner CI runs with gh (requires --repo and --workflow)")
 		f.BoolVar(&c.tokenStdin, "token-stdin", false, "read a GitHub access token from stdin instead of using a GitHub App")
-		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO for manual dispatches from main")
+		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO (defaults to manual dispatches from main)")
 		f.StringVar(&c.workflow, "workflow", "", "repository workflow filename (default fabric-actions.yml)")
 		f.StringVar(&c.org, "org", "", "GitHub organization with a restricted runner group")
 		f.StringVar(&c.group, "group", "", "organization runner group")
@@ -80,6 +81,9 @@ func parse(args []string) (config, error) {
 	}
 	if !regexp.MustCompile(`^fabric-[a-zA-Z0-9_-]+$`).MatchString(c.label) || c.maxRunners < 1 || c.maxRunners > 64 {
 		return c, errors.New("use --label fabric-NAME and --max-runners between 1 and 64")
+	}
+	if c.ownerCI && (c.repo == "" || c.workflow == "" || c.span) {
+		return c, errors.New("--owner-ci requires --repo, an explicit --workflow and a single guest")
 	}
 	if c.repo != "" {
 		if c.workflow == "" {
@@ -179,6 +183,9 @@ func serve(ctx context.Context, c config) (result error) {
 				Name: name, WorkFolder: "/tmp/fabric-actions-work",
 			}, set.ID)
 		},
+	}
+	if c.ownerCI {
+		pool.github = readGitHub
 	}
 	defer pool.stop()
 	fmt.Fprintf(os.Stderr, "Listening for %s jobs on GitHub scale set %d (limit %d)\n", c.label, set.ID, c.maxRunners)

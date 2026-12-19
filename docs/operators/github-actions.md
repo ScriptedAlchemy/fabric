@@ -2,13 +2,13 @@
 
 Use `fabric actions` to give GitHub one disposable Linux runner per job. GitHub handles workflow scheduling, logs, cancellations and job results. Fabric boots the official runner in a native VM. With [Span](../span.md), one job gets two guests with a shared workspace. A workflow can send selected processes to the second guest.
 
-This experiment uses GitHub's [runner scale set client](https://github.com/actions/scaleset) in public preview. It supports GitHub.com, shell steps and JavaScript actions. The image has Node.js 26, Git, curl and jq. It has no Docker daemon for container actions, service containers or Docker builds.
+This experiment uses GitHub's [runner scale set client](https://github.com/actions/scaleset) in public preview. It supports GitHub.com, shell steps and JavaScript actions. The [image](../../native/actions/Dockerfile) starts from GitHub's published [Actions runner container](https://github.com/actions/runner/blob/v2.339.1/images/Dockerfile) pinned by digest and adds Node.js 26 and npm. GitHub publishes separate [recipes for its hosted VM images](https://github.com/actions/runner-images). Labels like `ubuntu-24.04-arm` select hosted machines. A Fabric label selects the image configured on the controller. It has no Docker daemon for container actions, service containers or Docker builds.
 
 ## Set the trust boundary first
 
 Treat the repository as public. Use dedicated, isolated providers and a private Fabric home. A runner label routes jobs. It cannot establish trust. Protect `main`, review changes to the workflow and test code, and keep fork PRs, untrusted checkouts and user-supplied commands off this pool.
 
-For a personal repository, the controller accepts only `workflow_dispatch` requests for the configured repository and exact workflow on `refs/heads/main`. It declines missing or mismatched job metadata. Both example workflows also require the repository owner to start the job and any rerun. Never turn the approved file into a reusable workflow callable from untrusted code.
+By default, for a personal repository the controller accepts only `workflow_dispatch` requests for the configured repository and exact workflow on `refs/heads/main`. It declines missing or mismatched job metadata. Both example workflows also require the repository owner to start the job and any rerun. Never turn the approved file into a reusable workflow callable from untrusted code.
 
 `--listen tailnet:42222` binds Fabric only to the host's current Tailscale IPv4 address, disables LAN announcements and fails at startup if Tailscale is unavailable. Use a dedicated CI tag with a grant for TCP 42222 between the enrolled machines. Confirm the grant in your live tailnet policy before starting. Fabric still authenticates peers with pinned keys. The controller makes outbound connections to GitHub. The Span job needs no webhook, Tailscale key or OIDC permission.
 
@@ -40,7 +40,7 @@ On alpha, check `fabric ls` for two ready providers. From the checkout root, use
 ```sh
 mkdir -p -m 700 "$FABRIC_HOME/bin"
 (cd native/actions && go test -race ./... && go build -o "$FABRIC_HOME/bin/fabric-actions" .)
-docker build --platform linux/arm64 -t fabric-actions:2.339.1 native/actions
+docker build --platform linux/arm64 --build-arg SPAN_UID="$(id -u)" -t fabric-actions:2.339.1 native/actions
 fabric actions probe --image fabric-actions:2.339.1 --span --provider alpha --provider beta
 ```
 
@@ -72,9 +72,33 @@ The controller creates a new scale set and polls for work. Choose a unique label
 
 For an organization, replace `--repo OWNER/REPO` with `--org YOUR_ORG --group trusted-ci`. In this mode GitHub enforces the access policy. Restrict the group to selected repositories and trusted workflows pinned to protected refs. The controller rejects the default group but cannot verify your group's policies. The example owner checks assume a personal repository. An organization must select its trusted operators separately.
 
-Once the [experiment workflow](../../.github/workflows/fabric-actions.yml) is on the default branch, select **Actions → Fabric Span experiment → Run workflow** on `main`. The manual job uses `runs-on: fabric-span-arm64` with read-only repository access. Hosted checks still run on pull requests.
+Once the [experiment workflow](../../.github/workflows/fabric-actions.yml) is on the default branch, select **Actions → Fabric Span experiment → Run workflow** on `main`. The manual job uses `runs-on: fabric-span-arm64` with read-only repository access. The default CI gate still uses GitHub-hosted runners until you enable a separate pool.
 
-The listener and steps start on alpha with `FABRIC_SPAN=local`. The controller sends one just-in-time configuration over stdin. The runner keeps its configuration in private scratch under `/span-local`. Its work folder under `/tmp` is shared, including checkout files and step scripts. The [test script](../../scripts/actions-span.sh) runs parser tests on alpha and peer protocol tests on beta. For the remote process it clears the inherited environment, sets `FABRIC_SPAN=remote` and closes stdin. Paths under `/span-local` would keep the process on alpha. The script fails if the boot IDs match or either suite fails.
+The listener and steps start on alpha with `FABRIC_SPAN=local`. Set SPAN_UID to the non-root UID of the user submitting the job so runner files in the shared directory are accessible. The controller sends one just-in-time configuration over stdin. The runner keeps its configuration in private scratch under `/span-local`. Its work folder under `/tmp` is shared, including checkout files and step scripts. The [test script](../../scripts/actions-span.sh) runs parser tests on alpha and peer protocol tests on beta. For the remote process it closes inherited descriptors above 2, clears the inherited environment, sets `FABRIC_SPAN=remote` and closes stdin. Paths under `/span-local` would keep the process on alpha. The script fails if the boot IDs match or either suite fails.
+
+## Run this repository's CI on Fabric
+
+Use a separate single-guest pool for the `unkernel.yml` gate. Fabric runs the kernel build, checks and ARM64 smoke job on a native ARM64 provider. The image includes Chromium's system libraries. The smoke job downloads the headless browser with the checkout's Playwright version and runs the browser tests and demos without sudo.
+
+The runner creates private files with `umask 077`. Only the two `npm test` steps use `umask 022` so their permission fixtures can create files with modes 0644 and 0755. Hosted and Fabric kernel builds have separate cache keys.
+
+The x64 smoke job runs the browser tests and demos independently on GitHub. Fork and non-owner runs, publishing and release jobs also stay hosted. An unavailable hosted job still blocks a complete gate.
+
+1. Enroll a dedicated provider with `--work-disk-mib 32768 --max-runtime 8h --max-jobs 1 --allow-guest-network`. Leave room for the disk floor and cached images. Do not expose project workspaces, the host Docker socket, or policy credentials. Restrict guest egress to GitHub and the build dependencies.
+2. Build the kernel target and probe the provider. The image includes Go, compilers, LLVM 22 and Zig. A short root setup mounts a new directory on the disposable VM's work disk at `/tmp`, then drops privileges before the runner reads its registration. The same kernel build script runs inside the guest without a Docker daemon. The `ci` image target omits the kernel toolchain.
+3. Authenticate the controller with a GitHub App as above or pipe a token with `--token-stdin`. The opt-in `--owner-ci` mode also calls `gh api` on the controller, so configure `gh` there with read access to workflow runs and pull requests. Use a personal repository and an explicit workflow. This mode does not accept Span or organization pools.
+
+```sh
+docker build --platform linux/arm64 --target kernel -t fabric-actions:ci-arm64 native/actions
+fabric actions probe --provider alpha --image fabric-actions:ci-arm64
+fabric actions start --repo OWNER/REPO --workflow unkernel.yml --owner-ci \
+  --provider alpha --image fabric-actions:ci-arm64 --label fabric-ci-arm64 \
+  --cpus 14 --memory-mib 32768
+```
+
+After the controller starts listening, set the repository Actions variable `FABRIC_CI_ARM64` to `true`. Remove it to route future jobs back to hosted runners. Keep the pool running until any assigned jobs finish.
+
+The controller checks the original and triggering account IDs against the repository owner, plus the workflow path, run ID, event and source repository. Pushes and manual runs require main. For pull requests, the controller also reads the current PR from GitHub. It requires the owner as author and a matching merge ref, PR number, source repository ID and head commit. Editing a bot's PR leaves its checks on GitHub-hosted runners. Missing evidence refuses placement. Review code before triggering or rerunning CI. Keep the default manual-only controller for any workflow that receives an OIDC identity.
 
 ## Check access from GitHub-hosted runners
 
@@ -92,4 +116,4 @@ The optional [Fabric tailnet check](../../.github/workflows/fabric-tailnet.yml) 
 - The sample workflow has six hours. Its providers allow eight hours with `--max-runtime 8h`. The ordinary provider default is one hour. Check every member with `fabric status`. The shortest limit wins.
 - `fabric actions start --deadline 30m` allows 30 minutes for capacity and startup by default. The controller adds no guest runtime cap unless you pass `--timeout`, for example `--timeout 7h`. Each member's runtime starts at admission and includes runner startup and cleanup. Increase the workflow and provider limits together for longer workloads.
 - Stop the foreground controller with Ctrl-C after jobs finish. Shutdown cancels outstanding Fabric commands, closes the session and attempts to delete the scale set it created. After a crash or cleanup failure, check the logged set ID in GitHub before removing a stale registration.
-- Automatic runner updates are disabled. Refresh the pinned runner version and both checksums, rebuild the image and repeat the probe before GitHub's runner update deadline.
+- Automatic runner updates are disabled. Refresh the pinned runner version and multi-platform image digest, rebuild the image and repeat the probe before GitHub's runner update deadline.
