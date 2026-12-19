@@ -182,6 +182,17 @@ elif [ -n "$preview_commit" ]; then
   expected_version="0.0.0-preview.$preview_commit"
 fi
 [ -n "$expected_version" ] || fail "Cannot determine the expected Fabric package version."
+if [ -n "$release" ]; then
+  # Overrides keep npm on these files for the packages' own @fabric dependencies,
+  # which would otherwise download a preview's from pkg.pr.new.
+  "$runtime" -e '
+    const [app, ...files] = process.argv.slice(1)
+    const names = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"]
+    const pinned = Object.fromEntries(names.map((name, index) => ["@fabric/" + name, "file:" + files[index]]))
+    require("node:fs").writeFileSync(app + "/package.json", JSON.stringify({ private: true, dependencies: pinned, overrides: pinned }))
+  ' "$install_dir/app" "$@"
+  set --
+fi
 npm_config_cache="$scratch/npm-cache" npm install --prefix "$install_dir/app" --ignore-scripts --no-audit --no-fund --no-save --package-lock=false -- "$@"
 "$runtime" -e '
   const root = process.argv[1]

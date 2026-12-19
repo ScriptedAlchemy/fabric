@@ -173,7 +173,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
-      contents: read
+      # Write publishes the signed checksums on the preview's GitHub release.
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -225,3 +226,13 @@ jobs:
           ./bin/fabric doctor
           ./bin/fabric run --preset portable -- uname -sm | grep -Ex 'Linux [[:alnum:]_]+'
           printf 'Verified install: npm install -g --ignore-scripts %s\n' "$cli" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the signed checksums for fabric update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="preview-$GITHUB_SHA"
+          gh release view "$tag" > /dev/null 2>&1 ||
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --title "Preview $GITHUB_SHA" \
+              --notes "Signed checksums for the pkg.pr.new preview of $GITHUB_SHA. fabric update --preview $GITHUB_SHA checks them."
+          gh release upload "$tag" --clobber preview/SHA256SUMS preview/SHA256SUMS.sigstore.json

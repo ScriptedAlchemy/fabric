@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { mainModule } from "../src/build-dir.ts";
 import { launchdPlist, serviceLayout, systemdUnit } from "../src/service.ts";
+import { previewOrigin, previewSigner } from "./support/sigstore-preview.mjs";
 
 const installer = fileURLToPath(new URL("../install.sh", import.meta.url));
 const packages = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"];
@@ -112,6 +113,10 @@ install_tarball() {
   mkdir -p "$destination"
   tar -xzf "$archive" -C "$destination" --strip-components=1
 }
+if [ "$#" -eq 0 ] && [ -f "$prefix/package.json" ]; then
+  # install.sh --release names its tarballs in package.json.
+  set -- $(node -e 'for (const spec of Object.values(require(process.argv[1]).dependencies)) console.log(spec.slice(5))' "$prefix/package.json")
+fi
 for archive in "$@"; do
   case "$archive" in
     *.tgz) install_tarball "$archive" ;;
@@ -227,6 +232,8 @@ await import("./bundle.mjs");
 async function updateFixture(t, options = {}) {
   const root = await realpath(await fixture(t));
   const server = await makeServer(root, { bundle: true, ...options });
+  const preview = await previewOrigin(t, join(root, "origin"));
+  await preview.publish(commit, new Map(packages.map(name => [name, join(server, `fabric-${name}-${version}.tgz`)])), options.signed);
   const { bin, npmLog } = await makeFakeBin(root);
   const prefix = join(root, "prefix");
   const installDir = join(prefix, "lib", "fabric-cli");
@@ -255,7 +262,7 @@ async function updateFixture(t, options = {}) {
   await fakeServiceManager(bin);
   const env = {
     ...process.env, PATH: `${bin}:${process.env.PATH}`, FABRIC_HOME: home, HOME: user,
-    FAKE_PREVIEW_SERVER: server, FAKE_NPM_LOG: npmLog, FAKE_SERVICE_LOG: serviceLog,
+    FAKE_NPM_LOG: npmLog, FAKE_SERVICE_LOG: serviceLog, FABRIC_PREVIEW_ORIGIN: preview.origin,
   };
   const fabric = (...args) => spawnSync("sh", ["-c", 'export UPDATE_PID=$$; exec "$@"', "test", command, ...args], { env, encoding: "utf8", cwd: root });
   const update = (args = ["--preview", commit]) => fabric("update", ...args);
@@ -311,10 +318,34 @@ test("update swaps a managed installation in place and can run again from the re
     assert.equal(launcher.ino, before.ino);
     await assertNoStaging(prefix);
   }
+  // npm installs only the files checked against the signed checksums, never a URL.
   const calls = await npmCalls();
-  assert.equal(calls.filter(arg => arg === `https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@${commit}`).length, 2);
+  assert.equal(calls.filter(arg => arg === "--prefix").length, 2);
+  assert.equal(calls.some(arg => arg.includes("://")), false, calls.join("\n"));
   assert.equal(await readFile(join(home, "membership.json"), "utf8"), "enrolled");
 });
+
+for (const [label, signed, reason] of [
+  ["checksums signed by another workflow ref", { identity: previewSigner.identity.replace("refs/heads/main", "refs/heads/feature") },
+    /signed by https:\/\/github\.com\/ScriptedAlchemy\/fabric\/\.github\/workflows\/unkernel\.yml@refs\/heads\/feature through https:\/\/token\.actions\.githubusercontent\.com, not by .*@refs\/heads\/main/],
+  ["a package that does not match its signed checksum", { tamper: ["guest"] },
+    /@fabric\/guest from http:\/\/127\.0\.0\.1:\d+\/ScriptedAlchemy\/fabric\/@fabric\/guest@a{40} does not match its signed SHA-256/],
+  ["a preview without a signature bundle", { bundle: false },
+    /Cannot read http:\/\/127\.0\.0\.1:\d+\/ScriptedAlchemy\/fabric\/releases\/download\/preview-a{40}\/SHA256SUMS\.sigstore\.json\. CI publishes signed checksums only for previews it builds on main/],
+]) {
+  test(`update refuses ${label} before npm and keeps the installation`, async t => {
+    const { prefix, command, home, update, npmCalls, installedVersion } = await updateFixture(t, { signed });
+    const before = await stat(command);
+    const result = update();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, reason);
+    assert.deepEqual(await npmCalls(), []);
+    assert.equal(await installedVersion(), "1.0.0");
+    assert.equal((await stat(command)).ino, before.ino);
+    assert.equal(await readFile(join(home, "membership.json"), "utf8"), "enrolled");
+    await assertNoStaging(prefix);
+  });
+}
 
 test("update refuses an invalid commit before npm", async t => {
   const { update, npmCalls, installedVersion } = await updateFixture(t);
