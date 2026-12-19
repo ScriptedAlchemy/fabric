@@ -124,7 +124,7 @@ const nativeSetupTrees = ["native/vm-image", "native/vz", "native/rdma", "native
 const unusedNativeSetup = [
   /(?:^|\/)(?:build|test|tests|testdata)(?:\/|$)/,
   /_test\.go$/,
-  /\.(?:bin|o|obj|node)$/,
+  /\.(?:a|bin|o|obj|node)$/,
 ];
 
 function isNativeSetupInput(path) {

@@ -23,7 +23,7 @@ import type { GuestIo, GuestRequest } from "./local.ts";
 import { recordReceipt, resolveGuestRequest } from "./run.ts";
 import type { CacheEnvironment, RequestedGuest } from "./run.ts";
 import { processMountRefusal } from "./mount-argument.ts";
-import { duration, UsageError } from "./usage.ts";
+import { duration, guestAdmissionMs, UsageError } from "./usage.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
 import { eligibleMembers } from "./placement.ts";
@@ -263,7 +263,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, project, localExports, mounts, deadlineMs = 60_000, provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
+    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
@@ -437,6 +437,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
+  if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
   if (distributed && !members && fleet.root) {
     selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag);
@@ -490,7 +491,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
-    if (event.type === "accepted") tracking.update({ placement: event.provider, state: "admitted" });
+    if (event.type === "accepted") {
+      const provider = fleet.pool.registry.list().find(view => view.capabilities?.id === event.provider);
+      tracking.update({ placement: provider?.capabilities?.name ?? event.provider, state: "admitted" });
+    }
     if (event.type === "booted") tracking.update({ state: "running" });
     if (event.type !== "output") return;
     streamed = true;

@@ -106,7 +106,7 @@ To run code from another machine's release, add `fabricRemotes({ cache, pins })`
 
 ### Build from source
 
-A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume.
+A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume. On Apple Silicon the build also needs macOS 13 or later, the Xcode Command Line Tools and Go 1.26 or later for the [native helper](setup.md#enable-native-project-images).
 
 ```sh
 npm ci --ignore-scripts
@@ -547,7 +547,7 @@ On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64
 `runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt. [Run a native VM job from Node](operators/node-and-federation.md#run-a-native-vm-job) has a program you can run.
 
 - The native image uses Linux 6.12 from a pinned kernel.org tarball and BusyBox.
-- Guests are isolated by default, with loopback as their only network interface, so processes cannot reach the internet and dependencies belong in the image. Explicit placement with `--network direct` and a provider started with `--allow-guest-network` gives a guest host network access, with a NAT interface and resolver on native guests.
+- Guests have only loopback by default, so include dependencies in the image. Explicit placement with [`--network direct`](project-commands.md#choose-a-toolchain-and-network) requests outbound access. Providers must opt in with `--allow-guest-network`.
 - The guest mounts cgroup v2 at `/sys/fs/cgroup`, its init reaps orphaned processes, and a missing command exits 127.
 
 <details>

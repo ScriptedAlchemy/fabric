@@ -33,6 +33,13 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
   }
 });
 
+test("Linux checks run the VZ network tests with the race detector", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
+  assert.match(checks, /^    runs-on: ubuntu-/m);
+  assert.match(checks, /working-directory: native\/vz\/network\n        run: go test -race \.\/\.\.\.$/m);
+});
+
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];

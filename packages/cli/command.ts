@@ -164,7 +164,9 @@ Use --placement project to apply the provider choice from fabric.ts. Project pla
 Use --no-profile to skip project settings and toolchain inference. It cannot be combined with --placement project.
 Use --dry-run to see placement, networking and writable mounts without starting a guest or pulling an image.
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
-Networking defaults to isolated. --network direct lets a guest reach networks accessible to its host; a native direct guest gets a NAT interface, default route and resolver in its private overlay.
+Networking defaults to isolated. --network direct requests outbound access subject to host policy.
+On macOS, native guests use the system resolver and host sockets for outbound IPv4 TCP and UDP.
+The Mac helper blocks access to host loopback, link-local addresses and the Mac's own IPs. QEMU uses user-mode networking with DHCP.
 Direct networking cannot use --auto. With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
 A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 --auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
@@ -196,7 +198,7 @@ With --root, --platform places the guest only on providers of that platform.
 several variables. With --root, the user is looked up in the root's /etc/passwd and HOME comes from that entry.
 --timeout stops the command after a duration in ms, s, m or h. Without it a local native VM run is
 stopped after one hour.
---deadline sets how long a fleet run or batch waits for a provider with room, 60s by default.
+--deadline bounds fleet admission including root staging. Runs with a root or image default to 15m. Stock runs and batches default to 60s.
 fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
 Every member receives the same mounts. /tmp, /var/tmp and the command user's home directory are shared by every
@@ -211,7 +213,7 @@ shared and writable. While it does, the same mmap on another member fails with E
 reports as "disk I/O error" until the first member has closed the database.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
-Networking defaults to isolated. --network direct uses networks accessible to each member's host; a native member gets a NAT interface, default route and resolver.
+Networking defaults to isolated. --network direct requests outbound access for each member. See fabric help run for limits by backend.
 Every selected Span provider must opt in with --allow-guest-network and advertise direct networking; otherwise the span refuses before reserving a member, allocating a work disk or booting a guest.
 Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.

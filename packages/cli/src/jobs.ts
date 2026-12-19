@@ -350,6 +350,7 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       const elapsed = (job.finished ?? Date.now()) - job.started;
       console.log(`${job.program} on ${job.placement} · ${job.state} · ${elapsed} ms`);
       console.log(job.reason);
+      if (job.network) console.log(job.network === "isolated" ? "Network: isolated (no outbound connections)" : "Network: direct");
       if (job.verification) {
         const check = job.verification;
         console.log(`Check inputs: ${check.status}`);
@@ -366,7 +367,10 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       }
       if (job.problem) console.log(job.problem);
       if ((job.state === "unknown" || job.state === "lost") && !job.problem?.includes("before retrying")) console.log("Check for side effects before retrying.");
-      if (job.exitCode) console.log(`Exit ${job.exitCode}. Check fabric logs ${job.id.slice(0, 12)}.`);
+      if (job.exitCode !== undefined) {
+        const hint = job.exitCode ? ` Check fabric logs ${job.id.slice(0, 12)}.` : "";
+        console.log(`Exit ${job.exitCode} from ${job.program}.${hint}`);
+      }
     }
   }
   return 0;

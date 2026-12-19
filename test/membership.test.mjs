@@ -606,6 +606,24 @@ function rootStorage(cached = [], prepare = () => {}) {
   };
 }
 
+test("a queue deadline during root staging names the provider without a refusal or guest dispatch", async t => {
+  const release = Promise.withResolvers();
+  const roots = rootStorage([], () => release.promise);
+  const { seed, reader } = await enrollment(t, { roots });
+  const events = [];
+  try {
+    const [job] = await pool(reader).schedule([guest("fixture", seed.address.id, { root: fleetRoot("1"), memoryMiB: 128 })],
+      { signal: t.signal, rootArchive, deadlineMs: 1500, onEvent: (_, event) => events.push(event.type) });
+    assert.equal(job.outcome.status, "queued");
+    assert.equal(job.outcome.reason[0].provider, seed.address.id);
+    assert.match(job.outcome.reason[0].why, /deadline elapsed during root preparation/);
+    assert.deepEqual(job.refusals, []);
+    assert.deepEqual(events, []);
+  } finally {
+    release.resolve("staging ended");
+  }
+});
+
 test("fleet root preparation leaves cached and independent jobs eligible", async t => {
   const [first, movable, cached, next] = ["1", "2", "3", "4"].map(fleetRoot);
   const preparing = Promise.withResolvers();

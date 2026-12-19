@@ -44,7 +44,7 @@ Every job printed `exit 0`, in the order they finished. If any job fails, its li
 - Each job booted its own guest with its own boot ID. Its `/tmp` and home stayed on that guest's disk. Only `/work` is shared, so pick jobs that do not write the same files.
 - Beta's receipts list a `mount` transfer at `/work` over RoCEv2. Alpha's mounts stayed local.
 - One job on each provider reported `"cache":"miss"` and carried the image's root there. The other eight reported `"cache":"hit"`.
-- `--deadline` bounds the wait for a provider with room, 60 seconds by default. `--timeout` starts when the guest is admitted.
+- `--deadline` covers the wait for capacity, root transfer and image construction on the provider. A run with a root archive or container image defaults to 15 minutes. Stock guests and batches default to 60 seconds. `--timeout` starts when the guest is admitted.
 
 ## Submit a batch
 
@@ -73,7 +73,7 @@ The batch prints results in input order and exits 0 only when every job succeeds
 | Status | Means | Do |
 | --- | --- | --- |
 | `exit N` | The command ran and exited with N | Read its output |
-| `queued · …` | No provider had room before the deadline. The reason names the short resource | Raise `--deadline` or shrink the job |
+| `queued · …` | The deadline expired before admission. The reason identifies a capacity limit or unfinished root preparation. | Allow more time with `--deadline` for a first upload. For capacity limits, check `fabric status` or shrink the job. |
 | `refused · …` | No provider may run it, such as `mount-denied` | Grant the export or pin a provider |
 | `lost · …` | The provider admitted the job, then the connection ended. The job may have run | Check what the job writes before you resubmit it. Resubmit only a job that is safe to run twice. Fabric never replays a job |
 | `unknown · …` | The connection ended during submission. The job may have run | The same as `lost` |

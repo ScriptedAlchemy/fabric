@@ -101,6 +101,7 @@ test("native setup stages its scripts and source trees without tests or build ou
   }
   write(join(source, "native/vm-image/agent/agent_test.go"));
   write(join(source, "native/vm-image/build/output"));
+  write(join(source, "native/vz/network/network.a"));
   write(join(source, "native/span/test/proof.sh"));
   write(join(source, "native/span/testdata/frames.json"));
   write(join(source, "native/span/shim/stub.bin"));
@@ -114,6 +115,7 @@ test("native setup stages its scripts and source trees without tests or build ou
   }
   assert.ok(statSync(join(stage, "setup/scripts/build-native-vm-image.sh")).mode & 0o100, "scripts keep executable mode");
   for (const file of ["setup/native/vm-image/agent/agent_test.go", "setup/native/vm-image/build/output",
+    "setup/native/vz/network/network.a",
     "setup/native/span/test/proof.sh", "setup/native/span/testdata/frames.json",
     "setup/native/span/shim/stub.bin", "setup/native/rdma/engine.o", "setup/native/peer-link/addon.node"]) {
     assert.ok(!files.includes(file), file);

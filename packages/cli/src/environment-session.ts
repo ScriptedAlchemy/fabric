@@ -177,7 +177,7 @@ export async function guestSession(home: string, path: string, record: Environme
     const span = resources.use(await openSpan({ home, providers, mounts: [publication.mount], signal,
       ...(record.cpus && { cpus: record.cpus }), ...(memoryMiB && { memoryMiB }),
       ...(record.backend && { backend: record.backend }), ...(record.network && { network: record.network }),
-      ...(image && { image, deadlineMs: 900_000 }) }, {
+      ...(image && { image }) }, {
       id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
     return { run: span.run, cache, ended: Promise.race([span.ended(), publication.closed]), provider: session.providers.join(", "), close: () => resources.disposeAsync() };

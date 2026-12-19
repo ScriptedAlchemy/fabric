@@ -44,6 +44,23 @@ test("only an unambiguous online tailnet name adds a route and the enrolled endp
   assert.equal(routeLinks([], names).route(original), original);
 });
 
+test("a LAN-only member stays on its enrolled route and drops out when unreachable", () => {
+  const inventory = tailInventory({ BackendState: "Running", TailscaleIPs: ["100.64.1.1"], Peer: {
+    other: { HostName: "laptop", Online: true, TailscaleIPs: ["100.64.1.2"] },
+  } });
+  const { route } = routeLinks([], new Map([[secondId, "laptop"]]), inventory);
+  const peer = { id: providerId, name: "laptop", url: "https://192.168.1.3:4567" };
+  assert.equal(route(peer), peer);
+  const member = { home: "/main", fabric: "local", refreshMs: 10,
+    view: { state: "ready", capabilities: { ...providerCapabilities, ...peer }, offer } };
+  const job = { size: {}, native: false, primaryOnly: false, transferBytes: 0 };
+  assert.equal(chooseFleet([member], member.home, job), member);
+  const away = { ...member, view: { ...peer, state: "unreachable" } };
+  assert.equal(chooseFleet([away], member.home, job), undefined);
+  assert.throws(() => chooseFleet([away], member.home, { ...job, target: peer.id }), /No ready provider/);
+  assert.equal(chooseFleet(uniqueMembers([[away], [member]]), member.home, { ...job, target: peer.id }), member);
+});
+
 test("additional fleets keep explicit placement and live workspace restrictions", () => {
   const member = (home, id, responseMs) => ({ home, fabric: home, refreshMs: 10, route: { responseMs, mbps: 1000 },
     view: { state: "ready", capabilities: { ...providerCapabilities, id }, offer: { ...offer, provider: id } } });

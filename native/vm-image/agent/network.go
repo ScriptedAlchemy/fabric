@@ -7,9 +7,8 @@ import (
 	"strings"
 )
 
-// A direct job boots with ip=dhcp, so the kernel's DHCP client has configured
-// the NIC before init runs. The agent checks what it got and gives the job's
-// root the resolver it learned.
+// The kernel configures the NIC before init using static ip= settings on VZ
+// or ip=dhcp on QEMU. Both publish DNS settings in /proc/net/pnp.
 func resolverFor(routes, pnp string) (string, error) {
 	routed := false
 	for _, line := range strings.Split(routes, "\n")[1:] {
@@ -23,7 +22,7 @@ func resolverFor(routes, pnp string) (string, error) {
 		}
 	}
 	if !routed {
-		return "", errors.New("the guest has no IPv4 default route: DHCP on its network interface got no answer")
+		return "", errors.New("the guest has no IPv4 default route")
 	}
 	var resolver strings.Builder
 	named := false
@@ -35,7 +34,7 @@ func resolverFor(routes, pnp string) (string, error) {
 		}
 	}
 	if !named {
-		return "", errors.New("the guest's DHCP lease names no DNS server")
+		return "", errors.New("the guest has no DNS server")
 	}
 	return resolver.String(), nil
 }

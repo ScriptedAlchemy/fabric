@@ -20,7 +20,7 @@ import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { projectDirectory } from "./project.ts";
 import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
 import { requirements } from "./requirements.ts";
-import { duration, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
+import { duration, guestAdmissionMs, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
 import { writeOutput } from "./output.ts";
 
 export const guestOptions = {
@@ -169,7 +169,7 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
   }
   if (mounts.length && preset !== "fleet") throw new UsageError(processMountRefusal);
   if (flags.deadline !== undefined && preset !== "fleet") throw new UsageError("--deadline applies only to --preset fleet.");
-  const deadlineMs = flags.deadline === undefined ? 60_000 : duration("deadline", flags.deadline);
+  const deadlineMs = flags.deadline === undefined ? guestAdmissionMs(root !== undefined || image !== undefined) : duration("deadline", flags.deadline);
   if (cwd !== undefined && !cwd.startsWith("/")) throw new UsageError("--cwd needs an absolute path in the guest.");
   if (user === "") throw new UsageError("--user needs a user name or a numeric uid.");
   const env = flags.env?.map(entry => {
@@ -266,7 +266,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
         options = { ...options, distributed: true };
       }
     }
-    if (options.image && options.defaultDeadline) options = { ...options, deadlineMs: 900_000 };
+    if (profile?.image && options.defaultDeadline) options = { ...options, deadlineMs: guestAdmissionMs(true) };
   }
   const { needs } = options;
   if (needs?.architecture && options.architecture && needs.architecture !== options.architecture) {
@@ -448,7 +448,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     }
   };
   report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + (options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace") : "no automatic project mount"}`);
-  if (options.network === "direct") report("fabric: direct networking requested. Guests can reach networks accessible to their hosts.");
+  if (options.network === "direct") report("fabric: direct networking requested. Guests can initiate outbound connections through their hosts.");
   let dispatched = false;
   const io = { signal, stdout, stderr, report, onMissingCommand: imageHint, ...(onStdin && { onStdin }),
     onDispatch() {

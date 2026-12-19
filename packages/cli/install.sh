@@ -234,7 +234,7 @@ if [ "$native" = 1 ]; then
   fi
   if [ "$os" = Darwin ]; then
     [ -f "$native_root/scripts/build-native.mjs" ] || fail "The native setup tree is missing scripts/build-native.mjs."
-    "$runtime" "$native_root/scripts/build-native.mjs" --vz-only "$install_dir/app/node_modules/@fabric/cli/remote" || fail "The macOS virtualization helper could not be built. Install the Xcode command line tools or pass --native-from CHECKOUT."
+    "$runtime" "$native_root/scripts/build-native.mjs" --vz-only "$install_dir/app/node_modules/@fabric/cli/remote" || fail "The macOS virtualization helper could not be built. Install the Xcode command line tools and Go 1.26 or newer. Offline builds need the Go dependencies cached."
   fi
   FABRIC_NATIVE_IMAGE_DIR="$install_dir/native-vm"
   export FABRIC_NATIVE_IMAGE_DIR

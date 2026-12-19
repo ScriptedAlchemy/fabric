@@ -88,7 +88,7 @@ type job struct {
 	Mounts           []mount         `json:"mounts"`
 	Root             *rootSpec       `json:"root"`
 	Work             *workSpec       `json:"work"`
-	// "direct" when the host attached a NAT NIC and booted with ip=dhcp. Absent, the guest has only lo.
+	// "direct" when the kernel configures a private NIC at boot. Absent, the guest has only lo.
 	Network string `json:"network"`
 }
 

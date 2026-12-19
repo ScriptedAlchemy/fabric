@@ -37,7 +37,7 @@ With a [Fabric canary](../setup.md#install-a-pkgprnew-canary) installed globally
 | util-linux `flock` and `/proc/self/fd`, on Linux | Locking provider startup in `FABRIC_HOME` | The provider stops with `The Fabric control listener needs flock from util-linux` |
 | QEMU, util-linux `setpriv` and read and write access to `/dev/kvm`, on Linux | Native guests | `fabric doctor` reports `native-vm` unavailable and names the reason |
 | `fallocate` and `mkfs.ext4`, on Linux | Each native guest's [work disk](../reference.md#work-disks) | Native jobs are refused, and the message names util-linux and e2fsprogs |
-| Apple Silicon and `npm run build` or a `--native` install, on a Mac | Native guests through Apple Virtualization | Guests run in Wasm |
+| Apple Silicon, macOS 13 or later, Xcode Command Line Tools and Go 1.26 or later for `npm run build` or a [`--native` install](../setup.md#enable-native-project-images) | Native guests through Apple Virtualization | Guests run in Wasm |
 | Linux ARM64, the libibverbs and librdmacm development files, `npm run build` and an active RoCEv2 interface | RoCEv2 root staging and peer file frames | Fabric uses pinned TLS |
 
 Keep `FABRIC_HOME` on a local disk, readable by its owner only. The default is `~/.fabric`.

@@ -40,6 +40,9 @@ export const speedBenchUsage = "fabric bench speed [--size-mib N] [--local-provi
 
 const durationUnits = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 
+// First use can transfer several GiB and build a filesystem before admission.
+export const guestAdmissionMs = (hasRoot: boolean) => hasRoot ? 900_000 : 60_000;
+
 /** The milliseconds a duration flag such as --deadline 90s or --timeout 30m names. */
 export function duration(flag: string, value: string) {
   const match = /^(\d+)(ms|s|m|h)?$/.exec(value);
@@ -76,7 +79,7 @@ export const environmentUsage = `  fabric env create NAME [--forward auto|[LOCAL
   fabric env remove-snapshot SNAPSHOT
   fabric env read|write NAME PATH`;
 
-export const environmentNotes = `fabric env create accepts --network isolated|direct. Guests default to isolated; --network direct lets the guest reach networks accessible to its provider's host and needs that provider's --allow-guest-network approval. A native guest gets a NAT interface, default route and resolver. --idle-timeout stops a running guest after the duration without an exec or shell; active or queued commands and an attached terminal keep it alive. Detach with Ctrl-] and reattach with fabric env shell NAME. A detached terminal is idle. Status checks do not reset the timer. --allow-dispatch lets guest programs use fabric on TERMS -- COMMAND to run isolated checks across the fleet. --allow-cuda and --cuda-image additionally authorize commands in the named host workspace with a pinned container image.
+export const environmentNotes = `fabric env create accepts --network isolated|direct. Guests default to isolated. --network direct requests outbound access and needs the provider's --allow-guest-network approval. See fabric help run for limits by backend. --idle-timeout stops a running guest after the duration without an exec or shell; active or queued commands and an attached terminal keep it alive. Detach with Ctrl-] and reattach with fabric env shell NAME. A detached terminal is idle. Status checks do not reset the timer. --allow-dispatch lets guest programs use fabric on TERMS -- COMMAND to run isolated checks across the fleet. --allow-cuda and --cuda-image additionally authorize commands in the named host workspace with a pinned container image.
 fabric dev --setup prints the workspace path without booting. --prepare runs the dependency command in the guest first.
 --forward auto discovers shell listeners. --forward listens on 127.0.0.1 while the interactive shell lives, including while detached.
 --from-task takes settings from pinned task metadata without running task code. Reopen the saved environment by name.

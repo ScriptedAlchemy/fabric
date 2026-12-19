@@ -85,6 +85,20 @@ test("mounting only the files keeps a task independent of checkout settings and 
   assert.equal(cli("prepare", "--no-profile", "--project", ".", "npm").status, 2);
 });
 
+test("fleet and Span allow time to stage roots and images unless a deadline is explicit", () => {
+  for (const placement of [["--preset", "fleet"], ["--on", "worker"], ["--distributed"]]) {
+    for (const project of [["--project", "."], ["--no-project"]]) {
+      const parse = (...args) => parseRunArgs([...placement, ...project, ...args, "--", "sh"]).deadlineMs;
+      assert.equal(parse(), 60_000);
+      for (const runtime of [["--root", "dev.tar"], ["--image", "dev:latest"]]) {
+        assert.equal(parse(...runtime), 900_000);
+        assert.equal(parse(...runtime, "--deadline", "3s"), 3000);
+      }
+    }
+  }
+  assert.equal(parseGuestArguments({ root: "dev.tar" }, "fleet", ["sh"]).deadlineMs, 900_000);
+});
+
 test("only a project that can select an image defers the platform requirement", () => {
   const platform = "linux/arm64";
   const command = parseRunArgs(["--preset", "fleet", "--platform", platform, "node"]);
