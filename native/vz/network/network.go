@@ -188,7 +188,17 @@ func (n network) forward(ctx context.Context, s *stack.Stack) {
 			n.serveTCPDNS(ctx, conn)
 			return
 		}
-		relayTCP(ctx, conn, host)
+		// A reset must interrupt both pumps even when one is blocked
+		// writing to the host and the other is waiting for a reply.
+		flow, cancel := context.WithCancel(ctx)
+		defer cancel()
+		reset := waiter.NewFunctionEntry(waiter.EventErr, func(waiter.EventMask) { cancel() })
+		q.EventRegister(&reset)
+		defer q.EventUnregister(&reset)
+		if ep.Readiness(waiter.EventErr) != 0 {
+			cancel()
+		}
+		relayTCP(flow, conn, host, ep.Abort)
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, streams.HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, func(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {

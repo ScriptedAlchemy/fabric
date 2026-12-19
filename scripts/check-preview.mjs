@@ -39,7 +39,7 @@ try {
     if (process.env.FABRIC_MAC_ASSETS && pkg.name === "@fabric/cli") {
       const paths = new Set(pkg.files.map(file => file.path));
       for (const file of ["remote/node/native/darwin-arm64/unkernel-vz", "remote/node/native/manifest.json",
-        "remote/node/native/NOTICES.txt", "setup/build/native-vm/arm64/Image",
+        "remote/node/native/NOTICES.txt", "setup/native/vm-image/LGPL-2.1.txt", "setup/build/native-vm/arm64/Image",
         "setup/build/native-vm/arm64/manifest.json", "setup/build/native-vm/arm64/initramfs.cpio.gz"]) {
         assert.ok(paths.has(file), "Missing preview artifact " + file);
       }

@@ -149,13 +149,13 @@ Use `fabric logs last` and `fabric explain last` for the most recent job in this
 | --- | --- |
 | `fabric top` | Current provider reservations and active jobs. `--watch` refreshes the display. `--json` gives one snapshot of the active jobs. |
 | `fabric ps` | Active and recent jobs, status, elapsed time and placement. |
-| `fabric explain JOB` | Placement reason, network mode, elapsed time and the submitted program's exit code when available. |
+| `fabric explain JOB` | Placement reason, network mode, elapsed time and the recorded job exit code when available. |
 | `fabric inspect JOB` | JSON including resource requests and any receipt, timings or process statistics. |
 | `fabric logs JOB` | Use `--follow` or `-f` to stream new bytes until the job ends or its log fills. The log retains combined stdout and stderr, up to the first 1 MiB. Live output to the original terminal continues past that limit. |
 | `fabric cancel JOB` | Ask that job's submitting process to stop it. Check the final state with `inspect`. |
 | `fabric dashboard` | A private [loopback dashboard](federated-control.md). Open the printed URL. |
 
-When you submit a shell script, Fabric reports the shell's exit code. A successful final `echo` can hide a failed test. Use `exec` for a single command or save the test status with `status=$?` and finish with `exit "$status"` after printing diagnostics.
+The first line names the submitted command or image. A launch failure or a wrapper can determine the job status. When you submit a shell script, Fabric reports the shell's exit code. A successful final `echo` can hide a failed test. Use `exec` for a single command or save the test status with `status=$?` and finish with `exit "$status"` after printing diagnostics.
 
 `fabric logs JOB --json` returns `output`, `encoding` and `clipped`. Valid UTF-8 uses `utf8`. For other bytes the CLI and dashboard label the output as `base64`. Plain `fabric logs JOB` writes the retained bytes unchanged.
 

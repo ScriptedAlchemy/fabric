@@ -304,7 +304,7 @@ export async function spanCommand(args: string[], help: () => void) {
     await using fleet = await openFleet({ signal, roots });
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
     const selected = selectDirectNetworkingProviders(initial, network, true,
-      values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members");
+      values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members", pinnedBackend === "native-vm");
     const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));

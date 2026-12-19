@@ -3,12 +3,14 @@
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { nativeJobProtocol } from "../packages/guest/src/native-image.ts";
 import { readNativeImage } from "./native-image-check.mjs";
 
 export function stageMacAssets(stage, assets) {
   const input = join(assets, "arm64");
   const image = readNativeImage(input, join(stage, "setup/native/vm-image"), "arm64");
-  if (!image || image.localTestOnly || image.kernel !== "Image" || image.initramfs !== "initramfs.cpio.gz") {
+  if (!image || image.localTestOnly || image.format !== 1 || image.agentProtocol !== nativeJobProtocol ||
+      image.pageSize !== 4096 || image.kernel !== "Image" || image.initramfs !== "initramfs.cpio.gz") {
     throw new Error("Expected a production ARM64 guest image");
   }
   const output = join(stage, "setup/build/native-vm/arm64");

@@ -56,8 +56,8 @@ func dialHost(ctx context.Context, network string, destination netip.AddrPort, d
 	return dial(ctx, network, destination.String())
 }
 
-func relayTCP(ctx context.Context, guest, host net.Conn) {
-	relay(ctx, guest, host, 0)
+func relayTCP(ctx context.Context, guest, host net.Conn, abort func()) {
+	relay(ctx, guest, host, 0, abort)
 }
 
 const udpIdle = 60 * time.Second
@@ -68,17 +68,30 @@ func relayUDP(ctx context.Context, guest net.Conn, destination netip.AddrPort, d
 		guest.Close()
 		return
 	}
-	relay(ctx, guest, host, udpIdle)
+	relay(ctx, guest, host, udpIdle, nil)
 }
 
 // Both directions share one lifetime. A TCP FIN leaves the reverse stream
 // open for replies. A UDP flow expires after silence in both directions.
-func relay(ctx context.Context, guest, host net.Conn, idle time.Duration) {
-	shutdown := sync.OnceFunc(func() {
+func relay(ctx context.Context, guest, host net.Conn, idle time.Duration, abort func()) {
+	var once sync.Once
+	closeBoth := func() {
 		host.Close()
 		guest.Close()
-	})
-	defer shutdown()
+	}
+	defer once.Do(closeBoth)
+	shutdown := func() {
+		once.Do(func() {
+			if abort != nil {
+				// An ordinary close would turn a truncated stream into a FIN.
+				abort()
+				if tcp, ok := host.(*net.TCPConn); ok {
+					tcp.SetLinger(0)
+				}
+			}
+			closeBoth()
+		})
+	}
 	stop := context.AfterFunc(ctx, shutdown)
 	defer stop()
 

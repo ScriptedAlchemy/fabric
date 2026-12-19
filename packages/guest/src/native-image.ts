@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
+export const nativeJobProtocol = 11;
+
 const variant = "build/native-vm/arm64-64k";
 
 interface NativeImageHost {

@@ -10,7 +10,7 @@ import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
 import { kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
-import { nativeImageDirectory } from "./native-image.ts";
+import { nativeImageDirectory, nativeJobProtocol } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
 import { defaultWorkDiskDirectory, defaultWorkDiskMiB, openWorkDisks, pinWorkDisk, releaseWorkDisk, workDiskBytesPerInode, workDiskSerial } from "./work-disk.ts";
 import type { WorkDisk } from "./work-disk.ts";
@@ -170,7 +170,7 @@ import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
-export const nativeJobProtocol = 11;
+export { nativeJobProtocol };
 /**
  * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.

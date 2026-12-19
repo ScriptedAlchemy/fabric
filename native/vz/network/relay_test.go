@@ -80,7 +80,7 @@ func TestTCPReplyAfterFIN(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client, guest := streamPair()
 		host, server := streamPair()
-		go relayTCP(t.Context(), guest, host)
+		go relayTCP(t.Context(), guest, host, nil)
 		exchange := func(src, dst streamEnd, message string) {
 			t.Helper()
 			if _, err := io.WriteString(src, message); err != nil {
@@ -104,7 +104,7 @@ func TestTCPShutdownDuringBlockedWrite(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			relayTCP(ctx, guest, host)
+			relayTCP(ctx, guest, host, nil)
 		}()
 		if _, err := io.WriteString(client, "no reader"); err != nil {
 			t.Fatal(err)

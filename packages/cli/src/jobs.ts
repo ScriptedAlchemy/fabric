@@ -369,7 +369,7 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
       if ((job.state === "unknown" || job.state === "lost") && !job.problem?.includes("before retrying")) console.log("Check for side effects before retrying.");
       if (job.exitCode !== undefined) {
         const hint = job.exitCode ? ` Check fabric logs ${job.id.slice(0, 12)}.` : "";
-        console.log(`Exit ${job.exitCode} from ${job.program}.${hint}`);
+        console.log(`Job exit ${job.exitCode}.${hint}`);
       }
     }
   }

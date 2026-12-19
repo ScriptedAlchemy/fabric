@@ -23,6 +23,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 // Model the guest's Ethernet device entirely in memory. No host routes,
@@ -192,4 +193,76 @@ func TestGuestSockets(t *testing.T) {
 	if calls.Load() != 3 {
 		t.Fatalf("host dials %d", calls.Load())
 	}
+}
+
+func TestHostResetIsNotGuestEOF(t *testing.T) {
+	host, server := streamPair()
+	defer server.Close()
+	s, _ := testGuest(t, network{dial: func(context.Context, string, string) (net.Conn, error) {
+		return host, nil
+	}})
+	remote := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(remotePeer.Addr().As4()), Port: 443}
+	client, err := gonet.DialContextTCP(t.Context(), s, remote, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := io.WriteString(server, "partial"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(client, make([]byte, len("partial"))); err != nil {
+		t.Fatal(err)
+	}
+	server.w.CloseWithError(syscall.ECONNRESET)
+	if _, err := io.ReadAll(client); err == nil {
+		t.Fatal("guest accepted truncated stream as complete")
+	}
+}
+
+type blockedHost struct {
+	net.Conn
+	writing chan struct{}
+	closed  chan struct{}
+}
+
+func (h blockedHost) Close() error {
+	defer close(h.closed)
+	return h.Conn.Close()
+}
+
+func (h blockedHost) Write(data []byte) (int, error) {
+	close(h.writing)
+	return h.Conn.Write(data)
+}
+
+func TestGuestResetInterruptsBlockedHostWrite(t *testing.T) {
+	host, server := net.Pipe()
+	defer server.Close()
+	writing := make(chan struct{})
+	closed := make(chan struct{})
+	s, _ := testGuest(t, network{dial: func(context.Context, string, string) (net.Conn, error) {
+		return blockedHost{host, writing, closed}, nil
+	}})
+	var q waiter.Queue
+	ep, err := s.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, &q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ep.Close()
+	ready, connected := waiter.NewChannelEntry(waiter.WritableEvents)
+	q.EventRegister(&ready)
+	defer q.EventUnregister(&ready)
+	remote := tcpip.FullAddress{NIC: nic, Addr: tcpip.AddrFrom4(remotePeer.Addr().As4()), Port: 443}
+	if err := ep.Connect(remote); err != nil {
+		if _, ok := err.(*tcpip.ErrConnectStarted); !ok {
+			t.Fatal(err)
+		}
+		<-connected
+	}
+	if _, err := gonet.NewTCPConn(&q, ep).Write([]byte("blocked")); err != nil {
+		t.Fatal(err)
+	}
+	<-writing
+	ep.Abort()
+	<-closed
 }

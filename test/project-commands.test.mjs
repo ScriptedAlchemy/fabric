@@ -150,7 +150,7 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.equal(failure.state, "failed");
   const detail = (await fleet.run(["explain", failure.id])).stdout;
   assert.match(detail, /Network: isolated \(no outbound connections\)/);
-  assert.match(detail, /Exit 13 from sh\. Check fabric logs/);
+  assert.match(detail, /sh on .*Job exit 13\. Check fabric logs/s);
   await withdrawn(failure.id);
   const running = run("--on", "fleet-2", "sh", "-ec", "echo ready; sleep 90");
   const finished = assert.rejects(running);

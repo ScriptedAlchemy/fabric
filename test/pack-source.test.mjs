@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { stageMacAssets } from "../scripts/mac-assets.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -258,10 +259,13 @@ test("Mac previews require the matching guest sources, intact binaries and produ
     writeFileSync(join(image, name), data);
     files[name] = { bytes: data.length, sha256: hash(data) };
   }
-  const manifest = { architecture: "arm64", kernel: "Image", initramfs: "initramfs.cpio.gz", files, sources };
+  const manifest = { format: 1, architecture: "arm64", pageSize: 4096, agentProtocol: nativeJobProtocol,
+    kernel: "Image", initramfs: "initramfs.cpio.gz", files, sources };
   const save = extra => writeFileSync(join(image, "manifest.json"), JSON.stringify({ ...manifest, ...extra }));
-  save({ localTestOnly: true });
-  assert.throws(() => stageMacAssets(stage, assets), /production ARM64/);
+  for (const invalid of [{ localTestOnly: true }, { format: undefined }, { pageSize: 0 }, { agentProtocol: nativeJobProtocol - 1 }]) {
+    save(invalid);
+    assert.throws(() => stageMacAssets(stage, assets), /production ARM64/);
+  }
   save({ sources: { ...sources, "agent/main.go": hash("old") } });
   assert.throws(() => stageMacAssets(stage, assets), /agent\/main.go changed/);
   save({});

@@ -66,6 +66,7 @@ test("quiet withdraws offers and refuses new peer jobs while a running guest fin
   const provider = await providerFixture(t, {
     admissionRefusal: () => quietState(home)?.reason,
     guestBackends: [wasmBackend, native], workspaces: { project: home },
+    allowGuestNetwork: true, nativeDirectNetwork: false,
     workDisks: { allocate() { disks++; throw new Error("unexpected work disk"); } },
     cleanup: () => finish.resolve(),
     async startGuest({ command }) {
@@ -88,6 +89,8 @@ test("quiet withdraws offers and refuses new peer jobs while a running guest fin
   const status = machineStatus(paused);
   assert.deepEqual([status.freeCores, status.freeSlots], [0, 0]);
   assert.deepEqual(status.backends, []);
+  assert.ok(initial.capabilities.nativeNetworkRefusal);
+  assert.equal(paused.capabilities.nativeNetworkRefusal, undefined);
   assert.deepEqual(status.unavailable.map(entry => entry.kind), ["wasm", "native-vm", "process"]);
   for (const entry of status.unavailable) assert.match(entry.why, /quiet until 2030-01-01T00:30:00\.000Z/);
   assert.equal(placeFleetJob(job, [paused]), undefined);

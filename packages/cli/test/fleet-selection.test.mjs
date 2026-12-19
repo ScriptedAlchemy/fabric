@@ -6,6 +6,7 @@ import test from "node:test";
 import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
 import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
 import { chooseFleet, uniqueMembers } from "../src/fleet-selection.ts";
+import { selectDirectNetworkingProviders } from "../src/fleet.ts";
 import { parseRunArgs } from "../src/run.ts";
 
 const secondId = `SHA256:${"c".repeat(64)}`;
@@ -80,4 +81,14 @@ test("additional fleets keep explicit placement and live workspace restrictions"
   assert.equal(parseRunArgs(["--no-project", "true"], true).preset, "fleet");
   assert.equal(parseRunArgs(["--no-project", "--local", "true"], true).preset, "local");
   assert.equal(parseRunArgs(["--no-project", "true"]).preset, "local");
+});
+
+test("a direct native Span rejects an incompatible member before launch and keeps Wasm fallback available", () => {
+  const ready = { capabilities: { name: "ready", directNetworking: true } };
+  const blocked = { capabilities: { name: "blocked", directNetworking: true, nativeNetworkRefusal: "upgrade helper" } };
+  const members = [ready, blocked];
+  assert.throws(() => selectDirectNetworkingProviders(members, "direct", true, "span", true), /blocked: upgrade helper/);
+  assert.deepEqual(selectDirectNetworkingProviders(members, "direct", false, "fleet", true), [ready]);
+  assert.deepEqual(selectDirectNetworkingProviders(members, "direct", true, "span", false), members);
+  assert.deepEqual(selectDirectNetworkingProviders(members, "isolated", true, "span", true), members);
 });

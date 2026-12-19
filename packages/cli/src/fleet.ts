@@ -164,14 +164,19 @@ export function assertDirectNetworkingConsent(selected: readonly ReadyProviderVi
 }
 
 export function selectDirectNetworkingProviders(views: readonly ReadyProviderView[], network: GuestNetwork | undefined, explicit: boolean,
-  subject = "the selected providers"): ReadyProviderView[] {
+  subject: string, nativeOnly: boolean): ReadyProviderView[] {
   if (network !== "direct") return [...views];
   if (explicit) assertDirectNetworkingConsent(views, subject);
   const consenting = views.filter(directNetworkingConsent);
   if (!consenting.length) {
     throw new UsageError("No ready provider advertises direct networking. Start a provider with --allow-guest-network or omit --network direct.");
   }
-  return consenting;
+  if (!nativeOnly) return consenting;
+  const blocked = consenting.find(view => view.capabilities.nativeNetworkRefusal);
+  if (blocked && explicit) throw new UsageError(`${blocked.capabilities.name}: ${blocked.capabilities.nativeNetworkRefusal}`);
+  const supported = consenting.filter(view => !view.capabilities.nativeNetworkRefusal);
+  if (!supported.length) throw new UsageError("No ready native provider supports direct networking.");
+  return supported;
 }
 
 /** The ready providers that run native VM guests. */
@@ -408,21 +413,12 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     if (!selected.length) throw new UsageError(`No ready guest provider matches ${needs.terms.join(", ")}. Check fabric status.`);
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
+  const spanBackend = roots || vitest ? "native-vm" : needs?.backend;
+  const spanFlag = vitest ? "--span" : "--distributed";
   if (network === "direct") {
     const explicit = !!(target || members);
     selected = selectDirectNetworkingProviders(selected ?? [], network, explicit,
-      target ? `provider ${target}` : "the selected Span members");
-    if (!explicit) allowedProviders = new Set(selected.map(view => view.capabilities.id));
-  }
-  const spanBackend = roots || vitest ? "native-vm" : needs?.backend;
-  const spanFlag = vitest ? "--span" : "--distributed";
-  if (network === "direct" && (spanBackend === "native-vm" || workspaceOverlay)) {
-    const blocked = selected!.find(view => view.capabilities.nativeNetworkRefusal);
-    if (blocked && (target || members)) {
-      throw new UsageError(`${blocked.capabilities.name}: ${blocked.capabilities.nativeNetworkRefusal}`);
-    }
-    selected = selected!.filter(view => !view.capabilities.nativeNetworkRefusal);
-    if (!selected.length) throw new UsageError("No ready native provider supports direct networking.");
+      target ? `provider ${target}` : "the selected Span members", spanBackend === "native-vm" || !!workspaceOverlay);
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   if (distributed && !members) {

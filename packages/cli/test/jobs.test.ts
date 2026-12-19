@@ -354,7 +354,7 @@ test("human explain reports per-host successful process counts when recorded and
   });
   const human = cli("explain", id);
   assert.equal(human.status, 0, human.stderr);
-  assert.match(human.stdout, /Exit 0 from echo\./);
+  assert.match(human.stdout, /echo on .*Job exit 0\./s);
   assert.match(human.stdout, /alpha · 2 of 3 processes succeeded/);
   assert.match(human.stdout, /beta · 1 process/);
   assert.doesNotMatch(human.stdout, /successful process/);
