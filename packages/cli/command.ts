@@ -1,5 +1,8 @@
 import { bindgenUsage, environmentNotes, environmentUsage, membershipCommands, membershipNotes, membershipUsage, serviceNotes, serviceUsage,
   shareUsage, shellUsage, speedBenchUsage, UsageError, workspaceBenchUsage } from "./src/usage.ts";
+import { quietBrokenPipes } from "./src/output.ts";
+
+quietBrokenPipes();
 
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
 const benchUsage = `  fabric bench local|portable ${benchFlags}
@@ -109,7 +112,7 @@ ${environmentUsage}
   fabric explain JOB|last [--json]
   fabric cancel JOB [--json]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
-  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]
   fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]
@@ -227,8 +230,10 @@ A group can also name a provider and include a sha256 for any output.
 Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
 --deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.
 NEW_DIR is published only after every group succeeds and all outputs are verified.
-Run reports go to stderr by default. Use --report-fd with an open writable descriptor
-of 3 or higher to get separate workload stdout, workload stderr, and reports.
+Run reports go to stderr by default. The last line gives the guest exit status, or the job state when there is
+none, with the provider, backend, elapsed time and job ID, as in fabric: exit 0 · alpha native-vm · 1.2 s · fabric explain 1a2b3c4d.
+Use --report-fd with an open writable descriptor of 3 or higher to get separate workload stdout, workload stderr,
+and reports, which then include the JSON receipt line fabric: receipt {...}. fabric inspect JOB --json also has the receipt.
 fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
 the providers and sends commands to the fleet or to a workspace owner.
 Pass --no-browser to print the URL and leave the server running.

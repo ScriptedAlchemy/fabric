@@ -577,12 +577,13 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
       const digest = job.root?.sha256;
       if (digest && !roots?.has(digest)) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
-      const wasmLimit = wasmUnsupported({ cpus: job.cpus, memoryMiB });
-      if (wasmLimit && backend !== "native-vm") {
+      // The same rule that sets the reservation's CPU limit and native work disk decides the launch backend.
+      const wasmLimit = mustUseWasm ? wasmUnsupported({ cpus: job.cpus, memoryMiB }) : undefined;
+      if (wasmLimit) {
         if (job.backend === "wasm") throw bad(`${wasmLimit}. Use the native-vm backend`);
         if (!backends.some(backend => backend.kind === "native-vm")) throw bad(`${wasmLimit}. This provider has no native-vm backend`);
-        const needsWasm = nativeVmUnsupported({ memoryMiB });
-        if (needsWasm) throw bad(`${wasmLimit}. ${needsWasm}`);
+        throw bad(`${wasmLimit}. ${nativeVmUnsupported({ memoryMiB }) ??
+          nativeDirectNetworkReason ?? "This provider's native launcher does not support direct networking"}`);
       }
       if (memoryMiB < 64 || memoryMiB > config.maxMemoryMiB) throw bad(`memoryMiB must be 64 to ${config.maxMemoryMiB}`);
       const requestJob = { command: job.command, args: job.args ?? [], memoryMiB,

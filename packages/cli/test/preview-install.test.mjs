@@ -225,7 +225,12 @@ test("native-from accepts a matching short release commit and rejects a mismatch
   await assert.rejects(stat(join(preview.prefix, "lib", "fabric-cli")), { code: "ENOENT" });
 });
 
-const updateEntry = `if (process.argv[2] === "doctor") { console.log("doctor ok"); process.exit(0); }
+// The doctor fails when it would read a build other than the installed package's.
+const updateEntry = `if (process.argv[2] === "doctor") {
+  if (process.env.UNKERNEL_BUILD_DIR) { console.error("doctor read " + process.env.UNKERNEL_BUILD_DIR); process.exit(1); }
+  console.log("doctor ok");
+  process.exit(0);
+}
 await import("./bundle.mjs");
 `;
 
@@ -262,7 +267,7 @@ async function updateFixture(t, options = {}) {
   await fakeServiceManager(bin);
   const env = {
     ...process.env, PATH: `${bin}:${process.env.PATH}`, FABRIC_HOME: home, HOME: user,
-    FAKE_NPM_LOG: npmLog, FAKE_SERVICE_LOG: serviceLog, FABRIC_PREVIEW_ORIGIN: preview.origin,
+    FAKE_NPM_LOG: npmLog, FAKE_SERVICE_LOG: serviceLog, FABRIC_PREVIEW_ORIGIN: preview.origin, ...options.env,
   };
   const fabric = (...args) => spawnSync("sh", ["-c", 'export UPDATE_PID=$$; exec "$@"', "test", command, ...args], { env, encoding: "utf8", cwd: root });
   const update = (args = ["--preview", commit]) => fabric("update", ...args);
@@ -346,6 +351,15 @@ for (const [label, signed, reason] of [
     await assertNoStaging(prefix);
   });
 }
+
+test("update checks the staged installation, not the caller's checkout build", async t => {
+  const checkout = join(tmpdir(), "old-checkout", "dist");
+  const { command, update, installedVersion } = await updateFixture(t, { env: { UNKERNEL_BUILD_DIR: checkout } });
+  const result = update();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, new RegExp(`Updated ${command} to ${commit}\\.`));
+  assert.equal(await installedVersion(), version);
+});
 
 test("update refuses an invalid commit before npm", async t => {
   const { update, npmCalls, installedVersion } = await updateFixture(t);

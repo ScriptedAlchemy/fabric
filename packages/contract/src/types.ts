@@ -286,6 +286,11 @@ export interface ProviderCapabilities {
   readonly schema: 1;
   readonly id: ProviderId;
   readonly name: string;
+  /**
+   * A digest of the machine's own identifier, the same for every provider the machine runs in any fabric, so a
+   * machine enrolled twice counts once.
+   */
+  readonly host: Sha256;
   readonly platform: string;
   /** The instruction set of the provider's native guests, the host's own. */
   readonly architecture: GuestArchitecture;

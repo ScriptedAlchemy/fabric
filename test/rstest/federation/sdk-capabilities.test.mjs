@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -58,13 +59,14 @@ async function fleet(t, home, directories) {
     const server = createHttpsServer({ ...key, requestCert: true, minVersion: "TLSv1.3", rejectUnauthorized: false }, (req, res) => {
       switch (req.url) {
         case "/v1/membership/providers":
-          return json(res, { fabricName: "fixture", self: seed, providers: providers.slice(1).map(peer => peer.address) });
+          return json(res, { fabricName: "fixture", self: { ...seed, name: providers[0].name },
+            providers: providers.slice(1).map(peer => ({ ...peer.address, name: peer.name })) });
         case "/v1/membership/grants":
           return json(res, { token });
         case "/v1/membership/view":
           if (!peer.ready) return res.writeHead(503).end();
           return json(res, {
-            capabilities: { schema: 1, id: peer.id, name: peer.name, platform: process.platform,
+            capabilities: { schema: 1, id: peer.id, name: peer.name, host: createHash("sha256").update(peer.id).digest("hex"), platform: process.platform,
               architecture: guestArchitecture(process.arch), backends: [], unavailable: [], workspaces: [],
               limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 }, publishedReleases: peer.ads,
               release: { name: `fabric_${hash}`, publisher: peer.id, version: "0.0.0", artifactManifest: hash } },

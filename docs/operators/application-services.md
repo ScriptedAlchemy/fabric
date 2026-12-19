@@ -15,7 +15,7 @@ fabric run --no-project --preset local -- cat /tmp/count
 cat: can't open '/tmp/count': No such file or directory
 ```
 
-The block leaves out each command's receipt on stderr.
+The block leaves out the job and exit lines each command prints on stderr.
 
 ## Call a service twice
 

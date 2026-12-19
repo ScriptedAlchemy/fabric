@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,11 +12,14 @@ const missing = mkdtempSync(join(tmpdir(), "fabric-cli-empty-"));
 const hostArchitecture = process.arch === "x64" ? "amd64" : process.arch;
 const foreignArchitecture = hostArchitecture === "arm64" ? "amd64" : "arm64";
 test.after(() => rmSync(missing, { recursive: true }));
+// The CLI records jobs, even refused ones, in FABRIC_HOME, so a direct run of
+// this file must not reach the caller's home.
+const isolated = { ...process.env, FABRIC_HOME: join(missing, "home"), UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing };
 
 function call(...args: string[]) {
   const result = spawnSync(process.execPath, [bin, ...args], {
     encoding: "utf8",
-    env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+    env: isolated,
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
@@ -313,7 +317,7 @@ test("a read-only report descriptor is rejected before a workload", () => {
     const result = spawnSync(process.execPath, [bin, "run", "--report-fd", "3", "--", "true"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe", fd],
-      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+      env: isolated,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 2);
@@ -325,7 +329,7 @@ test("a read-only report descriptor is rejected before a workload", () => {
     const closed = spawnSync(process.execPath, [bin, "run", "--report-fd", "200", "--", "true"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
+      env: isolated,
     });
     assert.ifError(closed.error);
     assert.equal(closed.status, 2);
@@ -388,6 +392,8 @@ test("doctor names missing build inputs and portable refuses to run without them
   assert.equal(run.status, 1);
   assert.equal(run.stdout, "");
   assert.match(run.stderr, /mf-manifest\.json.*npm run build/);
+  // A run without a guest exit status ends with its job state on the last line, after the problem.
+  assert.match(run.stderr, /npm run build\.\nfabric: refused · \S+ · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
 });
 
 test("doctor and a provider refuse the Wasm guest on a Node.js without JSPI", t => {
@@ -422,6 +428,27 @@ for (const preset of ["local", "portable"]) {
   });
 }
 
+
+/** Run the CLI as `fabric ARGS | head -c1` does: read the first output, then close the pipe. */
+async function firstChunk(...args: string[]) {
+  const child = spawn(process.execPath, [bin, ...args], {
+    env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  child.stdout.once("data", () => child.stdout.destroy());
+  const [status] = await once(child, "close");
+  return { status, stderr };
+}
+
+test("a reader that exits early ends output quietly instead of an EPIPE stack", async () => {
+  // help all writes about 30 KiB in one call, more than a pipe holds; doctor writes line by line after its probes.
+  const help = await firstChunk("help", "all");
+  assert.deepEqual(help, { status: 0, stderr: "" });
+  const doctor = await firstChunk("doctor");
+  assert.equal(doctor.stderr, "");
+  assert.equal(doctor.status, 1, "doctor still reports the missing build through its status");
+});
 
 test("fabric run --root refuses to fall back to wasm when the native VM is unavailable", t => {
   const home = mkdtempSync(join(tmpdir(), "fabric-cli-root-"));

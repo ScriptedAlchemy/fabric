@@ -28,6 +28,7 @@ import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
 import { guestArchitecture } from "@fabric/contract";
+import { jobReceipt } from "./job-receipt.mjs";
 
 
 
@@ -66,7 +67,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
       },
       address: () => address,
       capabilities: () => ({
-        schema: 1, id: key.id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
+        schema: 1, id: key.id, name, host: createHash("sha256").update(key.id).digest("hex"), platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
         release: { name: `fabric_${hash}`, publisher: key.id, version: "0.0.0", artifactManifest: hash },
         backends: [guestBackend], unavailable: [],
         limits: { cores: 1, capacitySlots: slots, maxGuestMemoryMiB: 128, maxSeconds: 10 },
@@ -100,7 +101,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
     id: seedKey.id, authority, verify: (token, scope) => authority.verify(token, seedKey.id, scope),
     address: () => seedAddress,
     capabilities: () => ({
-      schema: 1, id: seedKey.id, name: "seed", platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
+      schema: 1, id: seedKey.id, name: "seed", host: createHash("sha256").update(seedKey.id).digest("hex"), platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
       release: { name: `fabric_${hash}`, publisher: seedKey.id, version: "0.0.0", artifactManifest: hash },
       backends: [guestBackend], unavailable: [],
       limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 128, maxSeconds: 10 },
@@ -308,7 +309,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   await mkdir(otherWork);
   const exporter = await membership.up("a", { work });
   const other = await membership.join("a", "b", { work: otherWork });
-  const receipt = text => JSON.parse(text.match(/^fabric: receipt (.+)$/m)[1]);
+  const receipt = text => jobReceipt(membership.home("a"), text);
   const native = await checkNative();
   const guest = await membership.call("a", "run", "--no-project", "--preset", "fleet", "--", "uname", "-s");
   assert.equal(guest.stdout, "Linux\n");

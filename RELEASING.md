@@ -82,8 +82,8 @@ The preview job verifies a global installation, runs `fabric doctor` and boots a
 - **Apple Silicon native guests in published previews.** The macOS job builds
   and signs `unkernel-vz` with the virtualization entitlement. The ARM64 Linux
   job builds the guest image from the same sources that ship under `setup/`.
-  The preview job checks the image and helper digests before packing both into
-  `@fabric/cli`. The package includes the native notices in
+  The preview job checks the image and helper digests, and that both were built
+  from the sources under `setup/`, before packing them into `@fabric/cli`. The package includes the native notices in
   `remote/node/native/NOTICES.txt`. On macOS 13 or later a global npm install
   can run native guests without developer tools or Docker.
 

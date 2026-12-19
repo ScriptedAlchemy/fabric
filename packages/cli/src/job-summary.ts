@@ -123,3 +123,46 @@ export function jobHighlights(job: Job): string[] {
   for (const reason of job.refusals ?? []) lines.push(`Placement: ${reason}`);
   return lines;
 }
+
+/** The last line of every run: the guest exit status, or the state of a job that has none, then where it ran and how to see more. */
+export function exitLine(job: Job) {
+  const outcome = job.exitCode === undefined ? job.state
+    : job.state === "failed" && job.exitCode === 0 ? "exit 0 · failed" : `exit ${job.exitCode}`;
+  const backends = [...new Set((job.resources ?? []).flatMap(host => host.backend ?? []))];
+  const seconds = ((job.finished ?? Date.now()) - job.started) / 1000;
+  return [`fabric: ${outcome}`, [job.placement, ...backends].join(" "),
+    ...job.distribution ? [`processes on ${job.distribution.usedProviders} of ${job.distribution.providers} providers`] : [],
+    `${seconds.toFixed(1)} s`, `fabric explain ${job.id.slice(0, 8)}`].join(" · ");
+}
+
+// Resolver errors from curl, wget, cargo, npm, pip, Go, Node, git and the C library.
+const nameResolutionFailure = new RegExp([
+  "unknown host", "could not resolve host", "couldn't resolve host", "temporary failure in name resolution",
+  "name or service not known", "nodename nor servname", "name does not resolve", "no address associated with hostname",
+  "getaddrinfo (?:enotfound|eai_again)", "no such host", "failed to lookup address", "dns error", "bad address '",
+].join("|"), "i");
+const tailBytes = 64 * 1024;
+
+export const isolatedNetworkHint = "Guest network was isolated; rerun with --network direct.";
+
+/** The hint for a failed job whose guest had no network and whose retained output ends in a resolver error. */
+export function isolatedNetworkFailure(network: Job["network"], failed: boolean, output: Uint8Array) {
+  if (network !== "isolated" || !failed) return;
+  const tail = Buffer.from(output.subarray(Math.max(0, output.length - tailBytes))).toString("utf8");
+  return nameResolutionFailure.test(tail) ? isolatedNetworkHint : undefined;
+}
+
+/** Keeps the last bytes a job wrote, enough to recognize why it failed. */
+export function outputTail() {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  return {
+    push(bytes: Uint8Array) {
+      if (!bytes.length) return;
+      chunks.push(Buffer.from(bytes));
+      length += bytes.length;
+      while (chunks.length > 1 && length - chunks[0]!.length >= tailBytes) length -= chunks.shift()!.length;
+    },
+    get bytes() { return Buffer.concat(chunks, length); },
+  };
+}

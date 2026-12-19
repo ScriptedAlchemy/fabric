@@ -47,16 +47,17 @@ On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span 
 | `--network isolated\|direct` | Sets networking for every member. Defaults to `isolated`. |
 | `--stdin` | Forwards your terminal's input to the command |
 | `--record FILE` | Writes one JSON line for the root and one for each process placed on another member |
+| `--report-fd FD` | Writes the warnings, the JSON receipt and the exit line to an open descriptor of 3 or higher |
 
 The dashboard and `fabric ps` list the command on the machine that started it. Open the job or run `fabric explain JOB` to see which members ran processes. The submitting machine retains the same bounded output as `fabric run`. Use `fabric logs JOB` to read it.
 
 ## Count the cores
 
-A program in a span sees one guest. With two 20-vCPU guests, `nproc` prints 20, so `make -j"$(nproc)"` starts 20 jobs. The receipt on stderr lists every guest:
+A program in a span sees one guest. With two 20-vCPU guests, `nproc` prints 20, so `make -j"$(nproc)"` starts 20 jobs. The receipt lists every guest:
 
 ```sh
-fabric span --cpus 20 --memory-mib 16384 -- nproc 2>span.err
-sed -n 's/^fabric: receipt //p' span.err | node -e '
+fabric span --cpus 20 --memory-mib 16384 --report-fd 3 -- nproc 3>span.report
+sed -n 's/^fabric: receipt //p' span.report | node -e '
 const { members } = JSON.parse(require("fs").readFileSync(0, "utf8"));
 for (const m of members) console.log(m.provider.name, "vCPUs", m.onlineCpus, "processes", m.processes);
 console.log("total vCPUs", members.reduce((n, m) => n + m.onlineCpus, 0));'
