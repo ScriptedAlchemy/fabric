@@ -41,12 +41,22 @@ test("discover prints the pairing command for the announced ID", async t => {
 });
 
 test("Span defaults to the smallest guest limit up to 2 GiB and preserves explicit memory requests", () => {
-  const member = maxGuestMemoryMiB => ({ capabilities: { limits: { maxGuestMemoryMiB } } });
+  const member = maxGuestMemoryMiB => ({ capabilities: { limits: { cores: 2, maxGuestMemoryMiB } } });
   const request = { command: ["true"], size: { cpus: 2 } };
   assert.deepEqual(spanGuest(request, [member(4096), member(768)]).size, { cpus: 2, memoryMiB: 768 });
   assert.equal(spanGuest(request, [member(4096)]).size.memoryMiB, 2048);
   assert.equal(spanGuest({ ...request, size: { memoryMiB: 3072 } }, [member(4096)]).size.memoryMiB, 3072);
   assert.deepEqual(request.size, { cpus: 2 });
+});
+
+test("Span refuses an impossible member size but lets busy members queue", () => {
+  const member = (name, cores, maxGuestMemoryMiB) => ({ capabilities: { name, limits: { cores, maxGuestMemoryMiB } },
+    offer: { freeCores: 0, freeMemoryMiB: 0 } });
+  const members = [member("large", 8, 32768), member("small", 4, 8192)];
+  const request = { command: ["true"], size: { cpus: 4, memoryMiB: 8192 } };
+  assert.deepEqual(spanGuest(request, members).size, request.size);
+  assert.throws(() => spanGuest({ ...request, size: { cpus: 5 } }, members), /5 vCPUs.*small allows at most 4/);
+  assert.throws(() => spanGuest({ ...request, size: { memoryMiB: 16384 } }, members, true), /16384 MiB.*small allows at most 8192 MiB/);
 });
 
 test("only a distributed failure after dispatch with no confirmed refusal warns about side effects", () => {

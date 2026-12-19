@@ -27,7 +27,7 @@ wait`;
 await using span = await openSpan({
   ...(process.env.PROVIDERS && { providers: process.env.PROVIDERS.split(",") }),
   ...(process.env.BACKEND && { backend: process.env.BACKEND }),
-  cpus: 5, memoryMiB: 1024,
+  cpus: Number(process.env.SPAN_CPUS ?? 5), memoryMiB: 1024,
 });
 console.log(`span: ${span.members.map(({ provider, cpus, arch, kernel }) => `${provider.name} ${cpus} vCPUs ${arch} Linux ${kernel}`).join(", ")}`);
 

@@ -28,8 +28,9 @@ Look for three things in the output.
 The number of workers placed on the second guest varies. For short jobs,
 starting a process remotely can cost more than running it on the origin.
 
-Each guest has 5 vCPUs, so the span has 10. The `5 vCPUs` on the
-`second command` line is one guest's count, because a program in a span sees
+The local demo requests up to five vCPUs per guest, capped at the host's
+available CPU count. On a four-core runner, the two guests report four
+vCPUs each. The `second command` line shows one guest's count because a program in a span sees
 only its own guest. [Count the cores](../../docs/span.md#count-the-cores) shows
 how to read both numbers from a receipt.
 
@@ -57,6 +58,7 @@ node demos/span/span.mjs "$FABRIC_ORIGIN/node/mf-manifest.json"
 | --- | --- |
 | `PROVIDERS=alpha,beta` | The members. The first is the origin. |
 | `BACKEND=native-vm` | The backend of every member |
+| `SPAN_CPUS=4` | vCPUs per guest. The program defaults to five. |
 | `JOBS`, `JOB_MIB` | The number of workers and the MiB each one hashes. The defaults are 40 and 4. |
 
 A program needs a provider running on its own machine, because members are

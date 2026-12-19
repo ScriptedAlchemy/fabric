@@ -338,6 +338,16 @@ export async function prepareFleetGuest(fleet: Fleet, requested: RequestedGuest,
 }
 
 export function spanGuest(request: GuestRequest, selected: readonly ReadyProviderView[], rooted = !!request.root) {
+  // A busy member can become available. A request above its per-guest limit can never start.
+  const { cpus, memoryMiB: requestedMemory } = request.size;
+  for (const { capabilities: { name, limits } } of selected) {
+    if (cpus !== undefined && cpus > limits.cores) {
+      throw new UsageError(`Span requested ${cpus} vCPUs per guest. Provider ${name} allows at most ${limits.cores}.`);
+    }
+    if (requestedMemory !== undefined && requestedMemory > limits.maxGuestMemoryMiB) {
+      throw new UsageError(`Span requested ${requestedMemory} MiB per guest. Provider ${name} allows at most ${limits.maxGuestMemoryMiB} MiB.`);
+    }
+  }
   // An omitted root size uses the provider default and its startup working set.
   if (rooted) return request;
   const memoryMiB = request.size.memoryMiB ?? Math.min(2048, ...selected.map(view => view.capabilities.limits.maxGuestMemoryMiB));
