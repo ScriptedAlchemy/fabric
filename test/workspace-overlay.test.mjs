@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";

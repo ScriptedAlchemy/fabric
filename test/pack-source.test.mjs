@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeJobProtocol } from "@fabric/guest/native-job";

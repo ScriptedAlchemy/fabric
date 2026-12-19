@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -141,7 +142,7 @@ test("without FABRIC the guide's example runs fabric from the PATH and forwards 
 
 test("the check action's test passes on plain Node in a copy with no installed packages", t => {
   const copy = scratch(t);
-  for (const path of ["packages/contract/package.json", "packages/contract/src", "packages/contract/test", "test/fixtures/peer-frame-headers.txt"]) {
+  for (const path of ["packages/contract/package.json", "packages/contract/src", "packages/contract/test", "test/fixtures/peer-frame-headers.txt", "test/private-home.mjs"]) {
     cpSync(new URL(path, root), join(copy, path), { recursive: true });
   }
   const result = spawnSync(process.execPath, ["--test", "packages/contract/test/peer.test.ts"], {

@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { unwatchFile, watchFile } from "node:fs";
 import { mkdtemp, open, readdir, rm, stat, writeFile } from "node:fs/promises";

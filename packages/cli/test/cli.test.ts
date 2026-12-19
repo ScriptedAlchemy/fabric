@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -11,14 +12,11 @@ const missing = mkdtempSync(join(tmpdir(), "fabric-cli-empty-"));
 const hostArchitecture = process.arch === "x64" ? "amd64" : process.arch;
 const foreignArchitecture = hostArchitecture === "arm64" ? "amd64" : "arm64";
 test.after(() => rmSync(missing, { recursive: true }));
-// The CLI records jobs, even refused ones, in FABRIC_HOME, so a direct run of
-// this file must not reach the caller's home.
-const isolated = { ...process.env, FABRIC_HOME: join(missing, "home"), UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing };
 
 function call(...args: string[]) {
   const result = spawnSync(process.execPath, [bin, ...args], {
     encoding: "utf8",
-    env: isolated,
+    env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
@@ -316,7 +314,7 @@ test("a read-only report descriptor is rejected before a workload", () => {
     const result = spawnSync(process.execPath, [bin, "run", "--report-fd", "3", "--", "true"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe", fd],
-      env: isolated,
+      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
     });
     assert.ifError(result.error);
     assert.equal(result.status, 2);
@@ -328,7 +326,7 @@ test("a read-only report descriptor is rejected before a workload", () => {
     const closed = spawnSync(process.execPath, [bin, "run", "--report-fd", "200", "--", "true"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: isolated,
+      env: { ...process.env, UNKERNEL_BUILD_DIR: missing, FABRIC_NATIVE_IMAGE_DIR: missing },
     });
     assert.ifError(closed.error);
     assert.equal(closed.status, 2);

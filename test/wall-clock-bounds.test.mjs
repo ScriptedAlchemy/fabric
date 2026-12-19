@@ -1,6 +1,7 @@
 // A test that asserts an elapsed wall time stayed under a fixed number fails on a busy machine with correct code.
 // The hosts this repository targets run at a load average of 20 to 40. On 2026-12-08 two such bounds failed there:
 // a 1,000 ms limit on a parse that took 1,135.7 ms of wall time, and a 1,000 ms limit behind a 400 ms deadline.
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import test from "node:test";

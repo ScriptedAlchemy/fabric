@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";

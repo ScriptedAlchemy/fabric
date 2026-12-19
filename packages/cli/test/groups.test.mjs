@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import { UsageError } from "../src/usage.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";

@@ -1,4 +1,5 @@
 // Runs the recorded join twice in one FABRIC_HOME. The second start has no invite.
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { once } from "node:events";

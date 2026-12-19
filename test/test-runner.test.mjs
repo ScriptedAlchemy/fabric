@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -44,14 +45,18 @@ test("each runner gets a private home and 256 MiB work disks unless the caller n
   assert.deepEqual(runnerEnvironment(["--test"], undefined, "/tmp/private", {}), { FABRIC_HOME: "/tmp/private", FABRIC_WORK_DISK_MIB: "256" });
 });
 
-test("the CLI tests run directly without a FABRIC_HOME leave the caller's home untouched", t => {
+test("the CLI tests run directly leave the caller's home untouched, whether or not it exported FABRIC_HOME", t => {
   const home = mkdtempSync(join(tmpdir(), "fabric-caller-home-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const env = { ...commandEnvironment, HOME: home };
-  delete env.FABRIC_HOME;
-  const result = spawnSync(process.execPath, ["--test", "packages/cli/test/cli.test.ts"], { cwd: root, encoding: "utf8", env });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(existsSync(join(home, ".fabric")), false, "a test job was recorded in the caller's default home");
+  for (const fabricHome of [undefined, join(home, ".fabric")]) {
+    const env = { ...commandEnvironment, HOME: home };
+    delete env.FABRIC_HOME;
+    delete env.FABRIC_TEST_HOME;
+    if (fabricHome) env.FABRIC_HOME = fabricHome;
+    const result = spawnSync(process.execPath, ["--test", "packages/cli/test/cli.test.ts"], { cwd: root, encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(existsSync(join(home, ".fabric")), false, `a test job was recorded in the caller's home with FABRIC_HOME=${fabricHome}`);
+  }
 });
 
 test("name filters reach both test runners in their supported syntax", () => {
