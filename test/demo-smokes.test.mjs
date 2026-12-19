@@ -147,7 +147,8 @@ test("the span smoke leaves the backend to openSpan, which runs native members o
 test("the manual Fabric experiment checks out main with read-only permissions and runs the Span script", () => {
   const workflow = readFileSync(new URL("../.github/workflows/fabric-actions.yml", import.meta.url), "utf8");
   assert.match(workflow, /^on: workflow_dispatch\n\npermissions:\n  contents: read\n\njobs:/m);
-  assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'\n    runs-on: fabric-span-arm64/);
+  assert.match(workflow, /runs-on: fabric-span-arm64\n    timeout-minutes: 360/);
+  assert.doesNotMatch(workflow, /id-token|secrets\./);
   assert.match(workflow, /actions\/checkout@[0-9a-f]{40} .*\n        with:\n          persist-credentials: false/);
   assert.match(workflow, /run: bash scripts\/actions-span\.sh/);
 });
@@ -160,4 +161,18 @@ test("the Actions experiment rejects a local fallback even if the origin tests s
   assert.match(result.stderr, /Span did not dispatch the peer tests to another guest/);
   assert.match(result.stdout, /pass [1-9]/);
   assert.match(result.stdout, /fail 0/);
+});
+
+test("only the owner on main can dispatch the experiments and only a fresh hosted runner joins the tailnet", () => {
+  for (const name of ["fabric-actions", "fabric-tailnet"]) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+    assert.match(workflow, /^on: workflow_dispatch$/m);
+    assert.match(workflow, /^    if: github\.ref == 'refs\/heads\/main' && github\.actor_id == github\.repository_owner_id && github\.triggering_actor == github\.repository_owner$/m);
+    if (name === "fabric-tailnet") {
+      assert.match(workflow, /runs-on: ubuntu-24\.04\n    permissions:\n      id-token: write/);
+      assert.match(workflow, /tailscale\/github-action@[0-9a-f]{40}/);
+      assert.match(workflow, /"SHA256:\$\{digest%% \*\}" == "\$PIN"/);
+      assert.doesNotMatch(workflow, /checkout@|authkey:|oauth-secret:/);
+    }
+  }
 });

@@ -24,7 +24,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter),
     options: { ...guestOptions, cpus: { type: "string", default: "5" }, "memory-mib": { type: "string" },
-      timeout: { type: "string" }, rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
+      rounds: { type: "string", default: "5" }, out: { type: "string" }, json: { type: "boolean" },
       workload: { type: "string", default: "hash" }, tier: { type: "string" }, "job-mib": { type: "string", default: "64" },
       "output-dir": { type: "string" }, manifest: { type: "string" },
       "no-warmup": { type: "boolean" }, "max-runs": { type: "string" }, only: { type: "string" }, "batch-rounds": { type: "string" },

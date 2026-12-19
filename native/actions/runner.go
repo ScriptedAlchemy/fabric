@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,7 +27,10 @@ func (c config) command(ctx context.Context, jit string) *exec.Cmd {
 		args = append(args, "run", "--no-project", "--preset", "fleet")
 	}
 	args = append(args, "--network", "direct", "--image", c.image, "--platform", c.platform,
-		"--cpus", strconv.Itoa(c.cpus), "--memory-mib", strconv.Itoa(c.memory), "--deadline", "5m")
+		"--cpus", strconv.Itoa(c.cpus), "--memory-mib", strconv.Itoa(c.memory), "--deadline", fmt.Sprintf("%dms", c.deadline.Milliseconds()))
+	if c.timeout > 0 {
+		args = append(args, "--timeout", fmt.Sprintf("%dms", c.timeout.Milliseconds()))
+	}
 	if !c.probe {
 		args = append(args, "--stdin")
 	}
@@ -64,12 +68,14 @@ type runner struct {
 }
 
 type pool struct {
-	max, target int
-	active      map[string]*runner
-	acquire     func(context.Context, []int64) ([]int64, error)
-	jit         func(context.Context, string) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
-	remove      func(context.Context, int64) error
-	run         func(context.Context, string) error
+	max, target    int
+	repo, workflow string
+	acquired       map[int64]bool
+	active         map[string]*runner
+	acquire        func(context.Context, []int64) ([]int64, error)
+	jit            func(context.Context, string) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	remove         func(context.Context, int64) error
+	run            func(context.Context, string) error
 }
 
 func (p *pool) stop() {
@@ -114,35 +120,75 @@ func (p *pool) start(ctx context.Context) error {
 	return nil
 }
 
+func (p *pool) acquireAvailable(ctx context.Context, jobs []*scaleset.JobAvailable) error {
+	ids := make([]int64, 0, len(jobs))
+	for _, job := range jobs {
+		if p.repo != "" {
+			ref := p.repo + "/.github/workflows/" + p.workflow + "@refs/heads/main"
+			if job.EventName != "workflow_dispatch" || job.JobWorkflowRef != ref ||
+				job.OwnerName+"/"+job.RepositoryName != p.repo || job.RunnerRequestID <= 0 {
+				fmt.Fprintln(os.Stderr, "Declining job outside the trusted repository workflow on main")
+				continue
+			}
+		}
+		ids = append(ids, job.RunnerRequestID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	accepted, err := p.acquire(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if p.repo != "" {
+		for _, id := range accepted {
+			if !slices.Contains(ids, id) {
+				return errors.New("unexpected acquired request ID")
+			}
+			p.acquired[id] = true
+		}
+	}
+	return nil
+}
+
 func (p *pool) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
 	if msg == nil {
 		msg = &scaleset.RunnerScaleSetMessage{}
 	}
-	if len(msg.JobAvailableMessages) > 0 {
-		ids := make([]int64, 0, len(msg.JobAvailableMessages))
-		for _, job := range msg.JobAvailableMessages {
-			ids = append(ids, job.RunnerRequestID)
-		}
-		if _, err := p.acquire(ctx, ids); err != nil {
-			return err
+	if err := p.acquireAvailable(ctx, msg.JobAvailableMessages); err != nil {
+		return err
+	}
+	for _, job := range msg.JobAssignedMessages {
+		if p.repo != "" && !p.acquired[job.RunnerRequestID] {
+			return errors.New("GitHub assigned an unverified repository request")
 		}
 	}
 	for _, job := range msg.JobStartedMessages {
+		if p.repo != "" && !p.acquired[job.RunnerRequestID] {
+			return errors.New("GitHub started an unverified repository request")
+		}
 		if r := p.active[job.RunnerName]; r != nil {
 			r.started = true
 			fmt.Fprintf(os.Stderr, "Runner %s started job %s\n", job.RunnerName, job.JobID)
 		}
 	}
 	for _, job := range msg.JobCompletedMessages {
-		if r := p.active[job.RunnerName]; r != nil {
+		r := p.active[job.RunnerName]
+		if r != nil || p.acquired[job.RunnerRequestID] {
+			p.target = max(0, p.target-1)
+		}
+		delete(p.acquired, job.RunnerRequestID)
+		if r != nil {
 			fmt.Fprintf(os.Stderr, "Runner %s finished job %s (%s)\n", job.RunnerName, job.JobID, job.Result)
 			r.cancel()
 			<-r.done
 			delete(p.active, job.RunnerName)
-			p.target = max(0, p.target-1)
 		}
 	}
 	if msg.Statistics != nil {
+		if p.repo != "" && msg.Statistics.TotalAssignedJobs > len(p.acquired) {
+			return errors.New("assigned jobs exceed verified repository requests")
+		}
 		p.target = min(p.max, msg.Statistics.TotalAssignedJobs)
 	}
 	for name, r := range p.active {

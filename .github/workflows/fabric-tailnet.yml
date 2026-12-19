@@ -1,0 +1,33 @@
+name: Fabric tailnet check
+
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.FABRIC_TS_CLIENT_ID }}
+          audience: ${{ secrets.FABRIC_TS_AUDIENCE }}
+          tags: ${{ secrets.FABRIC_TS_TAG }}
+          log-mode: quiet
+          args: --accept-routes=false
+      - name: Verify the provider's pinned TLS key
+        shell: bash
+        env:
+          IP: ${{ secrets.FABRIC_TS_PROVIDER_IP }}
+          PIN: ${{ secrets.FABRIC_TS_PROVIDER_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$IP" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+          [[ "$PIN" =~ ^SHA256:[a-f0-9]{64}$ ]]
+          digest=$(openssl s_client -connect "$IP:42222" -tls1_3 </dev/null 2>/dev/null |
+            openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | sha256sum)
+          [[ "SHA256:${digest%% *}" == "$PIN" ]]
+          echo "The Fabric provider presented the expected key over Tailscale."

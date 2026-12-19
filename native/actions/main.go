@@ -19,10 +19,11 @@ import (
 )
 
 type config struct {
-	node, cli, repo, org, group, label, image, platform string
-	providers                                           []string
-	cpus, memory, maxRunners                            int
-	span, probe                                         bool
+	node, cli, repo, org, group, label, image, platform, workflow string
+	deadline, timeout                                             time.Duration
+	providers                                                     []string
+	cpus, memory, maxRunners                                      int
+	span, probe                                                   bool
 }
 
 func parse(args []string) (config, error) {
@@ -34,6 +35,8 @@ func parse(args []string) (config, error) {
 	f := flag.NewFlagSet("fabric actions "+args[2], flag.ContinueOnError)
 	f.StringVar(&c.image, "image", "", "trusted Docker image with start-runner")
 	f.StringVar(&c.platform, "platform", "linux/arm64", "linux/arm64 or linux/amd64")
+	f.DurationVar(&c.deadline, "deadline", 30*time.Minute, "wait for capacity and startup")
+	f.DurationVar(&c.timeout, "timeout", 0, "guest runtime, defaults to the provider limit")
 	f.IntVar(&c.cpus, "cpus", 4, "CPUs per guest")
 	f.IntVar(&c.memory, "memory-mib", 8192, "MiB per guest")
 	f.BoolVar(&c.span, "span", false, "use the first provider as origin and the second as peer")
@@ -45,7 +48,8 @@ func parse(args []string) (config, error) {
 		return nil
 	})
 	if !c.probe {
-		f.StringVar(&c.repo, "repo", "", "trusted private GitHub repository OWNER/REPO")
+		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO for manual dispatches from main")
+		f.StringVar(&c.workflow, "workflow", "", "repository workflow filename (default fabric-actions.yml)")
 		f.StringVar(&c.org, "org", "", "GitHub organization with a restricted runner group")
 		f.StringVar(&c.group, "group", "", "organization runner group")
 		f.StringVar(&c.label, "label", "", "unique scale set name starting with fabric-")
@@ -57,6 +61,10 @@ func parse(args []string) (config, error) {
 	if f.NArg() != 0 || c.image == "" || strings.ContainsAny(c.image, " \t\r\n") || strings.HasPrefix(c.image, "-") || c.cpus < 1 || c.memory < 128 ||
 		(c.platform != "linux/arm64" && c.platform != "linux/amd64") {
 		return c, errors.New("expected --image REF, a supported Linux platform and a positive guest size. See fabric help actions")
+	}
+	if c.deadline <= 0 || c.timeout < 0 || c.deadline%time.Millisecond != 0 || c.timeout%time.Millisecond != 0 ||
+		c.deadline.Milliseconds() > 2147483647 || c.timeout.Milliseconds() > 2147483647 {
+		return c, errors.New("expected a positive --deadline and a nonnegative --timeout in whole milliseconds, up to 2147483647ms")
 	}
 	if c.span {
 		if c.platform != "linux/arm64" || len(c.providers) != 2 || c.providers[0] == c.providers[1] {
@@ -72,11 +80,17 @@ func parse(args []string) (config, error) {
 		return c, errors.New("use --label fabric-NAME and --max-runners between 1 and 64")
 	}
 	if c.repo != "" {
+		if c.workflow == "" {
+			c.workflow = "fabric-actions.yml"
+		}
+		if !regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]ya?ml$`).MatchString(c.workflow) {
+			return c, errors.New("--workflow needs a filename in .github/workflows")
+		}
 		if c.org != "" || c.group != "" || !regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$`).MatchString(c.repo) || strings.HasPrefix(strings.ToLower(c.repo), "enterprises/") {
 			return c, errors.New("use --repo OWNER/REPO alone or --org NAME --group GROUP")
 		}
-	} else if !regexp.MustCompile(`^[A-Za-z0-9-]+$`).MatchString(c.org) || strings.TrimSpace(c.group) == "" || strings.EqualFold(c.group, "default") {
-		return c, errors.New("use --repo OWNER/REPO for a trusted repository or --org NAME with a restricted --group")
+	} else if c.workflow != "" || !regexp.MustCompile(`^[A-Za-z0-9-]+$`).MatchString(c.org) || strings.TrimSpace(c.group) == "" || strings.EqualFold(c.group, "default") {
+		return c, errors.New("use --repo OWNER/REPO with an optional --workflow FILE or --org NAME with a restricted --group")
 	}
 	return c, nil
 }
@@ -143,7 +157,10 @@ func serve(ctx context.Context, c config) (result error) {
 	if err != nil {
 		return err
 	}
-	pool := &pool{max: c.maxRunners, active: make(map[string]*runner), acquire: session.AcquireJobs, run: c.run, remove: api.RemoveRunner,
+	pool := &pool{
+		max: c.maxRunners, active: make(map[string]*runner),
+		repo: c.repo, workflow: c.workflow, acquired: make(map[int64]bool),
+		acquire: session.AcquireJobs, run: c.run, remove: api.RemoveRunner,
 		jit: func(ctx context.Context, name string) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
 			return api.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{
 				Name: name, WorkFolder: "/tmp/fabric-actions-work",

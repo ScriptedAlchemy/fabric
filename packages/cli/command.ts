@@ -74,8 +74,8 @@ Explore
 `;
 
 const synopsis = `Usage
-  fabric actions start (--repo OWNER/REPO | --org ORG --group GROUP) --label fabric-NAME --image REF [--max-runners N] [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N]
-  fabric actions probe --image REF [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N]
+  fabric actions start (--repo OWNER/REPO [--workflow FILE] | --org ORG --group GROUP) --label fabric-NAME --image REF [--max-runners N] [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N] [--deadline DURATION] [--timeout DURATION]
+  fabric actions probe --image REF [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N] [--deadline DURATION] [--timeout DURATION]
   fabric build [--wasm] [--json] [TASK_FILE ...]
   fabric tasks [--pin PUBLISHER@DIGEST] [--from NAME] [--json]
   fabric call TASK [--pin PUBLISHER@DIGEST] [--from NAME] [--project DIR | --workspace NAME] [--dry-run [--json]] [-- ARG ...]
@@ -111,7 +111,7 @@ ${environmentUsage}
   fabric explain JOB|last [--json]
   fabric cancel JOB [--json]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
-  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] [--timeout DURATION] -- COMMAND [ARG ...]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]
   fabric doctor
@@ -127,7 +127,7 @@ ${serviceUsage}
   fabric --help`;
 
 const guides: Record<string, string> = {
-  actions: "Experimental GitHub Actions scale set for trusted workflows. Install the optional fabric-actions helper in FABRIC_HOME/bin. Probe boots the runner without registering with GitHub. Start reads FABRIC_ACTIONS_CLIENT_ID, FABRIC_ACTIONS_INSTALLATION_ID and FABRIC_ACTIONS_KEY_FILE. Guests have direct network access. Use --span with two ARM64 providers, origin first.",
+  actions: "Experimental GitHub Actions scale set for trusted workflows. Install the optional fabric-actions helper in FABRIC_HOME/bin. Probe boots the runner without registering with GitHub. Start reads FABRIC_ACTIONS_CLIENT_ID, FABRIC_ACTIONS_INSTALLATION_ID and FABRIC_ACTIONS_KEY_FILE. Guests have direct network access. Repository mode accepts manual runs of fabric-actions.yml on main by default. Use --span with two ARM64 providers, origin first. --deadline defaults to 30m for startup. Without --timeout each guest uses its provider runtime limit.",
   bazel: "Serve Bazel remote execution on an absolute socket path in a private directory. Only trusted local clients should have access. The action cache lasts until shutdown.",
   build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
   tasks: "List static task metadata from enrolled providers without executing task JavaScript. Supply a trusted release pin via --pin or FABRIC_PIN.",
@@ -212,6 +212,7 @@ shared and writable. While it does, the same mmap on another member fails with E
 reports as "disk I/O error" until the first member has closed the database.
 --stdin forwards input. --record writes the process records as JSON Lines.
 --deadline bounds startup, including waiting for admission and a hello from every member.
+--timeout limits each member from admission. Each provider also enforces its --max-runtime.
 Networking defaults to isolated. --network direct uses networks accessible to each member's host; a native member gets a NAT interface, default route and resolver.
 Every selected Span provider must opt in with --allow-guest-network and advertise direct networking; otherwise the span refuses before reserving a member, allocating a work disk or booting a guest.
 Batch files accept guest shell commands or JSON objects, one job per line.

@@ -16,7 +16,7 @@ func TestScopeAndPlacement(t *testing.T) {
 	for _, flags := range []string{
 		"", "--repo ../repo", "--repo enterprises/name", "--org org", "--org org --group DEFAULT",
 		"--repo a/b --org org --group team", "--repo a/b --label self-hosted", "--repo a/b --max-runners 0",
-		"--repo a/b --span", "--repo a/b --provider a --provider b",
+		"--repo a/b --workflow ../ci.yml", "--repo a/b --deadline 0s", "--repo a/b --timeout -1h", "--repo a/b --span", "--repo a/b --provider a --provider b",
 		"--repo a/b --span --provider a --provider a", "--repo a/b --span --provider a --provider b --platform linux/amd64",
 	} {
 		if _, err := parse(append(start, strings.Fields(flags)...)); err == nil {
@@ -44,7 +44,7 @@ func TestFabricCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := c.command(t.Context(), "secret")
-		want := "node cli " + test.placement + " --network direct --image runner --platform linux/arm64 --cpus 4 --memory-mib 8192 --deadline 5m " + test.suffix
+		want := "node cli " + test.placement + " --network direct --image runner --platform linux/arm64 --cpus 4 --memory-mib 8192 --deadline 1800000ms " + test.suffix
 		if strings.Join(cmd.Args, " ") != want || strings.Contains(strings.Join(cmd.Environ(), " "), "secret") || !slices.Contains(cmd.Env, "FABRIC_HOME=/private/fleet") {
 			t.Fatal("unexpected placement, arguments or credential forwarding")
 		}
@@ -139,5 +139,60 @@ func TestNoLaunchAfterAcquireOrJITError(t *testing.T) {
 	msg.JobAvailableMessages = nil
 	if err := p.Scale(t.Context(), msg); err == nil || len(p.active) != 0 {
 		t.Fatal("accepted invalid JIT config")
+	}
+}
+
+func TestLongJobAndAdmissionBudgets(t *testing.T) {
+	for _, placement := range []string{"", "--span --provider one --provider two"} {
+		c, err := parse(strings.Fields("node cli start --repo a/b --label fabric-ci --image runner --timeout 8h --deadline 45m " + placement))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := c.command(t.Context(), "jit").Args
+		if !strings.Contains(strings.Join(args, " "), "--deadline 2700000ms --timeout 28800000ms --stdin") {
+			t.Fatalf("missing independent startup and guest budgets: %v", args)
+		}
+	}
+}
+
+func TestRepositoryAcquiresOnlyManualRunsOfTheTrustedWorkflowOnMain(t *testing.T) {
+	p := pool{
+		repo: "a/b", workflow: "fabric-actions.yml", acquired: make(map[int64]bool),
+		max: 1, active: make(map[string]*runner),
+		acquire: func(_ context.Context, ids []int64) ([]int64, error) {
+			if !slices.Equal(ids, []int64{7}) {
+				t.Fatalf("untrusted request in %v", ids)
+			}
+			return ids, nil
+		},
+	}
+	const ref = "a/b/.github/workflows/fabric-actions.yml@refs/heads/main"
+	job := func(id int64, owner, event, workflow string) *scaleset.JobAvailable {
+		return &scaleset.JobAvailable{JobMessageBase: scaleset.JobMessageBase{
+			RunnerRequestID: id, OwnerName: owner, RepositoryName: "b", EventName: event, JobWorkflowRef: workflow,
+		}}
+	}
+	err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{JobAvailableMessages: []*scaleset.JobAvailable{
+		job(1, "a", "pull_request", ref), job(2, "a", "pull_request_target", ref),
+		job(3, "fork", "workflow_dispatch", ref), job(4, "a", "workflow_dispatch", ref+"-branch"),
+		job(5, "a", "workflow_dispatch", ""), job(6, "a", "workflow_dispatch", strings.Replace(ref, "fabric-actions", "other", 1)),
+		job(7, "a", "workflow_dispatch", ref),
+	}})
+	if err != nil || len(p.acquired) != 1 || !p.acquired[7] {
+		t.Fatalf("unexpected acquisition: %v %v", p.acquired, err)
+	}
+	if err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{JobAssignedMessages: []*scaleset.JobAssigned{
+		{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 6}},
+	}}); err == nil {
+		t.Fatal("accepted assignment for a different request")
+	}
+	err = p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{
+		{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 7}},
+	}})
+	if err != nil || len(p.acquired) != 0 {
+		t.Fatal("kept completed authorization")
+	}
+	if err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}); err == nil {
+		t.Fatal("started on unverified assignment count")
 	}
 }
