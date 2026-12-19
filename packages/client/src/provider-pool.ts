@@ -30,6 +30,7 @@ interface Reservation {
   provider: ProviderId;
   cpus: number;
   memoryMiB: number;
+  headroomMiB?: number;
   accepted: boolean;
   preparingRoot?: boolean;
 }
@@ -152,7 +153,7 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
     if (refused) return { why: refused };
   }
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
-  const workingSet = guestWorkingSetMiB(memoryMiB);
+  const workingSet = job.root && job.memoryMiB !== undefined ? memoryMiB : guestWorkingSetMiB(memoryMiB);
   if (memoryMiB > offer.freeGuestBudgetMiB) {
     return { why: `${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget` };
   }
@@ -163,11 +164,11 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
       `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${workingSet} MiB`,
   ].filter(reason => typeof reason === "string");
   if (short.length) return { why: short.join(", ") };
-  return { cpus, memoryMiB };
+  return { cpus, memoryMiB, headroomMiB: workingSet };
 }
 
 export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderView[],
-  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
+  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot" | "headroomMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const ranked = providers.flatMap(view => {
     const { id } = view.capabilities;
@@ -177,7 +178,7 @@ export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderVi
     const offer = reservations.reduce((offer, job) => {
       const freeGuestBudgetMiB = offer.freeGuestBudgetMiB - job.memoryMiB;
       return { ...offer, freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus,
-        freeMemoryMiB: Math.min(freeGuestBudgetMiB, offer.freeMemoryMiB - guestWorkingSetMiB(job.memoryMiB)),
+        freeMemoryMiB: Math.min(freeGuestBudgetMiB, offer.freeMemoryMiB - (job.headroomMiB ?? guestWorkingSetMiB(job.memoryMiB))),
         freeGuestBudgetMiB,
       };
     }, view.offer);
@@ -520,8 +521,8 @@ export class EnrolledProviderPool {
               })();
               const placement = admission ? turn?.placement : place(coolingDown);
               if (!placement) continue;
-              const { view, offer, cpus, memoryMiB } = placement;
-              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false,
+              const { view, offer, cpus, memoryMiB, headroomMiB } = placement;
+              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, headroomMiB, accepted: false,
                 preparingRoot: work.job.root !== undefined && !holdsRoot(work.job, offer) };
               pending.delete(index);
               reservations.push(reservation);

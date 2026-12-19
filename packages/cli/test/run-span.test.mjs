@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
-import { vitestMembers } from "../src/fleet.ts";
+import { distributedMembers } from "../src/fleet.ts";
 import { parseRunArgs, vitestHistory } from "../src/run.ts";
 import { UsageError } from "../src/usage.ts";
 
@@ -56,8 +56,8 @@ test("--span keeps only ready native members with room, including a too-small Ma
   const wasm = member("wasm", 65536);
   wasm.capabilities.backends = providerCapabilities.backends;
   const size = { cpus: 4, memoryMiB: 16384 };
-  assert.deepEqual(vitestMembers([mac, gb10b, wasm, gb10a], size).map(view => view.capabilities.name), ["gb10-a", "gb10-b"]);
-  assert.throws(() => vitestMembers([mac, gb10a], size), /1 of 2 qualify; mac cannot admit it now/);
+  assert.deepEqual(distributedMembers([mac, gb10b, wasm, gb10a], size, "native-vm", undefined, "--span").map(view => view.capabilities.name), ["gb10-a", "gb10-b"]);
+  assert.throws(() => distributedMembers([mac, gb10a], size, "native-vm", undefined, "--span"), /1 of 2 qualify; mac cannot admit it now/);
 });
 
 test("--span discards stale timings after a failed matching workload", () => {
@@ -70,4 +70,25 @@ test("--span discards stale timings after a failed matching workload", () => {
   assert.deepEqual(vitestHistory(jobs.slice(1), "w"), timings(["new.test.ts"]));
   assert.deepEqual(vitestHistory([job("w", "succeeded", 50), ...jobs], "w"), []);
   assert.deepEqual(vitestHistory(jobs, "none"), []);
+});
+
+test("distributed roots skip busy, short and unstaged members before exporting the project", () => {
+  const args = parseRunArgs(["--project", ".", "--distributed", "--requires", "host=linux", "--memory-mib", "16384", "--root", "dev.tar", "--", "sh"]);
+  assert.equal(args.needs.platform, "linux");
+  assert.equal(args.distributed, true);
+  const size = { cpus: 4, memoryMiB: 16384 };
+  const root = { sha256: digest, archiveBytes: 2048, imageBytes: 4096 };
+  const member = (name, patch = {}) => ({
+    state: "ready", capabilities: { ...providerCapabilities, name, backends: [nativeBackend],
+      limits: { ...providerCapabilities.limits, maxGuestMemoryMiB: 32768 } },
+    offer: { ...offer, freeMemoryMiB: 16384, freeGuestBudgetMiB: 32768,
+      roots: { cached: [digest], stagingBytes: 0 }, ...patch },
+  });
+  const a = member("alpha");
+  const b = member("beta", { roots: { cached: [], stagingBytes: 6144 } });
+  const short = member("short", { freeMemoryMiB: 16383 });
+  const select = ready => distributedMembers(ready, size, "native-vm", root);
+  assert.deepEqual(select([short, b, member("busy", { freeSlots: 0 }), member("cpu", { freeCores: 3 }),
+    member("reserved", { freeGuestBudgetMiB: 8192 }), member("disk", { roots: { cached: [], stagingBytes: 6143 } }), a]), [a, b]);
+  assert.throws(() => select([short, b]), /--distributed needs two ready providers.*short cannot admit/);
 });

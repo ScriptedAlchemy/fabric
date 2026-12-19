@@ -1,6 +1,6 @@
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { guestPlatform } from "@fabric/contract";
-import type { GuestArchitecture, ProviderView, ReadyProviderView } from "@fabric/contract";
+import type { GuestArchitecture, GuestJob, GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { GuestSize } from "./local.ts";
 import type { Job } from "./jobs.ts";
@@ -71,18 +71,18 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
   };
 }
 
-export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, native: boolean) {
+export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot) {
   return views.filter((view): view is ReadyProviderView => {
     if (view.state !== "ready") return false;
     const { architecture, backends } = view.capabilities;
-    const canBootNative = architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
+    const canBootNative = required !== "wasm" && architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
     const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
-    if (native && (!canBootNative || !view.offer.roots || memory < nativeVmMinimumMiB)) return false;
+    if (required === "native-vm" && (!canBootNative || !view.offer.roots || memory < nativeVmMinimumMiB)) return false;
     // An unpinned ARM64 member uses native admission unless the guest is too small.
     if (canBootNative && memory >= nativeVmMinimumMiB && view.capabilities.nativeAdmissionRefusal) return false;
-    const backend = native ? "native-vm" : canBootNative ? undefined : "wasm";
+    const backend = canBootNative ? required : "wasm";
     return !!placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],
-      ...size, ...(backend && { backend }) }, [view]);
+      ...size, ...(backend && { backend }), ...(root && { root }) }, [view]);
   }).sort((a, b) => a.capabilities.name.localeCompare(b.capabilities.name) || a.capabilities.id.localeCompare(b.capabilities.id));
 }
 
@@ -98,7 +98,7 @@ export async function automaticPlacement(
   }
   const views = await providers();
   if (!views) return { reason: "No local provider. Running locally. Use fabric init to start a fleet." };
-  const eligible = eligibleMembers(views, size, native);
+  const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined);
   if (eligible.length < 2) {
     return { reason: `Only ${eligible.length} of ${views.length} providers can admit this guest now. Running locally. See fabric status.` };
   }
@@ -131,7 +131,7 @@ export async function automaticProjectPlacement(jobs: readonly Job[], workload: 
   const views = await providers();
   if (!views) return local("No local provider. Use fabric init to start a fleet.");
   if (allowSpan && choice.distributed && (!native || architecture === undefined || architecture === "arm64")) {
-    const eligible = eligibleMembers(views, size, native);
+    const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined);
     const actual = choose(eligible.length);
     if (eligible.length >= 2 && actual.distributed) return { mode: "span" as const, ...spanPlacement(eligible, actual) };
   }

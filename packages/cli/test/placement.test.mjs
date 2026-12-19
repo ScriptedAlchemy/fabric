@@ -228,15 +228,15 @@ test("automatic placement selects only providers that can admit the guest", () =
   const fleet = [provider("beta"), provider("delta", { freeSlots: 0 }), provider("alpha"),
     provider("charlie", { freeMemoryMiB: 1 }), provider("echo", { freeCores: 1 }), { state: "unreachable" }];
   const size = { cpus: 2, memoryMiB: 512 };
-  assert.deepEqual(eligibleMembers(fleet, size, false).map(view => view.capabilities.name), ["alpha", "beta"]);
-  assert.deepEqual(eligibleMembers(fleet, size, true), []);
-  assert.deepEqual(eligibleMembers(fleet, { memoryMiB: 4096 }, false), []);
+  assert.deepEqual(eligibleMembers(fleet, size).map(view => view.capabilities.name), ["alpha", "beta"]);
+  assert.deepEqual(eligibleMembers(fleet, size, "native-vm"), []);
+  assert.deepEqual(eligibleMembers(fleet, { memoryMiB: 4096 }), []);
   const blocked = provider("bravo");
   blocked.capabilities.backends = [...providerCapabilities.backends, nativeBackend];
-  assert.deepEqual(eligibleMembers([blocked], size, false), [blocked]);
+  assert.deepEqual(eligibleMembers([blocked], size), [blocked]);
   blocked.capabilities.nativeAdmissionRefusal = "Cannot allocate work disks.";
-  assert.deepEqual(eligibleMembers([blocked], size, false), []);
-  assert.deepEqual(eligibleMembers([blocked], { memoryMiB: 96 }, false), [blocked]);
+  assert.deepEqual(eligibleMembers([blocked], size), []);
+  assert.deepEqual(eligibleMembers([blocked], { memoryMiB: 96 }), [blocked]);
 });
 
 test("provider CPU use compares counters between offers and omits unavailable samples", () => {

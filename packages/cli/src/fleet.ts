@@ -358,11 +358,12 @@ export function recordSpanResult(tracking: Pick<JobContext, "update" | "exited">
   return { receipt, failure, status, distribution: summary.distribution };
 }
 
-export function vitestMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"]) {
-  const eligible = eligibleMembers(ready, size, true);
+export function distributedMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"],
+  backend: GuestJob["backend"], root?: GuestRoot, flag = "--distributed") {
+  const eligible = eligibleMembers(ready, size, backend, root);
   if (eligible.length >= 2) return eligible;
   const excluded = ready.filter(view => !eligible.includes(view)).map(view => view.capabilities.name);
-  throw new UsageError(`--span needs two ready native providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
+  throw new UsageError(`${flag} needs two ready providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
     `${excluded.length ? `; ${excluded.join(", ")} cannot admit it now` : ""}. Check fabric status.`);
 }
 
@@ -384,12 +385,12 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   if (network === "direct") {
-    const explicit = !!(target || distributed || members);
+    const explicit = !!(target || members);
     selected = selectDirectNetworkingProviders(selected ?? [], network, explicit,
       target ? `provider ${target}` : "the selected Span members");
     if (!explicit) allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
-  if (vitest) selected = vitestMembers(selected!, requested.size);
+  const spanBackend = roots || vitest ? "native-vm" : needs?.backend;
   if (distributed && selected!.length < 2) throw new UsageError("--distributed needs two ready providers. Check fabric status.");
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
@@ -399,6 +400,9 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
+  if (distributed && !members) {
+    selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, vitest ? "--span" : "--distributed");
+  }
   if (cacheEnv) {
     const arch = architecture ?? needs?.architecture;
     const armOnly = distributed || needs?.backend === "wasm" || selected?.every(view => view.capabilities.architecture === "arm64");
@@ -413,7 +417,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
-    const backend = roots || vitest ? "native-vm" : undefined;
+    const backend = spanBackend;
     const binaries = await span.prepareSpanMembers(selected, backend);
     const guest = spanGuest(request, selected);
     tracking.update({ placement: providers.map(provider => provider.name).join(", ") });

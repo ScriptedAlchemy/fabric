@@ -6,6 +6,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 
 | Rule | Enforced by |
 |---|---|
+| Unpinned distributed runs select only members with capacity before publishing the project. An explicitly sized root needs the full requested memory in the live offer, including pending reservations. | `packages/cli/test/run-span.test.mjs` and `test/fleet-root.test.mjs`. |
 | Automatic placement ignores timings without a verified receipt, compares Span widths separately and explores on later invocations only. | `packages/cli/test/placement.test.mjs` and `packages/cli/test/span-width.test.mjs`. |
 | Bazel actions run in enrolled guests with private workspaces. The cache serves only successful results with available outputs. | `test/bazel-agent.test.mjs`, `test/packed-cli.test.mjs` and `scripts/bazel-smoke.mjs`. |
 | Only explicit `run --span` splits independent Vitest tests. Live projects stay read-only, each shard has private scratch, and verified case timings require the same test source. Missing coverage or failed work never trains a split or triggers replay. | `packages/cli/test/run-span.test.mjs`, `packages/cli/test/vitest-guest.test.mjs`, `packages/cli/test/vitest-plan.test.mjs`, `packages/cli/test/vitest-report.test.mjs` and `packages/cli/test/vitest-run.test.mjs`. |
