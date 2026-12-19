@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { stageMacAssets } from "../scripts/mac-assets.mjs";
+import { nativeSourceDigest } from "../scripts/native-image-check.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -244,11 +245,12 @@ test("Mac previews require the matching guest sources, intact binaries and produ
   mkdirSync(image, { recursive: true });
   mkdirSync(dirname(join(native, helper)), { recursive: true });
   writeFileSync(join(native, helper), "signed");
-  writeFileSync(join(native, "manifest.json"), JSON.stringify({
-    "darwin-arm64": { "unkernel-vz": { file: "unkernel-vz", sha256: hash("signed") } },
+  const saveHelper = source => writeFileSync(join(native, "manifest.json"), JSON.stringify({
+    "darwin-arm64": { "unkernel-vz": { file: "unkernel-vz", sha256: hash("signed"), source } },
   }));
   writeFileSync(join(assets, "NOTICES.txt"), "notices");
   stageNativeSetup(stage);
+  saveHelper(nativeSourceDigest(join(stage, "setup/native/vz")));
   const source = join(stage, "setup/native/vm-image");
   const sources = {};
   for (const file of readdirSync(source, { recursive: true })) {
@@ -272,6 +274,17 @@ test("Mac previews require the matching guest sources, intact binaries and produ
   save({});
   stageMacAssets(stage, assets);
   assert.ok(statSync(join(stage, "remote/node/native", helper)).mode & 0o100);
+  // The helper's test files are not build inputs and never reach the package.
+  writeFileSync(join(stage, "setup/native/vz/network/extra_test.go"), "package main");
+  stageMacAssets(stage, assets);
+  const swift = join(stage, "setup/native/vz/unkernel-vz.swift");
+  const original = readFileSync(swift);
+  writeFileSync(swift, "// changed launcher");
+  assert.throws(() => stageMacAssets(stage, assets), /built from other sources than native\/vz/);
+  writeFileSync(swift, original);
+  saveHelper(undefined);
+  assert.throws(() => stageMacAssets(stage, assets), /built from other sources than native\/vz/);
+  saveHelper(nativeSourceDigest(join(stage, "setup/native/vz")));
   checkPackagePaths(stage);
   writeFileSync(join(stage, "setup/build/native-vm/arm64/initramfs.cpio.gz"), gzipSync(defaults + "192.168.0.20"));
   assert.throws(() => checkPackagePaths(stage), /Machine-specific/);

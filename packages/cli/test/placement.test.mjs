@@ -1,12 +1,19 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { control as fleetBoundary } from "./support/fleet-image-boundaries.mjs";
 import { digest, nativeBackend, offer, providerCapabilities, publisherId } from "../../contract/test/fixtures.ts";
-import { automaticPlacement, automaticProjectPlacement, eligibleMembers } from "../src/placement.ts";
+import { assertMembersBoot, automaticPlacement, automaticProjectPlacement, eligibleMembers } from "../src/placement.ts";
 import { hostCpuSampler } from "../src/host-cpu.ts";
 import { jobHighlights, localBaseline, refusalSummary, summarizeSpan } from "../src/job-summary.ts";
 import { spanFailure, spanGuest } from "../src/fleet.ts";
 import { capacitySummary, discoverCommand, machineStatus, publishedCapabilitySummary } from "../src/status.ts";
+import { UsageError } from "../src/usage.ts";
+import { parseRunArgs } from "../src/run.ts";
 
 test("status separates offered cores, per-guest limits and admission failures", () => {
   const capabilities = { ...providerCapabilities, limits: { ...providerCapabilities.limits, cores: 16 },
@@ -264,4 +271,150 @@ test("provider CPU use compares counters between offers and omits unavailable sa
   assert.equal(sample(), 0);
   clock = 3000;
   assert.equal(sample(), undefined);
+});
+
+// `fabric run --distributed` through the real runFleet selection. A private copy of fleet.ts sees the existing stand-in
+// enrollment, a project export that records its providers, and the real span.ts whose member preparation records
+// the providers it would dispatch to. Nothing boots and nothing is exported.
+const distributedRun = await (async () => {
+  const record = globalThis.fabricDirectSelection = { published: [], dispatched: [] };
+  const stub = source => "data:text/javascript," + encodeURIComponent(source);
+  const span = new URL("../src/span.ts", import.meta.url).href;
+  const project = stub(`export async function projectExport(home, directory, providers, name, id, mode = "rw") {
+    globalThis.fabricDirectSelection.published.push([...providers]);
+    return { mount: { export: name, at: "/workspace", mode }, async [Symbol.asyncDispose]() {} };
+  }`);
+  const members = stub(`export * from ${JSON.stringify(span)};
+  export async function prepareSpanMembers(selected) {
+    globalThis.fabricDirectSelection.dispatched.push(selected.map(view => view.capabilities.id));
+    throw Object.assign(new Error("dispatch recorded"), { dispatchRecorded: true });
+  }`);
+  const boundaries = new URL("./support/fleet-image-boundaries.mjs", import.meta.url).href;
+  const redirect = new Map([["./enrollment.ts", boundaries], ["@fabric/guest/rdma", boundaries], ["./project.ts", project], ["./span.ts", members]]);
+  // fleet.ts imports span.ts when it runs, so the hook stays registered. It matches only this private copy.
+  registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith("/cli/src/fleet.ts?direct-selection") && redirect.has(specifier)) {
+      return { url: redirect.get(specifier), shortCircuit: true };
+    }
+    return next(specifier, context);
+  } });
+  const { runFleet } = await import("../src/fleet.ts?direct-selection");
+  return async (t, views, { memoryMiB, members, needs, cpus = 1, network = "direct" } = {}) => {
+    const home = await mkdtemp(join(tmpdir(), "fabric-direct-selection-"));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    // The options `fabric run --distributed` hands to runFleet. A Span list and requirements come from fabric.ts.
+    const args = parseRunArgs(["--distributed", "--project", home, ...(network ? ["--network", network] : []), "--cpus", String(cpus),
+      ...(memoryMiB === undefined ? [] : ["--memory-mib", String(memoryMiB)]), "--", "sh", "-c", "true"]);
+    assert.equal(args.preset, "fleet");
+    assert.equal(args.span, false);
+    record.published = [];
+    record.dispatched = [];
+    fleetBoundary.views = views;
+    fleetBoundary.jobs = [];
+    const settled = await runFleet(args.request, undefined, undefined, {
+      signal: t.signal, stdout() {}, stderr() {}, report() {},
+    }, { home, mounts: [], deadlineMs: 60_000, project: args.project, target: undefined, distributed: args.distributed, stdin: false,
+      ...(members && { members }), ...(needs && { needs }),
+      job: { id: "direct-selection", update() {}, exited() { assert.fail("No member may run"); } } }).then(
+      status => ({ status }), error => ({ error }));
+    assert.deepEqual(fleetBoundary.jobs, [], "no fleet job is scheduled outside the Span");
+    return { ...settled, published: record.published, dispatched: record.dispatched };
+  };
+})();
+
+const directMember = (letter, name, patch = {}) => {
+  const id = "SHA256:" + letter.repeat(64);
+  return { state: "ready",
+    capabilities: { ...providerCapabilities, id, name, architecture: "arm64", backends: [providerCapabilities.backends[0], nativeBackend],
+      unavailable: [], directNetworking: true, limits: { ...providerCapabilities.limits, maxGuestMemoryMiB: 16384 }, ...patch },
+    offer: { ...offer, provider: id, freeCores: 12, freeSlots: 4, freeMemoryMiB: 32768, freeGuestBudgetMiB: 32768 } };
+};
+const nativeDirect = directMember("a", "alpha");
+const wasmDirectOnly = directMember("b", "beta", { nativeNetworkRefusal: "The installed helper has no direct networking support" });
+const secondNativeDirect = directMember("c", "gamma");
+const ids = (...views) => views.map(view => view.capabilities.id);
+
+test("run --distributed with a 4096 MiB direct guest publishes no project and dispatches no member when only one peer can run it", async t => {
+  // beta consents to direct networking, but its native launcher cannot provide it and a Wasm guest takes at most 2048 MiB.
+  const { error, published, dispatched } = await distributedRun(t, [wasmDirectOnly, nativeDirect], { memoryMiB: 4096 });
+  assert.ok(error, "the run must be refused before it starts");
+  assert.ok(error instanceof UsageError, error.stack);
+  assert.match(error.message, /--distributed needs two ready providers/);
+  assert.match(error.message, /1 of 2 qualify/);
+  assert.match(error.message, /beta cannot admit it/);
+  assert.deepEqual(published, [], "the project is not published to any provider");
+  assert.deepEqual(dispatched, [], "no Span member is prepared or dispatched");
+});
+
+test("run --distributed with a 4096 MiB direct guest selects, publishes to and dispatches only peers with native direct networking", async t => {
+  const { error, published, dispatched } = await distributedRun(t, [wasmDirectOnly, secondNativeDirect, nativeDirect], { memoryMiB: 4096 });
+  assert.equal(error?.dispatchRecorded, true, error?.stack);
+  assert.deepEqual(published, [ids(nativeDirect, secondNativeDirect)]);
+  assert.deepEqual(dispatched, [ids(nativeDirect, secondNativeDirect)]);
+});
+
+test("run --distributed keeps a Wasm-sized direct guest eligible on a peer that falls back to Wasm", async t => {
+  const { error, published, dispatched } = await distributedRun(t, [wasmDirectOnly, nativeDirect], { memoryMiB: 2048 });
+  assert.equal(error?.dispatchRecorded, true, error?.stack);
+  assert.deepEqual(published, [ids(nativeDirect, wasmDirectOnly)]);
+  assert.deepEqual(dispatched, [ids(nativeDirect, wasmDirectOnly)]);
+});
+
+test("run --distributed refuses explicit native-only direct guests on a peer without native direct networking before publication", async t => {
+  const native = { terms: ["native"], backend: "native-vm" };
+  const required = await distributedRun(t, [wasmDirectOnly, nativeDirect], { memoryMiB: 2048, needs: native });
+  assert.ok(required.error instanceof UsageError, required.error?.stack);
+  assert.match(required.error.message, /--distributed needs two ready providers/);
+  const listed = await distributedRun(t, [wasmDirectOnly, nativeDirect], { memoryMiB: 2048, needs: native, members: ["alpha", "beta"] });
+  assert.ok(listed.error instanceof UsageError, listed.error?.stack);
+  assert.match(listed.error.message, /beta: The installed helper has no direct networking support/);
+  // A 4096 MiB direct guest is native-only by size. An explicit Span list needs every listed provider to run it.
+  const sized = await distributedRun(t, [wasmDirectOnly, nativeDirect], { memoryMiB: 4096, members: ["alpha", "beta"] });
+  assert.ok(sized.error instanceof UsageError, sized.error?.stack);
+  assert.match(sized.error.message, /beta/);
+  for (const run of [required, listed, sized]) {
+    assert.deepEqual(run.published, []);
+    assert.deepEqual(run.dispatched, []);
+  }
+});
+
+// An explicit rootless Span list with no --memory-mib sends every member the smallest member limit, capped at the Wasm
+// maximum. The preflight must judge each member at that common size, not at its own limit.
+const smallBudget = directMember("d", "small", { backends: [providerCapabilities.backends[0]],
+  limits: { ...providerCapabilities.limits, maxGuestMemoryMiB: 96 } });
+const diskRefused = directMember("e", "big", { nativeAdmissionRefusal: "Work disks need ext4 or XFS on Linux" });
+
+test("run --distributed with an explicit list and no memory size judges members at the common 96 MiB guest", async t => {
+  // small has a 96 MiB budget, so every member gets 96 MiB. big boots that in Wasm and never needs its refused work disk.
+  assert.equal(spanGuest({ command: ["sh"], size: {} }, [diskRefused, smallBudget]).size.memoryMiB, 96);
+  const { error, published, dispatched } = await distributedRun(t, [diskRefused, smallBudget], { network: undefined, members: ["big", "small"] });
+  assert.equal(error?.dispatchRecorded, true, error?.stack);
+  assert.deepEqual(published, [ids(diskRefused, smallBudget)]);
+  assert.deepEqual(dispatched, [ids(diskRefused, smallBudget)]);
+  // An explicit size keeps the per-member check: a 2048 MiB guest would boot native on big, which cannot make its disk.
+  const sized = await distributedRun(t, [diskRefused, smallBudget], { network: undefined, members: ["big", "small"], memoryMiB: 2048 });
+  assert.ok(sized.error instanceof UsageError, sized.error?.stack);
+  assert.match(sized.error.message, /small allows at most 96 MiB per guest/);
+  assert.match(sized.error.message, /big: Work disks need ext4 or XFS on Linux/);
+  assert.deepEqual(sized.published, []);
+  assert.deepEqual(sized.dispatched, []);
+});
+
+test("run --distributed refuses an explicit list whose CPU count cannot fit the common Wasm size before publication", async t => {
+  // narrow boots its 160 MiB share natively. wide runs only Wasm, and 160 MiB leaves room for 14 vCPUs of CPU state.
+  const cores = { ...providerCapabilities.limits, cores: 16 };
+  const narrow = directMember("f", "narrow", { limits: { ...cores, maxGuestMemoryMiB: 160 } });
+  const wide = directMember("g", "wide", { backends: [providerCapabilities.backends[0]], limits: { ...cores, maxGuestMemoryMiB: 16384 } });
+  const { error, published, dispatched } = await distributedRun(t, [narrow, wide], { network: undefined, members: ["narrow", "wide"], cpus: 16 });
+  assert.ok(error instanceof UsageError, error?.stack);
+  assert.match(error.message, /wide runs this Span member in Wasm\. A 16-vCPU Wasm guest .* 160 MiB leaves room for at most 14 vCPUs/);
+  assert.doesNotMatch(error.message, /narrow/);
+  assert.deepEqual(published, []);
+  assert.deepEqual(dispatched, []);
+});
+
+test("a rooted Span list with no memory size keeps judging each member at its own default", () => {
+  // A rooted member uses its provider default, so big still needs its native work disk.
+  assert.throws(() => assertMembersBoot([diskRefused, smallBudget], {}, "native-vm", undefined, true),
+    error => error instanceof UsageError && /big: Work disks need ext4 or XFS on Linux/.test(error.message));
 });

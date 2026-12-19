@@ -22,6 +22,7 @@ import { openSpan } from "../packages/cli/src/span-open.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { buildLockProof, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { jobReceipt } from "./job-receipt.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const lockProofAvailable = !spanBuildUnavailable();
@@ -131,7 +132,7 @@ for (const backend of ["wasm", "native-vm"]) {
     const { stdout, stderr } = await fleet.run(["run", "--preset", "fleet", "--cpus", "1", "--memory-mib", "256",
       "--mount", `inputs-v2@${next}:/inputs`, "--", "cat", "/inputs/first", "/inputs/later"]);
     assert.equal(stdout, "first-v2\nlater-v2\n");
-    const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr)?.[1] ?? assert.fail(stderr));
+    const receipt = jobReceipt(fleet.home, stderr);
     assert.deepEqual(receipt.mounts, [{ export: "inputs-v2", at: "/inputs", mode: "ro", snapshot: next }]);
   });
 }

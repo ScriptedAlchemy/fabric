@@ -13,14 +13,16 @@ import { maxGrantTtlMs } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { describe, openFleet, prepareFleetGuest, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
+import { assertMembersBoot } from "./placement.ts";
 import type { GuestRequest } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
-import { guestOptions, parseGuestArguments } from "./run.ts";
+import { guestOptions, parseGuestArguments, runReporter } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
-import { parseNetworkOption, UsageError } from "./usage.ts";
+import { parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 type Backend = NonNullable<GuestJob["backend"]>;
 
@@ -72,12 +74,7 @@ export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: 
   if (pool.registry.discoveryTimedOut && (!ready.length || names.some(name => !ready.some(matchesName(name))))) {
     ready = await probe();
   }
-  const matching = (name: string) => {
-    const matches = ready.filter(matchesName(name));
-    if (!matches.length) throw new UsageError(`No ready provider named ${name}.`);
-    if (matches.length !== 1) throw new UsageError(`Multiple ready providers are named ${name}. Use their provider IDs.`);
-    return matches[0]!;
-  };
+  const matching = (name: string) => namedReadyProvider(pool.registry.list(), name);
   // Probe order varies. Keep the default origin stable even when names collide.
   const ordered = ({ capabilities: a }: ReadyProviderView, { capabilities: b }: ReadyProviderView) => {
     if (a.name !== b.name) return a.name < b.name ? -1 : 1;
@@ -127,7 +124,7 @@ export async function prepareSpanMembers(selected: readonly ReadyProviderView[],
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
 type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic" | "processLabel"> & SpanRunIo;
-type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined };
+type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined; deadlineHint?: string };
 /** A span's report, with why its scratch directory could not be removed when that failed. */
 type FleetSpanReport = SpanReport & { cleanup?: string };
 
@@ -138,7 +135,7 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 }
 
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
+  request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend, deadlineHint }: FleetSpanOptions,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">, scratchOwner?: SpanScratchOwner):
   Promise<Span & { close(): Promise<FleetSpanReport> }> {
   for (const { export: name, at } of mounts) {
@@ -151,7 +148,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
   const localExports = new Set(scratchOwner ? mounts.map(mount => mount.export) : []);
   if (scratchOwner && providers.length === 1 && backend === "native-vm") {
     return memberSpan(fleet, binaries, providers, origin, request,
-      { mounts, deadlineMs, backend, localExports, privateDisk: true }, io);
+      { mounts, deadlineMs, backend, localExports, privateDisk: true, ...(deadlineHint && { deadlineHint }) }, io);
   }
   const { scratch, name } = await createSpanScratch(home, scratchOwner);
   const tmp = scratch.directory, shared = join(tmp, "shared");
@@ -174,7 +171,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const stopSeed = new AbortController();
     localExports.add(name);
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend, localExports },
+      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend, localExports, ...(deadlineHint && { deadlineHint }) },
       { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) });
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
@@ -203,13 +200,14 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend, localExports, privateDisk = false }:
+  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend, localExports, privateDisk = false,
+    deadlineHint = "Pass --deadline DURATION to allow longer, such as --deadline 5m." }:
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
-  return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
+  return startSpan({ ...io, providers, origin, startupMs: deadlineMs, startupHint: deadlineHint, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = backend ?? (wasmOnly.has(provider.id) ? "wasm" : undefined);
       // The member seals its file tree as root and then runs the root command as the requested user.
@@ -218,7 +216,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
         command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
         mounts: memberMounts, localExports,
-        onStdin: member.onStdin, span: member.span,
+        onStdin: member.onStdin, span: member.span, onRootStaging: () => member.stagingRoot?.(),
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);
@@ -253,7 +251,7 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
-      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, help: { type: "boolean", short: "h" },
+      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, "report-fd": { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) { help(); return 0; }
@@ -267,6 +265,7 @@ export async function spanCommand(args: string[], help: () => void) {
     throw new UsageError("A span with --image or --root needs native-vm.");
   }
   const pinnedBackend = roots ? "native-vm" : backend;
+  const reports = runReporter(reportDescriptor(values["report-fd"]) ?? 2);
   const stop = new AbortController();
   const { signal } = stop;
   let send: ((number: number) => boolean) | undefined;
@@ -295,9 +294,8 @@ export async function spanCommand(args: string[], help: () => void) {
   const onStreamError = () => {};
   process.stdout.on("error", onStreamError);
   process.stderr.on("error", onStreamError);
-  let stderrMidLine = false;
   const stderr = (bytes: Buffer) => {
-    if (bytes.length) stderrMidLine = bytes.at(-1) !== 10;
+    reports.stderr(bytes);
     return write(process.stderr, bytes);
   };
   try {
@@ -305,6 +303,7 @@ export async function spanCommand(args: string[], help: () => void) {
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
     const selected = selectDirectNetworkingProviders(initial, network, true,
       values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members", pinnedBackend === "native-vm");
+    assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots);
     const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
@@ -318,10 +317,11 @@ export async function spanCommand(args: string[], help: () => void) {
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);
     const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");
-    return await store.track({
+    return await reports.finish(store, signal, store.track({
       mode: "span", program: basename(guest.command[0]), workload, requested: guest.size, network: network ?? "isolated",
       placement: providers.map(provider => provider.name).join(", "), reason: `Span starts on ${origin.name} and places eligible child processes on its members.`,
     }, signal, async job => {
+      reports.started(job);
       let dispatched = false;
       const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest,
         { home: fleet.home, mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
@@ -341,13 +341,11 @@ export async function spanCommand(args: string[], help: () => void) {
       job.signal.throwIfAborted();
       const { receipt, status } = recordSpanResult(job, result, origin.id);
       if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
-      for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) {
-        await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: warning: ${warning}\n`));
-      }
-      if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
-      await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify(receipt)}\n`));
+      for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) reports.report(`fabric: warning: ${warning}`);
+      if ("error" in result.exit) reports.report(`fabric: ${result.exit.error}`);
+      reports.receipt?.(receipt);
       return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : status;
-    });
+    }));
   } catch (error) {
     if (signal.aborted && exitingOn !== undefined) return 128 + exitingOn;
     throw error;

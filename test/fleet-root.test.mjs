@@ -20,6 +20,7 @@ import { rootArchitecture } from "../packages/cli/src/fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { busyboxRoot, cpioFile, tar } from "./root-tar.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { jobReceipt } from "./job-receipt.mjs";
 
 const needsBuild = unixSocketUnavailable || needsFederationBuild;
 const native = await checkNative();
@@ -77,7 +78,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
     "--cwd", "/work", "--env", "CI=yes", "--user", "dev", "--timeout", "20s", "--",
     "sh", "-c", 'echo "$CI $(id -u) $HOME $PWD"; nproc; touch /work/overlay-write']);
   assert.equal(first.stdout, "yes 1000 /home/dev /work\n2\n");
-  const readReceipt = ({ stderr }) => JSON.parse(/^fabric: receipt (.*)$/m.exec(stderr)[1]);
+  const readReceipt = ({ stderr }) => jobReceipt(cluster.home, stderr);
   const cold = readReceipt(first);
   assert.match(first.stderr, /Preparing guest root · isolated network · 900s admission deadline/);
   assert.equal(cold.backend.kind, "native-vm");

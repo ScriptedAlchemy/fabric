@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { mainModule } from "../src/build-dir.ts";
+import { launchdPlist, serviceLayout, systemdUnit } from "../src/service.ts";
 
 const installer = fileURLToPath(new URL("../install.sh", import.meta.url));
 const packages = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"];
@@ -220,7 +221,12 @@ test("native-from accepts a matching short release commit and rejects a mismatch
   await assert.rejects(stat(join(preview.prefix, "lib", "fabric-cli")), { code: "ENOENT" });
 });
 
-const updateEntry = `if (process.argv[2] === "doctor") { console.log("doctor ok"); process.exit(0); }
+// The doctor fails when it would read a build other than the installed package's.
+const updateEntry = `if (process.argv[2] === "doctor") {
+  if (process.env.UNKERNEL_BUILD_DIR) { console.error("doctor read " + process.env.UNKERNEL_BUILD_DIR); process.exit(1); }
+  console.log("doctor ok");
+  process.exit(0);
+}
 await import("./bundle.mjs");
 `;
 
@@ -238,6 +244,9 @@ async function updateFixture(t, options = {}) {
   await writeFile(join(cli, "package.json"), JSON.stringify({ name: "@fabric/cli", version: "1.0.0" }));
   await copyFile(installer, join(cli, "install.sh"));
   await copyFile(mainModule, join(cli, "dist", "cli", "main.mjs"));
+  // A packed CLI carries its remote. The service start check looks only for the manifest.
+  await mkdir(join(cli, "remote", "node"), { recursive: true });
+  await writeFile(join(cli, "remote", "node", "mf-manifest.json"), "{}");
   const script = await readFile(installer, "utf8");
   const launcher = script.split("<<'LAUNCH'\n")[1].split("\nLAUNCH\n")[0] + "\n";
   await writeFile(join(installDir, "fabric"), launcher, { mode: 0o755 });
@@ -247,14 +256,47 @@ async function updateFixture(t, options = {}) {
   const home = join(root, "home");
   await mkdir(home);
   await writeFile(join(home, "membership.json"), "enrolled");
+  const user = join(root, "user");
+  const serviceLog = join(root, "service-manager.log");
+  await fakeServiceManager(bin);
   const env = {
-    ...process.env, PATH: `${bin}:${process.env.PATH}`, FABRIC_HOME: home,
-    FAKE_PREVIEW_SERVER: server, FAKE_NPM_LOG: npmLog,
+    ...process.env, PATH: `${bin}:${process.env.PATH}`, FABRIC_HOME: home, HOME: user,
+    FAKE_PREVIEW_SERVER: server, FAKE_NPM_LOG: npmLog, FAKE_SERVICE_LOG: serviceLog, ...options.env,
   };
-  const update = (args = ["--preview", commit]) => spawnSync("sh", ["-c", 'export UPDATE_PID=$$; exec "$@"', "test", command, "update", ...args], { env, encoding: "utf8" });
+  const fabric = (...args) => spawnSync("sh", ["-c", 'export UPDATE_PID=$$; exec "$@"', "test", command, ...args], { env, encoding: "utf8", cwd: root });
+  const update = (args = ["--preview", commit]) => fabric("update", ...args);
   const installedVersion = async () => JSON.parse(await readFile(join(cli, "package.json"), "utf8")).version;
   const npmCalls = () => readArgsLog(npmLog).catch(error => { if (error.code === "ENOENT") return []; throw error; });
-  return { root, server, prefix, installDir, command, home, update, installedVersion, npmCalls, bin };
+  const serviceCalls = () => readFile(serviceLog, "utf8").then(text => text.trim().split("\n"), () => []);
+  const layout = serviceLayout({ homeDirectory: user });
+  return { root, server, prefix, installDir, cli, command, home, update, fabric, installedVersion, npmCalls, bin, layout, serviceCalls };
+}
+
+/** systemctl, launchctl and loginctl stand-ins that log their arguments and remember whether the service is loaded. */
+async function fakeServiceManager(bin) {
+  const loaded = '"$FAKE_SERVICE_LOG.loaded"';
+  const script = body => `#!/bin/sh\nprintf '%s %s\\n' "$(basename "$0")" "$*" >> "$FAKE_SERVICE_LOG"\n${body}\nexit 0\n`;
+  await writeFile(join(bin, "systemctl"), script(`case "$*" in
+  *--property=LoadState*) if [ -e ${loaded} ]; then echo loaded; else echo not-found; fi ;;
+  *--property=Version*) echo 256 ;;
+  *--property=MainPID*) echo 0 ;;
+  *enable*) : > ${loaded} ;;
+esac`), { mode: 0o755 });
+  await writeFile(join(bin, "launchctl"), script(`case "$1" in
+  print) [ -e ${loaded} ] || exit 113 ;;
+  bootstrap) : > ${loaded} ;;
+  bootout) rm -f ${loaded} ;;
+esac`), { mode: 0o755 });
+  await writeFile(join(bin, "loginctl"), script("echo Linger=yes"), { mode: 0o755 });
+}
+
+async function writeServiceFiles(layout, record) {
+  const definition = layout.platform === "linux" ? layout.unitPath : layout.plistPath;
+  await mkdir(dirname(layout.recordPath), { recursive: true });
+  await mkdir(dirname(definition), { recursive: true });
+  await writeFile(layout.recordPath, JSON.stringify(record), { mode: 0o600 });
+  await writeFile(definition, layout.platform === "linux" ? systemdUnit(record, layout.recordPath) : launchdPlist(record, layout.recordPath));
+  return definition;
 }
 
 async function assertNoStaging(prefix) {
@@ -278,6 +320,15 @@ test("update swaps a managed installation in place and can run again from the re
   const calls = await npmCalls();
   assert.equal(calls.filter(arg => arg === `https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@${commit}`).length, 2);
   assert.equal(await readFile(join(home, "membership.json"), "utf8"), "enrolled");
+});
+
+test("update checks the staged installation, not the caller's checkout build", async t => {
+  const checkout = join(tmpdir(), "old-checkout", "dist");
+  const { command, update, installedVersion } = await updateFixture(t, { env: { UNKERNEL_BUILD_DIR: checkout } });
+  const result = update();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, new RegExp(`Updated ${command} to ${commit}\\.`));
+  assert.equal(await installedVersion(), version);
 });
 
 test("update refuses an invalid commit before npm", async t => {
@@ -332,4 +383,69 @@ test("cancellation of a preview install leaves the command usable", async t => {
   assert.equal(await installedVersion(), "1.0.0");
   assert.equal(spawnSync(command, ["help", "update"]).status, 0);
   await assertNoStaging(prefix);
+});
+
+test("update moves an installed service from a private copy to the updated installation without restarting it", async t => {
+  const { root, installDir, home, update, layout, serviceCalls } = await updateFixture(t);
+  const previous = {
+    schema: 1, command: "join", args: ["--name", "beta", "--max-jobs", "2"], home, cwd: root,
+    execPath: "/opt/old/node", cli: join(root, "old-copy", "dist", "cli", "main.mjs"), logPath: join(root, "service.log"),
+    buildDir: join(root, "old-copy", "dist"),
+  };
+  const definition = await writeServiceFiles(layout, previous);
+
+  const result = update();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, new RegExp(`now runs ${installDir} instead of ${previous.cli}`));
+  assert.match(result.stdout, /fabric service restart when its provider is idle/);
+  const record = JSON.parse(await readFile(layout.recordPath, "utf8"));
+  assert.deepEqual(record, {
+    schema: 1, command: "join", args: previous.args, home, cwd: root, logPath: previous.logPath,
+    execPath: join(installDir, "runtime", "bin", "node"), cli: join(installDir, "app", "node_modules", "@fabric", "cli", "dist", "cli", "main.mjs"),
+  });
+  assert.equal(await readFile(definition, "utf8"), layout.platform === "linux" ? systemdUnit(record, layout.recordPath) : launchdPlist(record, layout.recordPath));
+  const calls = await serviceCalls();
+  assert.equal(calls.some(call => /restart|bootout|bootstrap|kickstart/.test(call)), false, calls.join("\n"));
+  if (layout.platform === "linux") assert.ok(calls.includes("systemctl --user daemon-reload"), calls.join("\n"));
+  assert.equal(await readFile(join(home, "membership.json"), "utf8"), "enrolled");
+
+  const again = update();
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.stdout, /instead of/);
+  assert.match(again.stdout, /fabric service restart/);
+  assert.deepEqual(JSON.parse(await readFile(layout.recordPath, "utf8")), record);
+});
+
+test("service install from a managed installation records that installation, and restart reloads it", async t => {
+  const { root, installDir, home, fabric, layout, serviceCalls } = await updateFixture(t);
+  await rm(join(home, "membership.json"));
+  const installed = fabric("service", "install", "up", "--name", "alpha", "--listen", "127.0.0.1:0", "--no-announce");
+  assert.equal(installed.status, 0, installed.stderr);
+  const record = JSON.parse(await readFile(layout.recordPath, "utf8"));
+  assert.equal(record.home, home);
+  assert.equal(record.execPath, join(installDir, "runtime", "bin", "node"));
+  assert.equal(record.cli, join(installDir, "app", "node_modules", "@fabric", "cli", "dist", "cli", "main.mjs"));
+  assert.equal(record.buildDir, undefined);
+
+  const restarted = fabric("service", "restart");
+  assert.equal(restarted.status, 0, restarted.stderr);
+  const calls = await serviceCalls();
+  const expected = layout.platform === "linux"
+    ? ["systemctl --user daemon-reload", "systemctl --user restart fabric.service"]
+    : [`launchctl bootout gui/${process.getuid()} ${layout.plistPath}`, `launchctl bootstrap gui/${process.getuid()} ${layout.plistPath}`];
+  assert.deepEqual(calls.slice(-2), expected);
+
+  // A packed CLI that install.sh did not install has nothing for fabric update to replace.
+  const loose = join(root, "loose", "cli");
+  await mkdir(join(loose, "dist", "cli"), { recursive: true });
+  await mkdir(join(loose, "remote", "node"), { recursive: true });
+  await writeFile(join(loose, "package.json"), JSON.stringify({ name: "@fabric/cli", version: "1.0.0" }));
+  await writeFile(join(loose, "remote", "node", "mf-manifest.json"), "{}");
+  await copyFile(mainModule, join(loose, "dist", "cli", "main.mjs"));
+  const refused = spawnSync(process.execPath, [join(loose, "dist", "cli", "main.mjs"), "service", "install", "up", "--name", "beta"], {
+    env: { ...process.env, HOME: join(root, "other-user"), FABRIC_HOME: join(root, "other-home") }, encoding: "utf8",
+  });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /installation made by install\.sh/);
+  await assert.rejects(stat(serviceLayout({ homeDirectory: join(root, "other-user") }).recordPath), { code: "ENOENT" });
 });

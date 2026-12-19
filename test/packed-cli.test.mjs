@@ -252,7 +252,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     const span = call("span", "--backend", "wasm", "--memory-mib", "128", "--", "sh", "-c", "echo packed span");
     assert.equal(span.status, 0, span.stderr);
     assert.equal(span.stdout, "packed span\n");
-    assert.match(span.stderr, /^fabric: receipt .*"name":"packed-span"/m);
+    assert.match(span.stderr, /\nfabric: exit 0 · packed-span wasm · processes on 1 of 1 providers · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
   });
 
   // Keep package and guest coverage when only the control-socket capability is unavailable.

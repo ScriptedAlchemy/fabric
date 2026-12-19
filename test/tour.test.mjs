@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { parseReceiptJson } from "@fabric/contract";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { jobReceipt } from "./job-receipt.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bin = join(root, "node_modules/.bin");
@@ -113,7 +114,7 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
 
   const seen = new Map();
   const members = new Map();
-  /** The JSON receipt in one `fabric: receipt` or batch status line, parsed and bound to a provider that `fabric up` or `fabric join` named. */
+  /** The JSON receipt from job history or a batch status line, parsed and bound to a provider that `fabric up` or `fabric join` named. */
   const receipt = json => {
     const parsed = parseReceiptJson(json);
     assert.ok(parsed.ok, JSON.stringify(parsed.error));
@@ -121,7 +122,8 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
     assert.equal(parsed.value.provider.name, members.get(parsed.value.provider.id), json);
     return parsed.value;
   };
-  const runReceipt = stderr => receipt(/^fabric: receipt (.+)$/m.exec(stderr)?.[1] ?? assert.fail(`no receipt in ${stderr}`));
+  // Every command in the tour runs with FABRIC_HOME=$PWD/.a, and a run's last line names its job.
+  const runReceipt = stderr => receipt(JSON.stringify(jobReceipt(join(dir, ".a"), stderr)));
   for (const block of shellBlocks) {
     for (let line of block.body.split("\n")) {
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
@@ -180,17 +182,21 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
   const arch = backend => backend.kind === "native-vm" && process.arch === "x64" ? "x86_64" : "aarch64";
   const fleet = seen.get("run");
   const fleetReceipt = runReceipt(fleet.stderr);
+  assert.match(fleet.stderr, new RegExp(`\\nfabric: exit 0 · ${fleetReceipt.provider.name} ${fleetReceipt.backend.kind} · \\d+\\.\\d s · fabric explain [0-9a-f]{8}\\n$`));
+  quoted("Its last line, on stderr, gives the guest's exit status, the provider and the backend, such as `fabric: exit 0 · ");
   assert.equal(fleet.stdout, `Linux ${arch(fleetReceipt.backend)}\n`);
   quoted("Linux aarch64");
 
   const span = seen.get("span");
   assert.equal(span.stdout, "hello from span\n");
   quoted("hello from span\n");
-  const spanReceipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(span.stderr)?.[1] ?? assert.fail(span.stderr));
+  const spanReceipt = jobReceipt(join(dir, ".a"), span.stderr);
   assert.equal(spanReceipt.kind, "span");
   assert.deepEqual(spanReceipt.exit, { status: 0 });
   assert.deepEqual(spanReceipt.members.map(member => [member.provider.name, member.backend.kind, member.processes]),
     [["alpha", "wasm", 1], ["beta", "wasm", 0]]);
+  assert.match(span.stderr, /\nfabric: exit 0 · alpha, beta wasm · processes on 1 of 2 providers · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
+  quoted("Its last line ends `processes on 1 of 2 providers`");
 
   const spanProgram = seen.get("span.mjs");
   assert.equal(spanProgram.stdout, "0 1 2 3 4 5 6 7 8\naarch64 alpha beta\n", spanProgram.stderr);
@@ -237,8 +243,10 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
   // fabric unshare ends the foreground fabric share, which exits 0.
   assert.equal(await seen.get("share").exited, 0, seen.get("share").output());
   const unshared = "fabric: refused · mount-denied · unknown export fixtures";
-  const [job, ...diagnostics] = seen.get("mount after unshare").stderr.split("\n");
+  const [job, refusal, exit, ...rest] = seen.get("mount after unshare").stderr.split("\n");
   assert.match(job, /^fabric: job [a-f0-9-]+ · guest · no automatic project mount$/);
-  assert.deepEqual(diagnostics, [unshared, ""]);
+  assert.equal(refusal, unshared);
+  assert.match(exit, /^fabric: refused · .+ · \d+\.\d s · fabric explain [0-9a-f]{8}$/);
+  assert.deepEqual(rest, [""]);
   quoted(unshared);
 });

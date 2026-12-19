@@ -12,6 +12,7 @@ import { probeNativeJob } from "@fabric/guest/native-job";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { optionalJobReceipt } from "./job-receipt.mjs";
 
 const probe = await probeNativeJob();
 
@@ -20,7 +21,7 @@ function fabric(home, ...args) {
   return new Promise(resolve => {
     execFile(process.execPath, [bin, "run", ...args], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: { ...process.env, FABRIC_HOME: home } },
       (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr,
-        receipt: JSON.parse(/^fabric: receipt (.*)$/m.exec(stderr)?.[1] ?? "null") }));
+        receipt: optionalJobReceipt(home, stderr) ?? null }));
   });
 }
 
@@ -95,9 +96,17 @@ test("fabric run --root runs a command in a root built from a tar and caches the
 
   const noUser = await fabric(home, "--no-project", "--root", archive, "--user", "ghost", "--", "true");
   assert.equal(noUser.status, 1);
-  assert.equal(noUser.stderr, `fabric: job ${(await inspectJob(home, noUser)).id} · guest · no automatic project mount\n` + 'fabric: user: the root has no user "ghost"; pass a numeric uid\n');
+  const refusal = async (result, problem) => {
+    const { id } = await inspectJob(home, result);
+    const [job, reported, exit, ...rest] = result.stderr.split("\n");
+    assert.equal(job, `fabric: job ${id} · guest · no automatic project mount`);
+    assert.equal(reported, problem);
+    assert.match(exit, new RegExp(`^fabric: refused · \\S+ · \\d+\\.\\d s · fabric explain ${id.slice(0, 8)}$`));
+    assert.deepEqual(rest, [""]);
+  };
+  await refusal(noUser, 'fabric: user: the root has no user "ghost"; pass a numeric uid');
   const noDirectory = await fabric(home, "--no-project", "--root", archive, "--cwd", "/nowhere", "--", "true");
-  assert.equal(noDirectory.stderr, `fabric: job ${(await inspectJob(home, noDirectory)).id} · guest · no automatic project mount\n` + "fabric: cwd: /nowhere is not a directory in the guest\n");
+  await refusal(noDirectory, "fabric: cwd: /nowhere is not a directory in the guest");
 
   const absent = await fabric(home, "--no-project", "--root", join(directory, "absent.tar"), "--", "true");
   assert.equal(absent.status, 2);
@@ -136,12 +145,13 @@ test("a local run that cannot have a work disk fails, and runs in Wasm only when
     assert.equal(refused.stdout, "");
     assert.match(refused.stderr, why);
     assert.match(refused.stderr, /Pass --preset portable to run in the Wasm guest instead/);
-    assert.doesNotMatch(refused.stderr, /Falling back to wasm|fabric: receipt/);
+    assert.doesNotMatch(refused.stderr, /Falling back to wasm/);
+    assert.match(refused.stderr, /\nfabric: refused · \S+ · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
 
     const portable = await run("--preset", "portable", "--", "uname", "-s");
     assert.equal(portable.status, 0, portable.stderr);
     assert.equal(portable.stdout, "Linux\n");
-    assert.match(portable.stderr, /"backend":\{"kind":"wasm"/);
+    assert.match(portable.stderr, /\nfabric: exit 0 · \S+ wasm · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
   }
   assert.deepEqual(await readdir(join(memory, "work-disks")).catch(() => []), []);
 });
@@ -233,6 +243,6 @@ test("the portable CLI reports a timeout that expires during Wasm boot", {
     { env: { ...process.env, FABRIC_HOME: home } }), {
     code: 1,
     stdout: "",
-    stderr: /^fabric: job [a-f0-9-]+ · guest · no automatic project mount\nfabric: The command exceeded its 123s timeout\. Pass --timeout to allow longer\.\n$/,
+    stderr: /^fabric: job [a-f0-9-]+ · guest · no automatic project mount\nfabric: The command exceeded its 123s timeout\. Pass --timeout to allow longer\.\nfabric: killed · \S+ · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/,
   });
 });

@@ -10,6 +10,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { MemberStore } from "@fabric/provider/membership-store";
+import { nativeSourceDigest } from "../../../scripts/native-image-check.mjs";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { availableForPairing, browseNearby, nearbyHost, pairingProof, verifyPairing } from "../src/setup-discovery.ts";
 import { addHost, receivePairing, releaseArchives, setupCommand, setupProvider } from "../src/setup.ts";
@@ -458,7 +459,7 @@ test("native installation verifies the image, builds the host helper and preserv
   const architecture = variant === "x86_64" ? "amd64" : "arm64";
   const sources = {};
   const patch = "patches/file.patch";
-  const inputs = ["agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel." + architecture + ".config", patch];
+  const inputs = ["Dockerfile", "agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel." + architecture + ".config", patch];
   if (variant === "arm64-64k") inputs.push("kernel.arm64-64k.config");
   for (const file of inputs) {
     const path = join(recipe, file);
@@ -513,7 +514,7 @@ echo compiled > "$5"
     const helper = await readFile(join(remote, "node/native/darwin-arm64/unkernel-vz"), "utf8");
     assert.equal(helper, "compiled\nsigned\n");
     assert.deepEqual(manifest, { "darwin-arm64": { "unkernel-vz": {
-      file: "unkernel-vz", sha256: createHash("sha256").update(helper).digest("hex"),
+      file: "unkernel-vz", sha256: createHash("sha256").update(helper).digest("hex"), source: nativeSourceDigest(join(checkout, "native/vz")),
     } } });
     const scratch = join(root, "native scratch");
     await mkdir(scratch);

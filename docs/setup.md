@@ -76,7 +76,7 @@ For a managed installation created by the canary installer, run
 packages, checks all eight versions, validates native support if requested and
 runs `fabric doctor`. A failed check leaves the current command in place.
 
-The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. Update each host separately. If a provider runs from that installation, wait for its jobs to finish before restarting the service. Check `fabric status` before moving to the next host. Source checkouts and npm installs use their original installation method.
+The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version at its next restart. The update also moves a service that ran from another copy onto the managed installation without restarting it. When its provider has no jobs, run `fabric service restart`. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
 
 ## Find a machine on the LAN
 

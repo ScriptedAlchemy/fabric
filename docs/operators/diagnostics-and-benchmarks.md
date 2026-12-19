@@ -25,7 +25,7 @@ Transport 10.203.12.2 TCP and RoCEv2 on rocep1s0f1 at 200000 Mb/s
 
 ## Read a receipt
 
-The terminal shows a summary. Use `fabric inspect JOB` for the saved receipt. To capture the JSON during a run, redirect stderr or give `--report-fd` an open descriptor.
+Every run ends with one line on stderr, such as `fabric: exit 0 · node-gamma wasm · 1.1 s · fabric explain 84fff0b0`. It gives the guest's exit status, or the job state when the guest reported none, such as `refused` or `lost`. Use `fabric inspect JOB --json` for the saved receipt. To capture the JSON during a run, give `--report-fd` an open descriptor.
 
 ```sh
 fabric run --preset portable --report-fd 3 -- echo receipt-check 3>receipt.txt

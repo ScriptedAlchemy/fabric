@@ -14,6 +14,7 @@ import { publishExport } from "../packages/cli/src/share.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { jobReceipt } from "./job-receipt.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const native = await checkNative();
@@ -63,11 +64,6 @@ async function fleet(t, env = {}, providerArgs = []) {
   return { fabric, ...await enrolled(fabric.home) };
 }
 
-function receipt(stderr) {
-  const line = stderr.split("\n").find(entry => entry.startsWith("fabric: receipt "));
-  assert.ok(line, stderr);
-  return JSON.parse(line.slice("fabric: receipt ".length));
-}
 
 function guest(backend, memoryMiB, where, seconds = 3) {
   return { isolation: "guest", where, backend, cpus: 1, memoryMiB, command: "sleep", args: [String(seconds)] };
@@ -223,7 +219,7 @@ test("a fleet job runs in Wasm and the receipt names the provider's native probe
 
   const { stdout, stderr } = await fabric.run(["run", "--no-project", "--preset", "fleet", "--", "uname", "-s"]);
   assert.equal(stdout, "Linux\n");
-  const { backend, fallback, decided } = receipt(stderr);
+  const { backend, fallback, decided } = jobReceipt(fabric.home, stderr);
   assert.equal(backend.kind, "wasm");
   assert.equal(decided.backend, "provider-rule");
   assert.equal(fallback.from, "native-vm");
@@ -250,13 +246,15 @@ for (const [failure, start, refusal] of [
     await assert.rejects(fabric.run(["run", "--no-project", "--preset", "fleet", "--deadline", "1s", "--", "uname", "-s"]), error => {
       assert.equal(error.code, 1);
       assert.match(error.stderr, refusal);
-      assert.doesNotMatch(error.stderr, /fabric: receipt/, "the job ran nowhere");
+      assert.match(error.stderr, /\nfabric: queued · .+ · fabric explain [0-9a-f]{8}\n$/, "the job ran nowhere");
       return true;
     });
     const where = { kind: "provider", id: capabilities.id };
     const [pinned] = await pool.schedule([guest("native-vm", 512, where, 0)], { deadlineMs: 1000 });
+    // The pool reads the advertised refusal and never dispatches the job, so the reason is the pool's, not the provider's.
     assert.equal(pinned.outcome.status, "queued", JSON.stringify(pinned.outcome));
-    assert.match(JSON.stringify(pinned.refusals), refusal);
+    assert.deepEqual(pinned.refusals, [], JSON.stringify(pinned));
+    assert.match(JSON.stringify(pinned.outcome.reason), refusal);
 
     const [portable] = await pool.schedule([guest("wasm", 256, where, 0)], { deadlineMs: 20_000 });
     assert.deepEqual([portable.outcome.status, portable.outcome.exitCode, portable.outcome.receipt?.backend.kind, portable.outcome.receipt?.fallback],
@@ -298,7 +296,7 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
 
   const run = await fabric.run(["run", "--no-project", "--preset", "fleet", "--", "/bin/sh", "-c", "uname -s; cat /sys/devices/system/cpu/online"]);
   assert.equal(run.stdout, "Linux\n0\n");
-  const ran = receipt(run.stderr);
+  const ran = jobReceipt(fabric.home, run.stderr);
   assert.deepEqual(ran.backend, capabilities.backends.find(backend => backend.kind === "native-vm"));
   assert.equal(ran.fallback, undefined);
   assert.equal(ran.placement.cpuList, "0");
@@ -323,15 +321,16 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.equal(second.outcome.stdout, "small\n");
   assert.equal(second.outcome.receipt.backend.kind, "wasm");
   assert.match(second.outcome.receipt.fallback.why, /at least 128 MiB/);
-  // A job pinned to native-vm never falls back. The provider refuses it before acceptance.
+  // A job pinned to native-vm never falls back. The pool refuses it before dispatch, so the provider never sees it.
   assert.equal(pinned.outcome.status, "queued");
-  assert.ok(pinned.refusals.some(refusal => /native-vm guest needs at least 128 MiB/.test(refusal.why)), JSON.stringify(pinned));
+  assert.deepEqual(pinned.refusals, [], JSON.stringify(pinned));
+  assert.match(pinned.outcome.reason[0].why, /native-vm guest needs at least 128 MiB and this job asked for 64 MiB/);
 
   // A guest above the wasm limit runs in the native VM with the CPUs and RAM it asked for, and is never offered to wasm.
   const big = await fabric.run(["run", "--no-project", "--preset", "fleet", "--cpus", "2", "--memory-mib", "4096", "--",
     "/bin/sh", "-c", "cat /sys/devices/system/cpu/online; awk '/MemTotal/ { print ($2 > 3500000) }' /proc/meminfo"]);
   assert.equal(big.stdout, "0-1\n1\n");
-  assert.equal(receipt(big.stderr).backend.kind, "native-vm");
+  assert.equal(jobReceipt(fabric.home, big.stderr).backend.kind, "native-vm");
   await writeFile(jobs, JSON.stringify({ command: "true", backend: "wasm", memoryMiB: 4096 }) + "\n");
   const tooBig = await fabric.run(["batch", jobs, "--json", "--deadline", "1s"]).catch(error => error);
   const [refused] = tooBig.stdout.trim().split("\n").map(line => JSON.parse(line));
@@ -354,7 +353,7 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   });
   const mounted = await fabric.run(["run", "--preset", "fleet", "--mount", "fixtures:/work:ro", "--", "cat", "/work/hello"]);
   assert.equal(mounted.stdout, "hello");
-  const mountedReceipt = receipt(mounted.stderr);
+  const mountedReceipt = jobReceipt(fabric.home, mounted.stderr);
   assert.equal(mountedReceipt.backend.kind, "native-vm");
   assert.equal(mountedReceipt.fallback, undefined);
   assert.deepEqual(mountedReceipt.transfers.map(transfer => transfer.kind), ["job"]);

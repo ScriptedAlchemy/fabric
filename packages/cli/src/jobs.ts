@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
-import { jobHighlights, localBaseline } from "./job-summary.ts";
+import { isolatedNetworkFailure, jobHighlights, localBaseline } from "./job-summary.ts";
 import type { Distribution } from "./job-summary.ts";
 import type { CheckVerification } from "./check-inputs.ts";
 import type { verifyVitest } from "./vitest-report.ts";
@@ -55,6 +55,8 @@ export interface Job extends JobSpec {
   clipped?: boolean;
   distribution?: Distribution;
   refusals?: string[];
+  /** Local streams whose reader exited while the job ran. The job kept running and its log kept filling. */
+  readerClosed?: ("stdout" | "stderr")[];
   resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number; successfulProcesses?: number }[];
 }
 
@@ -277,7 +279,7 @@ export interface JobContext {
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "resources" | "distribution" | "refusals" | "verification" | "vitest">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "resources" | "distribution" | "refusals" | "verification" | "vitest" | "readerClosed">>): void;
 }
 
 function processSummary(host: NonNullable<Job["resources"]>[number]) {
@@ -366,11 +368,16 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
         console.log(parts.filter(Boolean).join(" · "));
       }
       if (job.problem) console.log(job.problem);
+      if (job.readerClosed) console.log(`The local reader of ${job.readerClosed.join(" and ")} closed. The job kept running and fabric logs ${job.id.slice(0, 12)} has its output.`);
       if ((job.state === "unknown" || job.state === "lost") && !job.problem?.includes("before retrying")) console.log("Check for side effects before retrying.");
       if (job.exitCode !== undefined) {
         const hint = job.exitCode ? ` Check fabric logs ${job.id.slice(0, 12)}.` : "";
         console.log(`Job exit ${job.exitCode}.${hint}`);
       }
+      let output: Uint8Array = new Uint8Array();
+      try { output = store.logs(job.id); } catch { /* Expired logs cannot explain the failure. */ }
+      const network = isolatedNetworkFailure(job.network, job.state === "failed" || !!job.exitCode, output);
+      if (network) console.log(network);
     }
   }
   return 0;

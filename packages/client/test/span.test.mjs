@@ -75,6 +75,8 @@ function scripted(t, cpus, options) {
       emit,
       raw: bytes => io.stdout(bytes),
       admit: () => io.admitted(),
+      stageRoot: () => io.stagingRoot?.(),
+      boot: () => io.booted({ kind: "wasm", wasmKernel: "a".repeat(64), cost: "emulated", jit: true }),
       stderr: bytes => io.stderr(bytes),
       async exit(id, fields) {
         await emit({ t: "stats", id, ...stats });
@@ -558,6 +560,33 @@ test("span startup failure reports only the failed member's fragmented stderr", 
     assert.equal(alpha.pending, 0);
     assert.deepEqual(seen, withDiagnostic ? [["alpha", unrelated], ...fragments.map(bytes => ["beta", bytes])] : []);
   }
+});
+
+test("a startup timeout names each pending member's stage, the elapsed time and how to raise the deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { members, span } = scripted(t, { alpha: 1, beta: 1, gamma: 1, delta: 1, epsilon: 1 },
+    { session: true, startupMs: 90_000, startupHint: "Pass --deadline DURATION to allow longer." });
+  const [alpha, beta, gamma, delta, epsilon] = members.values();
+  await alpha.hello();
+  beta.admit();
+  gamma.stageRoot();
+  delta.admit();
+  delta.boot();
+  epsilon.admit();
+  epsilon.boot();
+  await epsilon.raw(wire({ t: "hello", member: "epsilon-linux", cpus: 1, kernel: "7.3.4", arch: "aarch64" }));
+  const ready = span.ready();
+  t.mock.timers.tick(90_000);
+  const { error } = await ready;
+  const member = (name, linux = name) => `member ${linux} on provider ${name} \\(${members.get(name).provider.id}\\)`;
+  assert.match(error, /^Span timed out after \d+\.\d s of its 90\.0 s startup deadline\. 4 of 5 members are not ready\. /);
+  assert.match(error, new RegExp(`${member("beta")}: admitted, booting \\(admitted at \\d+\\.\\d s\\)\\.`));
+  assert.match(error, new RegExp(`${member("gamma")}: staging its root \\(root staging began at \\d+\\.\\d s\\)\\.`));
+  assert.match(error, new RegExp(`${member("delta")}: booted, waiting for hello \\(admitted at \\d+\\.\\d s, booted at \\d+\\.\\d s\\)\\.`));
+  assert.match(error, new RegExp(`${member("epsilon", "epsilon-linux")}: waiting for provider links after hello`));
+  assert.doesNotMatch(error, /member alpha-linux/);
+  assert.match(error, /Pass --deadline DURATION to allow longer\.$/);
+  await span.close().catch(() => {});
 });
 
 test("span startup failure retains a bounded stderr tail and reports clipping", async t => {

@@ -6,7 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
 import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
-import { chooseFleet, uniqueMembers } from "../src/fleet-selection.ts";
+import { chooseFleet, fleetMembers, uniqueMembers } from "../src/fleet-selection.ts";
+import { providerListing } from "../src/membership.ts";
+import { ProviderNames, unknownProviderMessage } from "../src/provider-names.ts";
+import { fleetMachines } from "../src/status.ts";
 import { selectDirectNetworkingProviders } from "../src/fleet.ts";
 import { parseRunArgs } from "../src/run.ts";
 
@@ -82,6 +85,63 @@ test("additional fleets keep explicit placement and live workspace restrictions"
   assert.equal(parseRunArgs(["--no-project", "true"], true).preset, "fleet");
   assert.equal(parseRunArgs(["--no-project", "--local", "true"], true).preset, "local");
   assert.equal(parseRunArgs(["--no-project", "true"]).preset, "local");
+});
+
+test("a refused provider name lists ready names, close matches and why a known provider is not ready", () => {
+  const ready = (name, id) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id }, offer });
+  const views = [ready("ubuntu-main", providerId), ready("mac-lan", secondId),
+    { state: "unreachable", id: `SHA256:${"d".repeat(64)}`, name: "arm-west", why: "connect ECONNREFUSED", fix: "Start fabric join on arm-west.", lastSeen: 0 }];
+  const member = view => ({ home: "/main", fabric: "lab", refreshMs: 1, view });
+  assert.equal(unknownProviderMessage(views, "ubuntu-mian"),
+    "No ready provider named ubuntu-mian. Did you mean ubuntu-main? Ready providers: mac-lan, ubuntu-main. Check fabric status.");
+  assert.equal(unknownProviderMessage(views, "arm-west"),
+    "No ready provider named arm-west. arm-west is enrolled but unreachable: connect ECONNREFUSED. Start fabric join on arm-west. Ready providers: mac-lan, ubuntu-main.");
+  assert.equal(unknownProviderMessage(views, "no-such-box"), "No ready provider named no-such-box. Ready providers: mac-lan, ubuntu-main. Check fabric status.");
+  assert.match(unknownProviderMessage([ready("twin", providerId), ready("twin", secondId)], "twin"), new RegExp(`Use a provider ID: ${providerId}, ${secondId}`));
+  assert.throws(() => chooseFleet(views.map(member), "/main", { size: {}, native: false, primaryOnly: false, transferBytes: 0, target: "mac" }),
+    /No ready provider named mac\. Did you mean mac-lan\?/);
+});
+
+test("a provider keeps the name selection saw after a registry lists it only by ID", () => {
+  const ready = { state: "ready", capabilities: { ...providerCapabilities, id: secondId, name: "mac-lan" }, offer };
+  // A registry that never reached a provider names it by its ID.
+  const lost = { state: "unreachable", id: secondId, name: secondId, why: "write EPIPE", lastSeen: 0 };
+  assert.equal(new ProviderNames([ready]).name(secondId, [lost]), "mac-lan");
+  assert.equal(new ProviderNames([lost]).name(secondId), secondId);
+  assert.equal(new ProviderNames().name(secondId, [{ ...lost, name: "mac-lan" }]), "mac-lan");
+  // A receipt that names a provider only by its ID keeps the selected name; one that names it adds the name.
+  assert.equal(new ProviderNames([ready]).remember({ id: secondId, name: secondId }).name(secondId), "mac-lan");
+  assert.equal(new ProviderNames().remember({ id: secondId, name: "mac-lan" }).name(secondId), "mac-lan");
+});
+
+test("fabric ls and fabric status list the same providers across configured homes", async () => {
+  const thirdId = `SHA256:${"e".repeat(64)}`;
+  const ready = (name, id) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id }, offer });
+  const homes = {
+    "/main": [ready("ubuntu-main", providerId), ready("mac-lan", secondId)],
+    // The extra home repeats the primary's provider, and lists one it was not configured to use.
+    "/extra": [ready("ubuntu-main", providerId), ready("arm-east", thirdId), ready("stranger", `SHA256:${"f".repeat(64)}`)],
+  };
+  const discover = async home => ({ enrollment: { fabricName: home.slice(1) }, refreshMs: 1, self: { id: providerId },
+    registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
+  const sources = [{ home: "/main" }, { home: "/extra", providers: new Set([providerId, thirdId]) }];
+  const fleet = await fleetMembers(sources, discover);
+  const statusIds = fleetMachines(fleet).map(machine => machine.id).sort();
+  assert.deepEqual(statusIds, [providerId, secondId, thirdId].sort());
+  const previous = process.env.FABRIC_HOME;
+  delete process.env.FABRIC_HOME;
+  const home = await mkdtemp(join(tmpdir(), "fleet-listing-"));
+  try {
+    await writeFile(join(home, "fleets.json"), JSON.stringify({ homes: [{ home: "/extra", providers: [providerId, thirdId] }] }), { mode: 0o600 });
+    homes[home] = homes["/main"];
+    const listing = await providerListing(home, discover);
+    assert.deepEqual(listing.entries.map(entry => entry.view.capabilities.id).sort(), statusIds);
+    assert.deepEqual(listing.entries.map(entry => entry.fabric).sort(), ["extra", home.slice(1), home.slice(1)].sort());
+  } finally {
+    if (previous === undefined) delete process.env.FABRIC_HOME;
+    else process.env.FABRIC_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("a direct native Span rejects an incompatible member before launch and keeps Wasm fallback available", () => {
