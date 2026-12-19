@@ -171,7 +171,7 @@ test("only the owner on main can dispatch the experiments and only a fresh hoste
     assert.match(workflow, /^on: workflow_dispatch$/m);
     assert.match(workflow, /^    if: github\.ref == 'refs\/heads\/main' && github\.actor_id == github\.repository_owner_id && github\.triggering_actor == github\.repository_owner$/m);
     if (name === "fabric-tailnet") {
-      assert.match(workflow, /runs-on: ubuntu-24\.04\n    permissions:\n      id-token: write/);
+      assert.match(workflow, /runs-on: ubuntu-26\.04\n    permissions:\n      id-token: write/);
       assert.match(workflow, /tailscale\/github-action@[0-9a-f]{40}/);
       assert.match(workflow, /"SHA256:\$\{digest%% \*\}" == "\$PIN"/);
       assert.doesNotMatch(workflow, /checkout@|authkey:|oauth-secret:/);
