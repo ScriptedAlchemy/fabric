@@ -3,6 +3,7 @@ import type { GuestJob, GuestRoot, ProviderView, ReadyProviderView } from "@fabr
 import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { EnvironmentConfig } from "./environment-store.ts";
 import { matchesRequirements, requirements } from "./requirements.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 export function placeEnvironment(record: EnvironmentConfig & { name: string }, views: readonly ProviderView[], root?: GuestRoot) {
   const backend = record.image ? "native-vm" : record.backend;
@@ -14,13 +15,7 @@ export function placeEnvironment(record: EnvironmentConfig & { name: string }, v
   const ready = views.filter(view => view.state === "ready");
   const span = record.placement === "span";
   const names = span ? record.members ?? [] : [];
-  const requested = names.length ? names.map(name => {
-    const matches = ready.filter(view => view.capabilities.id === name || view.capabilities.name === name);
-    if (matches.length !== 1) throw new Error(matches.length
-      ? `Multiple ready providers are named ${name}. Select a provider by ID.`
-      : `No ready provider named ${name}. Check fabric status before starting ${record.name}.`);
-    return matches[0]!;
-  }) : ready;
+  const requested = names.length ? names.map(name => namedReadyProvider(views, name)) : ready;
   if (names.length && new Set(requested.map(view => view.capabilities.id)).size !== names.length) {
     throw new Error("Select each Span provider once.");
   }

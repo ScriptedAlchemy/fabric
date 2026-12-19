@@ -420,7 +420,7 @@ test.skipIf(Boolean(unavailable))("an enrolled provider name resolves a pinned r
       beforeRequest(args) { stop.abort(reason); return args; },
     }] });
     const options = { home, host, gate, digest };
-    await assert.rejects(adoptFrom(gate, "absent", digest, { home }), /No ready provider named "absent".*fabric status/);
+    await assert.rejects(adoptFrom(gate, "absent", digest, { home }), /No ready provider named absent\..*fabric status/);
     await assert.rejects(loadFrom(peer.name, "run", { ...options, digest: sealed.digest }), { kind: "digest-mismatch" });
     await assert.rejects(loadFrom(peer.name, "run", { ...options, contractVersion: 2 }), /Name the capability/);
     await assert.rejects(loadFrom(peer.name, "run", { ...options, capability: "fabric.run", contractVersion: 2 }),

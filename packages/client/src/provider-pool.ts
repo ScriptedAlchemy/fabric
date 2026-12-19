@@ -60,6 +60,8 @@ interface ScheduleOptions {
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
   onRootTransfer?: (transfer: DataTransfer & { provider: string; bytes: number; transferMs: number; buildMs: number; kind: "archive" | "image" }) => void;
+  /** A provider starts staging a job's root before it admits the job. */
+  onRootStaging?: (provider: string) => void;
   onEvent?: (index: number, event: JobEvent) => unknown;
   onStdin?: (index: number, writer: PeerJobWriter) => void;
   admission?: FleetAdmission;
@@ -309,7 +311,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     if (admission && (jobs.length !== 1 || span)) throw new TypeError("A fleet admission turn needs one non-Span guest");
     const local = this.self && localExports && new Set(localExports);
@@ -428,6 +430,8 @@ export class EnrolledProviderPool {
       const root = work.job.root;
       if (root && rootArchive) {
         const offer = view.offer.roots?.rdma;
+        try { onRootStaging?.(provider.name); }
+        catch { /* Observers do not control admission. */ }
         const staged = yield* Effect.result(beforeDeadline(request(async stop => {
           const rdma = offer && await rootRdma?.(offer, root, target, stop);
           return stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop, rdma, localLinks);

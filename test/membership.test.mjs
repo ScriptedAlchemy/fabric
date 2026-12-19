@@ -83,10 +83,12 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
         await delay(5_000, undefined, { signal });
       }
       if (command === "hold") await once(gate, "release", { signal });
-      return { exitCode: args[0] === "fail" ? 7 : 0,
+      // "offline" fails as cargo does in a guest without a resolver.
+      const offline = "error: failed to download from `https://static.crates.io/crates/libc/libc-0.2.0.crate`\n\nCaused by:\n  Unknown host: static.crates.io\n";
+      return { exitCode: args[0] === "fail" ? 7 : args[0] === "offline" ? 101 : 0,
         ...(backend === "native-vm" && { backend: nativeBackend }),
         stdout: args[0] === "output" ? "guest first\n\nguest last" : "guest fixture",
-        stderr: args[0] === "output" ? "guest diagnostic\ncontinued\n" : "",
+        stderr: args[0] === "output" ? "guest diagnostic\ncontinued\n" : args[0] === "offline" ? offline : "",
         placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
         timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
     },
@@ -1200,6 +1202,13 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
     ["beta", "ready", beta.key.id, "wasm,process"],
     ["seed", "ready", seed.address.id, "wasm,process"],
   ]);
+  // Every provider, the local one included, names its selected route. A lone TCP route is not timed, and ls says so.
+  const listed = (await call("ls")).stdout;
+  const selects = listed.split("\n").filter(line => line.startsWith("  Selects "));
+  assert.equal(selects.length, 2, listed);
+  assert.ok(selects.every(line => line.includes("RTT not measured because it is the only TCP route")), listed);
+  assert.equal(selects.filter(line => line.includes("This is the local provider.")).length, 1, listed);
+  assert.doesNotMatch(listed, /RTT unavailable|Initial probe took 0\.000 ms/);
   const transport = await call("route", "beta");
   assert.equal(transport.code, 0, transport.stderr);
   const choice = JSON.parse(transport.stdout);
@@ -1208,6 +1217,61 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
   // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
   await beta.peer.close();
   assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
+});
+
+test("an installed dry run checks provider names against the fleet and names the next step", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("a dry run only reads the enrollment"));
+  const plan = (target) => call("run", "--dry-run", "--on", target, "--no-project", "--", "true");
+  const unknown = await plan("no-such-box");
+  assert.notEqual(unknown.code, 0, unknown.stdout);
+  assert.doesNotMatch(unknown.stdout, /fleet guest on no-such-box/);
+  assert.match(unknown.stderr, /No ready provider named no-such-box\. Ready providers: beta, seed\. Check fabric status\./);
+  assert.match((await plan("bta")).stderr, /No ready provider named bta\. Did you mean beta\?/);
+  const known = await plan("beta");
+  assert.equal(known.code, 0, known.stderr);
+  assert.match(known.stdout, /fleet guest on beta/);
+  await beta.peer.close();
+  // A fresh CLI never read the stopped provider's name, so its ID and reason are offered instead.
+  const stopped = await plan("beta");
+  assert.notEqual(stopped.code, 0);
+  assert.match(stopped.stderr, new RegExp(`Ready providers: seed\\. Unreachable providers whose names are unknown: ${beta.key.id} \\(`));
+  const byId = await plan(beta.key.id);
+  assert.match(byId.stderr, new RegExp(`No ready provider named ${beta.key.id}\\. ${beta.key.id} is enrolled but unreachable: `));
+});
+
+test("job history records the selected provider's name for a job no provider admitted", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const run = await call("run", "--on", beta.key.id, "--cpus", "64", "--deadline", "1s", "--no-project", "--", "true");
+  assert.notEqual(run.code, 0, run.stdout);
+  const [job] = JSON.parse((await call("ps", "--json")).stdout);
+  assert.notEqual(job.state, "succeeded");
+  assert.equal(job.placement, "beta");
+  assert.match((await call("ps")).stdout, new RegExp(`${job.state} +\\S+ +beta +true`));
+  assert.match((await call("explain", job.id)).stdout, /^true on beta · /);
+});
+
+test("a failed isolated job whose output shows a resolver error says to rerun with direct networking", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const hint = "Guest network was isolated; rerun with --network direct.";
+  const offline = await call("run", "--on", "seed", "--no-project", "--", "fixture", "offline");
+  assert.equal(offline.code, 101, offline.stderr);
+  assert.match(offline.stderr, /Unknown host: static\.crates\.io/);
+  assert.equal(offline.stderr.trimEnd().split("\n").at(-1), `fabric: ${hint}`);
+  const [job] = JSON.parse((await call("ps", "--json")).stdout);
+  const explained = (await call("explain", job.id)).stdout;
+  assert.match(explained, /Network: isolated/);
+  assert.equal(explained.trimEnd().split("\n").at(-1), hint);
+  // A failure without a resolver error, and a success, get no network hint.
+  const failed = await call("run", "--on", "seed", "--no-project", "--", "fixture", "fail");
+  assert.equal(failed.code, 7);
+  assert.doesNotMatch(failed.stderr, /rerun with --network direct/);
+  const [other] = JSON.parse((await call("ps", "--json")).stdout);
+  assert.doesNotMatch((await call("explain", other.id)).stdout, /rerun with --network direct/);
 });
 
 test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
