@@ -22,6 +22,7 @@ import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 type Backend = NonNullable<GuestJob["backend"]>;
 
@@ -73,12 +74,7 @@ export async function selectSpanProviders({ pool }: Pick<Fleet, "pool">, names: 
   if (pool.registry.discoveryTimedOut && (!ready.length || names.some(name => !ready.some(matchesName(name))))) {
     ready = await probe();
   }
-  const matching = (name: string) => {
-    const matches = ready.filter(matchesName(name));
-    if (!matches.length) throw new UsageError(`No ready provider named ${name}.`);
-    if (matches.length !== 1) throw new UsageError(`Multiple ready providers are named ${name}. Use their provider IDs.`);
-    return matches[0]!;
-  };
+  const matching = (name: string) => namedReadyProvider(pool.registry.list(), name);
   // Probe order varies. Keep the default origin stable even when names collide.
   const ordered = ({ capabilities: a }: ReadyProviderView, { capabilities: b }: ReadyProviderView) => {
     if (a.name !== b.name) return a.name < b.name ? -1 : 1;
@@ -128,7 +124,7 @@ export async function prepareSpanMembers(selected: readonly ReadyProviderView[],
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
 type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic" | "processLabel"> & SpanRunIo;
-type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined };
+type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineMs: number; backend: Backend | undefined; deadlineHint?: string };
 /** A span's report, with why its scratch directory could not be removed when that failed. */
 type FleetSpanReport = SpanReport & { cleanup?: string };
 
@@ -139,7 +135,7 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 }
 
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend }: FleetSpanOptions,
+  request: Omit<GuestRequest, "command">, { home, mounts, deadlineMs, backend, deadlineHint }: FleetSpanOptions,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">, scratchOwner?: SpanScratchOwner):
   Promise<Span & { close(): Promise<FleetSpanReport> }> {
   for (const { export: name, at } of mounts) {
@@ -152,7 +148,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
   const localExports = new Set(scratchOwner ? mounts.map(mount => mount.export) : []);
   if (scratchOwner && providers.length === 1 && backend === "native-vm") {
     return memberSpan(fleet, binaries, providers, origin, request,
-      { mounts, deadlineMs, backend, localExports, privateDisk: true }, io);
+      { mounts, deadlineMs, backend, localExports, privateDisk: true, ...(deadlineHint && { deadlineHint }) }, io);
   }
   const { scratch, name } = await createSpanScratch(home, scratchOwner);
   const tmp = scratch.directory, shared = join(tmp, "shared");
@@ -175,7 +171,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const stopSeed = new AbortController();
     localExports.add(name);
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend, localExports },
+      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineMs, backend, localExports, ...(deadlineHint && { deadlineHint }) },
       { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) });
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
@@ -204,13 +200,14 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend, localExports, privateDisk = false }:
+  request: Omit<GuestRequest, "command">, { mounts, deadlineMs, backend, localExports, privateDisk = false,
+    deadlineHint = "Pass --deadline DURATION to allow longer, such as --deadline 5m." }:
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
-  return startSpan({ ...io, providers, origin, startupMs: deadlineMs, agent: () => agent,
+  return startSpan({ ...io, providers, origin, startupMs: deadlineMs, startupHint: deadlineHint, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = backend ?? (wasmOnly.has(provider.id) ? "wasm" : undefined);
       // The member seals its file tree as root and then runs the root command as the requested user.
@@ -219,7 +216,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
         command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineMs,
         mounts: memberMounts, localExports,
-        onStdin: member.onStdin, span: member.span,
+        onStdin: member.onStdin, span: member.span, onRootStaging: () => member.stagingRoot?.(),
         onEvent: event => {
           if (event.type === "accepted") member.admitted();
           if (event.type === "booted" && event.backend.kind !== "process") member.booted(event.backend);

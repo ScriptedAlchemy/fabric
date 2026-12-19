@@ -25,6 +25,7 @@ import { projectExport } from "./project.ts";
 import { parseSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import { openSpan } from "./span-open.ts";
 import type { OpenSpan } from "./span-open.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 const maxCommandBytes = 1024 * 1024;
 const maxOutputBytes = 65536;
@@ -152,10 +153,7 @@ export async function guestSession(home: string, path: string, record: Environme
       memoryMiB = placement.memoryMiB;
     } else {
       const target = record.provider ?? self.id;
-      const matches = registry.list().filter(view => view.state === "ready" && (view.capabilities.id === target || view.capabilities.name === target));
-      const selected = matches[0];
-      if (selected?.state !== "ready") throw new Error(`No ready provider named ${target}. Check fabric status before starting ${record.name}.`);
-      if (matches.length !== 1) throw new Error(`Multiple ready providers are named ${target}. Choose a provider by ID with --on when creating an environment.`);
+      const selected = namedReadyProvider(registry.list(), target);
       if (record.network === "direct") {
         assertDirectNetworkingConsent([selected], record.provider ? `environment provider ${record.provider}` : "the local provider");
       }
