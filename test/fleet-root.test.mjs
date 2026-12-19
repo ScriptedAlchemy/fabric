@@ -88,6 +88,8 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.deepEqual(cold.transfers.find(transfer => transfer.kind === "root"),
     { kind: "root", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] });
   assert.match(first.stderr, new RegExp(`received ${bytes.length} root archive bytes`));
+  // The submitter keeps the archive's digest for its file version, so a repeat run need not read the archive.
+  assert.equal((await readdir(join(cluster.home, "root-digests"))).length, 1);
 
   const pool = await enrolledPool(cluster.home);
   await pool.registry.refresh();
