@@ -1,16 +1,16 @@
 FROM docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56 AS go
-FROM docker.io/library/node:26.15.1-trixie-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b
+FROM docker.io/library/node:26.15.1-trixie-slim@sha256:93330489917cc57bb5e8a42bed374e39b892d93bb7b8389b61e2a139f434016c
 
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY --from=go /usr/local/go /usr/local/go
 
-# The signed snapshot index pins Chromium, GCC, zstd's build tools and all apt dependencies.
 RUN set -eu; \
     rm -f /etc/apt/sources.list.d/*; \
-    echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261201T000000Z trixie main' > /etc/apt/sources.list; \
+    echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261217T000000Z trixie main' > /etc/apt/sources.list; \
+    echo 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261217T000000Z trixie-security main' >> /etc/apt/sources.list; \
     apt-get -o Acquire::Retries=5 update; \
-    set -- /var/lib/apt/lists/*_InRelease; test "$#" -eq 1; \
-    echo "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870  $1" | sha256sum -c -; \
+    echo "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870 " /var/lib/apt/lists/*_dists_trixie_InRelease | sha256sum -c -; \
+    echo "59383bc0d3498518c263749f8e554747dd9f8d694b6a2c230c94abb0dbfb08d0 " /var/lib/apt/lists/*_dists_trixie-security_InRelease | sha256sum -c -; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       build-essential ca-certificates chromium curl fonts-liberation git gzip pigz pkg-config poppler-utils xz-utils; \
     rm -rf /var/lib/apt/lists/*
