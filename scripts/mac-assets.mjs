@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { nativeJobProtocol } from "../packages/guest/src/native-image.ts";
-import { readNativeImage } from "./native-image-check.mjs";
+import { nativeSourceDigest, readNativeImage } from "./native-image-check.mjs";
 
 export function stageMacAssets(stage, assets) {
   const input = join(assets, "arm64");
@@ -30,6 +30,9 @@ export function stageMacAssets(stage, assets) {
   const record = manifest[platform][helper];
   const binary = readFileSync(join(assets, "node/native", platform, helper));
   if (record.file !== helper || digest(binary) !== record.sha256) throw new Error("Invalid macOS helper");
+  if (record.source !== nativeSourceDigest(join(stage, "setup/native/vz"))) {
+    throw new Error("The macOS helper was built from other sources than native/vz. Rebuild it with scripts/build-mac-helper.mjs");
+  }
   mkdirSync(join(native, platform), { recursive: true });
   const target = join(native, platform, helper);
   writeFileSync(target, binary);
