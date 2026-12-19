@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { guestArchitecture, guestPlatform, parseGuestPlatform, parseReceipt } from "@fabric/contract";
 import type { GuestArchitecture, ProviderView, Receipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { pipeJobInput } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
@@ -474,13 +475,9 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
   let reading = false;
-  async function feed(writer: PeerJobWriter) {
-    for await (const bytes of process.stdin) await writer.write(bytes);
-    await writer.end();
-  }
   const onStdin = options.stdin ? (writer: PeerJobWriter) => {
     reading = true;
-    void feed(writer).catch(error => {
+    void pipeJobInput(process.stdin, writer).catch(error => {
       if (!(error instanceof Error) || error.name !== "JobStdinClosed") stdioError.abort(error);
     });
   } : undefined;
