@@ -211,6 +211,7 @@ test("the image pins GitHub's runner and drops CI privileges before runner regis
   const image = readFileSync(new URL("../native/actions/Dockerfile", import.meta.url), "utf8");
   const setup = readFileSync(new URL("../native/actions/start-ci.sh", import.meta.url), "utf8");
   assert.match(image, /FROM ghcr\.io\/actions\/actions-runner:[0-9.]+@sha256:[a-f0-9]{64} AS base/);
+  assert.match(image, /amd64 .*gcc-aarch64-linux-gnu libc6-dev-arm64-cross/, "x64 builds the ARM64 Span shims without Docker");
   assert.match(setup, /fabric-work[\s\S]+mount --bind [^\n]+ \/tmp[\s\S]+umount \/mnt/);
   assert.match(setup, /exec setpriv --reuid=runner --regid=runner .*--no-new-privs --bounding-set=-all/);
   assert.doesNotMatch(image + setup, /docker\.sock/);
