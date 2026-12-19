@@ -4,6 +4,7 @@ import { spanExitCode } from "@fabric/contract/span";
 import type { JobContext } from "./jobs.ts";
 import { refusalSummary, summarizeSpan } from "./job-summary.ts";
 import { projectExport } from "./project.ts";
+import type { ProjectGitDirectory } from "./project-git.ts";
 import { createReadStream } from "node:fs";
 import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
@@ -398,8 +399,8 @@ export function spanMissingCommand(program: string) {
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, compact = false, mounts, deadlineMs, project, target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
-    home?: string; compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; target: string | undefined;
+  { signal, stdout, stderr, report, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, compact = false, mounts, deadlineMs, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest }: {
+    home?: string; compact?: boolean; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
   }) {
@@ -447,10 +448,17 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const platform = image?.platform ?? (arch ? guestPlatform(arch) : armOnly ? "linux/arm64" : undefined);
     if (platform) request.env = { ...request.env, ...await cacheEnv(platform) };
   }
-  await using publication = project ? await projectExport(fleet.home, project, selected!.map(view => view.capabilities.id), "project-" + tracking.id, publicationId, workspaceOverlay || vitest ? "ro" : "rw") : undefined;
+  await using publications = new AsyncDisposableStack();
+  const recipients = project ? selected!.map(view => view.capabilities.id) : [];
+  const publication = project ? publications.use(await projectExport(fleet.home, project, recipients, "project-" + tracking.id, publicationId, workspaceOverlay || vitest ? "ro" : "rw")) : undefined;
+  const published = publication ? [publication.mount] : [];
+  // A linked worktree's Git directories go read-only to the same providers, at the paths its .git file names.
+  for (const [index, { host, guest }] of (publication ? projectGit : []).entries()) {
+    published.push(publications.use(await projectExport(fleet.home, host, recipients, `project-${tracking.id}-git${index}`, undefined, "ro", guest)).mount);
+  }
   if (publication) {
-    mounts = [...mounts, publication.mount];
-    allowedProviders = new Set(selected!.map(view => view.capabilities.id));
+    mounts = [...mounts, ...published];
+    allowedProviders = new Set(recipients);
   }
   if (distributed && span && selected) {
     span.spanRootFits(selected, fleet.architecture);
@@ -482,7 +490,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
   const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineMs, onStdin,
-    ...(publication && { project: project!, localExports: new Set([publication.mount.export]) }),
+    ...(publication && { project: project!, localExports: new Set(published.map(mount => mount.export)) }),
     ...(needs?.backend && { backend: needs.backend }), ...(needs?.architecture && { requiredArchitecture: needs.architecture }),
     ...(workspaceOverlay && { backend: "native-vm" }),
     ...(pinned && { provider: pinned }), ...(allowedProviders && { providers: allowedProviders }),
