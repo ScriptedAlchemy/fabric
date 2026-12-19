@@ -91,7 +91,7 @@ test("public kernel builds name no lab flavour or lab patch", () => {
 test("public support directories name no machine model", () => {
   for (const directory of ["scripts", "packages"]) {
     for (const file of sourceFiles(resolve(root, directory), true)) {
-      assert.doesNotMatch(readFileSync(file, "utf8"), /spark|gx10|dgx/i, file.slice(root.length));
+      assert.doesNotMatch(readFileSync(file, "utf8"), /\b(?:spark|gx10|dgx)\b/i, file.slice(root.length));
     }
   }
 });

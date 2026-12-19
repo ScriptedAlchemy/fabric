@@ -1481,6 +1481,15 @@ test("fleet update refuses a member that is not the seed and keeps the installat
   await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
   await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
   assert.equal((await fleet.calls()).includes("restart") || (await fleet.calls()).includes("bootout"), false);
+
+  // A release whose checksums CI did not sign is refused before install.sh runs.
+  const shaD = "d".repeat(40);
+  await fleet.release(shaD, { signed: { tamper: ["cli"] } });
+  const unsigned = await fleet.fabric(["fleet", "update", shaD, "--providers", "member"]).done;
+  assert.equal(unsigned.code, 1, unsigned.stderr);
+  assert.match(unsigned.stdout, new RegExp(`^member  failed ${previewVersion(shaA)} -> ${previewVersion(shaA)}  The release did not pass its checks\\. .*@fabric/cli from \\S+ does not match its signed SHA-256`));
+  assert.equal(await installed(), previewVersion(shaA));
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
 });
 
 test("fleet update waits for a busy member, gives up at its deadline, can be cancelled, and never interrupts the job", fleetUpdateTest, async t => {

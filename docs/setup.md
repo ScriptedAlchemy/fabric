@@ -72,9 +72,15 @@ When the SSH target needs Fabric, `add` installs from the installed release dire
 
 For a global installation, repeat the npm command with the new commit SHA.
 For a managed installation created by the canary installer, run
-`fabric update --preview "$COMMIT"`. The installed script stages the new
-packages, checks all eight versions, validates native support if requested and
-runs `fabric doctor`. A failed check leaves the current command in place.
+`fabric update --preview "$COMMIT"`. The update downloads `SHA256SUMS` and its
+Sigstore bundle from the commit's `preview-COMMIT` GitHub release and checks
+that the preview job on `main` signed it through GitHub Actions OIDC. It then
+downloads the eight packages from pkg.pr.new and refuses any package whose
+SHA-256 differs from the signed one. The installed script installs those files,
+checks all eight versions, validates native support if requested and runs
+`fabric doctor`. A missing or invalid signature or a failed check leaves the
+current command, service and enrollment in place. Commits without a successful
+preview job on `main` cannot be installed this way.
 
 The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version at its next restart. The update also moves a service that ran from another copy onto the managed installation without restarting it. When its provider has no jobs, run `fabric service restart`. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
 
@@ -87,7 +93,7 @@ fabric fleet update "$COMMIT"
 fabric fleet update "$COMMIT" --providers beta,gamma --deadline 2h
 ```
 
-Each provider must run as the service installed with `fabric service install`. A provider accepts the update only from its fabric's seed or from itself. It downloads the eight packages and checks them as `fabric update` does. It then declines new jobs, like `fabric quiet`, and waits until its jobs and peer sessions end. `--deadline` bounds that wait and defaults to 30 minutes. A provider still busy at the deadline keeps its installation and reports `busy`.
+Each provider must run as the service installed with `fabric service install`. A provider accepts the update only from its fabric's seed or from itself. It downloads the eight packages and checks their signed checksums and versions as `fabric update` does. It then declines new jobs, like `fabric quiet`, and waits until its jobs and peer sessions end. `--deadline` bounds that wait and defaults to 30 minutes. A provider still busy at the deadline keeps its installation and reports `busy`.
 
 A drained provider swaps its managed installation and restarts its service. The new provider must answer with the new version and boot a guest from the new installation, in its native VM when it has one. If any step fails, the provider swaps the previous installation back, restores the service definition and restarts again. The launcher, service settings and enrollment stay in every case. Ctrl-C cancels an update that has not swapped yet. This machine's provider updates last.
 
