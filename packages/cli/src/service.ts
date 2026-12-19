@@ -16,7 +16,7 @@ import { serviceUsage, UsageError } from "./usage.ts";
 
 const execute = promisify(execFile);
 
-const actions = ["install", "restart", "status", "logs", "uninstall", "run"] as const;
+const actions = ["install", "restart", "status", "logs", "uninstall", "run", "apply-update"] as const;
 type Action = typeof actions[number];
 
 export type CommandResult = { code: number; stdout: string; stderr: string };
@@ -665,6 +665,11 @@ export async function adoptManagedInstall(install: Pick<ManagedInstall, "install
   return { record, replaced: files.record };
 }
 
+/** Puts back a record that `adoptManagedInstall` replaced. */
+export async function restoreService(record: ServiceRecord, deps: ServiceDeps = {}) {
+  await saveService(layoutOf(deps), record, runnerOf(deps));
+}
+
 /** Restarts the installed service through its manager, loading its current definition. Active jobs on it stop. */
 export async function restartService(deps: ServiceDeps = {}) {
   const layout = await installedLayout(deps);
@@ -836,6 +841,18 @@ export async function serviceCommand(args: string[], deps: ServiceDeps = {}): Pr
         throw new UsageError(error instanceof Error ? error.message : String(error));
       }
       return runInstalledService(recordPath ?? layoutOf(deps).recordPath);
+    }
+    case "apply-update": {
+      let home: string | undefined;
+      try {
+        home = parseArgs({ args: rest, options: { home: { type: "string" } } }).values.home;
+      } catch (error) {
+        throw new UsageError(error instanceof Error ? error.message : String(error));
+      }
+      if (!home) throw new UsageError("fabric service apply-update needs --home HOME.");
+      const state = await (await import("./provider-update.ts")).applyProviderUpdate(resolve(home));
+      process.stdout.write(`Update ${state.id} to ${state.commit}: ${state.phase}${state.why ? `. ${state.why}` : ""}\n`);
+      return state.phase === "updated" ? 0 : 1;
     }
     default: {
       const unknown: never = action;

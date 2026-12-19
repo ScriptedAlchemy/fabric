@@ -13,6 +13,15 @@ export type ManagedInstall = {
   ino: number;
 };
 
+/** The installation whose launcher is `launcher`, checked as one found from a module. */
+export async function managedInstallAt(launcher: string): Promise<ManagedInstall> {
+  if (basename(dirname(launcher)) !== "bin" || basename(launcher) !== "fabric") {
+    throw new Error(`${launcher} is not the launcher of an installation made by install.sh.`);
+  }
+  const prefix = dirname(dirname(launcher));
+  return checked(prefix, join(prefix, "lib", "fabric-cli"));
+}
+
 /** The installation that holds `modulePath`, or an error naming where this command runs from. */
 export async function managedInstall(modulePath: string): Promise<ManagedInstall> {
   const module = await realpath(modulePath);

@@ -131,13 +131,19 @@ function run(command: string, args: string[], signal: AbortSignal, options: Spaw
     };
     signal.addEventListener("abort", cancel, { once: true });
     let failure: unknown;
+    // A piped stderr is echoed and its tail explains a failure.
+    let tail = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      process.stderr.write(chunk);
+      tail = (tail + chunk).slice(-2048);
+    });
     child.on("error", error => { failure ??= error; });
     child.on("close", (code, killed) => {
       signal.removeEventListener("abort", cancel);
       if (signal.aborted) reject(signal.reason);
       else if (failure) reject(failure);
       else if (code === 0) resolve();
-      else reject(new Error(`${command} ${args.slice(0, 2).join(" ")} failed with ${code ?? killed}.`));
+      else reject(new Error(`${command} ${args.slice(0, 2).join(" ")} failed with ${code ?? killed}.${tail.trim() ? ` ${tail.trim()}` : ""}`));
     });
   });
 }

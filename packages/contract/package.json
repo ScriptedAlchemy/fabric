@@ -36,6 +36,10 @@
     "./span": {
       "types": "./dist/src/span.d.ts",
       "import": "./src/span.ts"
+    },
+    "./update": {
+      "types": "./dist/src/update.d.ts",
+      "import": "./src/update.ts"
     }
   },
   "files": ["dist/src", "src"],
