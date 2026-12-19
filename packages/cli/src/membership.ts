@@ -55,6 +55,7 @@ import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { quietState } from "./quiet.ts";
+import { providerUpdates } from "./provider-update.ts";
 import { discoverMembership, localControl, locator } from "./enrollment.ts";
 import { publicationIdHeader, validPublicationId } from "./share.ts";
 
@@ -246,6 +247,8 @@ async function launch({ command, args, home }: Launch) {
       if (request.method === "GET" && request.url === "/") {
         const seed = client?.seedAddress() ?? enrollment.seed;
         membershipResponse(response, 200, { self: address, enrollment: schema({ ...enrollment, seed }) });
+      } else if (request.method === "GET" && request.url === "/version") {
+        membershipResponse(response, 200, { version, pid: process.pid });
       } else if (request.method === "GET" && request.url === "/peer-sessions") {
         membershipResponse(response, 200, { sessions: peers?.stats() ?? [] });
       } else if (authority && request.method === "POST" && request.url === "/invite") {
@@ -346,11 +349,20 @@ async function launch({ command, args, home }: Launch) {
       console.error(`Built ${built.tasks.join(", ")}. Consumer pin: export FABRIC_PIN=${built.pin}`);
     }
     if (releases.length) artifacts = await publishPeerReleases(releases, liveMembers);
+    const updates = await providerUpdates({ home, self: id, signal: stop.signal,
+      seed: () => authority ? id : (client?.seedAddress() ?? enrollment?.seed)?.id,
+      busy() {
+        const jobs = server?.active.size ?? 0;
+        if (jobs) return `${jobs} active job${jobs === 1 ? "" : "s"}`;
+        const sessions = peers?.stats().filter(session => !session.idle || session.native?.descriptors || session.native?.busySlots).length ?? 0;
+        return sessions ? `${sessions} busy peer session${sessions === 1 ? "" : "s"}` : undefined;
+      } });
     const sessions = new PeerSessions({ key: identity, localLinks, provider: id,
       async handle(session, frame, body, signal) {
         if (frame.operation === peerOperation.application) {
           return application ? application(session, frame, body, signal) : { error: 1 };
         }
+        if (frame.operation === peerOperation.update) return updates.reply(session.peer, body);
         if (frame.operation === peerOperation.job || frame.operation === peerOperation.spanLink) {
           if (!server) throw new Error("The provider is not serving jobs yet");
           return server.handlePeer(session, frame, body, signal);

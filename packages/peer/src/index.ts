@@ -406,7 +406,7 @@ export class PeerSessions {
   }
 
   stats() {
-    return [...this.#sessions].map(session => ({ peer: session.peer, incarnation: session.incarnation,
+    return [...this.#sessions].map(session => ({ peer: session.peer, incarnation: session.incarnation, idle: session.frames.idle,
       transport: session.native ? "rocev2" : "tls", ...(session.fallback && { fallback: session.fallback }),
       javascript: session.admissions.stats(), native: session.native?.stats() }));
   }

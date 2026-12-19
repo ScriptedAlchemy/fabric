@@ -31,6 +31,9 @@ import { createEntry, entryPath } from "../packages/cli/src/environment-store.ts
 import { openFleet } from "../packages/cli/src/fleet.ts";
 import { fleetAdmission } from "../packages/cli/src/fleet-admission.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
+import { managedProviderFixture, previewVersion, startProvider } from "./managed-provider-fixture.mjs";
+import { mainModule as cliBin } from "../packages/cli/src/build-dir.ts";
 import { guestArchitecture } from "@fabric/contract";
 
 const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
@@ -1423,4 +1426,120 @@ test("installed fabric shell runs piped commands in a workspace it changes into 
   const shell = await call.input("pwd\nprintf shell-ran\nexit\n", "shell", "--cwd", "/workspace/work");
   assert.equal(shell.code, 0, shell.stderr);
   assert.equal(shell.stdout, "/workspace/work\nshell-ran");
+});
+
+const fleetUpdateTest = { skip: unixSocketUnavailable || needsFederationBuild, timeout: 300_000 };
+const shaA = "a".repeat(40), shaB = "b".repeat(40);
+
+test("fleet update moves an idle member's service to the new release and keeps its launcher and enrollment", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir, launcher, record } = await fleet.installMember(shaA);
+  const before = { launcher: (await stat(launcher)).ino, membership: await readFile(join(fleet.memberHome, "membership.json")) };
+  await fleet.release(shaB);
+  const { code, stdout, stderr } = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "60s"]).done;
+  assert.equal(code, 0, `${stdout}\n${stderr}\n${await fleet.calls()}`);
+  assert.equal(stdout, `member  updated ${previewVersion(shaA)} -> ${previewVersion(shaB)}\n`);
+  assert.match(stderr, /member staging[\s\S]*member updated/);
+  await fleet.memberVersion(previewVersion(shaB));
+  assert.equal((await stat(launcher)).ino, before.launcher);
+  assert.deepEqual(await readFile(join(fleet.memberHome, "membership.json")), before.membership);
+  assert.deepEqual(JSON.parse(await readFile(fleet.layout.recordPath, "utf8")), record);
+  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaB));
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+  const restarts = (await fleet.calls()).split("\n").filter(call => /systemctl .*restart|launchctl bootstrap/.test(call));
+  assert.equal(restarts.length, 1);
+  const again = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"]).done;
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.stdout, `member  current ${previewVersion(shaB)}\n`);
+});
+
+test("fleet update refuses a member that is not the seed and keeps the installation when a package check fails", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir } = await fleet.installMember(shaA);
+  const installed = async () => JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version;
+  const invite = join(fleet.root, "other.invite");
+  await promisify(execFile)(process.execPath, [cliBin, "invite", "--out", invite], { env: fleet.seedEnv });
+  const otherHome = join(fleet.root, "other");
+  const other = startProvider(["join", "--invite-file", invite, "--name", "other", "--listen", "127.0.0.1:0", "--no-announce"],
+    { ...fleet.env, FABRIC_HOME: otherHome });
+  fleet.running.push(other);
+  await other.ready;
+  await fleet.release(shaB);
+  const refused = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"], otherHome).done;
+  assert.equal(refused.code, 1, refused.stderr);
+  assert.equal(refused.stdout, "member  refused  Only this provider and its fabric's seed can update it.\n");
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+
+  const shaC = "c".repeat(40);
+  await fleet.release(shaC, { packageVersions: { guest: "9.9.9" } });
+  const failed = await fleet.fabric(["fleet", "update", shaC, "--providers", "member"]).done;
+  assert.equal(failed.code, 1, failed.stderr);
+  assert.match(failed.stdout, new RegExp(`^member  failed ${previewVersion(shaA)} -> ${previewVersion(shaA)}  The release did not pass its checks\\. .*Expected @fabric/guest version ${previewVersion(shaC)}, found 9\\.9\\.9`));
+  assert.equal(await installed(), previewVersion(shaA));
+  await fleet.memberVersion(previewVersion(shaA));
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  assert.equal((await fleet.calls()).includes("restart") || (await fleet.calls()).includes("bootout"), false);
+});
+
+test("fleet update waits for a busy member, gives up at its deadline, can be cancelled, and never interrupts the job", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir } = await fleet.installMember(shaA);
+  await fleet.release(shaB);
+  const busyJob = async seconds => {
+    const job = fleet.fabric(["run", "--on", "member", "--no-project", "--cpus", "1", "--memory-mib", "256", "--", "sleep", String(seconds)]);
+    for (;;) {
+      const member = await fleet.memberVersion(previewVersion(shaA));
+      if (member.freeSlots < member.slots) return job;
+      assert.equal(job.child.exitCode, null, `the job ended before it was seen running: ${job.output().stderr}`);
+      await delay(100);
+    }
+  };
+
+  const first = await busyJob(20);
+  const expired = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "2s"]).done;
+  assert.equal(expired.code, 1, expired.stderr);
+  assert.match(expired.stdout, /^member {2}busy .* {2}Still busy at the drain deadline: 1 active job\.\n$/);
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+
+  const cancelled = fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "60s"]);
+  while (!/member draining/.test(cancelled.output().stderr)) {
+    assert.equal(cancelled.child.exitCode, null, cancelled.output().stderr);
+    await delay(100);
+  }
+  assert.match(await readFile(join(fleet.memberHome, "quiet-until"), "utf8"), /^\d{4}-/);
+  cancelled.child.kill("SIGINT");
+  const stopped = await cancelled.done;
+  assert.equal(stopped.code, 130, stopped.stderr);
+  assert.match(stopped.stdout, /^member {2}cancelled .* {2}Cancelled by SHA256:[0-9a-f]{64} before the swap\.\n$/);
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+  const job = await first.done;
+  assert.equal(job.code, 0, job.stderr);
+
+  const second = await busyJob(6);
+  const waited = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "90s"]).done;
+  assert.equal(waited.code, 0, waited.stderr);
+  assert.match(waited.stderr, /member draining[\s\S]*member updated/);
+  assert.equal(second.child.exitCode, 0, "the job finished before the swap");
+  assert.equal((await second.done).code, 0);
+  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaB));
+});
+
+test("fleet update rolls back to the previous installation when the new release fails its guest check", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir, launcher, record } = await fleet.installMember(shaA);
+  const before = { launcher: (await stat(launcher)).ino, membership: await readFile(join(fleet.memberHome, "membership.json")) };
+  await fleet.release(shaB, { broken: true });
+  const result = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"]).done;
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stdout, new RegExp(`^member  rolled-back ${previewVersion(shaA)} -> ${previewVersion(shaA)}  The guest smoke test failed with 1\\. broken release`));
+  await fleet.memberVersion(previewVersion(shaA));
+  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaA));
+  assert.equal((await stat(launcher)).ino, before.launcher);
+  assert.deepEqual(await readFile(join(fleet.memberHome, "membership.json")), before.membership);
+  assert.deepEqual(JSON.parse(await readFile(fleet.layout.recordPath, "utf8")), record);
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
 });
