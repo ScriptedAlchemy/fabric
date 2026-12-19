@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIPv4 } from "node:net";
 import type { Server } from "node:net";
 import { availableParallelism, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,8 +17,10 @@ import type { ApplicationHost } from "@fabric/application/types";
 import { peerOperation } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import { guestArchitecture, guestRootBuilder, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
-import type { ProviderId } from "@fabric/contract";
+import type { ProviderId, ProviderView } from "@fabric/contract";
+import type { Membership } from "./fleet-selection.ts";
 import { FabricUnavailableError } from "@fabric/guest/errors";
+import { hostIdentity } from "@fabric/provider/host-identity";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
@@ -45,13 +48,14 @@ import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdm
 import { DiskBackingError } from "@fabric/guest/disk-backing";
 import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
-import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
+import { nativeOptions, nodeAssetBase, nodeBuildDir, version } from "./build-dir.ts";
 import { listenControl } from "./control-socket.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { quietState } from "./quiet.ts";
+import { providerUpdates } from "./provider-update.ts";
 import { discoverMembership, localControl, locator } from "./enrollment.ts";
 import { publicationIdHeader, validPublicationId } from "./share.ts";
 
@@ -243,6 +247,8 @@ async function launch({ command, args, home }: Launch) {
       if (request.method === "GET" && request.url === "/") {
         const seed = client?.seedAddress() ?? enrollment.seed;
         membershipResponse(response, 200, { self: address, enrollment: schema({ ...enrollment, seed }) });
+      } else if (request.method === "GET" && request.url === "/version") {
+        membershipResponse(response, 200, { version, pid: process.pid });
       } else if (request.method === "GET" && request.url === "/peer-sessions") {
         membershipResponse(response, 200, { sessions: peers?.stats() ?? [] });
       } else if (authority && request.method === "POST" && request.url === "/invite") {
@@ -343,11 +349,20 @@ async function launch({ command, args, home }: Launch) {
       console.error(`Built ${built.tasks.join(", ")}. Consumer pin: export FABRIC_PIN=${built.pin}`);
     }
     if (releases.length) artifacts = await publishPeerReleases(releases, liveMembers);
+    const updates = await providerUpdates({ home, self: id, signal: stop.signal,
+      seed: () => authority ? id : (client?.seedAddress() ?? enrollment?.seed)?.id,
+      busy() {
+        const jobs = server?.active.size ?? 0;
+        if (jobs) return `${jobs} active job${jobs === 1 ? "" : "s"}`;
+        const sessions = peers?.stats().filter(session => !session.idle || session.native?.descriptors || session.native?.busySlots).length ?? 0;
+        return sessions ? `${sessions} busy peer session${sessions === 1 ? "" : "s"}` : undefined;
+      } });
     const sessions = new PeerSessions({ key: identity, localLinks, provider: id,
       async handle(session, frame, body, signal) {
         if (frame.operation === peerOperation.application) {
           return application ? application(session, frame, body, signal) : { error: 1 };
         }
+        if (frame.operation === peerOperation.update) return updates.reply(session.peer, body);
         if (frame.operation === peerOperation.job || frame.operation === peerOperation.spanLink) {
           if (!server) throw new Error("The provider is not serving jobs yet");
           return server.handlePeer(session, frame, body, signal);
@@ -375,8 +390,8 @@ async function launch({ command, args, home }: Launch) {
       });
     }
     const capabilities = parseProviderCapabilities({
-      schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch),
-      release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
+      schema: 1, id, name, host: await hostIdentity(id), platform: process.platform, architecture: guestArchitecture(process.arch),
+      release: { name: `fabric_${artifactManifest}`, publisher: id, version, artifactManifest },
       ...(artifacts?.publishedReleases && { publishedReleases: artifacts.publishedReleases }),
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),
@@ -555,7 +570,11 @@ async function launch({ command, args, home }: Launch) {
 
 /** The rows fabric ls prints. */
 export function providerRows(registry: ProviderRegistry) {
-  return registry.list().map(view => view.state === "ready"
+  return listingRows(registry.list());
+}
+
+function listingRows(views: readonly ProviderView[]) {
+  return views.map(view => view.state === "ready"
     ? { name: view.capabilities.name, state: "ready", id: view.capabilities.id, backends: view.capabilities.backends.map(backend => backend.kind) }
     : { name: view.name, state: "unreachable", id: view.id, backends: [] });
 }
@@ -564,13 +583,39 @@ export function describeTransportLink(address: string, { mbps, roce }: Pick<Link
   return `${address} TCP${roce ? ` and RoCEv2 on ${roce}` : ""}${mbps === null ? "" : ` at ${mbps} Mb/s`}`;
 }
 
-function describeRoute(route: MeasuredTransport) {
+/** Why a route has no round trip: the selector times a route only when it has another of its kind to compare. */
+function unmeasured(route: MeasuredTransport, routes: readonly MeasuredTransport[]) {
+  if (route.kind === "tcp" && route.main && routes.filter(other => other.kind === "tcp").length === 1) {
+    return "RTT not measured because it is the only TCP route";
+  }
+  if (route.kind === "rocev2") return `RTT not measured because no RoCEv2 probe answered within ${transportProbeBudgetMs} ms`;
+  if (!isIPv4(route.remote)) return "RTT not measured because the probe times IPv4 handshakes only";
+  return `RTT not measured because no handshake answered within ${transportProbeBudgetMs} ms`;
+}
+
+export function describeRoute(route: MeasuredTransport, routes: readonly MeasuredTransport[] = [route]) {
   const choice = route.kind === "rocev2" ? `RoCEv2 ${route.local} to ${route.remote} on ${route.device}` : `TCP ${route.url}`;
+  const where = route.kind === "rocev2" ? "shared RoCEv2 link" : route.main ? "main address" : "shared subnet";
   const reason = route.rttMs !== undefined && route.frameMs !== undefined
     ? `${route.rttMs.toFixed(3)} ms ${route.kind === "rocev2" ? "RTT" : "handshake"} and ${route.frameMs.toFixed(3)} ms a frame${route.mbps === null ? "" : ` at ${route.mbps} Mb/s`}`
-    : route.kind === "rocev2" ? "shared RoCEv2 link, RTT unavailable"
-      : route.main ? "main address, RTT unavailable" : "shared subnet, RTT unavailable";
+    : `${where}, ${unmeasured(route, routes)}`;
   return `${choice} with ${reason}`;
+}
+
+/**
+ * Every provider fabric ls lists with the membership that reaches it. Several configured homes list the providers
+ * fabric status lists, each once.
+ */
+export async function providerListing(home: string, discover: (home: string) => Promise<Membership>) {
+  const { configuredFleet } = await import("./status.ts");
+  const fleet = await configuredFleet(home, discover);
+  if (!fleet) {
+    const membership = await discover(home);
+    return { warnings: [], entries: membership.registry.list().map(view => ({ view, membership, fabric: undefined })) };
+  }
+  return { warnings: fleet.warnings, entries: fleet.providers.map(member => ({
+    view: member.view, membership: fleet.memberships.get(member.home)!, fabric: member.fabric,
+  })) };
 }
 
 export async function membershipCommand(command: string, args: string[]) {
@@ -613,36 +658,38 @@ export async function membershipCommand(command: string, args: string[]) {
     if (command === "route" && args.length !== 1) throw new Error("Use fabric route PROVIDER");
     const { helper } = await detectRdma(nodeAssetBase);
     const probe = probeTransports(helper, defaultMemoryFloorMiB());
-    const { registry, self } = await discoverMembership(home, probe);
-    const local = declaredLinks(self);
-    const rows = providerRows(registry);
+    const { entries, warnings } = await providerListing(home, from => discoverMembership(from, probe));
+    for (const warning of warnings) process.stderr.write(`fabric: ${warning}\n`);
+    const rows = entries.map(entry => ({ ...listingRows([entry.view])[0]!, ...entry }));
     if (command === "route") {
       const matches = rows.filter(row => row.id === args[0] || row.name === args[0]);
       if (matches.length !== 1 || !matches[0]?.id) throw new Error("Use a unique enrolled provider name or ID from fabric ls");
-      const target = registry.target(matches[0].id);
+      const { membership } = matches[0];
+      const target = membership.registry.target(matches[0].id);
       if (!target) throw new Error("The enrolled provider is unreachable");
-      const { candidates: routes, probeWaitMs } = await selectTransports(local, target, { probe });
+      const { candidates: routes, probeWaitMs } = await selectTransports(declaredLinks(membership.self), target, { probe });
       const candidates = routes.map(route => route.kind === "rocev2"
         ? { kind: route.kind, local: route.local, remote: route.remote, device: route.device, mbps: route.mbps, rttMs: route.rttMs, frameMs: route.frameMs }
         : { kind: route.kind, local: route.local, remote: route.remote, url: route.url, mbps: route.mbps, rttMs: route.rttMs, frameMs: route.frameMs });
       process.stdout.write(`${JSON.stringify({ provider: target.id, probeBudgetMs: transportProbeBudgetMs, probeWaitMs, selected: candidates[0], candidates })}\n`);
       return 0;
     }
-    process.stdout.write("PROVIDER  STATE  ID  BACKENDS\n");
-    for (const { name, state, id, backends } of rows) {
-      process.stdout.write(`${name}  ${state}  ${id}  ${backends.join(",") || "-"}\n`);
-      if (!id) continue;
-      const target = registry.target(id);
+    const fleets = rows.some(row => row.fabric !== undefined);
+    process.stdout.write(`PROVIDER  STATE  ID  BACKENDS${fleets ? "  FABRIC" : ""}\n`);
+    for (const { name, state, id, backends, membership, fabric } of rows) {
+      process.stdout.write(`${name}  ${state}  ${id}  ${backends.join(",") || "-"}${fabric === undefined ? "" : `  ${fabric}`}\n`);
+      const target = membership.registry.target(id);
       if (!target) continue;
       const advertised = target.links?.map(link => describeTransportLink(new URL(link.url).hostname, link)).join(", ");
       process.stdout.write(`  Offers ${advertised || `TCP ${target.url}`}\n`);
-      if (id === self.id) continue;
       const began = performance.now();
-      const { candidates: routes, probeWaitMs } = await selectTransports(local, target, { probe });
+      const { candidates: routes, probeWaitMs } = await selectTransports(declaredLinks(membership.self), target, { probe });
       const used = performance.now() - began;
       const best = routes[0];
-      if (best) process.stdout.write(`  Selects ${describeRoute(best)}. Initial probe took ${probeWaitMs.toFixed(3)} ms. Lookup took ${used.toFixed(3)} ms.\n`);
-      for (const route of routes.slice(1)) process.stdout.write(`  Alternate ${describeRoute(route)}\n`);
+      const probed = probeWaitMs > 0 ? ` Initial probe took ${probeWaitMs.toFixed(3)} ms.` : "";
+      const self = id === membership.self.id ? " This is the local provider." : "";
+      if (best) process.stdout.write(`  Selects ${describeRoute(best, routes)}.${self}${probed} Lookup took ${used.toFixed(3)} ms.\n`);
+      for (const route of routes.slice(1)) process.stdout.write(`  Alternate ${describeRoute(route, routes)}\n`);
     }
   } else {
     throw new Error(`Unknown membership command ${command}`);

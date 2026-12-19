@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { membershipWire } from "@fabric/contract/membership";
+import { parseProviderUpdateState } from "@fabric/contract/update";
 import { privateRead } from "./provider-identity.ts";
 
 /**
@@ -11,6 +12,11 @@ export const savedState = {
   enrollment: { file: "membership.json", parse: membershipWire.enrollment },
   authority: { file: "authority.json", parse: membershipWire.authority },
   localScopes: { file: "local-scopes.json", parse: membershipWire.localScopes },
+  update: { file: "update.json", parse: (bytes: Uint8Array) => {
+    const state = parseProviderUpdateState(bytes);
+    if (!state.ok) throw new Error(`Invalid provider update state at ${state.error.path}. ${state.error.message}`);
+    return state.value;
+  } },
 } as const;
 
 /** The first saved file in `home` that this build cannot read, with the reason. Reads only, and creates nothing. */

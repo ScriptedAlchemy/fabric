@@ -1,0 +1,151 @@
+import "../../../test/private-home.mjs";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { EnrolledProviderPool, placeFleetJob } from "../src/provider-pool.ts";
+import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
+
+const refusal = "Work disks need ext4 or XFS on a block device; this home is on tmpfs.";
+const root = { sha256: digest, archiveBytes: 512, imageBytes: 4096 };
+
+/** A ready native provider. Every provider here offers the same capacity, so only admission decides the placement. */
+function provider(label, capabilities = {}) {
+  const id = `SHA256:${label.repeat(64)}`;
+  return { state: "ready",
+    capabilities: { ...providerCapabilities, id, name: label, backends: [...providerCapabilities.backends, nativeBackend], unavailable: [], ...capabilities },
+    offer: { ...offer, provider: id, roots: { cached: [digest], stagingBytes: 1 << 20 } } };
+}
+
+// "a" sorts before "b", so a refusing "a" wins every tie unless placement honors its refusal.
+const refusing = () => provider("a", { nativeAdmissionRefusal: refusal });
+const healthy = () => provider("b");
+const id = view => view.capabilities.id;
+const job = (fields = {}) => ({ isolation: "guest", where: { kind: "any" }, command: "/bin/true", args: [], cpus: 1, memoryMiB: 512, ...fields });
+const pinned = (view, fields) => job({ where: { kind: "provider", id: id(view) }, ...fields });
+const restored = view => {
+  const { nativeAdmissionRefusal, ...capabilities } = view.capabilities;
+  assert.equal(nativeAdmissionRefusal, refusal);
+  return { ...view, capabilities };
+};
+
+const native = {
+  "native-vm backend": { backend: "native-vm" },
+  "root image": { root },
+  "guest architecture": { architecture: "arm64" },
+  "default backend at 128 MiB": { memoryMiB: 128 },
+};
+const wasm = {
+  "wasm backend": { backend: "wasm" },
+  "default backend at 64 MiB": { memoryMiB: 64 },
+};
+
+test("a healthy control places every kind of job on the tie winner", () => {
+  const first = provider("a"), second = healthy();
+  for (const fields of [...Object.values(native), ...Object.values(wasm)]) {
+    assert.equal(placeFleetJob(job(fields), [second, first])?.view.capabilities.id, id(first));
+    assert.equal(placeFleetJob(pinned(second, fields), [first, second])?.view.capabilities.id, id(second));
+  }
+});
+
+for (const [kind, fields] of Object.entries(native)) {
+  test(`unpinned work with a ${kind} skips a provider that refuses native admission`, () => {
+    const blocked = refusing(), peer = healthy();
+    assert.equal(placeFleetJob(job(fields), [blocked, peer])?.view.capabilities.id, id(peer));
+    assert.equal(placeFleetJob(job(fields), [peer, blocked])?.view.capabilities.id, id(peer));
+    assert.equal(placeFleetJob(job(fields), [blocked]), undefined);
+  });
+
+  test(`work with a ${kind} pinned to a provider that refuses native admission is not placed`, () => {
+    const blocked = refusing(), peer = healthy();
+    assert.equal(placeFleetJob(pinned(blocked, fields), [blocked, peer]), undefined);
+    assert.equal(placeFleetJob(pinned(peer, fields), [blocked, peer])?.view.capabilities.id, id(peer));
+  });
+
+  test(`work with a ${kind} reaches the provider again once it stops refusing native admission`, () => {
+    const recovered = restored(refusing()), peer = healthy();
+    assert.equal(placeFleetJob(job(fields), [peer, recovered])?.view.capabilities.id, id(recovered));
+    assert.equal(placeFleetJob(pinned(recovered, fields), [recovered, peer])?.view.capabilities.id, id(recovered));
+  });
+}
+
+for (const [kind, fields] of Object.entries(wasm)) {
+  test(`work with a ${kind} stays usable on a provider that refuses native admission`, () => {
+    const blocked = refusing(), peer = healthy();
+    assert.equal(placeFleetJob(job(fields), [peer, blocked])?.view.capabilities.id, id(blocked));
+    assert.equal(placeFleetJob(job(fields), [blocked])?.view.capabilities.id, id(blocked));
+    assert.equal(placeFleetJob(pinned(blocked, fields), [blocked, peer])?.view.capabilities.id, id(blocked));
+  });
+}
+
+/** A pool over stand-in providers. The first grant request stops the schedule, so a placement is recorded and never dispatched. */
+function standInPool(views) {
+  const dispatched = [];
+  const stop = new AbortController();
+  const registry = {
+    async refresh() {},
+    list: () => views,
+    target: provider => views.some(view => id(view) === provider) ? { url: `https://${provider.slice(7, 15)}.invalid` } : undefined,
+  };
+  const client = { async grant(provider, scope) {
+    dispatched.push([provider, scope]);
+    stop.abort(new Error("stopped at the first grant"));
+    throw stop.signal.reason;
+  } };
+  return { pool: new EnrolledProviderPool(registry, client, {}), dispatched, stop };
+}
+
+const noRoot = () => assert.fail("Root staging started");
+const stopped = { message: /stopped/ };
+
+test("the fleet pool sends native work to the compatible peer, not to a provider that refuses native admission", async () => {
+  for (const fields of Object.values(native)) {
+    const { pool, dispatched, stop } = standInPool([refusing(), healthy()]);
+    await assert.rejects(pool.schedule([job(fields)], { signal: stop.signal, rootArchive: noRoot }), stopped);
+    assert.deepEqual(dispatched, [[id(healthy()), "guest-jobs"]]);
+  }
+});
+
+test("native work pinned to a provider that refuses native admission queues with its refusal and is never dispatched", async () => {
+  for (const fields of Object.values(native)) {
+    const blocked = refusing();
+    const { pool, dispatched } = standInPool([blocked]);
+    const [queued] = await pool.schedule([pinned(blocked, fields)], { deadlineMs: 500, rootArchive: noRoot });
+    assert.deepEqual(dispatched, []);
+    assert.equal(queued.outcome.status, "queued");
+    const [diagnostic, ...others] = queued.outcome.reason;
+    assert.deepEqual(others, []);
+    assert.equal(diagnostic.provider, id(blocked));
+    assert.ok(diagnostic.why.includes(refusal), diagnostic.why);
+  }
+});
+
+test("the fleet pool still submits wasm work to a refusing provider, and native work once the refusal clears", async () => {
+  const cases = [
+    ...Object.values(wasm).map(fields => [refusing(), fields]),
+    ...Object.values(native).map(fields => [restored(refusing()), fields]),
+  ];
+  for (const [view, fields] of cases) {
+    for (const submitted of [job(fields), pinned(view, fields)]) {
+      const { pool, dispatched, stop } = standInPool([healthy(), view]);
+      await assert.rejects(pool.schedule([submitted], { signal: stop.signal, rootArchive: noRoot }), stopped);
+      assert.deepEqual(dispatched, [[id(view), "guest-jobs"]]);
+    }
+  }
+});
+
+test("a fleet admission turn judges a refusing provider unfit for native work only", async () => {
+  const blocked = refusing(), peer = healthy();
+  const judge = async fields => {
+    const { pool, dispatched, stop } = standInPool([blocked, peer]);
+    let verdict;
+    const admission = { select(contender, targets, fits) {
+      verdict = Object.fromEntries(targets.map(target => [target, fits(target, contender)]));
+      stop.abort(new Error("stopped at the first turn"));
+      return undefined;
+    } };
+    await assert.rejects(pool.schedule([job(fields)], { signal: stop.signal, admission, rootArchive: noRoot }), stopped);
+    assert.deepEqual(dispatched, []);
+    return verdict;
+  };
+  for (const fields of Object.values(native)) assert.deepEqual(await judge(fields), { [id(blocked)]: false, [id(peer)]: true });
+  for (const fields of Object.values(wasm)) assert.deepEqual(await judge(fields), { [id(blocked)]: true, [id(peer)]: true });
+});

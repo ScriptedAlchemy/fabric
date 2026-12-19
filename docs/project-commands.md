@@ -9,11 +9,15 @@ fabric ps
 
 The first command runs in a fresh Linux guest. It sees your **live, writable** directory at `/workspace`, including hidden files, Git metadata and any secrets in the project. Writes survive the guest. Use `--project DIR` to choose another directory or `--no-project` to keep files out. For a private working copy that you can resume later, [create an environment](environments.md). Only give trusted machines access to project files.
 
+## Linked Git worktrees
+
+In a linked worktree, `.git` is a file that names a Git directory outside the project. Fabric also shares that directory and the repository's common Git directory with the same machines, **read-only**, at the paths the `.git` file and its `commondir` name, so `git status`, `git log` and `git diff` in the guest see what you see on the host. Commands that write Git state, such as `git commit`, `git fetch` or `git checkout`, fail with a read-only error, and the common directory also exposes the repository's other branches and worktrees. Guest Git trusts only `/workspace` and those directories. The dry run lists them. If a Git directory overlaps a path the guest needs, such as `/tmp` in a Span, Fabric refuses before it shares anything. Use [`fabric dev`](environments.md) there for a private copy with its own Git directory.
+
 ## Choose where to run
 
 Try `fabric run --dry-run npm test` to preview the runtime, mount permissions, placement and network without starting a guest, recording a job or pulling an image. Add `--json` for a machine-readable plan. The plan makes no reservation. Admission, image availability and file access are checked at launch.
 
-After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots, memory and reasons a machine is unavailable. Each of the following examples submits one command.
+After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots, memory and reasons a machine is unavailable. A machine that runs a provider for two fabrics counts once, under both enrollment names. Each of the following examples submits one command.
 
 | Command | Placement |
 | --- | --- |
@@ -141,7 +145,7 @@ fabric wait "$id"
 
 The ID confirms that the submitter recorded the job. Keep the submitting machine online. Closing this terminal after receiving the ID leaves the job running. Interrupting `wait` only stops waiting. `fabric wait ID --json` prints the final record. A confirmed exit normally returns the program's code. Missing exit confirmation or failed cleanup after a zero exit returns 125. The job record retains a confirmed guest exit even if cleanup failed. Check the record to distinguish a guest exit of 125 from an unknown outcome. Use `fabric cancel ID` to request cancellation. Inspect uncertain effects before resubmitting.
 
-A project run prints its job ID on the report stream, normally stderr. In a terminal, Fabric summarizes the receipt. Use `fabric inspect JOB` for the full record. Redirect stderr or pass `--report-fd` to capture the JSON receipt.
+A project run prints its job ID on the report stream, normally stderr, and ends with an exit line that gives the guest's exit status, provider, backend and time. Use `fabric inspect JOB` for the full record. Pass `--report-fd` to capture the JSON receipt as it is written.
 
 Use `fabric logs last` and `fabric explain last` for the most recent job in this Fabric home. Use the full ID or any unique prefix from `fabric ps` in another terminal with the same Fabric home.
 

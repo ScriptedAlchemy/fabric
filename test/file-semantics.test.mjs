@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import { createExportFileTables } from "@fabric/provider/file-locks";
 import assert from "node:assert/strict";
 import { link, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

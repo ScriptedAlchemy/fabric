@@ -10,12 +10,13 @@ import { certificateIdentity } from "@fabric/contract/membership-tls";
 import { fabricHome, privateRead } from "@fabric/provider/provider-identity";
 import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
 import { buildDir, installed, mainModule, nativeImageDir, nodeBuildDir } from "./build-dir.ts";
+import { managedInstall, type ManagedInstall } from "./managed-install.ts";
 import { parseProviderOptions } from "./provider-options.ts";
 import { serviceUsage, UsageError } from "./usage.ts";
 
 const execute = promisify(execFile);
 
-const actions = ["install", "status", "logs", "uninstall", "run"] as const;
+const actions = ["install", "restart", "status", "logs", "uninstall", "run", "apply-update"] as const;
 type Action = typeof actions[number];
 
 export type CommandResult = { code: number; stdout: string; stderr: string };
@@ -421,18 +422,45 @@ function installedMessage(layout: ServiceLayout, record: ServiceRecord, linger: 
   return `${where}\n${recorded}\n${hint}`;
 }
 
-function recordFrom(parsed: { command: "up" | "join"; args: string[] }, deps: ServiceDeps, layout: ServiceLayout): ServiceRecord {
+type ServiceProgram = Pick<ServiceRecord, "execPath" | "cli" | "buildDir" | "nativeImageDir">;
+
+/** What a service runs from a managed installation: paths inside it that `fabric update` swaps in place. */
+export function managedProgram(install: Pick<ManagedInstall, "installDir" | "native">): ServiceProgram {
+  return {
+    execPath: join(install.installDir, "runtime/bin/node"),
+    cli: join(install.installDir, "app/node_modules/@fabric/cli/dist/cli/main.mjs"),
+    ...(install.native && { nativeImageDir: join(install.installDir, "native-vm") }),
+  };
+}
+
+/**
+ * An installed CLI's service runs the installation made by install.sh, so that `fabric update` replaces what it runs.
+ * A checkout's service runs the checkout, for development.
+ */
+async function serviceProgram(deps: ServiceDeps): Promise<ServiceProgram> {
+  const install = await managedInstall(mainModule).catch(error => error instanceof Error ? error : new Error(String(error)));
+  if (!(install instanceof Error)) return managedProgram(install);
+  if (installed) {
+    throw new Error(`A Fabric service runs an installation made by install.sh, which fabric update replaces in place. ${install.message} ` +
+      "Install one with sh install.sh --preview COMMIT and run its fabric service install.");
+  }
+  return {
+    execPath: deps.execPath ?? process.execPath,
+    cli: mainModule,
+    ...(process.env.UNKERNEL_BUILD_DIR && { buildDir }),
+    ...(process.env.FABRIC_NATIVE_IMAGE_DIR && { nativeImageDir }),
+  };
+}
+
+async function recordFrom(parsed: { command: "up" | "join"; args: string[] }, deps: ServiceDeps, layout: ServiceLayout): Promise<ServiceRecord> {
   return {
     schema: 1,
     command: parsed.command,
     args: parsed.args,
     home: resolve(deps.fabricHome ?? fabricHome()),
     cwd: resolve(deps.cwd ?? process.cwd()),
-    execPath: deps.execPath ?? process.execPath,
-    cli: mainModule,
     logPath: layout.logPath,
-    ...(process.env.UNKERNEL_BUILD_DIR && { buildDir }),
-    ...(process.env.FABRIC_NATIVE_IMAGE_DIR && { nativeImageDir }),
+    ...await serviceProgram(deps),
   };
 }
 
@@ -582,7 +610,7 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
   const parsed = parseServiceInstall(args);
   const layout = layoutOf(deps);
   const run = runnerOf(deps);
-  const record = recordFrom(parsed, deps, layout);
+  const record = await recordFrom(parsed, deps, layout);
   // Refuse before anything is written or restarted. A provider that cannot start is restarted every five seconds.
   const problem = await (deps.startProblem ?? (() => startProblem(record.home, nodeBuildDir, record)))();
   if (problem) throw new Error(problem);
@@ -599,14 +627,62 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
   }
   if (!previous?.complete) await checkFreshService(layout, run);
   await mkdir(dirname(layout.logPath), { recursive: true });
-  const saved = { path: layout.recordPath, data: `${JSON.stringify(record, null, 2)}\n`, mode: 0o600 };
-  const definition = { path: serviceFile(layout), data: serviceDefinition(layout, record), mode: 0o644 };
+  const [saved, definition] = serviceFileContents(layout, record);
   if (!previous?.complete) await createServiceFiles(previous ? [definition] : [saved, definition]);
-  else for (const { path, data, mode } of [saved, definition]) await writeText(path, data, mode);
+  else await saveService(layout, record);
   return activateService(layout, record, run, deps, Boolean(previous?.complete)).catch(error => {
     if (previous?.complete) throw error;
     throw new Error(`${error instanceof Error ? error.message : error}\nThe service files were saved. ${serviceRecovery(layout)}`, { cause: error });
   });
+}
+
+function serviceFileContents(layout: ServiceLayout, record: ServiceRecord) {
+  return [
+    { path: layout.recordPath, data: `${JSON.stringify(record, null, 2)}\n`, mode: 0o600 },
+    { path: serviceFile(layout), data: serviceDefinition(layout, record), mode: 0o644 },
+  ] as const;
+}
+
+/** Rewrites the record and the definition of an installed service. The manager reads the definition at its next restart. */
+export async function saveService(layout: ServiceLayout, record: ServiceRecord, run?: CommandRunner) {
+  for (const { path, data, mode } of serviceFileContents(layout, record)) await writeText(path, data, mode);
+  if (run && layout.platform === "linux") await must(run, "systemctl", ["--user", "daemon-reload"]);
+}
+
+/**
+ * Points an installed service at the managed installation, keeping its command, arguments, home and log.
+ * Returns undefined when no service is installed, and the replaced record when the service ran something else.
+ * A provider keeps running its previous code until the service restarts.
+ */
+export async function adoptManagedInstall(install: Pick<ManagedInstall, "installDir" | "native">, deps: ServiceDeps = {}) {
+  const layout = layoutOf(deps);
+  const files = await serviceFiles(layout);
+  if (!files?.complete) return undefined;
+  const { buildDir: _build, nativeImageDir: _image, execPath: _node, cli: _cli, ...kept } = files.record;
+  const record: ServiceRecord = { ...kept, ...managedProgram(install) };
+  if (isDeepStrictEqual(record, files.record)) return { record };
+  await saveService(layout, record, runnerOf(deps));
+  return { record, replaced: files.record };
+}
+
+/** Puts back a record that `adoptManagedInstall` replaced. */
+export async function restoreService(record: ServiceRecord, deps: ServiceDeps = {}) {
+  await saveService(layoutOf(deps), record, runnerOf(deps));
+}
+
+/** Restarts the installed service through its manager, loading its current definition. Active jobs on it stop. */
+export async function restartService(deps: ServiceDeps = {}) {
+  const layout = await installedLayout(deps);
+  const run = runnerOf(deps);
+  if (layout.platform === "linux") {
+    await must(run, "systemctl", ["--user", "daemon-reload"]);
+    await must(run, "systemctl", ["--user", "restart", "fabric.service"]);
+    return "Restarted fabric.service.";
+  }
+  // launchd keeps the definition it loaded, so a restart that reads the plist again boots the agent out first.
+  await run("launchctl", ["bootout", `gui/${layout.uid}`, layout.plistPath]);
+  await must(run, "launchctl", ["bootstrap", `gui/${layout.uid}`, layout.plistPath]);
+  return "Restarted the fabric launch agent.";
 }
 
 async function activateService(layout: ServiceLayout, record: ServiceRecord, run: CommandRunner, deps: ServiceDeps, replacing: boolean) {
@@ -735,6 +811,11 @@ export async function serviceCommand(args: string[], deps: ServiceDeps = {}): Pr
       process.stdout.write(`${await installService(rest, deps)}\n`);
       return 0;
     }
+    case "restart": {
+      if (rest.length) throw new UsageError("fabric service restart takes no arguments.");
+      process.stdout.write(`${await restartService(deps)}\n`);
+      return 0;
+    }
     case "status": {
       if (rest.length) throw new UsageError("fabric service status takes no arguments.");
       const result = await serviceStatus(deps);
@@ -760,6 +841,18 @@ export async function serviceCommand(args: string[], deps: ServiceDeps = {}): Pr
         throw new UsageError(error instanceof Error ? error.message : String(error));
       }
       return runInstalledService(recordPath ?? layoutOf(deps).recordPath);
+    }
+    case "apply-update": {
+      let home: string | undefined;
+      try {
+        home = parseArgs({ args: rest, options: { home: { type: "string" } } }).values.home;
+      } catch (error) {
+        throw new UsageError(error instanceof Error ? error.message : String(error));
+      }
+      if (!home) throw new UsageError("fabric service apply-update needs --home HOME.");
+      const state = await (await import("./provider-update.ts")).applyProviderUpdate(resolve(home));
+      process.stdout.write(`Update ${state.id} to ${state.commit}: ${state.phase}${state.why ? `. ${state.why}` : ""}\n`);
+      return state.phase === "updated" ? 0 : 1;
     }
     default: {
       const unknown: never = action;

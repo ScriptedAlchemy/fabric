@@ -238,7 +238,7 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 | Guest | A Linux VM that a provider boots for a job, with KVM or Apple Virtualization, or a Wasm guest where neither is available. It has only loopback networking by default; direct networking is opt-in. A native guest writes to its own work disk. |
 | Span | One guest on each machine, joined for one command. Span places each process on a guest at `exec`. It stays there until it exits. |
 | Export | A directory one machine shares with `fabric share`. Every guest that mounts it sees the same files. `--ttl` gives each job 10 minutes by default to bind its mount after grant issuance. |
-| Receipt | A JSON line that names the machines, the guests and what ran where. Guest receipts include the requested `network`. `fabric run` and `fabric span` print it on stderr, and `fabric batch` prints one for each job with its results. |
+| Receipt | A JSON line that names the machines, the guests and what ran where. Guest receipts include the requested `network`. `fabric run` and `fabric span` write it to `--report-fd` and job history, `fabric inspect JOB --json` prints it, and `fabric batch` prints one for each job with its results. Without `--report-fd`, a run ends with one exit line on stderr. |
 
 Guests in a Span share files. Each guest has its own memory. [How Span places processes](docs/span.md)
 

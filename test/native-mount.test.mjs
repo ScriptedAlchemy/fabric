@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { Duplex } from "node:stream";
 import test from "node:test";

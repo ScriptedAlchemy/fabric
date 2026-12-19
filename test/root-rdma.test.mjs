@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomFillSync, randomUUID } from "node:crypto";
 import fs from "node:fs";

@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -168,6 +169,16 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.match(doctor.stdout, /native-vm needs .*a Linux image, which this package does not ship\./);
   assert.doesNotMatch(doctor.stdout, /^native-vm \(native\) unavailable\..*scripts\/build-(?:native\.mjs|native-vm-image\.sh)/m);
 
+  // The installed CLI finds its remote beside the package, so a guest runs from an empty working directory.
+  const empty = join(directory, "empty");
+  mkdirSync(empty);
+  const portable = spawnSync(process.execPath, [main, "run", "--preset", "portable", "--no-project", "--", "uname", "-sm"], {
+    cwd: empty, encoding: "utf8", env: { ...env, FABRIC_HOME: join(directory, "home") },
+  });
+  assert.equal(portable.status, 0, portable.stderr);
+  assert.equal(portable.stdout, "Linux aarch64\n");
+  assert.deepEqual(readdirSync(empty), []);
+
   const readme = readFileSync(join(root, "README.md"), "utf8");
   const sample = /^### The library\n[\s\S]*?^```js\n([\s\S]*?)^```/m.exec(readme)?.[1];
   assert.ok(sample, "The library example in the README");
@@ -241,7 +252,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     const span = call("span", "--backend", "wasm", "--memory-mib", "128", "--", "sh", "-c", "echo packed span");
     assert.equal(span.status, 0, span.stderr);
     assert.equal(span.stdout, "packed span\n");
-    assert.match(span.stderr, /^fabric: receipt .*"name":"packed-span"/m);
+    assert.match(span.stderr, /\nfabric: exit 0 · packed-span wasm · processes on 1 of 1 providers · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
   });
 
   // Keep package and guest coverage when only the control-socket capability is unavailable.

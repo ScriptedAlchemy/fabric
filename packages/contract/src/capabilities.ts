@@ -271,7 +271,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!record.ok) return record;
   const unexpected = onlyFields(
     record.value,
-    ["schema", "id", "name", "platform", "architecture", "release", "publishedReleases", "backends", "unavailable", "directNetworking", "nativeNetworkRefusal", "nativeAdmissionRefusal", "limits", "workspaces"],
+    ["schema", "id", "name", "host", "platform", "architecture", "release", "publishedReleases", "backends", "unavailable", "directNetworking", "nativeNetworkRefusal", "nativeAdmissionRefusal", "limits", "workspaces"],
     path,
   );
   if (unexpected) return unexpected;
@@ -282,6 +282,8 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
   if (!id.ok) return id;
   const name = requiredAt(record.value, "name", path, (item, at) => stringAt(item, at, true));
   if (!name.ok) return name;
+  const host = requiredAt(record.value, "host", path, sha256At);
+  if (!host.ok) return host;
   const platform = requiredAt(record.value, "platform", path, (item, at) => stringAt(item, at, true));
   if (!platform.ok) return platform;
   const architecture = requiredAt(record.value, "architecture", path, guestArchitectureAt);
@@ -389,6 +391,7 @@ export function parseProviderCapabilities(value: unknown): ParseResult<ProviderC
     schema: schema.value,
     id: id.value,
     name: name.value,
+    host: host.value,
     platform: platform.value,
     architecture: architecture.value,
     release: {

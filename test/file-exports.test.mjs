@@ -1,6 +1,7 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile, fork } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -85,7 +86,7 @@ async function openFabric(t, beforeMemberView = () => {}, rdma, nativeLocks = rd
     id: seedKey.id, authority, verify: (token, scope) => authority.verify(token, seedKey.id, scope),
     address: () => address,
     capabilities: () => ({
-      schema: 1, id: seedKey.id, name: "seed", platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
+      schema: 1, id: seedKey.id, name: "seed", host: createHash("sha256").update(seedKey.id).digest("hex"), platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: ["work"],
       release: { name: `fabric_${hash}`, publisher: seedKey.id, version: "0.0.0", artifactManifest: hash },
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel: hash, jit: false }],
       unavailable: [], limits: { cores: 1, capacitySlots: 1, maxGuestMemoryMiB: 64, maxSeconds: 10 },

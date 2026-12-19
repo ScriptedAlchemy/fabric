@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { parseReceiptJson } from "@fabric/contract";
+import { parseReceipt } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { browseProviders } from "@fabric/client/discovery-announcement";
 import { membershipClient } from "@fabric/client/discovery-enrollment";
@@ -93,8 +93,9 @@ async function localReceipts(id) {
       env: env("alpha"), timeout: 60_000,
     });
     assert.equal(result.stdout, "fabric-local");
-    const line = result.stderr.split("\n").find(line => line.startsWith("fabric: receipt "));
-    const parsed = parseReceiptJson(line.slice("fabric: receipt ".length));
+    const id = /^fabric: job ([0-9a-f-]{36}) /m.exec(result.stderr)[1];
+    const inspected = await run(process.execPath, [cli, "inspect", id, "--json"], { env: env("alpha") });
+    const parsed = parseReceipt(JSON.parse(inspected.stdout).receipt);
     assert.ok(parsed.ok);
     assert.equal(parsed.value.provider.id, id);
     receipts.push(parsed.value);

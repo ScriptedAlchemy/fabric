@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,7 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
 import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
-import { chooseFleet, uniqueMembers } from "../src/fleet-selection.ts";
+import { chooseFleet, fleetMembers, uniqueMembers } from "../src/fleet-selection.ts";
+import { providerListing } from "../src/membership.ts";
+import { unknownProviderMessage } from "../src/provider-names.ts";
+import { fleetMachines, machineHosts } from "../src/status.ts";
 import { selectDirectNetworkingProviders } from "../src/fleet.ts";
 import { parseRunArgs } from "../src/run.ts";
 
@@ -81,6 +85,72 @@ test("additional fleets keep explicit placement and live workspace restrictions"
   assert.equal(parseRunArgs(["--no-project", "true"], true).preset, "fleet");
   assert.equal(parseRunArgs(["--no-project", "--local", "true"], true).preset, "local");
   assert.equal(parseRunArgs(["--no-project", "true"]).preset, "local");
+});
+
+test("a refused provider name lists ready names, close matches and why a known provider is not ready", () => {
+  const ready = (name, id) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id }, offer });
+  const views = [ready("ubuntu-main", providerId), ready("mac-lan", secondId),
+    { state: "unreachable", id: `SHA256:${"d".repeat(64)}`, name: "builder-a", why: "connect ECONNREFUSED", fix: "Start fabric join on builder-a.", lastSeen: 0 }];
+  const member = view => ({ home: "/main", fabric: "lab", refreshMs: 1, view });
+  assert.equal(unknownProviderMessage(views, "ubuntu-mian"),
+    "No ready provider named ubuntu-mian. Did you mean ubuntu-main? Ready providers: mac-lan, ubuntu-main. Check fabric status.");
+  assert.equal(unknownProviderMessage(views, "builder-a"),
+    "No ready provider named builder-a. builder-a is enrolled but unreachable: connect ECONNREFUSED. Start fabric join on builder-a. Ready providers: mac-lan, ubuntu-main.");
+  assert.equal(unknownProviderMessage(views, "no-such-box"), "No ready provider named no-such-box. Ready providers: mac-lan, ubuntu-main. Check fabric status.");
+  assert.match(unknownProviderMessage([ready("twin", providerId), ready("twin", secondId)], "twin"), new RegExp(`Use a provider ID: ${providerId}, ${secondId}`));
+  assert.throws(() => chooseFleet(views.map(member), "/main", { size: {}, native: false, primaryOnly: false, transferBytes: 0, target: "mac" }),
+    /No ready provider named mac\. Did you mean mac-lan\?/);
+});
+
+test("fabric ls and fabric status list the same providers across configured homes", async () => {
+  const thirdId = `SHA256:${"e".repeat(64)}`;
+  const ready = (name, id) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id }, offer });
+  const homes = {
+    "/main": [ready("ubuntu-main", providerId), ready("mac-lan", secondId)],
+    // The extra home repeats the primary's provider, and lists one it was not configured to use.
+    "/extra": [ready("ubuntu-main", providerId), ready("builder-b", thirdId), ready("stranger", `SHA256:${"f".repeat(64)}`)],
+  };
+  const discover = async home => ({ enrollment: { fabricName: home.slice(1) }, refreshMs: 1, self: { id: providerId },
+    registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
+  const sources = [{ home: "/main" }, { home: "/extra", providers: new Set([providerId, thirdId]) }];
+  const fleet = await fleetMembers(sources, discover);
+  const statusIds = fleetMachines(fleet).map(machine => machine.id).sort();
+  assert.deepEqual(statusIds, [providerId, secondId, thirdId].sort());
+  const previous = process.env.FABRIC_HOME;
+  delete process.env.FABRIC_HOME;
+  const home = await mkdtemp(join(tmpdir(), "fleet-listing-"));
+  try {
+    await writeFile(join(home, "fleets.json"), JSON.stringify({ homes: [{ home: "/extra", providers: [providerId, thirdId] }] }), { mode: 0o600 });
+    homes[home] = homes["/main"];
+    const listing = await providerListing(home, discover);
+    assert.deepEqual(listing.entries.map(entry => entry.view.capabilities.id).sort(), statusIds);
+    assert.deepEqual(listing.entries.map(entry => entry.fabric).sort(), ["extra", home.slice(1), home.slice(1)].sort());
+  } finally {
+    if (previous === undefined) delete process.env.FABRIC_HOME;
+    else process.env.FABRIC_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a machine enrolled in two fleets counts once, with its larger offer and both names", async () => {
+  const studio = "a".repeat(64), builders = "b".repeat(64), builder = "f".repeat(64);
+  const ready = (name, id, host, freeCores) => ({ state: "ready", capabilities: { ...providerCapabilities, name, id, host }, offer: { ...offer, provider: id, freeCores } });
+  const [lan, submit, builderA, builderB] = ["d", "e", "1", "2"].map(c => `SHA256:${c.repeat(64)}`);
+  const homes = {
+    "/lab": [ready("mac-lan", lan, studio, 8), ready("builder-a", builderA, builders, 20)],
+    "/ubuntu": [ready("mac-submit", submit, studio, 12), ready("ubuntu-main", providerId, builder, 96),
+      { state: "unreachable", id: builderB, name: "builder-b", why: "connect ECONNREFUSED", lastSeen: 0 }],
+  };
+  const discover = async home => ({ enrollment: { fabricName: home.slice(1) }, refreshMs: 1, self: { id: providerId },
+    registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
+  const machines = fleetMachines(await fleetMembers([{ home: "/lab" }, { home: "/ubuntu" }], discover));
+  assert.equal(machines.length, 5);
+  const hosts = machineHosts(machines);
+  // Five enrollments, four machines: the studio's two providers offer the same hardware.
+  assert.deepEqual(hosts.map(host => host.providers), [[builderA], [builderB], [submit, lan], [providerId]]);
+  assert.equal(hosts[2].host, studio);
+  // A stopped provider states no host, so it stands alone under its ID.
+  assert.equal(hosts[1].host, builderB);
 });
 
 test("a direct native Span rejects an incompatible member before launch and keeps Wasm fallback available", () => {

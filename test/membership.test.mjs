@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID, X509Certificate, createHash } from "node:crypto";
@@ -30,6 +31,9 @@ import { createEntry, entryPath } from "../packages/cli/src/environment-store.ts
 import { openFleet } from "../packages/cli/src/fleet.ts";
 import { fleetAdmission } from "../packages/cli/src/fleet-admission.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
+import { managedProviderFixture, previewVersion, startProvider } from "./managed-provider-fixture.mjs";
+import { mainModule as cliBin } from "../packages/cli/src/build-dir.ts";
 import { guestArchitecture } from "@fabric/contract";
 
 const workspaceJob = { isolation: "process", command: "/bin/pwd", args: [], where: { kind: "workspace", cwd: "/workspace/work" } };
@@ -45,6 +49,7 @@ async function directory(t) {
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
   readAvailableMemoryMiB = () => 8192, hostCpuPercent, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
+  host = createHash("sha256").update(key.id).digest("hex"),
 } = {}) {
   const { id } = key;
   let address;
@@ -63,7 +68,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
-      schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
+      schema: 1, id, name, host, platform: process.platform, architecture: guestArchitecture(process.arch), workspaces: Object.keys(workspaces),
       release: { name: `fabric_${hash}`, publisher: id, version: "0.0.0", artifactManifest: hash },
       backends: [...guestBackends, { kind: "process", cost: "host-user", user: "fixture" }],
       ...(allowGuestNetwork && { directNetworking: true }),
@@ -83,10 +88,12 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
         await delay(5_000, undefined, { signal });
       }
       if (command === "hold") await once(gate, "release", { signal });
-      return { exitCode: args[0] === "fail" ? 7 : 0,
+      // "offline" fails as cargo does in a guest without a resolver.
+      const offline = "error: failed to download from `https://static.crates.io/crates/libc/libc-0.2.0.crate`\n\nCaused by:\n  Unknown host: static.crates.io\n";
+      return { exitCode: args[0] === "fail" ? 7 : args[0] === "offline" ? 101 : 0,
         ...(backend === "native-vm" && { backend: nativeBackend }),
         stdout: args[0] === "output" ? "guest first\n\nguest last" : "guest fixture",
-        stderr: args[0] === "output" ? "guest diagnostic\ncontinued\n" : "",
+        stderr: args[0] === "output" ? "guest diagnostic\ncontinued\n" : args[0] === "offline" ? offline : "",
         placement: { mode: "local", guest: { onlineCpus: 1, online: "0", linuxMemTotalMiB: 48 } },
         timing: { bootMs: 1, execMs: 2, stopMs: 3 } };
     },
@@ -230,14 +237,16 @@ test("declared transports survive membership persistence and appear in every sna
   const joined = await redeemInvite(invite, seed.address, address, "beta", beta.key);
   const client = membershipClient(joined, direct, beta.key);
   const persisted = await MemberStore.open(join(dir, "authority.json"), seedKey.id, "fixture");
-  assert.deepEqual(persisted.providers(), [address]);
-  assert.deepEqual(await reader.providers(), [seed.address, address]);
+  // The seed lists each provider with the name it enrolled under, its own included.
+  const named = (location, name) => ({ ...location, name });
+  assert.deepEqual(persisted.providers(), [named(address, "beta")]);
+  assert.deepEqual(await reader.providers(), [named(seed.address, "seed"), named(address, "beta")]);
   const snapshot = await request(seed.address, "/v1/membership/providers", authority.self.credential);
-  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(snapshot, 65536)).providers, [address]);
+  assert.deepEqual(membershipWire.snapshot(await readMembershipBody(snapshot, 65536)).providers, [named(address, "beta")]);
   await client.register(beta.peer.address.url);
-  assert.deepEqual(await reader.providers(), [seed.address, beta.peer.address]);
+  assert.deepEqual(await reader.providers(), [named(seed.address, "seed"), named(beta.peer.address, "beta")]);
   await client.register(address.url, links);
-  assert.deepEqual(await reader.providers(), [seed.address, address]);
+  assert.deepEqual(await reader.providers(), [named(seed.address, "seed"), named(address, "beta")]);
 });
 
 test("peer job calls enforce grant scope, audience and owner and deny revoked grants on admission", async t => {
@@ -1055,6 +1064,27 @@ async function installedFabric(t, home, origin, access, onRequest) {
     const [code] = await once(child, "close");
     return { code, stdout, stderr };
   };
+  /** Runs the CLI with descriptor 3 open for --report-fd 3. */
+  call.reports = async (...args) => {
+    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000,
+      stdio: ["ignore", "pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "", reports = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.stdio[3].on("data", chunk => { reports += chunk; });
+    const [code] = await once(child, "close");
+    return { code, stdout, stderr, reports };
+  };
+  /** Runs the CLI with its stdout reader already gone, as in fabric run ... | head -0. */
+  call.closedStdout = async (...args) => {
+    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000,
+      stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    const [code] = await once(child, "close");
+    return { code, stderr };
+  };
   return call;
 }
 
@@ -1200,14 +1230,99 @@ test("installed fabric ls prints each provider's backends after its ID", { skip:
     ["beta", "ready", beta.key.id, "wasm,process"],
     ["seed", "ready", seed.address.id, "wasm,process"],
   ]);
+  // Every provider, the local one included, names its selected route. A lone TCP route is not timed, and ls says so.
+  const listed = (await call("ls")).stdout;
+  const selects = listed.split("\n").filter(line => line.startsWith("  Selects "));
+  assert.equal(selects.length, 2, listed);
+  assert.ok(selects.every(line => line.includes("RTT not measured because it is the only TCP route")), listed);
+  assert.equal(selects.filter(line => line.includes("This is the local provider.")).length, 1, listed);
+  assert.doesNotMatch(listed, /RTT unavailable|Initial probe took 0\.000 ms/);
   const transport = await call("route", "beta");
   assert.equal(transport.code, 0, transport.stderr);
   const choice = JSON.parse(transport.stdout);
   assert.equal(choice.provider, beta.key.id);
   assert.deepEqual(choice.selected, { kind: "tcp", remote: "127.0.0.1", url: beta.peer.address.url, mbps: null });
-  // A fresh ls never saw the stopped provider's capabilities, so it has neither its name nor its backends.
+  // A fresh ls never saw the stopped provider's capabilities. The seed's list still gives the name it enrolled under.
   await beta.peer.close();
-  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), [beta.key.id, "unreachable", beta.key.id, "-"]);
+  assert.deepEqual((await rows()).find(row => row[2] === beta.key.id), ["beta", "unreachable", beta.key.id, "-"]);
+});
+
+test("an installed dry run checks provider names against the fleet and names the next step", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("a dry run only reads the enrollment"));
+  const plan = (target) => call("run", "--dry-run", "--on", target, "--no-project", "--", "true");
+  const unknown = await plan("no-such-box");
+  assert.notEqual(unknown.code, 0, unknown.stdout);
+  assert.doesNotMatch(unknown.stdout, /fleet guest on no-such-box/);
+  assert.match(unknown.stderr, /No ready provider named no-such-box\. Ready providers: beta, seed\. Check fabric status\./);
+  assert.match((await plan("bta")).stderr, /No ready provider named bta\. Did you mean beta\?/);
+  const known = await plan("beta");
+  assert.equal(known.code, 0, known.stderr);
+  assert.match(known.stdout, /fleet guest on beta/);
+  await beta.peer.close();
+  // A fresh CLI never reached the stopped provider, and still knows it by the name it enrolled under.
+  const stopped = await plan("beta");
+  assert.notEqual(stopped.code, 0);
+  assert.match(stopped.stderr, /No ready provider named beta\. beta is enrolled but unreachable: .* Ready providers: seed\./);
+  const byId = await plan(beta.key.id);
+  assert.match(byId.stderr, new RegExp(`No ready provider named ${beta.key.id}\\. beta is enrolled but unreachable: `));
+});
+
+test("installed fabric status counts a machine enrolled twice once and names both enrollments", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const host = "d".repeat(64);
+  const lan = await member("mac-lan", ["guest-jobs"], {}, { host });
+  const submit = await member("mac-submit", ["guest-jobs"], {}, { host });
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("status only reads the enrollment"));
+  const listed = JSON.parse((await call("status", "--json")).stdout);
+  assert.deepEqual(listed.machines.map(machine => machine.name), ["mac-lan", "mac-submit", "seed"]);
+  assert.deepEqual(listed.hosts.map(entry => entry.providers).sort(), [[lan.key.id, submit.key.id], [seed.address.id]].sort());
+  const printed = (await call("status")).stdout.split("\n");
+  assert.equal(printed[0], "fixture · 2 machines · available guest capacity");
+  assert.equal(printed.filter(line => /^mac-/.test(line)).length, 1, printed.join("\n"));
+  assert.ok(printed.includes("  Same machine, counted once · also enrolled as mac-submit"), printed.join("\n"));
+  // A stopped provider keeps the name it enrolled under in status. Without its capabilities it counts as its own machine.
+  await submit.peer.close();
+  const stopped = JSON.parse((await call("status", "--json")).stdout);
+  assert.deepEqual(stopped.machines.find(machine => machine.id === submit.key.id).name, "mac-submit");
+  assert.equal(stopped.hosts.length, 3);
+});
+
+test("job history records the selected provider's name for a job no provider admitted", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority, member } = await enrollment(t);
+  const beta = await member("beta", ["guest-jobs"]);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const run = await call("run", "--on", beta.key.id, "--cpus", "64", "--deadline", "1s", "--no-project", "--", "true");
+  assert.notEqual(run.code, 0, run.stdout);
+  const [job] = JSON.parse((await call("ps", "--json")).stdout);
+  assert.notEqual(job.state, "succeeded");
+  assert.equal(job.placement, "beta");
+  assert.match((await call("ps")).stdout, new RegExp(`${job.state} +\\S+ +beta +true`));
+  assert.match((await call("explain", job.id)).stdout, /^true on beta · /);
+});
+
+test("a failed isolated job whose output shows a resolver error says to rerun with direct networking", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const hint = "Guest network was isolated; rerun with --network direct.";
+  const offline = await call("run", "--on", "seed", "--no-project", "--", "fixture", "offline");
+  assert.equal(offline.code, 101, offline.stderr);
+  assert.match(offline.stderr, /Unknown host: static\.crates\.io/);
+  // The hint ends what went wrong, and the exit line still closes the run.
+  const lines = offline.stderr.trimEnd().split("\n");
+  assert.equal(lines.at(-2), `fabric: ${hint}`);
+  assert.match(lines.at(-1), /^fabric: exit 101 · /);
+  const [job] = JSON.parse((await call("ps", "--json")).stdout);
+  const explained = (await call("explain", job.id)).stdout;
+  assert.match(explained, /Network: isolated/);
+  assert.equal(explained.trimEnd().split("\n").at(-1), hint);
+  // A failure without a resolver error, and a success, get no network hint.
+  const failed = await call("run", "--on", "seed", "--no-project", "--", "fixture", "fail");
+  assert.equal(failed.code, 7);
+  assert.doesNotMatch(failed.stderr, /rerun with --network direct/);
+  const [other] = JSON.parse((await call("ps", "--json")).stdout);
+  assert.doesNotMatch((await call("explain", other.id)).stdout, /rerun with --network direct/);
 });
 
 test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
@@ -1252,10 +1367,36 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   const run = await call("run", "--no-project", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);
   assert.equal(run.stdout, "guest fixture");
-  assert.match(run.stderr, /^fabric: job [a-f0-9-]+ · guest · no automatic project mount\n/);
-  const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(run.stderr)?.[1] ?? assert.fail(run.stderr));
+  const [, id] = /^fabric: job ([a-f0-9-]+) · guest · no automatic project mount\n/.exec(run.stderr) ?? assert.fail(run.stderr);
+  // Without a terminal the run still ends with one line for people and agents, and the JSON receipt stays off stderr.
+  assert.match(run.stderr, new RegExp(`\\nfabric: exit 7 · seed wasm · \\d+\\.\\d s · fabric explain ${id.slice(0, 8)}\\n$`));
+  assert.doesNotMatch(run.stderr, /fabric: receipt/);
+  const receipt = JSON.parse((await call("inspect", id, "--json")).stdout).receipt;
   assert.equal(receipt.provider.id, seed.address.id);
   assert.equal(receipt.backend.kind, "wasm");
+
+  // --report-fd takes the run's reports, the JSON receipt and the exit line, and leaves stderr to the guest.
+  const reported = await call.reports("run", "--no-project", "--preset", "fleet", "--report-fd", "3", "--", "fixture", "output");
+  assert.equal(reported.code, 0, reported.reports);
+  assert.equal(reported.stdout, "guest first\n\nguest last");
+  assert.equal(reported.stderr, "guest diagnostic\ncontinued\n");
+  const reportedReceipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(reported.reports)?.[1] ?? assert.fail(reported.reports));
+  assert.equal(reportedReceipt.provider.id, seed.address.id);
+  assert.match(reported.reports, /\nfabric: exit 0 · seed wasm · \d+\.\d s · fabric explain [a-f0-9]{8}\n$/);
+
+  // A reader that exits early, as head does, stops only the local copy. The job finishes and its log keeps the output.
+  const headless = await call.closedStdout("run", "--no-project", "--preset", "fleet", "--", "fixture", "output");
+  assert.equal(headless.code, 0, headless.stderr);
+  assert.doesNotMatch(headless.stderr, /EPIPE|Error/);
+  const [, headlessId] = /^fabric: job ([a-f0-9-]+) /.exec(headless.stderr) ?? assert.fail(headless.stderr);
+  assert.match(headless.stderr, new RegExp(`\\nfabric: exit 0 · seed wasm · \\d+\\.\\d s · fabric explain ${headlessId.slice(0, 8)}\\n$`));
+  const kept = JSON.parse((await call("inspect", headlessId, "--json")).stdout);
+  assert.equal(kept.state, "succeeded");
+  assert.equal(kept.exitCode, 0);
+  assert.deepEqual(kept.readerClosed, ["stdout"]);
+  assert.equal(kept.problem, undefined);
+  assert.equal((await call("logs", headlessId)).stdout, "guest first\n\nguest lastguest diagnostic\ncontinued\n");
+  assert.match((await call("explain", headlessId)).stdout, /The local reader of stdout closed\. The job kept running/);
 
   const previous = [...seed.runs];
   await writeFile(path, 'echo fixture\n{"command":"fixture","command":"duplicate"}\n');
@@ -1285,4 +1426,120 @@ test("installed fabric shell runs piped commands in a workspace it changes into 
   const shell = await call.input("pwd\nprintf shell-ran\nexit\n", "shell", "--cwd", "/workspace/work");
   assert.equal(shell.code, 0, shell.stderr);
   assert.equal(shell.stdout, "/workspace/work\nshell-ran");
+});
+
+const fleetUpdateTest = { skip: unixSocketUnavailable || needsFederationBuild, timeout: 300_000 };
+const shaA = "a".repeat(40), shaB = "b".repeat(40);
+
+test("fleet update moves an idle member's service to the new release and keeps its launcher and enrollment", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir, launcher, record } = await fleet.installMember(shaA);
+  const before = { launcher: (await stat(launcher)).ino, membership: await readFile(join(fleet.memberHome, "membership.json")) };
+  await fleet.release(shaB);
+  const { code, stdout, stderr } = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "60s"]).done;
+  assert.equal(code, 0, `${stdout}\n${stderr}\n${await fleet.calls()}`);
+  assert.equal(stdout, `member  updated ${previewVersion(shaA)} -> ${previewVersion(shaB)}\n`);
+  assert.match(stderr, /member staging[\s\S]*member updated/);
+  await fleet.memberVersion(previewVersion(shaB));
+  assert.equal((await stat(launcher)).ino, before.launcher);
+  assert.deepEqual(await readFile(join(fleet.memberHome, "membership.json")), before.membership);
+  assert.deepEqual(JSON.parse(await readFile(fleet.layout.recordPath, "utf8")), record);
+  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaB));
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+  const restarts = (await fleet.calls()).split("\n").filter(call => /systemctl .*restart|launchctl bootstrap/.test(call));
+  assert.equal(restarts.length, 1);
+  const again = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"]).done;
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.stdout, `member  current ${previewVersion(shaB)}\n`);
+});
+
+test("fleet update refuses a member that is not the seed and keeps the installation when a package check fails", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir } = await fleet.installMember(shaA);
+  const installed = async () => JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version;
+  const invite = join(fleet.root, "other.invite");
+  await promisify(execFile)(process.execPath, [cliBin, "invite", "--out", invite], { env: fleet.seedEnv });
+  const otherHome = join(fleet.root, "other");
+  const other = startProvider(["join", "--invite-file", invite, "--name", "other", "--listen", "127.0.0.1:0", "--no-announce"],
+    { ...fleet.env, FABRIC_HOME: otherHome });
+  fleet.running.push(other);
+  await other.ready;
+  await fleet.release(shaB);
+  const refused = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"], otherHome).done;
+  assert.equal(refused.code, 1, refused.stderr);
+  assert.equal(refused.stdout, "member  refused  Only this provider and its fabric's seed can update it.\n");
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+
+  const shaC = "c".repeat(40);
+  await fleet.release(shaC, { packageVersions: { guest: "9.9.9" } });
+  const failed = await fleet.fabric(["fleet", "update", shaC, "--providers", "member"]).done;
+  assert.equal(failed.code, 1, failed.stderr);
+  assert.match(failed.stdout, new RegExp(`^member  failed ${previewVersion(shaA)} -> ${previewVersion(shaA)}  The release did not pass its checks\\. .*Expected @fabric/guest version ${previewVersion(shaC)}, found 9\\.9\\.9`));
+  assert.equal(await installed(), previewVersion(shaA));
+  await fleet.memberVersion(previewVersion(shaA));
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  assert.equal((await fleet.calls()).includes("restart") || (await fleet.calls()).includes("bootout"), false);
+});
+
+test("fleet update waits for a busy member, gives up at its deadline, can be cancelled, and never interrupts the job", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir } = await fleet.installMember(shaA);
+  await fleet.release(shaB);
+  const busyJob = async seconds => {
+    const job = fleet.fabric(["run", "--on", "member", "--no-project", "--cpus", "1", "--memory-mib", "256", "--", "sleep", String(seconds)]);
+    for (;;) {
+      const member = await fleet.memberVersion(previewVersion(shaA));
+      if (member.freeSlots < member.slots) return job;
+      assert.equal(job.child.exitCode, null, `the job ended before it was seen running: ${job.output().stderr}`);
+      await delay(100);
+    }
+  };
+
+  const first = await busyJob(20);
+  const expired = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "2s"]).done;
+  assert.equal(expired.code, 1, expired.stderr);
+  assert.match(expired.stdout, /^member {2}busy .* {2}Still busy at the drain deadline: 1 active job\.\n$/);
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+
+  const cancelled = fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "60s"]);
+  while (!/member draining/.test(cancelled.output().stderr)) {
+    assert.equal(cancelled.child.exitCode, null, cancelled.output().stderr);
+    await delay(100);
+  }
+  assert.match(await readFile(join(fleet.memberHome, "quiet-until"), "utf8"), /^\d{4}-/);
+  cancelled.child.kill("SIGINT");
+  const stopped = await cancelled.done;
+  assert.equal(stopped.code, 130, stopped.stderr);
+  assert.match(stopped.stdout, /^member {2}cancelled .* {2}Cancelled by SHA256:[0-9a-f]{64} before the swap\.\n$/);
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
+  const job = await first.done;
+  assert.equal(job.code, 0, job.stderr);
+
+  const second = await busyJob(6);
+  const waited = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "90s"]).done;
+  assert.equal(waited.code, 0, waited.stderr);
+  assert.match(waited.stderr, /member draining[\s\S]*member updated/);
+  assert.equal(second.child.exitCode, 0, "the job finished before the swap");
+  assert.equal((await second.done).code, 0);
+  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaB));
+});
+
+test("fleet update rolls back to the previous installation when the new release fails its guest check", fleetUpdateTest, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir, launcher, record } = await fleet.installMember(shaA);
+  const before = { launcher: (await stat(launcher)).ino, membership: await readFile(join(fleet.memberHome, "membership.json")) };
+  await fleet.release(shaB, { broken: true });
+  const result = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"]).done;
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stdout, new RegExp(`^member  rolled-back ${previewVersion(shaA)} -> ${previewVersion(shaA)}  The guest smoke test failed with 1\\. broken release`));
+  await fleet.memberVersion(previewVersion(shaA));
+  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaA));
+  assert.equal((await stat(launcher)).ino, before.launcher);
+  assert.deepEqual(await readFile(join(fleet.memberHome, "membership.json")), before.membership);
+  assert.deepEqual(JSON.parse(await readFile(fleet.layout.recordPath, "utf8")), record);
+  await assert.rejects(stat(join(fleet.memberHome, "quiet-until")), { code: "ENOENT" });
+  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
 });

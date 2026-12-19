@@ -17,7 +17,7 @@ export function machineStatus(view: ProviderView) {
   };
   const { capabilities: c, offer } = view;
   return {
-    name: c.name, id: c.id, state: view.state, architecture: c.architecture, platform: c.platform,
+    name: c.name, id: c.id, host: c.host, state: view.state, version: c.release.version, architecture: c.architecture, platform: c.platform,
     backends: c.backends.map(backend => backend.kind), unavailable: c.unavailable, workspaces: c.workspaces,
     publishedReleases: c.publishedReleases ?? [],
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
@@ -27,6 +27,28 @@ export function machineStatus(view: ProviderView) {
     freeMemoryMiB: offer.freeMemoryMiB, freeGuestBudgetMiB: offer.freeGuestBudgetMiB,
     maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
   };
+}
+
+type MachineRow = ReturnType<typeof machineStatus>;
+
+/**
+ * The physical machines behind the listed providers. Providers that report one host digest run on one machine,
+ * whichever fabric enrolled them, and it counts once. Each of them offers the same hardware, so the machine's offer is
+ * its largest one, from the provider listed first. An unreachable provider reports no host and counts on its own.
+ */
+export function machineHosts(machines: readonly MachineRow[]) {
+  const hosts = new Map<string, MachineRow[]>();
+  for (const machine of machines) {
+    const key = machine.state === "ready" ? machine.host : machine.id;
+    hosts.set(key, [...hosts.get(key) ?? [], machine]);
+  }
+  const rank = (m: MachineRow) => m.state !== "ready" ? [0, 0, 0] : [m.backends.length ? 1 : 0, m.freeCores, m.freeMemoryMiB];
+  const before = (a: MachineRow, b: MachineRow) => {
+    const [x, y] = [rank(a), rank(b)];
+    const i = x.findIndex((value, index) => value !== y[index]);
+    return i < 0 ? a.name.localeCompare(b.name) : y[i]! - x[i]!;
+  };
+  return [...hosts].map(([host, rows]) => ({ host, providers: rows.sort(before).map(m => m.id) }));
 }
 
 async function stoppedMessage(home: string, layout?: ServiceLayout) {
@@ -49,19 +71,21 @@ async function stoppedMessage(home: string, layout?: ServiceLayout) {
 
 export async function status(home = fabricHome(), layout?: ServiceLayout): Promise<{
   name: string | null;
-  machines: ReturnType<typeof machineStatus>[];
+  machines: MachineRow[];
+  hosts: ReturnType<typeof machineHosts>;
   message?: string;
 }> {
   try {
     const { registry, enrollment } = await discoverMembership(home);
-    return { name: enrollment.fabricName, machines: registry.list().map(machineStatus).sort((a, b) => a.name.localeCompare(b.name)) };
+    const machines = registry.list().map(machineStatus).sort((a, b) => a.name.localeCompare(b.name));
+    return { name: enrollment.fabricName, machines, hosts: machineHosts(machines) };
   } catch (error) {
     if (error instanceof MembershipHttpError && error.status === 503) {
-      return { name: null, machines: [], message: "The provider is starting or unavailable. Retry fabric status or check fabric service logs." };
+      return { name: null, machines: [], hosts: [], message: "The provider is starting or unavailable. Retry fabric status or check fabric service logs." };
     }
     if (!(error instanceof Error && error.message.startsWith("No running Fabric provider at ") && error.cause instanceof Error &&
       "code" in error.cause && (error.cause.code === "ENOENT" || error.cause.code === "ECONNREFUSED"))) throw error;
-    return { name: null, machines: [], message: `No running provider. ${await stoppedMessage(home, layout)}` };
+    return { name: null, machines: [], hosts: [], message: `No running provider. ${await stoppedMessage(home, layout)}` };
   }
 }
 
@@ -79,9 +103,15 @@ export function publishedCapabilitySummary(machine: Pick<ProviderCapabilities, "
   return [...contracts].sort().join(", ");
 }
 
-export async function configuredFleet(home: string) {
+export async function configuredFleet(home: string, discover?: Parameters<typeof fleetMembers>[1]) {
   const sources = process.env.FABRIC_HOME ? [] : (await fleetConfig(home)).sources;
-  if (sources.length >= 2) return fleetMembers(sources);
+  if (sources.length >= 2) return fleetMembers(sources, discover);
+}
+
+/** The machines fabric status lists for a fleet of several homes. */
+export function fleetMachines({ providers }: Pick<NonNullable<Awaited<ReturnType<typeof configuredFleet>>>, "providers">) {
+  return providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 async function commandStatus(layout?: ServiceLayout) {
@@ -90,9 +120,8 @@ async function commandStatus(layout?: ServiceLayout) {
   if (!fleet) return status(home, layout);
   const { providers, warnings } = fleet;
   const names = [...new Set(providers.map(m => m.fabric))];
-  const machines = providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  return { name: names.join(" + ") || null, machines, warnings, message: warnings.join(" ") };
+  const machines = fleetMachines(fleet);
+  return { name: names.join(" + ") || null, machines, hosts: machineHosts(machines), warnings, message: warnings.join(" ") };
 }
 
 export async function statusCommand(args: string[], activeJobs = false) {
@@ -102,15 +131,18 @@ export async function statusCommand(args: string[], activeJobs = false) {
   if (values.json) console.log(JSON.stringify(result));
   else if (!result.name) console.log(activeJobs ? "Fleet capacity unavailable · showing active jobs from this machine" : result.message);
   else {
-    console.log(result.name + " · available guest capacity");
+    const machines = new Map<string, (typeof result.machines)[number]>(result.machines.map(m => [m.id, m]));
+    console.log(`${result.name} · ${result.hosts.length} machine${result.hosts.length === 1 ? "" : "s"} · available guest capacity`);
     if ("warnings" in result) for (const message of result.warnings) console.error("fabric:", message);
-    for (const m of result.machines) {
+    for (const host of result.hosts) {
+      const [m, ...others] = host.providers.map(id => machines.get(id)!);
+      if (!m) continue;
       if (m.state !== "ready") console.log(m.name, m.state, m.why, m.fix ?? "");
       else {
         const source = "fabric" in m ? [m.fabric, m.route?.origin ?? ""] : [];
         console.log(m.name, ...source, m.architecture, m.backends.join(", "), capacitySummary(m),
           `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free · ${m.maxSeconds}s job limit` +
-          ` · host ${m.platform === "darwin" ? "macos" : m.platform}` +
+          ` · host ${m.platform === "darwin" ? "macos" : m.platform} · Fabric ${m.version}` +
           (m.directNetworking ? " · direct network approved" : "") +
           (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
         for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");
@@ -119,6 +151,8 @@ export async function statusCommand(args: string[], activeJobs = false) {
         if (m.workspaces.length) console.log("  Trusted host workspaces ·", m.workspaces.join(", "));
         const capabilities = publishedCapabilitySummary(m);
         if (capabilities) console.log("  Published capabilities ·", capabilities);
+        const also = others.map(other => "fabric" in other ? `${other.name} in ${other.fabric}` : other.name);
+        if (also.length) console.log("  Same machine, counted once · also enrolled as", also.join(", "));
       }
     }
   }

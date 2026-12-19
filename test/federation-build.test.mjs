@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -37,7 +38,7 @@ function checkout(t, files = {}) {
   symlinkSync(fileURLToPath(new URL("../node_modules/@rsbuild/core", import.meta.url)), join(root, "node_modules/@rsbuild/core"), "dir");
   for (const file of ["scripts/federation-inputs.mjs", "scripts/build-federation.mjs", "scripts/build-native.mjs", "scripts/test.mjs",
     "scripts/pack.mjs", "scripts/mac-assets.mjs", "scripts/package-scope.mjs", "scripts/native-image-check.mjs",
-    "test/built-checkout.mjs", "test/native-image-check.mjs", "packages/guest/src/native-image.ts"]) {
+    "test/built-checkout.mjs", "test/native-image-check.mjs", "test/private-home.mjs", "packages/guest/src/native-image.ts"]) {
     write(file);
     copyFileSync(new URL(`../${file}`, import.meta.url), join(root, file));
   }

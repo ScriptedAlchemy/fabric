@@ -66,7 +66,7 @@ beta  ready  SHA256:6e0d7cbc…248b  wasm,native-vm,process
 <details>
 <summary>Links and routes between providers</summary>
 
-`fabric doctor` lists TCP and RoCEv2 on local links and explains when RoCEv2 is unavailable. `fabric ls` shows each reachable peer's link declaration and preferred route. `fabric route PROVIDER` prints the selected route and ordered candidates as JSON. It accepts a provider name or ID. A RoCEv2 route includes the local address, remote address and local verbs device. A TCP route includes its URL.
+`fabric doctor` lists TCP and RoCEv2 on local links and explains when RoCEv2 is unavailable. `fabric ls` shows each reachable provider's link declaration and selected route, the local provider included, and says why a route has no round trip. `fabric route PROVIDER` prints the selected route and ordered candidates as JSON. It accepts a provider name or ID. A RoCEv2 route includes the local address, remote address and local verbs device. A TCP route includes its URL.
 
 Roots and mounted exports prefer shared RoCEv2. Pinned TLS uses TCP. Within either transport, Fabric orders links by the estimated time to carry one 1 MiB frame. The estimate is the measured round trip plus the frame at the link's declared speed, so capacity decides between links whose round trips are equal. A link of unknown speed counts as 1 Gb/s. The TCP probe times one connection handshake from the calling process. That figure includes the wait for the process's event loop, so a busy process reads high. Every candidate is timed in the same turn, which keeps the wait common to them. The RoCEv2 probe averages four one-byte round trips after the queue pair connects. Selection waits up to 4 ms for the first samples and caches later samples as they arrive. Links with no sample follow the sampled ones in order of advertised speed, and the main address stays as a fallback. `fabric ls` and `fabric route` print each candidate's round trip and frame estimate. A failed setup can try another candidate. A failed request after dispatch ends that request.
 
@@ -79,7 +79,7 @@ FABRIC_HOME=$PWD/.a fabric run --no-project --preset fleet -- uname -sm
 FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
 ```
 
-The fleet run prints `Linux aarch64` on an ARM64 guest and a receipt that names the provider and the backend. Either provider can take the job, including alpha, the one you submit from.
+The fleet run prints `Linux aarch64` on an ARM64 guest. Its last line, on stderr, gives the guest's exit status, the provider and the backend, such as `fabric: exit 0 · beta native-vm · 1.4 s · fabric explain 3f9c2a1b`. Either provider can take the job, including alpha, the one you submit from. `fabric inspect 3f9c2a1b --json` shows the full receipt.
 
 Each line of `jobs.txt` is one guest shell command or one JSON job. When every job has finished, the batch prints each job's status line in input order. Each output line follows its job with the job number, the provider and the stream. A summary comes last:
 
@@ -109,7 +109,7 @@ FABRIC_HOME=$PWD/.a fabric span --provider alpha --provider beta --origin alpha 
 hello from span
 ```
 
-The command starts in alpha's guest. The receipt on stderr lists both members, with `"processes":1` for alpha and `"processes":0` for beta, because this command starts no child. To count vCPUs and see placed processes, use the [receipt helper](span.md#count-the-cores).
+The command starts in alpha's guest. Its last line ends `processes on 1 of 2 providers`, because this command starts no child. The receipt, from `fabric inspect JOB --json` or `--report-fd`, lists both members, with `"processes":1` for alpha and `"processes":0` for beta. To count vCPUs and see placed processes, use the [receipt helper](span.md#count-the-cores).
 
 - Native span members use ARM64 guests.
 - An image needs a POSIX shell, the bootstrap utilities and a writable `/tmp`. Remote placement needs the guest agent to run as root.
@@ -223,7 +223,7 @@ The share command in terminal 4 prints the exporter's ID and the IDs that `--all
 Mount grants are issued to SHA256:0648007f…83b9, SHA256:6e0d7cbc…248b. Each job gets its own grant, valid for that job only.
 ```
 
-The first run prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin` from a guest on whichever provider fleet placement chose. After `fabric unshare`, the `fabric share` process exits. The second run is refused and exits with status 1:
+The first run prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin` from a guest on whichever provider fleet placement chose. After `fabric unshare`, the `fabric share` process exits. The second run is refused, ends with a `fabric: refused` line and exits with status 1:
 
 ```text
 fabric: refused · mount-denied · unknown export fixtures

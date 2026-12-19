@@ -76,7 +76,22 @@ For a managed installation created by the canary installer, run
 packages, checks all eight versions, validates native support if requested and
 runs `fabric doctor`. A failed check leaves the current command in place.
 
-The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. Update each host separately. If a provider runs from that installation, wait for its jobs to finish before restarting the service. Check `fabric status` before moving to the next host. Source checkouts and npm installs use their original installation method.
+The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version at its next restart. The update also moves a service that ran from another copy onto the managed installation without restarting it. When its provider has no jobs, run `fabric service restart`. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
+
+### Update every provider
+
+On the seed, update the enrolled providers one at a time:
+
+```sh
+fabric fleet update "$COMMIT"
+fabric fleet update "$COMMIT" --providers beta,gamma --deadline 2h
+```
+
+Each provider must run as the service installed with `fabric service install`. A provider accepts the update only from its fabric's seed or from itself. It downloads the eight packages and checks them as `fabric update` does. It then declines new jobs, like `fabric quiet`, and waits until its jobs and peer sessions end. `--deadline` bounds that wait and defaults to 30 minutes. A provider still busy at the deadline keeps its installation and reports `busy`.
+
+A drained provider swaps its managed installation and restarts its service. The new provider must answer with the new version and boot a guest from the new installation, in its native VM when it has one. If any step fails, the provider swaps the previous installation back, restores the service definition and restarts again. The launcher, service settings and enrollment stay in every case. Ctrl-C cancels an update that has not swapped yet. This machine's provider updates last.
+
+The command prints one line per provider, such as `beta  updated 0.0.0-preview.1a2b… -> 0.0.0-preview.3c4d…`. Other results are `current`, `busy`, `cancelled`, `refused`, `failed`, `rolled-back` and `unreachable`. `fabric status` shows the version each provider runs.
 
 ## Find a machine on the LAN
 

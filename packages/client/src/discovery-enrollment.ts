@@ -1,5 +1,5 @@
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
-import type { Enrollment, GrantScope, Invite, ProviderAddress } from "@fabric/contract/membership";
+import type { EnrolledProvider, Enrollment, GrantScope, Invite, ProviderAddress } from "@fabric/contract/membership";
 import { MembershipHttpError, membershipReply, openPinnedConnection, pinnedRequest, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { declaredLinks } from "@fabric/contract/transports";
@@ -26,7 +26,7 @@ request = pinnedRequest) {
 }
 
 export function membershipClient(enrollment: Enrollment, locate: (seed: ProviderAddress) => Promise<ProviderAddress>, key?: IdentityKey, localLinks?: readonly LinkInterface[],
-  route: (address: ProviderAddress) => ProviderAddress = address => address) {
+  route: <T extends ProviderAddress>(address: T) => T = address => address) {
   let seed = route(enrollment.seed);
   const credential = enrollment.access.credential;
   type SeedConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
@@ -78,12 +78,13 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
 
   return {
     seedAddress() { return seed; },
-    async providers(signal?: AbortSignal) {
+    /** Every enrolled provider, the seed first, each with the name it enrolled under. */
+    async providers(signal?: AbortSignal): Promise<EnrolledProvider[]> {
       const snapshot = await send("providers", membershipWire.snapshot, undefined, signal);
       if (snapshot.fabricName !== enrollment.fabricName || snapshot.self.id !== seed.id) throw new Error("Fabric authority returned a different identity or fabric");
-      const current = route(snapshot.self);
+      const { name, ...current } = route(snapshot.self);
       if (seed.url !== current.url || JSON.stringify(seed.links) !== JSON.stringify(current.links)) seed = current;
-      return [seed, ...snapshot.providers.map(route)];
+      return [{ ...seed, name }, ...snapshot.providers.map(route)];
     },
     grant(audience: ProviderId, scope: GrantScope, signal?: AbortSignal) {
       // A joined destination uses the guest grant as enrollment proof and authorizes workspace access itself.

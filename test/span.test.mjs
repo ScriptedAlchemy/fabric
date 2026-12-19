@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -15,6 +16,7 @@ import { publishExport } from "../packages/cli/src/share.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { buildMapwrite, buildSpanProof, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { jobReceipt } from "./job-receipt.mjs";
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
@@ -71,7 +73,8 @@ for (const backend of ["wasm", "native-vm"]) {
       assert.equal(stdout.toString(), "stdin reached the origin\n" + digest + "  -\n");
       assert.match(stderr.toString(), /^records-verified$/m);
       assert.match(stderr.toString(), /^read-back old\|written on fleet-2\|written on fleet-2$/m);
-      const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr.toString())?.[1] ?? assert.fail(stderr.toString()));
+      assert.match(stderr.toString(), new RegExp(`\\nfabric: exit 19 · fleet-1, fleet-2 ${backend} · processes on \\d of 2 providers · \\d+\\.\\d s · fabric explain [0-9a-f]{8}\\n$`));
+      const receipt = jobReceipt(fleet.home, stderr.toString());
       assert.deepEqual(receipt.exit, { status: 19 });
       assert.equal(receipt.members.length, 2);
       const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
@@ -342,7 +345,7 @@ wait`], { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
           ].join("\n")], "fleet-3");
         assert.equal(stdout, hashes[0] + "  -\n");
         assert.ok(stderr.includes(hashes[1] + "  -\n"), stderr);
-        const report = JSON.parse(/^fabric: receipt (.+)$/m.exec(stderr)?.[1] ?? assert.fail(stderr));
+        const report = jobReceipt(join(fleet.directory, "fleet-3"), stderr);
         const [origin, target] = report.members;
         assert.equal(origin.provider.name, "fleet-1");
         assert.equal(target.provider.name, "fleet-2");
