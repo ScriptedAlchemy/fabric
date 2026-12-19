@@ -26,7 +26,6 @@ func TestReadinessOptionRestrictionsAndX64(t *testing.T) {
 	cases := map[string][]string{
 		"invalid name":       {"--readiness-variable", "BAD", "--owner-ci", "--provider", "a"},
 		"missing owner":      {"--readiness-variable", "FABRIC_CI_X64_READY", "--provider", "a"},
-		"missing provider":   {"--owner-ci", "--readiness-variable", "FABRIC_CI_X64_READY"},
 		"multiple providers": {"--owner-ci", "--readiness-variable", "FABRIC_CI_X64_READY", "--provider", "a", "--provider", "b"},
 		"span":               {"--owner-ci", "--readiness-variable", "FABRIC_CI_X64_READY", "--provider", "a", "--span", "--provider", "b"},
 	}
@@ -39,6 +38,10 @@ func TestReadinessOptionRestrictionsAndX64(t *testing.T) {
 	}
 	if _, err := parse(strings.Fields("node cli probe --readiness-variable FABRIC_CI_X64_READY --image runner")); err == nil {
 		t.Fatal("accepted readiness variable on probe")
+	}
+	fleet, err := parse(strings.Fields(strings.Replace(valid, "--provider x64 ", "--max-runners 3 ", 1)))
+	if err != nil || fleet.maxRunners != 3 || !strings.Contains(strings.Join(fleet.command(t.Context(), "registration").Args, " "), "run --no-project --preset fleet --network direct ") {
+		t.Fatalf("unpinned pool did not leave placement to the fleet: %v", err)
 	}
 }
 
@@ -85,6 +88,24 @@ func TestReadinessStatusSelection(t *testing.T) {
 		{"name":"x64","id":"2","state":"ready","architecture":"amd64","backends":["native-vm"],"directNetworking":true,"sampledAt":` + fmt.Sprint(nowMS) + `}]}`
 	if _, err := parseReadinessStatus([]byte(multiple), "x64", "linux/amd64", contact); err == nil {
 		t.Fatal("accepted ambiguous provider")
+	}
+
+	busy, arm := readinessMachine{}, readinessMachine{}
+	json.Unmarshal([]byte(machine(func(m *readinessMachine) { m.Name, m.NativeAdmissionRefusal = "busy", "disk" })), &struct{ Machines []*readinessMachine }{[]*readinessMachine{&busy}})
+	json.Unmarshal([]byte(machine(func(m *readinessMachine) { m.Name, m.Architecture = "arm", "arm64" })), &struct{ Machines []*readinessMachine }{[]*readinessMachine{&arm}})
+	fleet := func(machines ...readinessMachine) []byte {
+		data, _ := json.Marshal(readinessStatus{Machines: machines})
+		return data
+	}
+	var usable readinessMachine
+	json.Unmarshal([]byte(valid), &struct{ Machines []*readinessMachine }{[]*readinessMachine{&usable}})
+	if value, err := parseReadinessStatus(fleet(busy, arm, usable, usable), "", "linux/amd64", contact); err != nil || value != wantPayload {
+		t.Fatalf("an unpinned pool with one usable provider is ready: %q %v", value, err)
+	}
+	for name, machines := range map[string][]readinessMachine{"no providers": nil, "none usable": {busy, arm}} {
+		if _, err := parseReadinessStatus(fleet(machines...), "", "linux/amd64", contact); err == nil {
+			t.Fatalf("an unpinned pool was ready with %s", name)
+		}
 	}
 
 }

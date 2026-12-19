@@ -80,6 +80,8 @@ The listener and steps start on alpha with `FABRIC_SPAN=local`. Set SPAN_UID to 
 
 Use one single-guest pool per architecture for the [CI workflow](../../.github/workflows/unkernel.yml). Each pool can run or fall back independently.
 
+A pool is a label and a runner limit, not a set of machines. Leave out `--provider` and each runner goes out as an ordinary fleet job: the scheduler places it on a ready provider of the requested architecture that has the cores and memory free, preferring the one with the least busy host. Raise `--max-runners` to let that many jobs run at once across the fabric. Name one `--provider` only to keep a pool on a single machine.
+
 | Job | Fabric pool | GitHub-hosted fallback |
 |---|---|---|
 | Kernel build | `fabric-ci-arm64` | `ubuntu-26.04-arm` |
@@ -91,22 +93,22 @@ Each smoke guest downloads the headless browser for its Playwright version and r
 
 ### Prepare each pool
 
-1. Enroll a dedicated provider with `--work-disk-mib 32768 --max-runtime 8h --max-jobs 1 --allow-guest-network` and enough memory and CPUs for the guest. Leave room for the disk floor and cached images. Keep project workspaces, the host Docker socket and policy credentials out of the guest.
+1. Start every provider that may take a runner with `--work-disk-mib 32768 --max-runtime 8h --allow-guest-network`, and with enough memory and CPUs for the guest. The scheduler does not compare a job with a provider's work disk size or runtime limit, so a provider with smaller limits still receives runners and can fail them. Leave room for the disk floor and cached images. Add `--max-jobs 1` to hold a machine to one job at a time. Keep project workspaces, the host Docker socket and policy credentials out of the guest.
 2. On each controller, configure the scale set credentials described above. The separate `gh` login needs read access to workflow runs and pull requests and write access to repository Actions variables. Keep these permissions off the runner.
 3. Build and probe the matching image. Both targets mount a private directory from the guest work disk at `/tmp` and drop privileges before reading the runner registration. Only the ARM64 kernel target adds LLVM 22 and Zig for the kernel build.
 
-On the ARM64 controller, use the provider called `alpha` in this example.
+On the ARM64 controller, probe once without a provider to see where the scheduler puts a guest of this size, then start the pool. More than one runner lets the check and smoke jobs overlap once the kernel is built, and lets runs of different pull requests overlap.
 
 ```sh
 docker build --platform linux/arm64 --target kernel -t fabric-actions:ci-arm64 native/actions
-fabric actions probe --provider alpha --image fabric-actions:ci-arm64
+fabric actions probe --image fabric-actions:ci-arm64 --cpus 14 --memory-mib 32768
 gh variable set FABRIC_CI_ARM64_READY --repo OWNER/REPO --body '{}'
 fabric actions start --repo OWNER/REPO --workflow unkernel.yml --owner-ci \
-  --provider alpha --image fabric-actions:ci-arm64 --label fabric-ci-arm64 \
+  --image fabric-actions:ci-arm64 --label fabric-ci-arm64 --max-runners 3 \
   --readiness-variable FABRIC_CI_ARM64_READY --cpus 14 --memory-mib 32768
 ```
 
-On the x64 controller, select a native x86-64 provider and specify `linux/amd64` for both the probe and the listener. The x64 image includes the cross-compiler and static C library that the package build needs for its ARM64 Span helpers.
+On the x64 controller, specify `linux/amd64` for both the probe and the listener. The scheduler then considers only native x86-64 providers. This example pins the one such provider, `beta`. The x64 image includes the cross-compiler and static C library that the package build needs for its ARM64 Span helpers.
 
 ```sh
 docker build --platform linux/amd64 --target ci -t fabric-actions:ci-x64 native/actions
@@ -121,7 +123,7 @@ When the corresponding `_READY` variable shows a future expiry, set the reposito
 
 ### When Fabric is unavailable
 
-The controller renews its variable after successful GitHub polls while the selected provider reports the requested native architecture and direct networking. A busy provider can still accept queued work. An unavailable provider clears readiness. If the listener or its connection stops, the last heartbeat expires after three minutes.
+The controller renews its variable after successful GitHub polls while a provider reports the requested native architecture and direct networking. A pinned pool needs its own provider to report that. A pool without a provider needs any one of them. A busy provider can still accept queued work. Losing every usable provider clears readiness. If the listener or its connection stops, the last heartbeat expires after three minutes.
 
 GitHub chooses runners from the event time. The workflow compares a PR's `updated_at` or a push's `repository.pushed_at` against the expiry. A missing or expired heartbeat sends new events to the hosted label. Manual dispatch has no equivalent event clock and defaults to hosted. Select `use_fabric` only after checking both pools because it accepts a stale heartbeat.
 

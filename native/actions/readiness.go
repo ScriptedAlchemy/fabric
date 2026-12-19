@@ -114,10 +114,37 @@ func readinessJSON(contact time.Time) string {
 	return string(data)
 }
 
+func (m *readinessMachine) refusal(platform string, contact time.Time) string {
+	switch {
+	case m.State != "ready":
+		return "is " + m.State
+	case m.Architecture != strings.TrimPrefix(platform, "linux/"):
+		return "architecture is " + m.Architecture
+	case !slices.Contains(m.Backends, "native-vm"):
+		return "lacks native-vm"
+	case !m.DirectNetworking:
+		return "lacks direct networking"
+	case m.NativeAdmissionRefusal != "":
+		return "refuses native admission"
+	case m.SampledAt <= 0 || contact.Sub(time.UnixMilli(m.SampledAt)) > readinessInterval:
+		return "status is stale"
+	}
+	return ""
+}
+
+// A pinned pool needs its provider. An unpinned pool leaves each runner to the fleet scheduler, so one usable provider is enough.
 func parseReadinessStatus(data []byte, provider, platform string, contact time.Time) (string, error) {
 	var status readinessStatus
 	if err := json.Unmarshal(data, &status); err != nil {
 		return "", errors.New("invalid fabric status JSON")
+	}
+	if provider == "" {
+		for i := range status.Machines {
+			if status.Machines[i].refusal(platform, contact) == "" {
+				return readinessJSON(contact), nil
+			}
+		}
+		return "", fmt.Errorf("none of %d providers can run a %s native guest with direct networking", len(status.Machines), platform)
 	}
 
 	var match *readinessMachine
@@ -134,24 +161,8 @@ func parseReadinessStatus(data []byte, provider, platform string, contact time.T
 	if match == nil {
 		return "", fmt.Errorf("provider %q was not found", provider)
 	}
-	if match.State != "ready" {
-		return "", fmt.Errorf("provider %q is %s", provider, match.State)
-	}
-	if match.Architecture != strings.TrimPrefix(platform, "linux/") {
-		return "", fmt.Errorf("provider %q architecture is %s", provider, match.Architecture)
-	}
-	if !slices.Contains(match.Backends, "native-vm") {
-		return "", fmt.Errorf("provider %q lacks native-vm", provider)
-	}
-	if !match.DirectNetworking {
-		return "", fmt.Errorf("provider %q lacks direct networking", provider)
-	}
-	if match.NativeAdmissionRefusal != "" {
-		return "", fmt.Errorf("provider %q refuses native admission", provider)
-	}
-	sampled := time.UnixMilli(match.SampledAt)
-	if match.SampledAt <= 0 || contact.Sub(sampled) > readinessInterval {
-		return "", fmt.Errorf("provider %q status is stale", provider)
+	if why := match.refusal(platform, contact); why != "" {
+		return "", fmt.Errorf("provider %q %s", provider, why)
 	}
 	return readinessJSON(contact), nil
 }
@@ -177,7 +188,7 @@ func (c config) readinessCheck(ctx context.Context, contact time.Time) (string, 
 	if err != nil {
 		return "", fmt.Errorf("read fabric status: %w", err)
 	}
-	return parseReadinessStatus(data, c.providers[0], c.platform, contact)
+	return parseReadinessStatus(data, strings.Join(c.providers, ""), c.platform, contact)
 }
 
 func githubVariablePatch(repo, name string) func(context.Context, string) error {

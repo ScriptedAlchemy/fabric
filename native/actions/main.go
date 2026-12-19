@@ -91,8 +91,8 @@ func parse(args []string) (config, error) {
 		if err := validateReadinessName(c.readinessVariable); err != nil {
 			return c, err
 		}
-		if !c.ownerCI || len(c.providers) != 1 {
-			return c, errors.New("--readiness-variable requires --owner-ci and exactly one pinned --provider")
+		if !c.ownerCI {
+			return c, errors.New("--readiness-variable requires --owner-ci")
 		}
 	}
 	if c.repo != "" {
