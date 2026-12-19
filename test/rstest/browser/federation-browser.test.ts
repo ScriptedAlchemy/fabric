@@ -4,6 +4,22 @@ import { skipReason } from "../capability-test.ts";
 declare const __FABRIC_RSTEST_BROWSER_SKIP__: string | false;
 const reason = __FABRIC_RSTEST_BROWSER_SKIP__;
 
+async function expectBoot(action: () => Promise<void>) {
+  const button = document.querySelector<HTMLButtonElement>("#remote-form button[type='submit']")!;
+  const done = Promise.withResolvers<void>();
+  const observer = new MutationObserver(() => {
+    if (!button.disabled) done.resolve();
+  });
+  observer.observe(button, { attributeFilter: ["disabled"] });
+  try {
+    await action();
+    await done.promise;
+    expect(document.querySelector<HTMLOutputElement>("#remote-form output")?.value).toBe("Linux aarch64");
+  } finally {
+    observer.disconnect();
+  }
+}
+
 test.skipIf(Boolean(reason))("the built browser form boots HTTP and disk remotes in Chromium", skipReason(reason), async ({ onTestFinished }) => {
   const { page } = await import("@rstest/browser");
   const origin = process.env.FABRIC_RSTEST_ORIGIN;
@@ -33,18 +49,15 @@ test.skipIf(Boolean(reason))("the built browser form boots HTTP and disk remotes
     await loaded;
   }
 
-  const output = page.locator("output");
   await page.getByRole("textbox", { name: "HTTP manifest" }).fill(new URL("/web/mf-manifest.json", origin).href);
-  await page.getByRole("button", { name: "Boot HTTP remote" }).click();
-  await expect.element(output).toHaveText("Linux aarch64");
+  await expectBoot(() => page.getByRole("button", { name: "Boot HTTP remote" }).click());
   const bootAsset = Number(process.env.FABRIC_RSTEST_CPUS) > 1 && navigator.hardwareConcurrency > 1
     ? process.env.FABRIC_RSTEST_SMP_ASSET : "unkernel.wasm";
   for (const asset of ["mf-manifest.json", "remoteEntry.js", bootAsset]) {
     expect(performance.getEntriesByName(new URL(`/web/${asset}`, origin).href).length, asset).toBeGreaterThan(0);
   }
 
-  await page.getByLabel("Local remote directory").setInputFiles(`${directory}/web`);
-  await expect.element(output).toHaveText("Linux aarch64");
+  await expectBoot(() => page.getByLabel("Local remote directory").setInputFiles(`${directory}/web`));
   const diskAssets = performance.getEntriesByType("resource").filter(
     (entry): entry is PerformanceResourceTiming =>
       entry instanceof PerformanceResourceTiming && entry.name.startsWith(`${location.origin}/__disk/`) && entry.workerStart > 0,
