@@ -124,7 +124,9 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");
-  const requiredBackend = job.root || job.architecture ? "native-vm" : job.backend;
+  const nativeRefusal = job.network === "direct" && capabilities.nativeNetworkRefusal;
+  const requiredBackend = job.root || job.architecture ? "native-vm" : job.backend ?? (nativeRefusal ? "wasm" : undefined);
+  if (requiredBackend === "native-vm" && nativeRefusal) return { why: nativeRefusal };
   if (!backends.some(backend => requiredBackend === undefined || requiredBackend === backend.kind)) {
     return { why: `No ${requiredBackend ?? "guest"} backend` };
   }
@@ -153,7 +155,7 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
     if (refused) return { why: refused };
   }
   if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
-  const workingSet = job.root && job.memoryMiB !== undefined ? memoryMiB : guestWorkingSetMiB(memoryMiB);
+  const workingSet = guestWorkingSetMiB(memoryMiB, !!job.root && job.memoryMiB !== undefined);
   if (memoryMiB > offer.freeGuestBudgetMiB) {
     return { why: `${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget` };
   }
@@ -444,7 +446,8 @@ export class EnrolledProviderPool {
       }
       if (remaining() <= 0) return park();
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
-      const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus, memoryMiB: reservation.memoryMiB }, stop, event => {
+      const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus,
+        ...(!work.job.root && { memoryMiB: reservation.memoryMiB }) }, stop, event => {
         if (stop.aborted) return;
         if (event.type === "accepted") {
           reservation.accepted = true;

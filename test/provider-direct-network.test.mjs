@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { placeFleetJob } from "@fabric/client/provider-pool";
 import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
 
 const nativeBackend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) };
@@ -35,6 +36,11 @@ test("a native launcher without NAT support refuses pinned direct jobs before wo
     startGuest(job) { started.push(job.network); return {}; },
   });
   const where = { kind: "provider", id: provider.key.id };
+  const view = { state: "ready", ...await provider.view() };
+  const job = { where, isolation: "guest", command: "true", network: "direct", backend: "native-vm" };
+  assert.equal(placeFleetJob(job, [view]), undefined);
+  assert.ok(placeFleetJob({ ...job, network: "isolated" }, [view]));
+  assert.ok(placeFleetJob({ ...job, backend: "wasm" }, [view]));
   const pinned = await provider.submit({ where, backend: "native-vm", network: "direct" });
   assert.equal(pinned.status, 400);
   assert.match(pinned.refusal.message, /installed helper has no NAT support/);

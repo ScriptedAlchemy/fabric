@@ -372,3 +372,28 @@ test("a constrained provider bases its default floor on the same memory limit as
   assert.equal(refused.status, 429);
   assert.match(refused.refusal.message, /4096 MiB floor/);
 });
+
+test("an unbooted sized root holds its full headroom across submitters", async t => {
+  const done = Promise.withResolvers();
+  const root = { sha256: "b".repeat(64), archiveBytes: 2048, imageBytes: 4096 };
+  const provider = await providerFixture(t, {
+    limits: { memoryFloorMiB: 0, maxMemoryMiB: 32768, memoryBudgetMiB: 65536 },
+    readAvailableMemoryMiB: () => 24576,
+    guestBackends: [{ kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) }],
+    roots: { has: sha => sha === root.sha256, pinnedMiB: () => 0,
+      offer: () => ({ cached: [root.sha256], stagingBytes: 0 }),
+      acquire: () => ({ image: "fixture", receipt: { sha256: root.sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} }) },
+    cleanup: () => done.resolve(),
+    startGuest: async () => { await done.promise; return {}; },
+  });
+  const job = { root, backend: "native-vm", cpus: 4, memoryMiB: 16384 };
+  const first = await provider.submit(job);
+  assert.equal(first.status, 200);
+  const view = { state: "ready", ...await provider.view() };
+  assert.equal(view.offer.freeMemoryMiB, 8192);
+  assert.equal(placeFleetJob({ ...job, isolation: "guest", where: { kind: "any" }, command: "true" }, [view]), undefined);
+  assert.equal((await provider.submit(job)).status, 429);
+  done.resolve();
+  await events(first);
+  await released(provider.server, 24576);
+});

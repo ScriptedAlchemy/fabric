@@ -532,7 +532,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers", "undelivered"] as const;
   const unexpected = onlyFields(
     record.value,
-    kind.value === "guest" ? [...commonFields, "network", "placement", "fallback", "root", "mounts", "filesystem"] : [...commonFields, "cwd"],
+    kind.value === "guest" ? [...commonFields, "commandNotFound", "network", "placement", "fallback", "root", "mounts", "filesystem"] : [...commonFields, "cwd"],
     path,
   );
   if (unexpected) return unexpected;
@@ -550,6 +550,10 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
     const network = Object.hasOwn(record.value, "network")
       ? literalAt(record.value.network, guestNetworks, child(path, "network")) : ok(undefined);
     if (!network.ok) return network;
+    const commandNotFound = record.value.commandNotFound;
+    if (Object.hasOwn(record.value, "commandNotFound") && (commandNotFound !== true || backend.value.kind !== "native-vm")) {
+      return fail(child(path, "commandNotFound"), "invalid-value", "Only a native launch may report a missing executable.");
+    }
     const placementPath = child(path, "placement");
     const placementRecord = requiredAt(record.value, "placement", path, recordAt);
     if (!placementRecord.ok) return placementRecord;
@@ -624,6 +628,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       ...common.value,
       transfers: transfers.value,
       kind: "guest",
+      ...(commandNotFound === true && { commandNotFound }),
       backend: backend.value,
       ...(network.value !== undefined && { network: network.value }),
       placement: { onlineCpus: onlineCpus.value, cpuList: cpuList.value, memoryMiB: memoryMiB.value },

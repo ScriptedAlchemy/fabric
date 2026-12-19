@@ -165,6 +165,7 @@ interface ReceiptCommon {
 
 export interface GuestReceipt extends ReceiptCommon {
   readonly kind: "guest";
+  readonly commandNotFound?: true;
   readonly backend: NativeVmBackend | WasmBackend;
   readonly network?: GuestNetwork;
   /** Observed inside the guest. These values never repeat the job request. */
@@ -299,6 +300,7 @@ export interface ProviderCapabilities {
   readonly directNetworking?: true;
   /** A detected native backend can still refuse jobs when it cannot allocate work disks. */
   readonly nativeAdmissionRefusal?: string;
+  readonly nativeNetworkRefusal?: string;
   readonly unavailable: readonly {
     readonly kind: BackendKind;
     readonly why: string;

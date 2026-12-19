@@ -71,13 +71,14 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
   };
 }
 
-export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot) {
+export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot, needsRoot = !!root) {
   return views.filter((view): view is ReadyProviderView => {
     if (view.state !== "ready") return false;
     const { architecture, backends } = view.capabilities;
     const canBootNative = required !== "wasm" && architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
     const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
-    if (required === "native-vm" && (!canBootNative || !view.offer.roots || memory < nativeVmMinimumMiB)) return false;
+    if (required === "native-vm" && (!canBootNative || memory < nativeVmMinimumMiB)) return false;
+    if (needsRoot && (!view.offer.roots || (size.memoryMiB !== undefined && memory > view.offer.freeMemoryMiB))) return false;
     // An unpinned ARM64 member uses native admission unless the guest is too small.
     if (canBootNative && memory >= nativeVmMinimumMiB && view.capabilities.nativeAdmissionRefusal) return false;
     const backend = canBootNative ? required : "wasm";
@@ -98,7 +99,7 @@ export async function automaticPlacement(
   }
   const views = await providers();
   if (!views) return { reason: "No local provider. Running locally. Use fabric init to start a fleet." };
-  const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined);
+  const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined, undefined, native);
   if (eligible.length < 2) {
     return { reason: `Only ${eligible.length} of ${views.length} providers can admit this guest now. Running locally. See fabric status.` };
   }
@@ -131,14 +132,14 @@ export async function automaticProjectPlacement(jobs: readonly Job[], workload: 
   const views = await providers();
   if (!views) return local("No local provider. Use fabric init to start a fleet.");
   if (allowSpan && choice.distributed && (!native || architecture === undefined || architecture === "arm64")) {
-    const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined);
+    const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined, undefined, native);
     const actual = choose(eligible.length);
     if (eligible.length >= 2 && actual.distributed) return { mode: "span" as const, ...spanPlacement(eligible, actual) };
   }
   const candidates = views.filter((view): view is ReadyProviderView => {
     if (view.state !== "ready") return false;
     const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
-    if (native && (!view.offer.roots || memory < nativeVmMinimumMiB)) return false;
+    if (native && (!view.offer.roots || memory < nativeVmMinimumMiB || (size.memoryMiB !== undefined && memory > view.offer.freeMemoryMiB))) return false;
     return memory < nativeVmMinimumMiB || !view.capabilities.nativeAdmissionRefusal ||
       !view.capabilities.backends.some(backend => backend.kind === "native-vm");
   });

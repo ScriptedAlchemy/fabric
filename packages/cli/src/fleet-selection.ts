@@ -96,7 +96,7 @@ export function chooseFleet(members: readonly FleetMember[], primary: string, jo
     if (job.needs && !matchesRequirements(job.needs, capabilities)) return [];
     const backend = job.native ? "native-vm" : job.needs?.backend;
     const memory = job.size.memoryMiB ?? Math.min(capabilities.limits.maxGuestMemoryMiB, 2048);
-    if (job.native && (!offer.roots || memory < nativeVmMinimumMiB)) return [];
+    if (job.native && (!offer.roots || memory < nativeVmMinimumMiB || (job.size.memoryMiB !== undefined && memory > offer.freeMemoryMiB))) return [];
     if (capabilities.nativeAdmissionRefusal && backend !== "wasm" && memory >= nativeVmMinimumMiB &&
         capabilities.backends.some(b => b.kind === "native-vm")) return [];
     const fit = placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],

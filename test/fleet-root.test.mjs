@@ -114,9 +114,9 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.deepEqual(readReceipt(warm).root, { sha256: root.sha256, cache: "hit" });
   assert.deepEqual(readReceipt(warm).transfers.map(transfer => transfer.kind), ["job"]);
   const prepared = ["run", "--no-project", "--on", cold.provider.name, "--root", second, "--"];
-  await assert.rejects(cluster.run([...prepared, "missing-tool"]),
+  await assert.rejects(cluster.run([...prepared, "/usr/local/bin/missing-tool"]),
     error => error.code === 127 && /Check PATH.*fabric image build/.test(error.stderr));
-  await assert.rejects(cluster.run([...prepared, "sh", "-c", "exit 127"]),
+  await assert.rejects(cluster.run([...prepared, "sh", "-c", "echo 'fabric: sh: command not found' >&2; exit 127"]),
     error => error.code === 127 && !error.stderr.includes("fabric image build"));
   assert.deepEqual(await readdir(rootPath(cluster, cold.provider.name)), [root.sha256]);
   assert.deepEqual(await readdir(rootPath(cluster, other.capabilities.name)), []);

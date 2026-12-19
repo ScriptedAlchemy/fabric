@@ -314,7 +314,7 @@ export async function spanCommand(args: string[], help: () => void) {
       throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
     }
     const binaries = await prepareSpanMembers(selected, pinnedBackend);
-    const guest = spanGuest(request, selected);
+    const guest = spanGuest(request, selected, !!fleet.root);
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);
     const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");

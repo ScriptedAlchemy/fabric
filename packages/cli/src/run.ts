@@ -429,15 +429,8 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     }
   };
   const stdout = (chunk: Uint8Array) => write(process.stdout, chunk);
-  const program = requested.command?.[0];
-  const prepared = requested.root && reportFd === 2 && program && !program.includes("/");
-  const missing = prepared && preset === "fleet" ? Buffer.from(options.distributed
-    ? `fabric-span: ${program}: no such file or directory\n`
-    : `fabric: ${program}: command not found\n`) : undefined;
-  let missingCommand = false;
   const stderr = (chunk: Uint8Array) => {
     if (!chunk.length) return;
-    if (missing?.equals(chunk)) missingCommand = true;
     stderrEndsMidLine = chunk.at(-1) !== 10;
     return write(process.stderr, chunk);
   };
@@ -449,11 +442,15 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
   };
 
   const compact = reportFd === 2 && process.stderr.isTTY === true;
-  const imageHint = () => report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
+  const imageHint = () => {
+    if (requested.root && reportFd === 2) {
+      report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
+    }
+  };
   report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + (options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace") : "no automatic project mount"}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can reach networks accessible to their hosts.");
   let dispatched = false;
-  const io = { signal, stdout, stderr, report, ...(onStdin && { onStdin }),
+  const io = { signal, stdout, stderr, report, onMissingCommand: imageHint, ...(onStdin && { onStdin }),
     onDispatch() {
       if (dispatched) return;
       dispatched = true;
@@ -468,11 +465,9 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     signal.throwIfAborted();
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      const status = await runFleet(requested, reference, architecture, io, { ...(home && { home }), compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
+      return await runFleet(requested, reference, architecture, io, { ...(home && { home }), compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job,
         ...(vitest && { vitest: { previous: vitest.previous, verified: result => job.update({ vitest: result }) } }) });
-      if (status === 127 && missingCommand) imageHint();
-      return status;
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
@@ -510,6 +505,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     else job.exited(exitCode);
     const receipt = parseReceipt({
       kind: "guest",
+      ...(native && !native.commandStarted && exitCode === 127 && { commandNotFound: true }),
       job: job.id,
       provider: { id, name: hostname() },
       backend,
@@ -524,7 +520,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     const detail = receipt.value;
     if (detail.kind !== "guest") throw new Error("Expected a local guest receipt.");
     report(recordReceipt(job, detail, compact, native?.usage));
-    if (prepared && native && !native.commandStarted && exitCode === 127) imageHint();
+    if (native && !native.commandStarted && exitCode === 127) imageHint();
     return exitCode;
   } catch (error) {
     job.signal.throwIfAborted();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
-import { distributedMembers } from "../src/fleet.ts";
+import { distributedMembers, spanGuest, spanMissingCommand } from "../src/fleet.ts";
 import { parseRunArgs, vitestHistory } from "../src/run.ts";
 import { UsageError } from "../src/usage.ts";
 
@@ -91,4 +91,30 @@ test("distributed roots skip busy, short and unstaged members before exporting t
   assert.deepEqual(select([short, b, member("busy", { freeSlots: 0 }), member("cpu", { freeCores: 3 }),
     member("reserved", { freeGuestBudgetMiB: 8192 }), member("disk", { roots: { cached: [], stagingBytes: 6143 } }), a]), [a, b]);
   assert.throws(() => select([short, b]), /--distributed needs two ready providers.*short cannot admit/);
+});
+
+test("stock native Span needs no root store and image selection excludes incompatible hosts", () => {
+  const native = (name, architecture = "arm64") => ({
+    state: "ready", capabilities: { ...providerCapabilities, name, architecture, backends: [nativeBackend] },
+    offer: { ...offer, roots: undefined },
+  });
+  const a = native("alpha"), b = native("beta");
+  assert.deepEqual(distributedMembers([a, b], {}, "native-vm"), [a, b]);
+  assert.throws(() => distributedMembers([a], {}, "native-vm", undefined, "--span"), /--span needs two ready native providers/);
+  const x86 = native("other", "amd64");
+  for (const member of [a, b, x86]) member.offer.roots = { cached: [], stagingBytes: 6144 };
+  assert.deepEqual(distributedMembers([x86, b, a], {}, "native-vm", undefined, "--span", true), [a, b]);
+  assert.equal(spanGuest({ command: ["true"], root: "dev.tar", size: {} }, [a, b]).size.memoryMiB, undefined);
+});
+
+test("the Span missing executable diagnostic survives any split and ignores unrelated output", () => {
+  const message = Buffer.from("fabric-span: /usr/bin/tool: no such file or directory\n");
+  for (let i = 0; i <= message.length; i++) {
+    const match = spanMissingCommand("/usr/bin/tool");
+    match.observe(message.subarray(0, i));
+    match.observe(message.subarray(i));
+    assert.ok(match.complete());
+    match.observe(Buffer.from("more output"));
+    assert.ok(!match.complete());
+  }
 });

@@ -22,6 +22,7 @@ export function machineStatus(view: ProviderView) {
     publishedReleases: c.publishedReleases ?? [],
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
     ...(c.directNetworking === true && { directNetworking: true }),
+    ...(c.nativeNetworkRefusal && { nativeNetworkRefusal: c.nativeNetworkRefusal }),
     hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
     freeMemoryMiB: offer.freeMemoryMiB, freeGuestBudgetMiB: offer.freeGuestBudgetMiB,
     maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
@@ -113,6 +114,7 @@ export async function statusCommand(args: string[], activeJobs = false) {
           (m.directNetworking ? " · direct network approved" : "") +
           (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
         for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");
+        if (m.nativeNetworkRefusal) console.log("  Native direct networking blocked ·", m.nativeNetworkRefusal);
         if (m.nativeAdmissionRefusal) console.log("  Native jobs blocked ·", m.nativeAdmissionRefusal);
         if (m.workspaces.length) console.log("  Trusted host workspaces ·", m.workspaces.join(", "));
         const capabilities = publishedCapabilitySummary(m);
