@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,7 +39,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
       if (credential !== token) throw new MembershipError(401, "A current member grant is required");
       return owner ?? key.id;
     },
-    capabilities: () => ({ schema: 1, id: key.id, name: host.name ?? "test", platform: process.platform, architecture: guestArchitecture(process.arch),
+    capabilities: () => ({ schema: 1, id: key.id, name: host.name ?? "test", host: createHash("sha256").update(key.id).digest("hex"), platform: process.platform, architecture: guestArchitecture(process.arch),
       workspaces: Object.keys(workspaces ?? {}),
       release: { name: `fabric_${"a".repeat(64)}`, publisher: key.id, version: "0.0.0", artifactManifest: "a".repeat(64) },
       backends: [...guestBackends,

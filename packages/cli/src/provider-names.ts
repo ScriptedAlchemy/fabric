@@ -42,10 +42,7 @@ export function unknownProviderMessage(views: readonly ProviderView[], name: str
       `${/[.!?]$/.test(away.why) ? "" : "."} ${away.fix ?? "Check fabric service status on that machine."} ${listed}`;
   }
   const close = closeMatches(name, views.map(view => identity(view).name));
-  // A provider this process never reached has only its ID, so the requested name may be one of these.
-  const unnamed = views.flatMap(view => view.state === "unreachable" && view.name === view.id ? [`${view.id} (${view.why})`] : []);
-  const unreachable = unnamed.length ? ` Unreachable providers whose names are unknown: ${unnamed.slice(0, 3).join(", ")}.` : "";
-  return `No ready provider named ${name}.${close.length ? ` Did you mean ${close.join(" or ")}?` : ""} ${listed}${unreachable} Check fabric status.`;
+  return `No ready provider named ${name}.${close.length ? ` Did you mean ${close.join(" or ")}?` : ""} ${listed} Check fabric status.`;
 }
 
 /** The one ready provider named or identified by `name`, or a usage error naming the next step. */
@@ -56,29 +53,8 @@ export function namedReadyProvider(views: readonly ProviderView[], name: string)
   throw new UsageError(unknownProviderMessage(views, name));
 }
 
-/**
- * Remembers provider names as selection saw them. A provider that becomes unreachable, or that a registry has
- * listed only as unreachable, still has the name it was selected by, so job history never falls back to its ID.
- */
-export class ProviderNames {
-  #names = new Map<string, string>();
-
-  constructor(views: Iterable<ProviderView> = []) {
-    this.see(views);
-  }
-
-  see(views: Iterable<ProviderView>) {
-    for (const view of views) this.remember(identity(view));
-    return this;
-  }
-
-  /** Keeps a name a receipt or scheduler reported. A name that is only the ID adds nothing. */
-  remember({ id, name }: { readonly id: string; readonly name: string }) {
-    if (name !== id) this.#names.set(id, name);
-    return this;
-  }
-
-  name(id: string, current: Iterable<ProviderView> = []) {
-    return this.see(current).#names.get(id) ?? id;
-  }
+/** The name a provider enrolled under, from any view of it, or its ID when no view lists it. */
+export function providerName(views: Iterable<ProviderView>, id: string) {
+  for (const view of views) if (identity(view).id === id) return identity(view).name;
+  return id;
 }

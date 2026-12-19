@@ -14,6 +14,7 @@ import {
   parseReceipt,
 } from "../src/index.ts";
 import type { ParseResult } from "../src/index.ts";
+import { membershipWire } from "../src/membership.ts";
 import { decodeJsonText } from "../src/validation.ts";
 import {
   capabilityDescriptor,
@@ -132,6 +133,28 @@ test("parseProviderCapabilities rejects contradictory and mismatched data", () =
   const { architecture: _, ...unstated } = providerCapabilities;
   errorAt(parseProviderCapabilities(unstated), "$.architecture");
   errorAt(parseProviderCapabilities({ ...providerCapabilities, architecture: "x86_64/v2" }), "$.architecture");
+});
+
+test("a provider states the digest of the machine it runs on", () => {
+  const parsed = parseProviderCapabilities(providerCapabilities);
+  assert.equal(parsed.ok && parsed.value.host, providerCapabilities.host);
+  const { host: _, ...unstated } = providerCapabilities;
+  errorAt(parseProviderCapabilities(unstated), "$.host");
+  for (const host of ["", "machine-1", "C".repeat(64), "c".repeat(63)]) {
+    errorAt(parseProviderCapabilities({ ...providerCapabilities, host }), "$.host");
+  }
+});
+
+test("the seed's provider list names every provider, the seed included", () => {
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const seed = { id: providerCapabilities.id, url: "https://192.0.2.1:7000", name: "ubuntu-main" };
+  const member = { id: `SHA256:${"d".repeat(64)}`, url: "https://192.0.2.2:7000", name: "mac-lan" };
+  const snapshot = { fabricName: "trio", self: seed, providers: [member] };
+  assert.deepEqual(membershipWire.snapshot(encode(snapshot)), snapshot);
+  const { name: _, ...unnamed } = member;
+  assert.throws(() => membershipWire.snapshot(encode({ ...snapshot, providers: [unnamed] })), /Invalid membership field name/);
+  assert.throws(() => membershipWire.snapshot(encode({ ...snapshot, self: { ...seed, name: undefined } })), /Invalid membership field name/);
+  assert.throws(() => membershipWire.snapshot(encode({ ...snapshot, providers: [{ ...member, name: "mac lan" }] })), /Invalid membership field name/);
 });
 
 test("a guest job's architecture pins a native VM of that instruction set on a fleet provider", () => {

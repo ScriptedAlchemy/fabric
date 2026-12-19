@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { membershipWire } from "@fabric/contract/membership";
-import type { AuthorityState, GrantScope, JobScope, Member, ProviderAddress, ProviderLocation } from "@fabric/contract/membership";
+import type { AuthorityState, EnrolledProvider, GrantScope, JobScope, Member, ProviderLocation } from "@fabric/contract/membership";
 import type { ProviderId } from "@fabric/contract";
 import { privateRead, privateWrite } from "./provider-identity.ts";
 import { field } from "@fabric/contract/wire";
@@ -49,8 +49,8 @@ export class MemberStore {
 
   get self() { return this.#state.self; }
   get fabricName() { return this.#state.fabricName; }
-  providers(): ProviderAddress[] {
-    return this.#state.accepted.map(({ id, url, links }) => ({ id, url, ...(links?.length && { links }) }));
+  providers(): EnrolledProvider[] {
+    return this.#state.accepted.map(({ id, url, links, name }) => ({ id, url, ...(links?.length && { links }), name }));
   }
 
   #change<T>(update: (state: AuthorityState) => { state: AuthorityState; value: T }) {

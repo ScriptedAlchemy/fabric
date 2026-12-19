@@ -2,7 +2,7 @@ import { EventEmitter, once } from "node:events";
 import { workspaceOwners } from "@fabric/contract";
 import type { ProviderId, ProviderView } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
-import type { ProviderAddress } from "@fabric/contract/membership";
+import type { EnrolledProvider, ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
@@ -32,6 +32,8 @@ export class ProviderRegistry {
   readonly #addresses = new Map<ProviderId, ProviderAddress>();
   readonly #routes = new Map<ProviderId, { origin: string; responseMs: number; mbps: number | null }>();
   readonly #lastSeen = new Map<ProviderId, number>();
+  /** The name each provider enrolled under, so an unreachable provider still has one. */
+  readonly #enrolledNames = new Map<ProviderId, string>();
   readonly #events = new EventEmitter();
   readonly #refreshing = new Map<"all" | "reachable", Promise<void>>();
   readonly #probing = new Map<ProviderId, Promise<void>>();
@@ -105,7 +107,7 @@ export class ProviderRegistry {
 
   async #refresh(waitForUnreachable: boolean) {
     const request = ++this.#membershipRequest;
-    let providers: readonly ProviderAddress[];
+    let providers: readonly EnrolledProvider[];
     try { providers = await this.#client.providers(); }
     catch (error) {
       if (request < this.#membershipApplied) return;
@@ -126,7 +128,8 @@ export class ProviderRegistry {
       this.#unreachable(id, "Provider is no longer enrolled", false);
     }
     for (const id of active) if (!this.#members.has(id)) this.#members.set(id, Symbol());
-    await Promise.all(providers.flatMap(address => {
+    for (const { id, name } of providers) this.#enrolledNames.set(id, name);
+    await Promise.all(providers.flatMap(({ name: _name, ...address }) => {
       this.#onAddress?.(address);
       const waited = waitForUnreachable || this.#views.get(address.id)?.state !== "unreachable";
       const probe = this.#probe(address);
@@ -180,7 +183,7 @@ export class ProviderRegistry {
     if (timedOut) this.#timedOut.add(id);
     else this.#timedOut.delete(id);
     const previous = this.#views.get(id);
-    const name = previous ? providerIdentity(previous).name : id;
+    const name = previous?.state === "ready" ? previous.capabilities.name : this.#enrolledNames.get(id) ?? id;
     const workspaces = previous?.state === "ready" ? previous.capabilities.workspaces : previous?.workspaces;
     this.#update(id, {
       state: "unreachable", id, name, why, lastSeen: this.#lastSeen.get(id) ?? 0,

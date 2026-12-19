@@ -65,7 +65,10 @@ function gauge(value, max, label, caption, cls) {
 }
 function showMachines(data) {
   machines = data.machines
-  const ready = machines.filter(offering)
+  // One entry a physical machine. Its first provider holds the offer the machine counts once.
+  const byId = new Map(machines.map(m => [m.id, m]))
+  const hosts = data.hosts.map(host => host.providers.map(id => byId.get(id)))
+  const ready = hosts.map(([m]) => m).filter(offering)
   const total = key => ready.reduce((sum, m) => sum+m[key], 0)
   const free = total("freeSlots"), slots = total("slots")
   el("discovery").hidden = !machines.length || !data.message
@@ -76,7 +79,7 @@ function showMachines(data) {
     el("guide").hidden = true
     el("add").setAttribute("aria-expanded","false")
   }
-  el("ready").replaceChildren(String(ready.length), text("small", " of "+machines.length+" ready"))
+  el("ready").replaceChildren(String(ready.length), text("small", " of "+hosts.length+" ready"))
   el("cores").textContent = ready.length ? total("freeCores") : "Unknown"
   const [amount, unit] = memory(total("freeMemoryMiB")).split(" ")
   el("memory").replaceChildren(ready.length ? amount : "Unknown", text("small", ready.length ? " "+unit : ""))
@@ -91,7 +94,7 @@ function showMachines(data) {
   const focus = document.activeElement.closest("#machines details")?.dataset.id
   const copying = document.activeElement.matches("#machines button")
   grid.replaceChildren()
-  for (const m of machines) {
+  for (const [m, ...others] of hosts) {
     const host = document.createElement("details")
     host.dataset.id = m.id
     host.open = expanded.has(m.id)
@@ -101,7 +104,7 @@ function showMachines(data) {
     const state = !online ? "Unreachable" : !offering(m) ? "Unavailable" : !m.freeSlots ? "Full" : "Ready"
     const status = text("span", state, "state "+(!online ? "bad" : state === "Ready" ? "ready" : "warn"))
     if (m.nativeAdmissionRefusal) status.append(text("small", "Native blocked", "warn"))
-    summary.append(metric(m.name, online ? [m.platform === "darwin" ? "macOS" : m.platform, m.architecture].join(" · ") : "Provider"), status)
+    summary.append(metric([m, ...others].map(x => x.name).join(" + "), online ? [m.platform === "darwin" ? "macOS" : m.platform, m.architecture].join(" · ") : "Provider"), status)
     const load = m.hostCpuPercent
     summary.append(load == null ? metric("—", "Host CPU unavailable", "load") : gauge(load, 100, "Host CPU", load+"%", "load"))
     if (online) {
@@ -132,6 +135,9 @@ function showMachines(data) {
       summary.append(text("span", [m.why, m.fix].filter(Boolean).join(" · "), "reason"))
     }
     content.append(text("p", m.id, "id muted"))
+    for (const other of others) {
+      content.append(text("p", "Same machine, counted once · also enrolled as "+other.name, "note"), text("p", other.id, "id muted"))
+    }
     host.append(summary, content)
     grid.append(host)
     if (focus === m.id) (copying && content.querySelector("button") || summary).focus({preventScroll:true})
