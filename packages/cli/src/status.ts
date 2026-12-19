@@ -17,7 +17,7 @@ export function machineStatus(view: ProviderView) {
   };
   const { capabilities: c, offer } = view;
   return {
-    name: c.name, id: c.id, host: c.host, state: view.state, architecture: c.architecture, platform: c.platform,
+    name: c.name, id: c.id, host: c.host, state: view.state, version: c.release.version, architecture: c.architecture, platform: c.platform,
     backends: c.backends.map(backend => backend.kind), unavailable: c.unavailable, workspaces: c.workspaces,
     publishedReleases: c.publishedReleases ?? [],
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
@@ -142,7 +142,7 @@ export async function statusCommand(args: string[], activeJobs = false) {
         const source = "fabric" in m ? [m.fabric, m.route?.origin ?? ""] : [];
         console.log(m.name, ...source, m.architecture, m.backends.join(", "), capacitySummary(m),
           `${m.freeMemoryMiB} MiB free`, `${m.freeSlots}/${m.slots} slots free · ${m.maxSeconds}s job limit` +
-          ` · host ${m.platform === "darwin" ? "macos" : m.platform}` +
+          ` · host ${m.platform === "darwin" ? "macos" : m.platform} · Fabric ${m.version}` +
           (m.directNetworking ? " · direct network approved" : "") +
           (m.hostCpuPercent === undefined ? "" : ` · host CPU ${m.hostCpuPercent}% busy`));
         for (const capability of m.unavailable) console.log(" ", capability.kind, capability.why, capability.fix ?? "");

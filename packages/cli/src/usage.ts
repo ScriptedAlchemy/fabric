@@ -22,13 +22,15 @@ export const membershipUsage = `  fabric up [--fabric-name NAME] ${providerUsage
   fabric revoke PROVIDER_ID [--workspace-commands]`;
 
 export const serviceUsage = `  fabric service install up|join [OPTIONS]
+  fabric service restart
   fabric service status
   fabric service logs
   fabric service uninstall`;
 
 export const serviceNotes = `fabric service install records the up or join command and its FABRIC_HOME, and installs a per-user service that runs that command and restarts it on failure.
-The service runs the same Node binary and CLI entry that performed the install. Options are the ones up and join accept, including --name, --listen, --max-jobs, --max-runtime, --memory-floor-mib, --work-disk-mib and --fabric-name.
+An installed CLI must come from install.sh: the service runs that installation's Node and CLI, which fabric update replaces in place. A checkout's service runs the checkout. Options are the ones up and join accept, including --name, --listen, --max-jobs, --max-runtime, --memory-floor-mib, --work-disk-mib and --fabric-name.
 On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
+fabric update --preview points an existing service at the updated installation. fabric service restart loads it and stops any active jobs, so run it when the provider is idle.
 A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
 
 export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION]";

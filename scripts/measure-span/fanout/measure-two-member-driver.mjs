@@ -59,14 +59,14 @@ function start(command, argv, options, { label, pattern, timeout } = {}) {
   if (interrupted) throw new Error('Interrupted');
   const child = spawn(command, argv, options);
   child.stdin?.on('error', () => {});
-  let stdout = '', stderr = '';
+  let stdout = '', stderr = '', reports = '';
   const ready = Promise.withResolvers();
   if (pattern) ready.promise.catch(() => {});
   const done = new Promise((resolve, reject) => {
     child.on('error', error => { if (pattern) ready.reject(error); reject(error); });
     child.once('close', (code, signal) => {
       if (pattern) ready.reject(new Error(`${label} exit ${code ?? signal} ${stderr}${stdout}`));
-      resolve({ code, signal, stdout, stderr });
+      resolve({ code, signal, stdout, stderr, reports });
     });
   });
   done.catch(() => {});
@@ -75,6 +75,7 @@ function start(command, argv, options, { label, pattern, timeout } = {}) {
     if (pattern?.test(stdout)) ready.resolve();
   });
   child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+  child.stdio[3]?.setEncoding('utf8').on('data', data => { reports += data; });
   const waitReady = () => {
     const timer = setTimeout(() => ready.reject(new Error(`${label} timeout ${stderr}${stdout}`)), timeout);
     return ready.promise.finally(() => clearTimeout(timer));
@@ -92,7 +93,7 @@ const agentSha=createHash('sha256').update(await readFile(a.agent)).digest('hex'
 const id=randomUUID().slice(0,8), originName=`t-a-${id}`, peerName=`t-b-${id}`, fabricName=`t-${id}`;
 const loadBefore=hostLoad();
 const env={...process.env,FABRIC_HOME:home,FABRIC_NATIVE_IMAGE_DIR:imageDir};
-const fabric = (argv, readiness) => start(process.execPath, [cli, ...argv], { env, stdio: ['ignore', 'pipe', 'pipe'] }, readiness);
+const fabric = (argv, readiness, stdio = ['ignore', 'pipe', 'pipe']) => start(process.execPath, [cli, ...argv], { env, stdio }, readiness);
 const runCli = argv => fabric(argv).done;
 const providerReady = /^Fabric .* at https:\/\//m;
 await fabric(['up', '--fabric-name', fabricName, '--name', originName, '--listen', `${a['origin-listen']}:0`, '--no-announce'],
@@ -130,9 +131,9 @@ wait $peer_pid || fail=1
 exit $fail
 `;
 const t0=performance.now();
-const result=await runCli(['span','--provider',originName,'--provider',peerName,'--origin',originName,'--backend','native-vm','--cpus','20','--memory-mib','4096','--deadline','300s','--mount',`${fabricName}:/work`,'--record',recordPath,'--','/bin/sh','-ec',script]);
+const result=await fabric(['span','--report-fd','3','--provider',originName,'--provider',peerName,'--origin',originName,'--backend','native-vm','--cpus','20','--memory-mib','4096','--deadline','300s','--mount',`${fabricName}:/work`,'--record',recordPath,'--','/bin/sh','-ec',script],undefined,['ignore','pipe','pipe','pipe']).done;
 const wallMs=performance.now()-t0;
-const receiptLine=result.stderr.split('\n').find(x=>x.startsWith('fabric: receipt ')); let receipt=null; try{receipt=JSON.parse(receiptLine?.slice(16)??'null')}catch{}
+const receiptLine=result.reports.split('\n').find(x=>x.startsWith('fabric: receipt ')); let receipt=null; try{receipt=JSON.parse(receiptLine?.slice(16)??'null')}catch{}
 const records=await readFile(recordPath,'utf8').then(t=>t.trim().split('\n').filter(Boolean).map(JSON.parse)).catch(()=>[]);
 // The runner removes its scratch directory only after reading files. Keep this
 // process alive long enough by reading immediately from the share path.

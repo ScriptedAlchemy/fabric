@@ -35,7 +35,7 @@ fabric run --no-project --cpus 1 --memory-mib 256 -- uname -a
 Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 ```
 
-The terminal shows a brief summary. Redirect stderr to capture the JSON line that starts with `fabric: receipt`. This page omits those lines. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, stderr includes the reason. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
+stderr ends with one line such as `fabric: exit 0 · my-mac native-vm · 0.8 s · fabric explain caea9fbc`. This page omits those lines. `fabric inspect JOB --json` or `--report-fd` gives the full receipt. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, stderr includes the reason. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
 
 ## Size the guest, pass input and set limits
 

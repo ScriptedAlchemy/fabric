@@ -48,7 +48,7 @@ import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdm
 import { DiskBackingError } from "@fabric/guest/disk-backing";
 import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
-import { nativeOptions, nodeAssetBase, nodeBuildDir } from "./build-dir.ts";
+import { nativeOptions, nodeAssetBase, nodeBuildDir, version } from "./build-dir.ts";
 import { listenControl } from "./control-socket.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
@@ -379,7 +379,7 @@ async function launch({ command, args, home }: Launch) {
     }
     const capabilities = parseProviderCapabilities({
       schema: 1, id, name, host: await hostIdentity(id), platform: process.platform, architecture: guestArchitecture(process.arch),
-      release: { name: `fabric_${artifactManifest}`, publisher: id, version: "0.0.0", artifactManifest },
+      release: { name: `fabric_${artifactManifest}`, publisher: id, version, artifactManifest },
       ...(artifacts?.publishedReleases && { publishedReleases: artifacts.publishedReleases }),
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },
         ...(native.available ? [{ kind: "native-vm", cost: "native", hypervisor: native.hypervisor, nativeLinuxImage: native.imageDigest }] : []),

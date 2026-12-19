@@ -14,6 +14,7 @@ import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
+import { optionalJobReceipt } from "./job-receipt.mjs";
 
 const image = "fabric-test/image:current";
 const host = process.arch === "x64" ? "amd64" : process.arch;
@@ -87,9 +88,9 @@ switch (args[0]) {
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
     const completed = once(child, "close").then(([status]) => {
-      const line = /^fabric: receipt (.*)$/m.exec(stderr)?.[1];
-      const receipt = line && parseReceipt(JSON.parse(line));
-      if (receipt) assert.equal(receipt.ok, true, line);
+      const json = optionalJobReceipt(fleet ?? home, stderr);
+      const receipt = json && parseReceipt(json);
+      if (receipt) assert.equal(receipt.ok, true, JSON.stringify(json));
       return { status, stdout, stderr, receipt: receipt?.value };
     });
     if (!interrupt) return completed;
