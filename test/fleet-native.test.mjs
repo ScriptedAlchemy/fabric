@@ -254,8 +254,10 @@ for (const [failure, start, refusal] of [
     });
     const where = { kind: "provider", id: capabilities.id };
     const [pinned] = await pool.schedule([guest("native-vm", 512, where, 0)], { deadlineMs: 1000 });
+    // The pool reads the advertised refusal and never dispatches the job, so the reason is the pool's, not the provider's.
     assert.equal(pinned.outcome.status, "queued", JSON.stringify(pinned.outcome));
-    assert.match(JSON.stringify(pinned.refusals), refusal);
+    assert.deepEqual(pinned.refusals, [], JSON.stringify(pinned));
+    assert.match(JSON.stringify(pinned.outcome.reason), refusal);
 
     const [portable] = await pool.schedule([guest("wasm", 256, where, 0)], { deadlineMs: 20_000 });
     assert.deepEqual([portable.outcome.status, portable.outcome.exitCode, portable.outcome.receipt?.backend.kind, portable.outcome.receipt?.fallback],
@@ -322,9 +324,10 @@ test("a fleet job runs in the provider's native VM, and jobs native-vm cannot ru
   assert.equal(second.outcome.stdout, "small\n");
   assert.equal(second.outcome.receipt.backend.kind, "wasm");
   assert.match(second.outcome.receipt.fallback.why, /at least 128 MiB/);
-  // A job pinned to native-vm never falls back. The provider refuses it before acceptance.
+  // A job pinned to native-vm never falls back. The pool refuses it before dispatch, so the provider never sees it.
   assert.equal(pinned.outcome.status, "queued");
-  assert.ok(pinned.refusals.some(refusal => /native-vm guest needs at least 128 MiB/.test(refusal.why)), JSON.stringify(pinned));
+  assert.deepEqual(pinned.refusals, [], JSON.stringify(pinned));
+  assert.match(pinned.outcome.reason[0].why, /native-vm guest needs at least 128 MiB and this job asked for 64 MiB/);
 
   // A guest above the wasm limit runs in the native VM with the CPUs and RAM it asked for, and is never offered to wasm.
   const big = await fabric.run(["run", "--no-project", "--preset", "fleet", "--cpus", "2", "--memory-mib", "4096", "--",
