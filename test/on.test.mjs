@@ -57,7 +57,8 @@ test("plans hide arguments, never probe hosts and keep the directory private unl
   assert.equal(stock.mode, "fleet");
   assert.match(stock.reason, /arm64/);
   await assert.rejects(preview("arm", "--cpus", "1", "host=linux"), /unexpected argument|positional/i);
-  assert.equal((await preview("native", "--project", ".")).files[0].mode, "rw");
+  assert.equal((await preview("native", "--project", ".")).files[0].mode, "copy");
+  assert.equal((await preview("native", "--project", ".", "--live")).files[0].mode, "rw");
   assert.equal((await preview("macos,arm", "--workspace", "build")).mode, "workspace");
   assert.equal((await preview("cuda", "--workspace", "train", "--image", "demo:local")).image, "demo:local");
   await assert.rejects(preview("cuda"), /approved host workspace/);
@@ -137,6 +138,9 @@ test("a matching native guest reports its real Linux architecture and an unmatch
   assert.deepEqual(await readdir(cwd), []);
   const result = await fleet.run(["on", arch, "host=" + host, ...args]);
   assert.equal(result.stdout.trim(), arch === "arm" ? "Linux aarch64" : "Linux x86_64");
+  // The guest ran on a copy of the project, so its write stayed there. --live shares the directory itself.
+  assert.deepEqual(await readdir(cwd), []);
+  await fleet.run(["on", arch, "host=" + host, "--live", ...args]);
   assert.equal(await readFile(join(cwd, "hit"), "utf8"), "ok\n");
   assert.match(result.stderr, /native-vm/);
 });

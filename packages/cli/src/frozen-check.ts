@@ -16,6 +16,8 @@ export function parseOutputs(values: readonly string[]) {
   for (const path of values) {
     try { safeWorkspacePath(path); }
     catch { throw new UsageError(`--output needs a relative file path inside the workspace, not ${JSON.stringify(path)}.`); }
+    // The guest reads the declared outputs one per line.
+    if (path.includes("\n")) throw new UsageError(`--output cannot name a path with a line break: ${JSON.stringify(path)}.`);
     if (path.toLowerCase().split("/").includes(".git")) throw new UsageError(`--output cannot name a path inside .git: ${path}.`);
     // Compared without case, because a case-insensitive filesystem would merge the two.
     const key = path.toLowerCase();
@@ -171,7 +173,8 @@ async function openOutput(workspace: string, path: string) {
   return `${path} is not a regular file`;
 }
 
-export async function publishOutputs(home: string, job: string, stage: FrozenStage, outputs: readonly string[], signal: AbortSignal):
+export async function publishOutputs(home: string, job: string, stage: Pick<FrozenStage, "workspace" | "input" | "entries">,
+  outputs: readonly string[], signal: AbortSignal):
   Promise<{ artifacts: PublishedArtifacts; problems: [] } | { artifacts?: undefined; problems: string[] }> {
   const root = join(home, "artifacts");
   await privateDirectory(root);
