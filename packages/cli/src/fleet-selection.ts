@@ -11,6 +11,7 @@ import type { GuestSize } from "./local.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
 import { UsageError } from "./usage.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 export interface FleetMember {
   home: string;
@@ -34,11 +35,20 @@ export function uniqueMembers(pools: readonly FleetMember[][]) {
   return [...selected.values()];
 }
 
-export async function fleetMembers(sources: readonly FleetSource[]) {
+export type Membership = Awaited<ReturnType<typeof discoverMembership>>;
+
+/**
+ * The providers of every configured home, each counted once. fabric status and fabric ls both list these, so they
+ * agree on which providers exist. Each home's membership stays available for its routes.
+ */
+export async function fleetMembers(sources: readonly FleetSource[], discover: (home: string) => Promise<Membership> = discoverMembership) {
   const warnings: string[] = [];
+  const memberships = new Map<string, Membership>();
   const pools = await Promise.all(sources.map(async ({ home, providers }): Promise<FleetMember[]> => {
     try {
-      const { registry, enrollment, refreshMs } = await discoverMembership(home);
+      const membership = await discover(home);
+      memberships.set(home, membership);
+      const { registry, enrollment, refreshMs } = membership;
       const members: FleetMember[] = [];
       for (const view of registry.list()) {
         const { id } = identity(view);
@@ -53,7 +63,7 @@ export async function fleetMembers(sources: readonly FleetSource[]) {
       return [];
     }
   }));
-  return { providers: uniqueMembers(pools), warnings };
+  return { providers: uniqueMembers(pools), warnings, memberships };
 }
 
 interface Selection {
@@ -79,10 +89,8 @@ export function typicalExecMs(jobs: readonly Job[], workload: string) {
 export function chooseFleet(members: readonly FleetMember[], primary: string, job: Selection) {
   const ready = members.filter((member): member is FleetMember & { view: ReadyProviderView } => member.view.state === "ready");
   if (job.target) {
-    const matches = ready.filter(({ view: { capabilities } }) => [capabilities.name, capabilities.id].includes(job.target!));
-    if (matches.length > 1) throw new UsageError(`Multiple ready providers are named ${job.target}. Use their provider IDs.`);
-    const match = matches[0];
-    if (!match) throw new UsageError(`No ready provider named ${job.target}. Check fabric status.`);
+    const { id } = namedReadyProvider(members.map(member => member.view), job.target).capabilities;
+    const match = ready.find(member => member.view.capabilities.id === id)!;
     if (match.home !== primary && job.primaryOnly) {
       throw new UsageError("An additional fleet accepts isolated jobs without live mounts. Use --no-project and stream files with --stdin.");
     }

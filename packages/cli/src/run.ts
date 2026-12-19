@@ -5,13 +5,14 @@ import { hostname } from "node:os";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { guestArchitecture, guestPlatform, parseGuestPlatform, parseReceipt } from "@fabric/contract";
-import type { GuestArchitecture, Receipt } from "@fabric/contract";
+import type { GuestArchitecture, ProviderView, Receipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RunPlan } from "./sdk-task-plan.ts";
+import type { FleetSource } from "./fleet-config.ts";
 import type { Job, JobContext } from "./jobs.ts";
 import { vitestCommand } from "./vitest-guest.ts";
 import type { Timing } from "./vitest-plan.ts";
@@ -24,6 +25,7 @@ import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
 import { requirements } from "./requirements.ts";
 import { duration, guestAdmissionMs, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
 import { writeOutput } from "./output.ts";
+import { isolatedNetworkFailure, outputTail } from "./job-summary.ts";
 
 export const guestOptions = {
   mount: { type: "string", multiple: true },
@@ -236,6 +238,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   let projectAuto = false;
   let projectCache = false;
   let members: string[] | undefined;
+  let memberNames: string[] | undefined;
   let projectGit: ProjectGitDirectory[] | undefined;
   if (options.project) {
     const directory = await projectDirectory(options.project);
@@ -313,6 +316,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
         options = { ...options, architecture: choice.architecture };
       } else {
         members = choice.members.map(member => member.id);
+        memberNames = choice.members.map(member => member.name);
         options = { ...options, distributed: true };
       }
     } else {
@@ -320,6 +324,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
       reason = choice.reason;
       if ("members" in choice) {
         members = choice.members.map(member => member.id);
+        memberNames = choice.members.map(member => member.name);
         options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
       }
     }
@@ -335,6 +340,8 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
       [...options.localMounts.map(mount => mount.guest), ...options.mounts.map(mount => mount.at)], options.distributed);
   }
   if (options.dryRun) {
+    const named = [...options.target === undefined ? [] : [options.target], ...members ?? []];
+    if (named.length && (mode === "fleet" || mode === "span")) await checkProviderNames(named, sources);
     const { request, network, project, image, localMounts, mounts } = options;
     const filesystem = image ?? request.root ?? "stock Linux";
     const { cpus, memoryMiB } = request.size;
@@ -346,7 +353,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     if (options.json) console.log(JSON.stringify({ program, mode, placement, ...(members && { members }), reason, filesystem, files,
       network, requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true } satisfies RunPlan));
     else {
-      const providers = options.target ?? members?.join(", ");
+      const providers = options.target ?? (memberNames ?? members)?.join(", ");
       console.log(`${program} · ${mode} guest${providers ? " on " + providers : ""} · ${filesystem}`);
       console.log(reason);
       console.log(`${cpus ?? (options.preset === "fleet" ? 1 : "available")} CPUs · ${memoryMiB ?? "up to 2048"} MiB per guest · ${network} network`);
@@ -392,6 +399,21 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   }
 }
 
+/** A dry run refuses a provider name the running fleet does not know, and plans anyway when no provider answers. */
+async function checkProviderNames(names: readonly string[], sources: readonly FleetSource[]) {
+  let views: readonly ProviderView[];
+  try {
+    views = sources.length > 1
+      ? (await (await import("./fleet-selection.ts")).fleetMembers(sources)).providers.map(member => member.view)
+      : (await (await import("./enrollment.ts")).discoverMembership()).registry.list();
+  } catch (error) {
+    console.error(`fabric: could not check provider ${names.join(", ")} before launch. ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const { namedReadyProvider } = await import("./provider-names.ts");
+  for (const name of names) namedReadyProvider(views, name);
+}
+
 export function vitestHistory(jobs: readonly Job[], workload: string): readonly Timing[] {
   const latest = jobs.filter(job => job.workload === workload && job.finished !== undefined)
     .sort((a, b) => b.finished! - a.finished!)[0];
@@ -430,8 +452,10 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     });
   } : undefined;
   let stderrEndsMidLine = false;
+  const tail = outputTail();
   const write = async (stream: Writable, chunk: Uint8Array) => {
     try {
+      tail.push(chunk);
       job.output(chunk);
       await writeOutput(stream, chunk, signal);
     } catch (error) {
@@ -471,6 +495,15 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
   };
 
   try {
+    const status = await guest();
+    const network = isolatedNetworkFailure(options.network, status !== 0, tail.bytes);
+    if (network) report(`fabric: ${network}`);
+    return status;
+  } finally {
+    if (reading) process.stdin.destroy();
+  }
+
+  async function guest() { try {
     const { id } = preset === "fleet" ? { id: undefined } : await (await import("@fabric/provider/provider-identity")).providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
@@ -551,9 +584,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     job.update({ problem, ...(timedOut && preset !== "fleet" && { state: "killed" }) });
     report(`fabric: ${problem}`);
     return error instanceof RootArchiveError || error instanceof UsageError ? 2 : 1;
-  } finally {
-    if (reading) process.stdin.destroy();
-  }
+  } }
 }
 
 function durationText(ms: number) {
