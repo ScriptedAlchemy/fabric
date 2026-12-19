@@ -60,7 +60,7 @@ func (n network) start(ctx context.Context, wire net.Conn) error {
 	})
 	address := tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4(gateway.As4()), PrefixLen: prefixBits},
+		AddressWithPrefix: netip.PrefixFrom(gateway, prefixBits),
 	}
 	if err := s.CreateNIC(nic, ethernet.New(link)); err != nil {
 		s.Destroy()
@@ -137,10 +137,10 @@ func connectLink(ctx context.Context, cancel context.CancelFunc, wire net.Conn, 
 }
 
 func destination(id stack.TransportEndpointID) (netip.AddrPort, bool) {
-	if id.RemoteAddress != tcpip.AddrFrom4(guest.As4()) || id.LocalAddress.Len() != 4 {
+	if id.Remote.Addr() != guest || !id.Local.Addr().Is4() {
 		return netip.AddrPort{}, false
 	}
-	dst := netip.AddrPortFrom(netip.AddrFrom4(id.LocalAddress.As4()), id.LocalPort)
+	dst := id.Local
 	if dst.Addr() == gateway {
 		return dst, dst.Port() == 53
 	}
@@ -190,14 +190,19 @@ func (n network) forward(ctx context.Context, s *stack.Stack) {
 		}
 		// A reset must interrupt both pumps even when one is blocked
 		// writing to the host and the other is waiting for a reply.
+		// gVisor also raises EventErr when an orderly close reaches
+		// TIME-WAIT or CLOSED, so only the error state counts.
 		flow, cancel := context.WithCancel(ctx)
 		defer cancel()
-		reset := waiter.NewFunctionEntry(waiter.EventErr, func(waiter.EventMask) { cancel() })
+		failed := func() {
+			if tcp.EndpointState(ep.State()) == tcp.StateError {
+				cancel()
+			}
+		}
+		reset := waiter.NewFunctionEntry(waiter.EventErr, func(waiter.EventMask) { failed() })
 		q.EventRegister(&reset)
 		defer q.EventUnregister(&reset)
-		if ep.Readiness(waiter.EventErr) != 0 {
-			cancel()
-		}
+		failed()
 		relayTCP(flow, conn, host, ep.Abort)
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, streams.HandlePacket)

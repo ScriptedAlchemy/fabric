@@ -6,6 +6,7 @@ import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
+import { assertMembersBoot } from "./placement.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { guestAdmissionMs } from "./usage.ts";
 
@@ -87,6 +88,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
     const selected = selectDirectNetworkingProviders(initial, network, true,
       names?.length ? `span provider ${names.join(", ")}` : "the selected Span members", pinned === "native-vm");
+    assertMembersBoot(selected, requested.size, pinned, network, native);
     const { request } = await prepareFleetGuest(fleet, requested, image, explicit, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
@@ -94,7 +96,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(selected, pinned, agent);
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, spanGuest(request, selected, !!fleet.root),
-      { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
+      { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned, deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {
       const members = await span.ready();

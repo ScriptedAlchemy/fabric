@@ -79,9 +79,15 @@ export function publishedCapabilitySummary(machine: Pick<ProviderCapabilities, "
   return [...contracts].sort().join(", ");
 }
 
-export async function configuredFleet(home: string) {
+export async function configuredFleet(home: string, discover?: Parameters<typeof fleetMembers>[1]) {
   const sources = process.env.FABRIC_HOME ? [] : (await fleetConfig(home)).sources;
-  if (sources.length >= 2) return fleetMembers(sources);
+  if (sources.length >= 2) return fleetMembers(sources, discover);
+}
+
+/** The machines fabric status lists for a fleet of several homes. */
+export function fleetMachines({ providers }: Pick<NonNullable<Awaited<ReturnType<typeof configuredFleet>>>, "providers">) {
+  return providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 async function commandStatus(layout?: ServiceLayout) {
@@ -90,8 +96,7 @@ async function commandStatus(layout?: ServiceLayout) {
   if (!fleet) return status(home, layout);
   const { providers, warnings } = fleet;
   const names = [...new Set(providers.map(m => m.fabric))];
-  const machines = providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const machines = fleetMachines(fleet);
   return { name: names.join(" + ") || null, machines, warnings, message: warnings.join(" ") };
 }
 

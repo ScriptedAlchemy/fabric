@@ -168,6 +168,16 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.match(doctor.stdout, /native-vm needs .*a Linux image, which this package does not ship\./);
   assert.doesNotMatch(doctor.stdout, /^native-vm \(native\) unavailable\..*scripts\/build-(?:native\.mjs|native-vm-image\.sh)/m);
 
+  // The installed CLI finds its remote beside the package, so a guest runs from an empty working directory.
+  const empty = join(directory, "empty");
+  mkdirSync(empty);
+  const portable = spawnSync(process.execPath, [main, "run", "--preset", "portable", "--no-project", "--", "uname", "-sm"], {
+    cwd: empty, encoding: "utf8", env: { ...env, FABRIC_HOME: join(directory, "home") },
+  });
+  assert.equal(portable.status, 0, portable.stderr);
+  assert.equal(portable.stdout, "Linux aarch64\n");
+  assert.deepEqual(readdirSync(empty), []);
+
   const readme = readFileSync(join(root, "README.md"), "utf8");
   const sample = /^### The library\n[\s\S]*?^```js\n([\s\S]*?)^```/m.exec(readme)?.[1];
   assert.ok(sample, "The library example in the README");
