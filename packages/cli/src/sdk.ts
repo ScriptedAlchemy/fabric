@@ -5,6 +5,8 @@ import { decodeJsonText } from "@fabric/contract";
 import type { ArtifactTask, GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { manifestUrl } from "./build-dir.ts";
+import { buildImage } from "./container-image.ts";
+import type { BuildImageOptions, ImageRecipe } from "./container-image.ts";
 import type { CudaGrant } from "./environment-dispatch.ts";
 import { environmentName, parseConfig } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
@@ -27,6 +29,8 @@ import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
 
 export { ActorOutcomeUnknown } from "./sdk-actor.ts";
+export { buildImage, ImageSetupError } from "./container-image.ts";
+export type { BuildImageOptions, BuiltImage, ExecOptions, ExecResult, ImageRecipe, ImageSetup } from "./container-image.ts";
 export type { BindingClient, BindingOptions, BindingTaskMethods, BindingTaskOptions } from "./bindgen-types.ts";
 export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
@@ -51,6 +55,8 @@ export interface GuestCommandOptions extends CommandIO {
   memoryMiB?: number;
   cwd?: string;
   env?: Record<string, string>;
+  /** The command's user. With a root, it is looked up in the root's /etc/passwd. */
+  user?: string;
   timeout?: string;
   deadline?: string;
 }
@@ -149,7 +155,7 @@ function runFlags(options: GuestCommandOptions, project: string) {
   const workspace = options.project === false || placement === "portable" && options.project === undefined ? ["--no-project"]
     : ["--project", resolve(project, options.project ?? ".")];
   return [...where, ...workspace, ...flags({ requires: options.requires?.join(","), network: options.network, image: options.image, root: options.root, cpus: options.cpus,
-    "memory-mib": options.memoryMiB, cwd: options.cwd, timeout: options.timeout, deadline: options.deadline }),
+    "memory-mib": options.memoryMiB, cwd: options.cwd, user: options.user, timeout: options.timeout, deadline: options.deadline }),
     ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
     ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
 }
@@ -290,6 +296,10 @@ export function createFabric(options: { home?: string; project?: string; manifes
   return {
     ...openControl({ home }),
     run, submit, close,
+    /** Build a root tar from a container image and a JavaScript setup hook. See buildImage. */
+    buildImage(recipe: ImageRecipe, buildOptions: Omit<BuildImageOptions, "home" | "directory"> & { directory?: string }) {
+      return retain(buildImage(recipe, { ...buildOptions, home, directory: resolve(project, buildOptions.directory ?? "."), signal: clientSignal(buildOptions.signal) }));
+    },
     tasks({ from, signal }: CapabilityLoadOptions = {}) {
       return retain(capabilities.tasks(from, clientSignal(signal)));
     },

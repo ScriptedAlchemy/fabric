@@ -219,6 +219,7 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 
 - **Build and test on two machines at once.** Run your pre-push script in a span. While its declared heavy jobs run at the same time, Span spreads them over the machines. [A day with Fabric](docs/day-to-day.md)
 - **Run one command in a clean Linux guest.** `fabric run --image IMAGE --mount .:/work --cwd /work -- COMMAND` boots a VM from your Docker image with your checkout live at `/work`. [Images and roots](docs/operators/images-and-roots.md)
+- **Build a reusable image from a script instead of a Dockerfile.** `fabric image build recipe.mjs --out tools.tar` then `fabric run --root tools.tar`. [Build a root image with a script](docs/image-build.md)
 - **Run independent jobs where there is room.** `fabric run --preset fleet` and `fabric batch jobs.txt` put each job in a fresh guest on a machine with room. [Fleet jobs](docs/operators/fleet-jobs.md)
 - **Build or test one checkout several ways without collisions.** `fabric groups plan.json --image IMAGE --workspace DIR --out NEW_DIR` gives each group a private copy and publishes the outputs only when all succeed. [Groups](docs/operators/groups.md)
 - **Drive worktrees on several machines from one shell.** `fabric shell` runs each line as a host process on the machine that owns the worktree, with that machine's user and network. [Workspace shell](docs/operators/workspace-shell.md)
