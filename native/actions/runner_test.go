@@ -222,3 +222,55 @@ func TestRepositoryAcquiresOnlyManualRunsOfTheTrustedWorkflowOnMain(t *testing.T
 		t.Fatal("started on unverified assignment count")
 	}
 }
+
+func TestDirectAssignmentHasItsOwnVerifiedJobIdentity(t *testing.T) {
+	p := pool{repo: "a/b", workflow: "ci.yml", active: make(map[string]*runner)}
+	job := scaleset.JobMessageBase{
+		OwnerName: "a", RepositoryName: "b", EventName: "workflow_dispatch",
+		JobWorkflowRef: "a/b/.github/workflows/ci.yml@refs/heads/main", WorkflowRunID: 42, JobID: "check",
+	}
+	assign := func(base scaleset.JobMessageBase) error {
+		return p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{
+			JobAssignedMessages: []*scaleset.JobAssigned{{JobMessageBase: base}},
+			Statistics:          &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
+		})
+	}
+	for _, change := range []func(*scaleset.JobMessageBase){
+		func(j *scaleset.JobMessageBase) { j.WorkflowRunID = 0 },
+		func(j *scaleset.JobMessageBase) { j.JobID = "" },
+		func(j *scaleset.JobMessageBase) { j.EventName = "pull_request" },
+		func(j *scaleset.JobMessageBase) { j.OwnerName = "fork" },
+		func(j *scaleset.JobMessageBase) { j.RepositoryName = "other" },
+		func(j *scaleset.JobMessageBase) { j.JobWorkflowRef += "-other" },
+		func(j *scaleset.JobMessageBase) { j.RunnerRequestID = 1 },
+	} {
+		bad := job
+		change(&bad)
+		if assign(bad) == nil || len(p.direct) != 0 {
+			t.Fatalf("untrusted assignment %#v", bad)
+		}
+	}
+	for range 2 {
+		if err := assign(job); err != nil || len(p.direct) != 1 {
+			t.Fatalf("direct assignment: %v", err)
+		}
+	}
+	start := func(base scaleset.JobMessageBase) error {
+		return p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{JobMessageBase: base}}})
+	}
+	other := job
+	other.WorkflowRunID++
+	if start(other) == nil {
+		t.Fatal("different run used the same job")
+	}
+	other = job
+	other.JobID = "other"
+	if start(other) == nil || start(job) != nil {
+		t.Fatal("start did not match verified job")
+	}
+	if err := p.Scale(t.Context(), &scaleset.RunnerScaleSetMessage{
+		JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: job}},
+	}); err != nil || start(job) == nil {
+		t.Fatal("completion did not retire the direct assignment")
+	}
+}
