@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, fstatSync } from "node:fs";

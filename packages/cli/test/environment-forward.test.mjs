@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";

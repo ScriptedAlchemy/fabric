@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";

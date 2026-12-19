@@ -234,7 +234,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     if (archive !== undefined) throw new Error("The fleet already has a root.");
     if (source.lease) roots.use(source.lease);
     cached = roots.use(helper ? await cachedRootSource(source.archive, join(fleetHome, "roots")).catch(() => undefined) : undefined);
-    root = source.root ?? cached?.root ?? await inspectRootArchive(source.archive, signal);
+    root = source.root ?? cached?.root ?? await inspectRootArchive(source.archive, signal, join(fleetHome, "root-digests"));
     architecture = source.architecture;
     archive = source.archive;
   }

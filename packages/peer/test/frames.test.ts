@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { Duplex, duplexPair } from "node:stream";
 import test from "node:test";

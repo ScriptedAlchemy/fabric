@@ -1,3 +1,4 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after } from "node:test";

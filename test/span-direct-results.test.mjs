@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import { verifyRecord } from "../scripts/measure-span/relay/summarize.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

@@ -431,6 +431,8 @@ export function jobInputError(name: PeerJobInputError) {
 }
 
 export const jobInputWindowBytes = 1024 * 1024;
+/** Writes a writer accepts before the earliest settles. */
+export const jobInputWrites = 32;
 const maxInputSequence = 0xffffffff;
 export type PeerJobInput = { sequence: number } & ({ data: Uint8Array } | { end: true });
 
@@ -453,7 +455,10 @@ export function parsePeerJobInput(handle: number, offset: bigint, body: Uint8Arr
 
 type InputWrite = { data?: Uint8Array; offset: number; remaining: number; done: PromiseWithResolvers<void> };
 
-/** Orders input operations and sends up to one window of packets before their ordered acknowledgements. */
+/**
+ * Orders input operations and sends up to one window of packets before their ordered acknowledgements. Writes that
+ * queue while every frame is in flight share the next frame, so small writes can still fill the window.
+ */
 export function jobInputWriter(signal: AbortSignal, frameBytes: number, frameLimit: number,
   send: (input: PeerJobInput) => Promise<void>): PeerJobWriter {
   const queued: InputWrite[] = [];
@@ -473,30 +478,50 @@ export function jobInputWriter(signal: AbortSignal, frameBytes: number, frameLim
 
   function pump() {
     while (!closed && queued.length && activeFrames < frameLimit) {
-      const write = queued[0]!;
-      const data = write.data;
-      const take = data ? Math.min(data.length - write.offset, frameBytes, jobInputWindowBytes - activeBytes) : 0;
-      if (data && !take) return;
-      const chunk = data?.subarray(write.offset, write.offset + take);
-      write.offset += take;
-      if (!data || write.offset === data.length) queued.shift();
+      const parts: { write: InputWrite; data: Uint8Array }[] = [];
+      let size = 0;
+      for (let write = queued[0]; write?.data;) {
+        const take = Math.min(write.data.length - write.offset, frameBytes - size, jobInputWindowBytes - activeBytes - size);
+        if (!take) break;
+        parts.push({ write, data: write.data.subarray(write.offset, write.offset + take) });
+        write.offset += take;
+        size += take;
+        if (write.offset < write.data.length) break;
+        queued.shift();
+        write = queued[0];
+      }
+      const eof = !parts.length && !queued[0]!.data ? queued.shift() : undefined;
+      if (!parts.length && !eof) return;
+      let chunk = parts[0]?.data;
+      if (parts.length > 1) {
+        chunk = new Uint8Array(size);
+        let at = 0;
+        for (const part of parts) {
+          chunk.set(part.data, at);
+          at += part.data.length;
+        }
+      }
       const sequence = ++sent;
       activeFrames++;
-      activeBytes += take;
+      activeBytes += size;
       void send(chunk ? { sequence, data: chunk } : { sequence, end: true }).then(() => {
         if (closed) return;
         if (sequence !== ++acknowledged) throw jobInputError("InvalidJobInput");
         activeFrames--;
-        activeBytes -= take;
-        bytes -= take;
-        write.remaining -= take;
-        if (!write.remaining) {
+        activeBytes -= size;
+        bytes -= size;
+        for (const { write, data } of parts) {
+          write.remaining -= data.length;
+          if (write.remaining) continue;
           writes.delete(write);
-          if (data && data.length > jobInputWindowBytes) large = false;
+          if (write.data!.length > jobInputWindowBytes) large = false;
           write.done.resolve();
         }
-        if (!data) close(jobInputError("JobStdinClosed"));
-        else pump();
+        if (eof) {
+          writes.delete(eof);
+          eof.done.resolve();
+          close(jobInputError("JobStdinClosed"));
+        } else pump();
       }).catch(error => { if (!closed) close(error); });
     }
   }
@@ -516,7 +541,7 @@ export function jobInputWriter(signal: AbortSignal, frameBytes: number, frameLim
       if (closed || ending) throw jobInputError("JobStdinClosed");
       if (!data.length) return;
       // A sole large write already belongs to the caller. Slice its transport window as credit returns.
-      if (large || writes.size >= 32 || (writes.size > 0 && bytes + data.length > jobInputWindowBytes)) {
+      if (large || writes.size >= jobInputWrites || (writes.size > 0 && bytes + data.length > jobInputWindowBytes)) {
         throw jobInputError("JobStdinWindowFull");
       }
       large = data.length > jobInputWindowBytes;
@@ -528,6 +553,29 @@ export function jobInputWriter(signal: AbortSignal, frameBytes: number, frameLim
       return submit();
     },
   };
+}
+
+/**
+ * Write every chunk of `source` and then EOF, keeping as many writes in flight as the writer accepts, so a link's
+ * round trip is paid once per window rather than once per chunk. The source must not reuse a chunk it has yielded.
+ */
+export async function pipeJobInput(source: AsyncIterable<Uint8Array>, writer: PeerJobWriter) {
+  const inflight: { done: Promise<void>; bytes: number }[] = [];
+  let bytes = 0;
+  for await (const chunk of source) {
+    if (!chunk.length) continue;
+    while (inflight.length && (inflight.length >= jobInputWrites || bytes + chunk.length > jobInputWindowBytes)) {
+      const settled = inflight.shift()!;
+      await settled.done;
+      bytes -= settled.bytes;
+    }
+    const done = writer.write(chunk);
+    // A failure surfaces when its turn is awaited, or with the first earlier failure.
+    done.catch(() => {});
+    inflight.push({ done, bytes: chunk.length });
+    bytes += chunk.length;
+  }
+  await Promise.all([...inflight.map(write => write.done), writer.end()]);
 }
 
 export function encodePeerJobInputReply(error?: PeerJobInputError) {

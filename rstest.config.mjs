@@ -1,3 +1,4 @@
+import "./test/private-home.mjs";
 import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { createRequire } from "node:module";

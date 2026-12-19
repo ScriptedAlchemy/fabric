@@ -1,13 +1,15 @@
+import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
 import { parseJob, parseJobId, parseJobOutcome, parseMountGrant } from "../src/index.ts";
 import {
   decodePeerHeader, decodePeerOpened, decodePeerPath, decodePeerPathAttributes, decodePeerWalk, encodePeerHeader, encodePeerPathResult,
   encodePeerJobPieces, encodePeerJobReply, encodePeerJobStart, encodePeerPath, parsePeerJobReply, parsePeerJobStart,
   encodePeerJobInput, encodePeerJobInputReply, parsePeerJobInput, parsePeerJobInputReply, peerBulkBytes, peerJobControl,
   peerJobInputErrors, peerJobPieces, peerJobRecordReader, peerOperation, parsePeerFilesystemReply,
-  isUnboundMountName, newUnboundMountName,
+  isUnboundMountName, newUnboundMountName, jobInputWindowBytes, jobInputWriter, pipeJobInput,
 } from "../src/peer.ts";
 import { doneOutcome, guestJob, providerId } from "./fixtures.ts";
 import { decodeJsonText } from "../src/validation.ts";
@@ -206,6 +208,44 @@ test("peer job stdin uses sequenced raw bulk frames, an empty EOF and named refu
     assert.deepEqual(parsePeerJobInputReply(encodePeerJobInputReply(name)), { ok: true, value: name });
   }
   assert.equal(parsePeerJobInputReply(Uint8Array.of(255)).ok, false);
+});
+
+test("piped stdin keeps a full window of small chunks unacknowledged and delivers every byte in order", async () => {
+  const held: { input: Parameters<Parameters<typeof jobInputWriter>[3]>[0]; ack: () => void }[] = [];
+  const writer = jobInputWriter(new AbortController().signal, 256 * 1024, 7, input => {
+    const reply = Promise.withResolvers<void>();
+    held.push({ input, ack: reply.resolve });
+    return reply.promise;
+  });
+  const chunks = Array.from({ length: 64 }, (_, index) => new Uint8Array(64 * 1024).fill(index));
+  let pulled = 0;
+  const piped = pipeJobInput((async function* () {
+    for (const chunk of chunks) {
+      pulled++;
+      yield chunk;
+    }
+  })(), writer);
+  const unacknowledged = (from: number) => held.slice(from).reduce((sum, { input }) => sum + ("data" in input ? input.data.length : 0), 0);
+  await turn();
+  // Seven frames of one chunk each are in flight, and the writer holds the rest of the window for the next frame.
+  assert.equal(held.length, 7);
+  assert.equal(pulled, jobInputWindowBytes / (64 * 1024) + 1);
+  let acknowledged = 0, most = 0;
+  for (; ; acknowledged++) {
+    await turn();
+    most = Math.max(most, unacknowledged(acknowledged));
+    if (acknowledged === held.length) break;
+    held[acknowledged]!.ack();
+  }
+  await piped;
+  // Once acknowledgements flow, at most the chunk the pipe is reading is missing from the window.
+  assert.ok(most >= jobInputWindowBytes - 64 * 1024 && most <= jobInputWindowBytes, `${most} bytes unacknowledged`);
+  assert.equal(held.at(-1)!.input.sequence, held.length);
+  assert.ok("end" in held.at(-1)!.input);
+  const delivered = Buffer.concat(held.flatMap(({ input }) => "data" in input ? [input.data] : []));
+  assert.deepEqual(delivered, Buffer.concat(chunks));
+  // Queued chunks shared frames instead of taking one each.
+  assert.ok(held.length < chunks.length, `${held.length} frames`);
 });
 
 test("an outcome larger than one frame spans several job calls and is read whole", () => {

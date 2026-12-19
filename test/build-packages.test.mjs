@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildArguments } from "../scripts/build-packages.mjs";

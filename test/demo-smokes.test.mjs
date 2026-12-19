@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
@@ -13,6 +14,16 @@ test("the smoke workflow invokes package scripts that exist", () => {
   for (const [, name] of workflow.matchAll(/\bnpm run ([\w:-]+)/g)) {
     assert.ok(Object.hasOwn(scripts, name), `the workflow invokes missing npm script ${name}`);
   }
+});
+
+test("closing a pull request cancels its branch's unfinished CI runs", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/cancel-closed-pr.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^  pull_request:\n    types: \[closed\]$/m);
+  assert.match(workflow, /^  actions: write$/m);
+  assert.match(workflow, /head\.repo\.full_name == github\.repository/);
+  assert.match(workflow, /status=\$status/);
+  assert.match(workflow, /actions\/runs\/\$id\/cancel/);
+  assert.match(workflow, /"\$id" = "\$SELF"/);
 });
 
 test("the smoke workflow checks stacked and retargeted pull requests without skipping validation jobs", () => {

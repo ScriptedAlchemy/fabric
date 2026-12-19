@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -197,6 +198,18 @@ test("fabric run --stdin passes binary input through each preset", { skip: built
     assert.match(stderr.toString(), new RegExp(`\\nfabric: exit 0 · \\S+ ${backend} · \\d+\\.\\d s · fabric explain [0-9a-f]{8}\\n$`));
     t.diagnostic(`${preset} ${backend} ${stdout.toString().trim()}`);
   }
+  // Many small reads from a pipe share frames and keep a window in flight. Every byte still arrives in order.
+  const payload = randomBytes(8 * peerBulkBytes);
+  const hashed = spawn(process.execPath, [bin, "run", "--no-project", "--preset", "fleet", "--stdin", "--cpus", "1", "--memory-mib", "96",
+    "--", "sha256sum"], { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
+  const hashedClosed = once(hashed, "close");
+  for (let at = 0; at < payload.length; at += 4096) {
+    if (!hashed.stdin.write(payload.subarray(at, at + 4096))) await once(hashed.stdin, "drain");
+  }
+  hashed.stdin.end();
+  const [digest, hashedStderr, [hashedCode]] = await Promise.all([buffer(hashed.stdout), buffer(hashed.stderr), hashedClosed]);
+  assert.equal(hashedCode, 0, hashedStderr.toString());
+  assert.equal(digest.toString().split(" ")[0], createHash("sha256").update(payload).digest("hex"));
   const closedOutput = spawn(process.execPath, [bin, "run", "--no-project", "--preset", "fleet", "--stdin", "--cpus", "1", "--memory-mib", "96",
     "--", "dd", "if=/dev/zero", "bs=65536", "count=1024"], { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal });
   const closed = once(closedOutput, "close");

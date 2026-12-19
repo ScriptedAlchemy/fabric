@@ -1,3 +1,4 @@
+import "./private-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerMemoryBanks } from "../third_party/unkernel/js/core/guest-memory.ts";
