@@ -20,6 +20,7 @@ import { guestArchitecture, guestRootBuilder, parseJobId, parseMountGrant, parse
 import type { ProviderId, ProviderView } from "@fabric/contract";
 import type { Membership } from "./fleet-selection.ts";
 import { FabricUnavailableError } from "@fabric/guest/errors";
+import { hostIdentity } from "@fabric/provider/host-identity";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
@@ -389,7 +390,7 @@ async function launch({ command, args, home }: Launch) {
       });
     }
     const capabilities = parseProviderCapabilities({
-      schema: 1, id, name, platform: process.platform, architecture: guestArchitecture(process.arch),
+      schema: 1, id, name, host: await hostIdentity(id), platform: process.platform, architecture: guestArchitecture(process.arch),
       release: { name: `fabric_${artifactManifest}`, publisher: id, version, artifactManifest },
       ...(artifacts?.publishedReleases && { publishedReleases: artifacts.publishedReleases }),
       backends: [{ kind: "wasm", cost: "emulated", wasmKernel, jit: false },

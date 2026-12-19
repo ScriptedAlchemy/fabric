@@ -79,7 +79,7 @@ export function computeMembership({ id, address, capabilities, offer, admissionR
         result = await authority.join(code, fabricName, { id: identity(request), name, ...location });
       } else if (method === "GET" && path === "/v1/membership/providers") {
         authority.authenticate(bearer(request));
-        result = { fabricName: authority.fabricName, self: address(), providers: authority.providers() };
+        result = { fabricName: authority.fabricName, self: { ...address(), name: capabilities().name }, providers: authority.providers() };
       } else if (method === "POST" && path === "/v1/membership/grants") {
         const { audience, scope } = await requestDocument(request, membershipWire.grantRequest);
         result = { token: authority.issue(bearer(request), audience, scope) };

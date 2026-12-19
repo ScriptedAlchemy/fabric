@@ -28,7 +28,7 @@ import { duration, guestAdmissionMs, UsageError } from "./usage.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
 import { assertMembersBoot, eligibleMembers, memberBootRefusal, spanMemberSize } from "./placement.ts";
-import { ProviderNames } from "./provider-names.ts";
+import { providerName } from "./provider-names.ts";
 import type { VitestRun } from "./vitest-run.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
@@ -439,8 +439,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
-  const names = new ProviderNames(selected);
-  if (pinned) tracking.update({ placement: names.name(pinned) });
+  if (pinned) tracking.update({ placement: providerName(selected!, pinned) });
   if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
   if (distributed && !members && fleet.root) {
@@ -502,7 +501,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
     if (event.type === "accepted") {
-      tracking.update({ placement: names.name(event.provider, fleet.pool.registry.list()), state: "admitted" });
+      tracking.update({ placement: providerName(fleet.pool.registry.list(), event.provider), state: "admitted" });
     }
     if (event.type === "booted") tracking.update({ state: "running" });
     if (event.type !== "output") return;
@@ -516,7 +515,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking.update({
     ...(refusals.length && { refusals }),
-    ...(job.provider && { placement: names.remember(job.provider).name(job.provider.id) }),
+    ...(job.provider && { placement: job.provider.name }),
     ...(outcome.status !== "done" && { state: outcome.status, problem }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {

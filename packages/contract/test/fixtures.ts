@@ -45,6 +45,7 @@ export const providerCapabilities = {
   schema: 1,
   id: providerId,
   name: "provider-a",
+  host: "c".repeat(64),
   platform: "linux-arm64",
   architecture: "arm64",
   release: {
