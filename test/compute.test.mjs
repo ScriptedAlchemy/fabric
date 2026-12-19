@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -230,6 +230,108 @@ test("a hand-built pinned direct guest is refused before reservation, work-disk 
   assert.equal(isolated.status, "done", JSON.stringify(isolated));
   assert.equal(isolated.receipt.network, "isolated");
   assert.deepEqual(started, ["isolated"]);
+});
+
+/** A provider that opts in to direct networking, with a native VM whose launcher may lack it, and counters for every step past refusal. */
+async function forcedWasmProvider(t, { nativeDirectNetwork = false, guestBackends } = {}) {
+  const native = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) };
+  const directory = await mkdtemp(join(tmpdir(), "fabric-forced-wasm-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const started = [], disks = [];
+  let memoryReads = 0;
+  const provider = await providerFixture(t, { guestBackends: guestBackends ?? [wasmBackend, native],
+    allowGuestNetwork: true, nativeDirectNetwork, nativeDirectNetworkReason: "The fixture launcher has no direct networking",
+    limits: { maxCpus: 16, maxMemoryMiB: 8192, memoryBudgetMiB: 8192, concurrency: 2 },
+    workDisks: { async allocate() {
+      const disk = { path: join(directory, `${randomUUID()}.img`), bytes: 4096, filesystem: { madeBy: "host", uuid: randomUUID() } };
+      await writeFile(disk.path, Buffer.alloc(4096));
+      disks.push(disk);
+      return disk;
+    } },
+    readAvailableMemoryMiB() { memoryReads++; return 65_536; },
+    startGuest(job) {
+      started.push({ cpus: job.cpus, memoryMiB: job.memoryMiB, network: job.network, workDisk: job.workDisk !== undefined });
+      return {};
+    },
+  });
+  return { provider, started, disks, memoryReads: () => memoryReads };
+}
+
+test("an unpinned direct guest forced to Wasm is refused for Wasm limits before reservation, work-disk allocation or boot", async t => {
+  const { provider, started, disks, memoryReads } = await forcedWasmProvider(t);
+  const cases = [
+    [{ cpus: 1, memoryMiB: 4096 }, /A wasm guest takes at most 2048 MiB and this job asked for 4096 MiB/],
+    [{ cpus: 12, memoryMiB: 128 }, /A 12-vCPU Wasm guest needs 108 MiB for CPU state alone.*128 MiB leaves room for at most 10 vCPUs/],
+  ];
+  for (const [size, message] of cases) {
+    const refused = await provider.submit({ ...size, network: "direct" });
+    assert.equal(refused.status, 400, `admitted or refused as ${refused.status}: ${JSON.stringify(refused.refusal)}`);
+    assert.match(refused.refusal.message, message);
+    assert.match(refused.refusal.message, /The fixture launcher has no direct networking/);
+  }
+  assert.equal(provider.server.active.size, 0);
+  assert.equal(provider.server.reservedMemoryMiB(), 0);
+  assert.equal(provider.server.freeCores(), 16);
+  assert.equal(memoryReads(), 0);
+  assert.deepEqual(disks, []);
+  assert.deepEqual(started, []);
+});
+
+test("an unpinned guest on a Wasm-only provider is refused for Wasm limits before reservation or boot", async t => {
+  const { provider, started, disks, memoryReads } = await forcedWasmProvider(t, { guestBackends: [wasmBackend] });
+  for (const [size, message] of [[{ cpus: 1, memoryMiB: 4096 }, /at most 2048 MiB/], [{ cpus: 12, memoryMiB: 128 }, /at most 10 vCPUs/]]) {
+    for (const network of ["isolated", "direct"]) {
+      const refused = await provider.submit({ ...size, network });
+      assert.equal(refused.status, 400, `admitted or refused as ${refused.status}: ${JSON.stringify(refused.refusal)}`);
+      assert.match(refused.refusal.message, message);
+    }
+  }
+  assert.equal(provider.server.active.size, 0);
+  assert.equal(provider.server.reservedMemoryMiB(), 0);
+  assert.equal(memoryReads(), 0);
+  assert.deepEqual(disks, []);
+  assert.deepEqual(started, []);
+});
+
+test("a direct guest within Wasm limits falls back to Wasm, and a native-capable job of any size still runs natively", async t => {
+  const fallback = await forcedWasmProvider(t);
+  const fits = (await events(await fallback.provider.submit({ cpus: 2, memoryMiB: 2048, network: "direct" }))).at(-1);
+  assert.equal(fits.status, "done", JSON.stringify(fits));
+  assert.equal(fits.receipt.network, "direct");
+  assert.deepEqual(fallback.started, [{ cpus: 2, memoryMiB: 2048, network: "direct", workDisk: false }]);
+  assert.deepEqual(fallback.disks, []);
+
+  const isolated = (await events(await fallback.provider.submit({ cpus: 12, memoryMiB: 4096, network: "isolated" }))).at(-1);
+  assert.equal(isolated.status, "done", JSON.stringify(isolated));
+  assert.deepEqual(fallback.started.at(-1), { cpus: 12, memoryMiB: 4096, network: "isolated", workDisk: true });
+  assert.equal(fallback.disks.length, 1);
+
+  const capable = await forcedWasmProvider(t, { nativeDirectNetwork: true });
+  for (const size of [{ cpus: 1, memoryMiB: 4096 }, { cpus: 12, memoryMiB: 128 }]) {
+    const outcome = (await events(await capable.provider.submit({ ...size, network: "direct" }))).at(-1);
+    assert.equal(outcome.status, "done", JSON.stringify(outcome));
+    assert.equal(outcome.receipt.network, "direct");
+  }
+  assert.deepEqual(capable.started, [
+    { cpus: 1, memoryMiB: 4096, network: "direct", workDisk: true },
+    { cpus: 12, memoryMiB: 128, network: "direct", workDisk: true },
+  ]);
+  assert.equal(capable.disks.length, 2);
+  assert.equal(capable.provider.server.active.size, 0);
+  assert.equal(capable.provider.server.reservedMemoryMiB(), 0);
+});
+
+test("a guest pinned to native-vm below the native minimum is refused before reservation, work-disk allocation or boot", async t => {
+  // The fleet pool now refuses this job before dispatch, so only a hand-built submission reaches the provider's own rule.
+  const { provider, started, disks, memoryReads } = await forcedWasmProvider(t, { nativeDirectNetwork: true });
+  const refused = await provider.submit({ backend: "native-vm", memoryMiB: 64 });
+  assert.equal(refused.status, 400, `admitted or refused as ${refused.status}: ${JSON.stringify(refused.refusal)}`);
+  assert.match(refused.refusal.message, /A native-vm guest needs at least 128 MiB and this job asked for 64 MiB\. Use the wasm backend/);
+  assert.equal(provider.server.active.size, 0);
+  assert.equal(provider.server.reservedMemoryMiB(), 0);
+  assert.equal(memoryReads(), 0);
+  assert.deepEqual(disks, []);
+  assert.deepEqual(started, []);
 });
 
 test("the peer guest client reports an isolated or unmarked receipt for a direct request as lost", async t => {
