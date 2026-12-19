@@ -21,6 +21,7 @@ import AdmZip from "adm-zip";
 import { federationDirectory } from "./federation-inputs.mjs";
 
 import { stageMacAssets } from "./mac-assets.mjs";
+import { isNativeSetupInput } from "./native-image-check.mjs";
 import { root, published, selectedPackages } from "./package-scope.mjs";
 
 const source = /^\.\/src\/(.*)\.ts$/;
@@ -121,17 +122,6 @@ const nativeSetupScripts = [
   "federation-inputs.mjs",
 ];
 const nativeSetupTrees = ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"];
-// Test sources and local build outputs are not inputs to a native build.
-const unusedNativeSetup = [
-  /(?:^|\/)(?:build|test|tests|testdata)(?:\/|$)/,
-  /_test\.go$/,
-  /\.(?:a|bin|o|obj|node)$/,
-];
-
-function isNativeSetupInput(path) {
-  return !unusedNativeSetup.some(pattern => pattern.test(path));
-}
-
 /** Stage the native build scripts and source trees under `stage/setup`. */
 export function stageNativeSetup(stage, sourceRoot = root) {
   for (const script of nativeSetupScripts) {
