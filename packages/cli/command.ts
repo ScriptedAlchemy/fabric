@@ -110,6 +110,7 @@ ${environmentUsage}
   fabric cancel JOB [--json]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]
   fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]
   fabric batch FILE [--deadline DURATION] [--json]
   fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]
   fabric doctor
@@ -136,6 +137,7 @@ const guides: Record<string, string> = {
   submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. The submitting machine must remain online.",
   wait: "Wait for a submitted job by ID and return its exit status. Interrupting wait leaves the job running.",
   quiet: "Temporarily decline new jobs on this provider. Existing jobs continue. Example: fabric quiet 30m.",
+  image: "Build a root tar from any container image with a JavaScript recipe and Docker, with no Dockerfile. fabric image build RECIPE.mjs --out tools.tar imports RECIPE.mjs, which runs as you, and nothing else imports it. Its default export is { from, platform?, inputs?, setup(image) }. from is any reference Docker pulls, such as ghcr.io/actions/actions-runner:latest. A GitHub-hosted VM label such as ubuntu-latest is not one. setup runs as root in a container with Docker's network: image.install(\"git\") uses the base's package manager, and image.exec([\"program\", \"arg\"], { user, cwd, env, stdin }) runs one explicit argv and fails on a non-zero status. inputs maps a name to a directory whose Git-tracked files are copied to /fabric/inputs/NAME during setup, and /fabric is removed before the save. The tar is written atomically, so a failed or cancelled build leaves nothing at --out, and --replace overwrites an existing file. Use it with fabric run --root tools.tar. The tar holds files only, so pass the --user and --cwd it prints. --json prints the path, SHA-256, size and the base image's configuration.",
   prepare: "Install Linux project dependencies in a guest. This writes to your project and can run install scripts. Review fabric prepare --dry-run npm first. Set project.prepare in fabric.ts to choose the command. Use --placement project to opt into its provider selection. Enable outbound access explicitly with --network direct; any remote provider must opt in with --allow-guest-network.",
   init: "Start this machine as the seed using your per-user service manager. Use fabric status to see its capacity.",
   add: "Use fabric add HOST with a trusted SSH alias. For LAN discovery run fabric add --available on the new machine, then fabric discover here. Verify its ID before pairing. Guest access is separate from host workspace permission.",
@@ -392,7 +394,7 @@ async function main([command, ...args]: string[]) {
   if (process.env.FABRIC_BAZEL_VERSION && process.env.FABRIC_BAZEL_VERSION !== (await import("./src/build-dir.ts")).version) {
     throw new Error("Fabric changed during a Bazel session. Restart fabric bazel.");
   }
-  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "bazel", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "status", "init", "add", "env", "agent", "discover", "dashboard"];
+  const commands = ["build", "tasks", "call", "bindgen", "run", "on", "prepare", "dev", "submit", "quiet", "span", "batch", "groups", "doctor", "update", "open", "share", "unshare", "shell", "bench", "bazel", "service", ...membershipCommands, ...jobCommands, "storage", "clean", "image", "status", "init", "add", "env", "agent", "discover", "dashboard"];
   if (command === "help") {
     const [topic] = args;
     if (topic === "all" && args.length === 1) {
@@ -435,6 +437,8 @@ async function main([command, ...args]: string[]) {
     (await import("./src/jobs.ts")).jobCommand(command, args, signal).catch(usageFromArguments));
   if (command === "run" || command === "prepare") return withJobSignals(async signal =>
     (await import("./src/run.ts")).run(args, signal, () => { process.stdout.write(commandUsage(command)); }, command));
+  if (command === "image") return withJobSignals(async signal =>
+    (await import("./src/image-command.ts")).imageCommand(args, signal, () => { process.stdout.write(commandUsage("image")); }).catch(usageFromArguments));
   if (command === "span") return (await import("./src/span.ts")).spanCommand(args, () => { process.stdout.write(commandUsage("span")); }).catch(usageFromArguments);
   if (command === "batch") return withJobSignals(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal).catch(usageFromArguments));
   if (command === "groups") return withJobSignals(async signal => (await import("./src/groups.ts")).groupsCommand(args, signal).catch(usageFromArguments));
