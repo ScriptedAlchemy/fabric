@@ -15,12 +15,12 @@ import { describe, openFleet, prepareFleetGuest, recordSpanResult, selectDirectN
 import type { Fleet } from "./fleet.ts";
 import type { GuestRequest } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
-import { guestOptions, parseGuestArguments } from "./run.ts";
+import { guestOptions, parseGuestArguments, runReporter } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
-import { parseNetworkOption, UsageError } from "./usage.ts";
+import { parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
 
 type Backend = NonNullable<GuestJob["backend"]>;
 
@@ -253,7 +253,7 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
-      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, help: { type: "boolean", short: "h" },
+      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, "report-fd": { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) { help(); return 0; }
@@ -267,6 +267,7 @@ export async function spanCommand(args: string[], help: () => void) {
     throw new UsageError("A span with --image or --root needs native-vm.");
   }
   const pinnedBackend = roots ? "native-vm" : backend;
+  const reports = runReporter(reportDescriptor(values["report-fd"]) ?? 2);
   const stop = new AbortController();
   const { signal } = stop;
   let send: ((number: number) => boolean) | undefined;
@@ -295,9 +296,8 @@ export async function spanCommand(args: string[], help: () => void) {
   const onStreamError = () => {};
   process.stdout.on("error", onStreamError);
   process.stderr.on("error", onStreamError);
-  let stderrMidLine = false;
   const stderr = (bytes: Buffer) => {
-    if (bytes.length) stderrMidLine = bytes.at(-1) !== 10;
+    reports.stderr(bytes);
     return write(process.stderr, bytes);
   };
   try {
@@ -318,10 +318,11 @@ export async function spanCommand(args: string[], help: () => void) {
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);
     const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");
-    return await store.track({
+    return await reports.finish(store, signal, store.track({
       mode: "span", program: basename(guest.command[0]), workload, requested: guest.size, network: network ?? "isolated",
       placement: providers.map(provider => provider.name).join(", "), reason: `Span starts on ${origin.name} and places eligible child processes on its members.`,
     }, signal, async job => {
+      reports.started(job);
       let dispatched = false;
       const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest,
         { home: fleet.home, mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
@@ -341,13 +342,11 @@ export async function spanCommand(args: string[], help: () => void) {
       job.signal.throwIfAborted();
       const { receipt, status } = recordSpanResult(job, result, origin.id);
       if (values.record !== undefined) await writeFile(values.record, result.records.map(record => JSON.stringify(record) + "\n").join(""));
-      for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) {
-        await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: warning: ${warning}\n`));
-      }
-      if ("error" in result.exit) await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: ${result.exit.error}\n`));
-      await stderr(Buffer.from(`${stderrMidLine ? "\n" : ""}fabric: receipt ${JSON.stringify(receipt)}\n`));
+      for (const warning of [...result.members.map(({ warning }) => warning), result.cleanup]) if (warning) reports.report(`fabric: warning: ${warning}`);
+      if ("error" in result.exit) reports.report(`fabric: ${result.exit.error}`);
+      reports.receipt?.(receipt);
       return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : status;
-    });
+    }));
   } catch (error) {
     if (signal.aborted && exitingOn !== undefined) return 128 + exitingOn;
     throw error;

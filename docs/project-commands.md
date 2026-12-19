@@ -141,7 +141,7 @@ fabric wait "$id"
 
 The ID confirms that the submitter recorded the job. Keep the submitting machine online. Closing this terminal after receiving the ID leaves the job running. Interrupting `wait` only stops waiting. `fabric wait ID --json` prints the final record. A confirmed exit normally returns the program's code. Missing exit confirmation or failed cleanup after a zero exit returns 125. The job record retains a confirmed guest exit even if cleanup failed. Check the record to distinguish a guest exit of 125 from an unknown outcome. Use `fabric cancel ID` to request cancellation. Inspect uncertain effects before resubmitting.
 
-A project run prints its job ID on the report stream, normally stderr. In a terminal, Fabric summarizes the receipt. Use `fabric inspect JOB` for the full record. Redirect stderr or pass `--report-fd` to capture the JSON receipt.
+A project run prints its job ID on the report stream, normally stderr, and ends with an exit line that gives the guest's exit status, provider, backend and time. Use `fabric inspect JOB` for the full record. Pass `--report-fd` to capture the JSON receipt as it is written.
 
 Use `fabric logs last` and `fabric explain last` for the most recent job in this Fabric home. Use the full ID or any unique prefix from `fabric ps` in another terminal with the same Fabric home.
 

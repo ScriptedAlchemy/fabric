@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { writeSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { hostname } from "node:os";
-import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { guestArchitecture, guestPlatform, parseGuestPlatform, parseReceipt } from "@fabric/contract";
 import type { GuestArchitecture, Receipt } from "@fabric/contract";
@@ -21,7 +20,8 @@ import { projectDirectory } from "./project.ts";
 import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
 import { requirements } from "./requirements.ts";
 import { duration, guestAdmissionMs, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
-import { writeOutput } from "./output.ts";
+import { readerClosed, writeOutput } from "./output.ts";
+import { exitLine } from "./job-summary.ts";
 
 export const guestOptions = {
   mount: { type: "string", multiple: true },
@@ -372,13 +372,50 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   }
   const cache = options.image || options.request.root ? await import("./storage.ts") : undefined;
   const policy = cache?.cachePolicy();
+  const reports = runReporter(options.reportFd);
   try {
-    return await store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size }, cancelled, job => execute(options, job, members, cacheEnv, selectedHome, vitest));
+    return await reports.finish(store, cancelled, store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size },
+      cancelled, job => execute(options, reports.started(job), reports, members, cacheEnv, selectedHome, vitest)));
   } finally {
     if (cache && policy) {
-      await cache.manageCache(fabricHome(), policy, false).catch(error => console.error("fabric: cache cleanup failed", error.message));
+      await cache.manageCache(fabricHome(), policy, false).catch(error => reports.report(`fabric: cache cleanup failed ${error.message}`));
     }
   }
+}
+
+/** Lines about a run go to stderr, or to --report-fd, which also takes the JSON receipt. */
+export function runReporter(fd: number) {
+  let midLine = false;
+  let id: string | undefined;
+  return {
+    started<T extends { id: string }>(job: T) { id = job.id; return job; },
+    /** Start the next line on its own when guest stderr ended without a newline. */
+    stderr(chunk: Uint8Array) { if (chunk.length) midLine = chunk.at(-1) !== 10; },
+    report(line: string) {
+      if (fd === 2) {
+        process.stderr.write(`${midLine ? "\n" : ""}${line}\n`);
+        midLine = false;
+      } else writeSync(fd, line + "\n");
+    },
+    receipt: fd === 2 ? undefined : (receipt: unknown) => { writeSync(fd, `fabric: receipt ${JSON.stringify(receipt)}\n`); },
+    /**
+     * End the run with its exit line, after any problem that ended it. A signal leaves the exit status to the caller;
+     * any other failure is reported here, so the exit line stays last.
+     */
+    async finish(store: { find(id: string): Job }, cancelled: AbortSignal, tracked: Promise<number>) {
+      const line = () => { if (id) this.report(exitLine(store.find(id))); };
+      try {
+        const status = await tracked;
+        line();
+        return status;
+      } catch (error) {
+        if (!cancelled.aborted) this.report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
+        line();
+        if (cancelled.aborted) throw error;
+        return error instanceof UsageError || error instanceof RootArchiveError ? 2 : 1;
+      }
+    },
+  };
 }
 
 export function vitestHistory(jobs: readonly Job[], workload: string): readonly Timing[] {
@@ -387,23 +424,20 @@ export function vitestHistory(jobs: readonly Job[], workload: string): readonly 
   return latest?.state === "succeeded" ? latest.vitest?.timings ?? [] : [];
 }
 
-export function recordReceipt(job: Pick<JobContext, "id" | "update">, receipt: Receipt, compact: boolean,
-  usage?: { cpuMs: number; maxRssKiB?: number }) {
+export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt, usage?: { cpuMs: number; maxRssKiB?: number }) {
   if (receipt.kind === "guest") {
     const { provider, backend, placement, timings } = receipt;
     job.update({ receipt, resources: [{ provider: provider.name, backend: backend.kind,
       cpus: placement.onlineCpus, memoryMiB: placement.memoryMiB, execMs: timings.execMs, ...usage }] });
-    if (compact) return `fabric: ${backend.kind} on ${provider.name} · fabric explain ${job.id}`;
   } else {
     job.update({ receipt });
   }
-  return `fabric: receipt ${JSON.stringify(receipt)}`;
 }
 
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
-async function execute(options: ParsedRun, job: JobContext, members?: string[], cacheEnv?: CacheEnvironment, home?: string,
-  vitest?: { previous: readonly Timing[] }) {
+async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<typeof runReporter>, members?: string[],
+  cacheEnv?: CacheEnvironment, home?: string, vitest?: { previous: readonly Timing[] }) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
@@ -418,30 +452,29 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
       if (!(error instanceof Error) || error.name !== "JobStdinClosed") stdioError.abort(error);
     });
   } : undefined;
-  let stderrEndsMidLine = false;
-  const write = async (stream: Writable, chunk: Uint8Array) => {
+  // A reader that exits, as head does, stops the local copy only. The guest keeps running and the job log keeps filling.
+  const closed = new Set<"stdout" | "stderr">();
+  const write = async (name: "stdout" | "stderr", chunk: Uint8Array) => {
+    job.output(chunk);
+    const stream = process[name];
     try {
-      job.output(chunk);
       await writeOutput(stream, chunk, signal);
     } catch (error) {
       stdioError.abort(error);
       throw error;
     }
+    if (readerClosed(stream) && !closed.has(name)) {
+      closed.add(name);
+      job.update({ readerClosed: [...closed] });
+    }
   };
-  const stdout = (chunk: Uint8Array) => write(process.stdout, chunk);
+  const stdout = (chunk: Uint8Array) => write("stdout", chunk);
   const stderr = (chunk: Uint8Array) => {
     if (!chunk.length) return;
-    stderrEndsMidLine = chunk.at(-1) !== 10;
-    return write(process.stderr, chunk);
+    reports.stderr(chunk);
+    return write("stderr", chunk);
   };
-  const report = (line: string) => {
-    if (reportFd === 2) {
-      process.stderr.write(`${stderrEndsMidLine ? "\n" : ""}${line}\n`);
-      stderrEndsMidLine = false;
-    } else writeSync(reportFd, line + "\n");
-  };
-
-  const compact = reportFd === 2 && process.stderr.isTTY === true;
+  const { report, receipt: reportReceipt } = reports;
   const imageHint = () => {
     if (requested.root && reportFd === 2) {
       report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
@@ -450,7 +483,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
   report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + (options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace") : "no automatic project mount"}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can initiate outbound connections through their hosts.");
   let dispatched = false;
-  const io = { signal, stdout, stderr, report, onMissingCommand: imageHint, ...(onStdin && { onStdin }),
+  const io = { signal, stdout, stderr, report, ...(reportReceipt && { receipt: reportReceipt }), onMissingCommand: imageHint, ...(onStdin && { onStdin }),
     onDispatch() {
       if (dispatched) return;
       dispatched = true;
@@ -465,7 +498,7 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     signal.throwIfAborted();
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      return await runFleet(requested, reference, architecture, io, { ...(home && { home }), compact, mounts, deadlineMs, target: options.target, distributed: options.distributed,
+      return await runFleet(requested, reference, architecture, io, { ...(home && { home }), mounts, deadlineMs, target: options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, stdin: !!options.stdin, job,
         ...(vitest && { vitest: { previous: vitest.previous, verified: result => job.update({ vitest: result }) } }) });
     }
@@ -519,7 +552,8 @@ async function execute(options: ParsedRun, job: JobContext, members?: string[], 
     if (!receipt.ok) throw new Error(`Invalid local guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
     const detail = receipt.value;
     if (detail.kind !== "guest") throw new Error("Expected a local guest receipt.");
-    report(recordReceipt(job, detail, compact, native?.usage));
+    recordReceipt(job, detail, native?.usage);
+    reportReceipt?.(detail);
     if (native && !native.commandStarted && exitCode === 127) imageHint();
     return exitCode;
   } catch (error) {

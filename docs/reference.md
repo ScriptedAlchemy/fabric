@@ -83,7 +83,7 @@ npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```
 
-The last command prints `Linux aarch64` on stdout and a guest receipt on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The package includes the Wasm kernels, the ARM64 Span guest programs and the Bazel helpers. Native VM images and host helpers are built on each host. [Setup](setup.md#install-a-pkgprnew-canary) · [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
+The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The package includes the Wasm kernels, the ARM64 Span guest programs and the Bazel helpers. Native VM images and host helpers are built on each host. [Setup](setup.md#install-a-pkgprnew-canary) · [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
 
 For a host without access to pkg.pr.new, [build the eight release tarballs](../RELEASING.md#make-the-tarballs) and run `npm install /path/to/release/*.tgz` in the project.
 
@@ -127,15 +127,18 @@ native-vm (native) ready via vz. Image SHA-256 ca3a57ae…251270. Guest pages 4 
 
 Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. Until then, `fabric run` says it fell back to Wasm.
 
-`fabric run` prints the command's output on stdout and a summary on the terminal. Redirect stderr to capture the full receipt. In this receipt the `local` preset picked the native VM:
+`fabric run` prints the command's output on stdout. Its last line on stderr gives the guest's exit status, or the job state when there is none, with the provider, backend, elapsed time and job ID. `--report-fd 3` adds the full receipt. In this receipt the `local` preset picked the native VM:
 
 ```text
+$ fabric run --no-project --report-fd 3 -- uname -a 3>&2
+fabric: job caea9fbc-… · guest · no automatic project mount
 Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"my-mac"},"timings":{"queuedMs":0,"bootMs":375.7…,…},"decided":{"provider":"pinned","backend":"provider-rule"},"kind":"guest","backend":{"kind":"native-vm","cost":"native","hypervisor":"vz",…},"placement":{"onlineCpus":20,…}}
+fabric: exit 0 · my-mac native-vm · 0.4 s · fabric explain caea9fbc
 ```
 
 - `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`.
-- `--report-fd 3` writes the report lines to descriptor 3 and leaves stderr to the command. Each line keeps its `fabric: ` prefix, so the output is text lines and not bare JSON.
+- `--report-fd 3` writes the report lines, the receipt and the exit line to descriptor 3 and leaves stderr to the command. Each line keeps its `fabric: ` prefix, so the output is text lines and not bare JSON. `fabric inspect JOB --json` returns the same receipt later.
 - `--stdin` streams input into the command.
 - The [hello demo](../demos/hello/README.md) explains each receipt field, and the [local guests walkthrough](operators/local-guests.md) covers sizing, input and limits.
 
