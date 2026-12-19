@@ -8,5 +8,6 @@ RUN set -eu; case "$TARGETARCH" in \
     echo "$sha  /runner.tar.gz" | sha256sum -c -; \
     mkdir /opt/runner; tar -xzf /runner.tar.gz -C /opt/runner; rm /runner.tar.gz
 COPY --chmod=755 start-runner.sh /usr/local/bin/start-runner
+RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
 USER node
 WORKDIR /tmp

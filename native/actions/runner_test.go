@@ -30,6 +30,32 @@ func TestScopeAndPlacement(t *testing.T) {
 	}
 }
 
+func TestControllerTokenStaysOnController(t *testing.T) {
+	c, err := parse(strings.Fields("node cli start --repo a/b --label fabric-test --image runner --token-stdin"))
+	if err != nil || !c.tokenStdin {
+		t.Fatal("missing token input option", err)
+	}
+	for _, invalid := range []string{"", "\n", "secret\nsecond", "secret value", "secret\x00", strings.Repeat("x", 8193)} {
+		if _, err := client(c, strings.NewReader(invalid)); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatal("invalid token accepted or exposed")
+		}
+	}
+	t.Setenv("GH_TOKEN", "secret")
+	if _, err := client(c, strings.NewReader("secret\n")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := c.command(t.Context(), "jit")
+	data, err := io.ReadAll(cmd.Stdin)
+	if err != nil || string(data) != "jit\n" || strings.Contains(strings.Join(append(cmd.Args, cmd.Environ()...), " "), "secret") {
+		t.Fatal("controller token reached the guest command")
+	}
+	c.tokenStdin = false
+	t.Setenv("FABRIC_ACTIONS_CLIENT_ID", "")
+	if _, err := client(c, strings.NewReader("secret\n")); err == nil {
+		t.Fatal("stdin used without opt-in")
+	}
+}
+
 func TestFabricCommand(t *testing.T) {
 	t.Setenv("FABRIC_HOME", "/private/fleet")
 	t.Setenv("FABRIC_ACTIONS_KEY_FILE", "/secret")

@@ -446,6 +446,7 @@ test("actions uses the optional controller installed in the selected Fabric home
     env: { ...process.env, FABRIC_HOME: home }, encoding: "utf8",
   });
   assert.match(run("--help").stdout, /fabric actions probe .*--span/);
+  assert.match(run("--help").stdout, /actions start .*--token-stdin/);
   const absent = run("probe", "--image", "runner");
   assert.equal(absent.status, 1);
   assert.ok(absent.stderr.includes(join(home, "bin", "fabric-actions")));

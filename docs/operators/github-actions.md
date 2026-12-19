@@ -2,7 +2,7 @@
 
 Use `fabric actions` to give GitHub one disposable Linux runner per job. GitHub handles workflow scheduling, logs, cancellations and job results. Fabric boots the official runner in a native VM. With [Span](../span.md), one job gets two guests with a shared workspace. A workflow can send selected processes to the second guest.
 
-This experiment uses GitHub's [runner scale set client](https://github.com/actions/scaleset) in public preview. It supports GitHub.com, shell steps and JavaScript actions. The image has Node.js 26 and Git. It has no Docker daemon for container actions, service containers or Docker builds.
+This experiment uses GitHub's [runner scale set client](https://github.com/actions/scaleset) in public preview. It supports GitHub.com, shell steps and JavaScript actions. The image has Node.js 26, Git, curl and jq. It has no Docker daemon for container actions, service containers or Docker builds.
 
 ## Set the trust boundary first
 
@@ -57,6 +57,16 @@ export FABRIC_ACTIONS_KEY_FILE="$HOME/.config/fabric-ci/app.pem"
 fabric actions start --repo OWNER/REPO --label fabric-span-arm64 \
   --image fabric-actions:2.339.1 --span --provider alpha --provider beta
 ```
+
+For a short trial with an existing GitHub CLI login, you can also pipe a GitHub access token to the controller. Use an account authorized to manage runners on that repository. Prefer an installation scoped to the repository for a long-running service.
+
+```sh
+gh auth token --hostname github.com | fabric actions start --token-stdin \
+  --repo OWNER/REPO --label fabric-span-arm64 --image fabric-actions:2.339.1 \
+  --span --provider alpha --provider beta
+```
+
+The controller reads one token until EOF. It passes only the per-runner registration configuration to the guest. Use job-scoped OIDC for any separate cloud permissions. Give privileged jobs their own pool and a distinct OIDC subject, for example a dedicated GitHub environment. Keep the subject trusted for deployment out of build and validation jobs.
 
 The controller creates a new scale set and polls for work. Choose a unique label. Repository mode defaults to `.github/workflows/fabric-actions.yml`. To authorize a different manual workflow on main, pass its filename with `--workflow FILE.yml`.
 

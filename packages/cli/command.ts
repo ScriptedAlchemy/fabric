@@ -74,7 +74,7 @@ Explore
 `;
 
 const synopsis = `Usage
-  fabric actions start (--repo OWNER/REPO [--workflow FILE] | --org ORG --group GROUP) --label fabric-NAME --image REF [--max-runners N] [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N] [--deadline DURATION] [--timeout DURATION]
+  fabric actions start (--repo OWNER/REPO [--workflow FILE] | --org ORG --group GROUP) --label fabric-NAME --image REF [--token-stdin] [--max-runners N] [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N] [--deadline DURATION] [--timeout DURATION]
   fabric actions probe --image REF [--span] [--provider NAME]... [--platform linux/ARCH] [--cpus N] [--memory-mib N] [--deadline DURATION] [--timeout DURATION]
   fabric build [--wasm] [--json] [TASK_FILE ...]
   fabric tasks [--pin PUBLISHER@DIGEST] [--from NAME] [--json]
@@ -127,7 +127,7 @@ ${serviceUsage}
   fabric --help`;
 
 const guides: Record<string, string> = {
-  actions: "Experimental GitHub Actions scale set for trusted workflows. Install the optional fabric-actions helper in FABRIC_HOME/bin. Probe boots the runner without registering with GitHub. Start reads FABRIC_ACTIONS_CLIENT_ID, FABRIC_ACTIONS_INSTALLATION_ID and FABRIC_ACTIONS_KEY_FILE. Guests have direct network access. Repository mode accepts manual runs of fabric-actions.yml on main by default. Use --span with two ARM64 providers, origin first. --deadline defaults to 30m for startup. Without --timeout each guest uses its provider runtime limit.",
+  actions: "Experimental GitHub Actions scale set for trusted workflows. Install the optional fabric-actions helper in FABRIC_HOME/bin. Probe boots the runner without registering with GitHub. Start reads FABRIC_ACTIONS_CLIENT_ID, FABRIC_ACTIONS_INSTALLATION_ID and FABRIC_ACTIONS_KEY_FILE. Pass --token-stdin to read a GitHub access token from a pipe instead. Guests have direct network access. Repository mode accepts manual runs of fabric-actions.yml on main by default. Use --span with two ARM64 providers, origin first. --deadline defaults to 30m for startup. Without --timeout each guest uses its provider runtime limit.",
   bazel: "Serve Bazel remote execution on an absolute socket path in a private directory. Only trusted local clients should have access. The action cache lasts until shutdown.",
   build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
   tasks: "List static task metadata from enrolled providers without executing task JavaScript. Supply a trusted release pin via --pin or FABRIC_PIN.",

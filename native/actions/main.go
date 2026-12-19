@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"regexp"
@@ -23,7 +24,7 @@ type config struct {
 	deadline, timeout                                             time.Duration
 	providers                                                     []string
 	cpus, memory, maxRunners                                      int
-	span, probe                                                   bool
+	span, probe, tokenStdin                                       bool
 }
 
 func parse(args []string) (config, error) {
@@ -48,6 +49,7 @@ func parse(args []string) (config, error) {
 		return nil
 	})
 	if !c.probe {
+		f.BoolVar(&c.tokenStdin, "token-stdin", false, "read a GitHub access token from stdin instead of using a GitHub App")
 		f.StringVar(&c.repo, "repo", "", "GitHub repository OWNER/REPO for manual dispatches from main")
 		f.StringVar(&c.workflow, "workflow", "", "repository workflow filename (default fabric-actions.yml)")
 		f.StringVar(&c.org, "org", "", "GitHub organization with a restricted runner group")
@@ -95,9 +97,20 @@ func parse(args []string) (config, error) {
 	return c, nil
 }
 
-func client(c config) (*scaleset.Client, error) {
+func client(c config, input io.Reader) (*scaleset.Client, error) {
 	url := "https://github.com/" + c.repo + c.org
 	info := scaleset.SystemInfo{System: "fabric", Subsystem: "listener", Version: "0.1.0", CommitSHA: "NA"}
+	if c.tokenStdin {
+		const limit = 8192
+		data, err := io.ReadAll(io.LimitReader(input, limit+1))
+		token := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+		if err != nil || len(data) > limit || token == "" || strings.ContainsAny(token, " \t\r\n\x00") {
+			return nil, errors.New("expected one GitHub access token on stdin")
+		}
+		return scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
+			GitHubConfigURL: url, SystemInfo: info, PersonalAccessToken: token,
+		})
+	}
 	id, err := strconv.ParseInt(os.Getenv("FABRIC_ACTIONS_INSTALLATION_ID"), 10, 64)
 	app := os.Getenv("FABRIC_ACTIONS_CLIENT_ID")
 	if err != nil || id <= 0 || app == "" {
@@ -114,7 +127,7 @@ func client(c config) (*scaleset.Client, error) {
 }
 
 func serve(ctx context.Context, c config) (result error) {
-	api, err := client(c)
+	api, err := client(c, os.Stdin)
 	if err != nil {
 		return err
 	}
