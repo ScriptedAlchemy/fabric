@@ -393,13 +393,14 @@ node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 
 ### Stay joined
 
-`fabric up` and `fabric join` run in the foreground. `fabric service install` records that command and the current `FABRIC_HOME`, then installs a per-user service that runs it and restarts it after a failure. The service uses the Node binary and `fabric` entry that ran the install, whether that was a checkout or an installed package.
+`fabric up` and `fabric join` run in the foreground. `fabric service install` records that command and the current `FABRIC_HOME`, then installs a per-user service that runs it and restarts it after a failure. An installed CLI must come from `install.sh`. Its service runs that installation's Node runtime and CLI, which `fabric update` replaces in place. A checkout's service runs the checkout. `fabric service restart` loads the current installation and stops any active jobs, so run it when the provider is idle.
 
 A provider runs guests concurrently while their CPUs and RAM fit. `--max-jobs`, `--memory-budget-mib` and `--memory-floor-mib` set the limits. Each native guest also needs room for its [work disk](#work-disks), which `--work-disk-mib` sizes. [Providers walkthrough](operators/providers.md#limit-what-a-provider-admits) · [Guest memory admission](../demos/fabric/MEMBERSHIP.md#guest-memory-admission)
 
 ```sh
 fabric service install up --fabric-name lab --name alpha
 fabric service install join --name beta --invite-file lab.invite
+fabric service restart
 fabric service status
 fabric service logs
 fabric service uninstall

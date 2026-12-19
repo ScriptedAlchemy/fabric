@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createFabric } from "@fabric/cli/sdk";
-import { mainModule } from "../packages/cli/src/build-dir.ts";
+import { mainModule, version } from "../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -100,6 +100,8 @@ test("project exports reach the requested provider and span, then retire", { ski
   const status = JSON.parse((await fleet.run(["status", "--json"])).stdout);
   assert.deepEqual(status.machines.map(m => m.name), ["fleet-1", "fleet-2"]);
   assert.ok(status.machines.every(m => m.backends.includes("wasm")));
+  assert.ok(status.machines.every(m => m.version === version), "status shows each provider's running version");
+  assert.match((await fleet.run(["status"])).stdout, new RegExp(`fleet-2 .* · Fabric ${version.replaceAll(".", "\\.")}`));
   assert.doesNotMatch(JSON.stringify(status), /access|token|invite/);
   const run = (...args) => fleet.run(["run", "--project", project, ...size, ...args]);
   await assert.rejects(run("--on", "fleet-2", "--network", "direct", "touch", "unexpected"), /--allow-guest-network/);
