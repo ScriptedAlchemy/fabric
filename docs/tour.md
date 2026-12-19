@@ -79,7 +79,7 @@ FABRIC_HOME=$PWD/.a fabric run --no-project --preset fleet -- uname -sm
 FABRIC_HOME=$PWD/.a fabric batch jobs.txt --deadline 30s
 ```
 
-The fleet run prints `Linux aarch64` on an ARM64 guest and a receipt that names the provider and the backend. Either provider can take the job, including alpha, the one you submit from.
+The fleet run prints `Linux aarch64` on an ARM64 guest. Its last line, on stderr, gives the guest's exit status, the provider and the backend, such as `fabric: exit 0 · beta native-vm · 1.4 s · fabric explain 3f9c2a1b`. Either provider can take the job, including alpha, the one you submit from. `fabric inspect 3f9c2a1b --json` shows the full receipt.
 
 Each line of `jobs.txt` is one guest shell command or one JSON job. When every job has finished, the batch prints each job's status line in input order. Each output line follows its job with the job number, the provider and the stream. A summary comes last:
 
@@ -109,7 +109,7 @@ FABRIC_HOME=$PWD/.a fabric span --provider alpha --provider beta --origin alpha 
 hello from span
 ```
 
-The command starts in alpha's guest. The receipt on stderr lists both members, with `"processes":1` for alpha and `"processes":0` for beta, because this command starts no child. To count vCPUs and see placed processes, use the [receipt helper](span.md#count-the-cores).
+The command starts in alpha's guest. Its last line ends `processes on 1 of 2 providers`, because this command starts no child. The receipt, from `fabric inspect JOB --json` or `--report-fd`, lists both members, with `"processes":1` for alpha and `"processes":0` for beta. To count vCPUs and see placed processes, use the [receipt helper](span.md#count-the-cores).
 
 - Native span members use ARM64 guests.
 - An image needs a POSIX shell, the bootstrap utilities and a writable `/tmp`. Remote placement needs the guest agent to run as root.
@@ -223,7 +223,7 @@ The share command in terminal 4 prints the exporter's ID and the IDs that `--all
 Mount grants are issued to SHA256:0648007f…83b9, SHA256:6e0d7cbc…248b. Each job gets its own grant, valid for that job only.
 ```
 
-The first run prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin` from a guest on whichever provider fleet placement chose. After `fabric unshare`, the `fabric share` process exits. The second run is refused and exits with status 1:
+The first run prints `b61615b47ab1b62743b0642135c062e870cd335de57a22ebe88487911ebac4ef  /work/input.bin` from a guest on whichever provider fleet placement chose. After `fabric unshare`, the `fabric share` process exits. The second run is refused, ends with a `fabric: refused` line and exits with status 1:
 
 ```text
 fabric: refused · mount-denied · unknown export fixtures

@@ -48,6 +48,8 @@ export interface GuestIo {
   onDispatch?: () => void;
   onMissingCommand?: () => void;
   report: (line: string) => void;
+  /** Takes the job's JSON receipt when the caller passed --report-fd. */
+  receipt?: (receipt: unknown) => void;
 }
 type Machine = typeof import("@fabric/guest/machine");
 
