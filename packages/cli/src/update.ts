@@ -4,6 +4,7 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { managedInstall, type ManagedInstall } from "./managed-install.ts";
+import { downloadSignedPreview } from "./preview-release.ts";
 import { UsageError } from "./usage.ts";
 
 const runFile = promisify(execFile);
@@ -57,16 +58,18 @@ export async function claimStaging(install: ManagedInstall) {
 }
 
 /**
- * Installs the preview for `commit` into `staging` with install.sh, which checks all eight package versions, then
- * gives it the installation's launcher inode. Returns the staged installation directory.
+ * Downloads the preview for `commit`, checks it against CI's signed checksums and installs those files into
+ * `staging` with install.sh, which checks all eight package versions, then gives it the installation's launcher
+ * inode. Returns the staged installation directory.
  */
 export async function stagePreview(install: ManagedInstall, staging: string, commit: string, signal: AbortSignal,
   stdio: SpawnOptions["stdio"], installer = join(install.installDir, "app/node_modules/@fabric/cli/install.sh")) {
+  const release = await downloadSignedPreview(commit, staging, signal);
   const stagedPrefix = join(staging, "prefix");
-  const env: NodeJS.ProcessEnv = { ...process.env, FABRIC_INSTALL_PREFIX: stagedPrefix };
+  const env: NodeJS.ProcessEnv = { ...process.env, FABRIC_INSTALL_PREFIX: stagedPrefix, FABRIC_TRANSIENT_RELEASE: "1" };
   delete env.FABRIC_NATIVE_IMAGE_DIR;
   delete env.FABRIC_RELEASE_DIR;
-  await run("sh", [installer, "--preview", commit, ...(install.native ? ["--native"] : [])], signal, { env, stdio });
+  await run("sh", [installer, "--release", release, ...(install.native ? ["--native"] : [])], signal, { env, stdio });
 
   const staged = join(stagedPrefix, "lib", "fabric-cli");
   if (!(await readFile(join(staged, "fabric"))).equals(await readFile(join(install.installDir, "fabric")))) {
