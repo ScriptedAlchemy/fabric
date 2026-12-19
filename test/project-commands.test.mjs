@@ -1,18 +1,71 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { execFile, execFileSync } from "node:child_process";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { createFabric } from "@fabric/cli/sdk";
 import { mainModule } from "../packages/cli/src/build-dir.ts";
+import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
 const execute = promisify(execFile);
 const size = ["--cpus", "1", "--memory-mib", "256"];
+const native = await checkNative();
+
+const gitEnv = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid" };
+for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) gitEnv[name] = value;
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+/**
+ * A repository and a dirty linked worktree of it under base. On an ARM64 Linux host the host's own Git and its
+ * libraries go into the common Git directory, where an ARM64 guest can run them from the read-only mount.
+ */
+async function linkedWorktree(base) {
+  const repo = join(base, "repo"), linked = join(base, "linked");
+  await mkdir(repo);
+  git(repo, "init", "-q", "-b", "main");
+  await writeFile(join(repo, "input"), "hello\n");
+  git(repo, "add", "input");
+  git(repo, "commit", "-qm", "first");
+  git(repo, "worktree", "add", "-qb", "feature", linked);
+  await writeFile(join(linked, "input"), "changed\n");
+  await writeFile(join(linked, "untracked"), "new\n");
+  let tools = false;
+  if (process.platform === "linux" && process.arch === "arm64") {
+    try {
+      const binary = await realpath(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim());
+      const libraries = execFileSync("ldd", [binary], { encoding: "utf8" });
+      const directory = join(repo, ".git", "fabric-tools");
+      await mkdir(directory);
+      for (const [, path] of libraries.matchAll(/=> (\/\S+)/g)) await copyFile(path, join(directory, basename(path)));
+      const [loader] = /^\s*(\/\S*ld-linux\S*)/m.exec(libraries) ?? [];
+      await copyFile(loader.trim(), join(directory, "ld"));
+      await copyFile(binary, join(directory, "git"));
+      tools = true;
+    } catch {}
+  }
+  return { repo, linked, tools, head: git(linked, "rev-parse", "HEAD"), status: git(linked, "status", "--porcelain") };
+}
+
+// Follows the .git file as Git does, then runs the host's Git when the fixture carries it.
+const gitProbe = `set -e
+g=$(sed -n 's/^gitdir: //p' .git)
+cd "$g"
+head=$(cat HEAD)
+common=$(cd "$(cat commondir)" && pwd)
+echo "$head"
+cat "$common/\${head#ref: }"
+if touch "$common/probe" 2>/dev/null; then echo writable; else echo read-only; fi
+cd /workspace
+t=$common/fabric-tools
+if [ -x "$t/git" ]; then "$t/ld" --library-path "$t" "$t/git" rev-parse HEAD; "$t/ld" --library-path "$t" "$t/git" status --porcelain; fi`;
+
+const gitSeen = ({ head, status, tools }) => `ref: refs/heads/feature\n${head}read-only\n${tools ? head + status : ""}`;
 
 test("project jobs capture receipts, actual files, binary logs and network selection", { skip: needsFederationBuild }, async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-project-"));
@@ -54,6 +107,30 @@ test("project jobs capture receipts, actual files, binary logs and network selec
   assert.equal(JSON.parse((await cli("ps", "--json")).stdout)[0].exitCode, 7);
 });
 
+test("a linked worktree's Git directories reach local guests read-only where its .git file names them", { skip: needsFederationBuild }, async t => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "fabric-worktree-")));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const fixture = await linkedWorktree(base);
+  const common = join(fixture.repo, ".git");
+  const cli = (...args) => execute(process.execPath, [mainModule, ...args], {
+    cwd: fixture.linked, env: { ...process.env, FABRIC_HOME: join(base, "home") }, signal: t.signal,
+  });
+  const plan = JSON.parse((await cli("run", "--dry-run", "--json", "--preset", "portable", "--project", ".", "true")).stdout);
+  assert.deepEqual(plan.files, [{ source: fixture.linked, at: "/workspace", mode: "rw" }, { source: common, at: common, mode: "ro" }]);
+  t.diagnostic(fixture.tools ? "the guest runs the host's Git" : "no ARM64 Linux Git to run in the guest; checking the paths Git reads");
+  for (const placement of [["--preset", "portable"], ...(native.available ? [["--local"]] : [])]) {
+    const { stdout, stderr } = await cli("run", ...placement, ...size, "--project", ".", "sh", "-ec", gitProbe);
+    assert.equal(stdout, gitSeen(fixture));
+    assert.ok(stderr.includes(`Git directory ${common} mounted read-only at ${common}`));
+  }
+  assert.equal(git(fixture.linked, "status", "--porcelain"), fixture.status);
+  await assert.rejects(readFile(join(common, "probe")), { code: "ENOENT" });
+
+  await writeFile(join(common, "worktrees", "linked", "commondir"), "/dev\n");
+  await assert.rejects(cli("run", "--dry-run", "--project", ".", "true"),
+    error => error.code === 2 && /Git directory \/dev overlaps a path the guest reserves\. Use fabric dev/.test(error.stderr));
+});
+
 test("opted-in fleet, Span and named commands see only the network they requested", {
   skip: unixSocketUnavailable || needsFederationBuild,
 }, async t => {
@@ -89,6 +166,34 @@ test("opted-in fleet, Span and named commands see only the network they requeste
   }
   const isolated = await fleet.run(["run", "--on", "fleet-2", "--no-project", ...size, "sh", "-ec", probe]);
   assert.equal(isolated.stdout.trim(), "lo");
+});
+
+test("a linked worktree's Git directories reach fleet guests and span members read-only, then retire", {
+  skip: unixSocketUnavailable || needsFederationBuild,
+}, async t => {
+  await using fleet = await startLoopbackFleet(t.signal);
+  await fleet.join("fleet-2");
+  const fixture = await linkedWorktree(fleet.directory);
+  const common = join(fixture.repo, ".git");
+  const run = (...args) => fleet.run(["run", "--project", fixture.linked, ...size, ...args]);
+  const named = await run("--on", "fleet-2", "sh", "-ec", gitProbe);
+  assert.equal(named.stdout, gitSeen(fixture));
+  const [job] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  assert.equal(job.receipt.provider.name, "fleet-2");
+  assert.deepEqual(job.receipt.mounts.map(mount => [mount.at, mount.mode]).sort(), [[common, "ro"], ["/workspace", "rw"]]);
+  await assert.rejects(fleet.run(["unshare", `project-${job.id}-git0`]), /No export/);
+
+  // A relative .git file names the same place in every guest, whatever the host path. A span member that runs a
+  // placed process reads the Git directory too.
+  await writeFile(join(fixture.linked, ".git"), "gitdir: ../repo/.git/worktrees/linked\n");
+  const span = await run("--distributed", "sh", "-ec",
+    'FABRIC_SPAN=local cat /repo/.git/worktrees/linked/HEAD; FABRIC_SPAN=remote /bin/cat /repo/.git/refs/heads/feature </dev/null');
+  assert.equal(span.stdout, "ref: refs/heads/feature\n" + fixture.head);
+  const [distributed] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  assert.equal(distributed.state, "succeeded");
+  assert.equal(distributed.distribution.successfulRemoteProcesses, 1);
+  await assert.rejects(fleet.run(["unshare", `project-${distributed.id}-git0`]), /No export/);
+  await assert.rejects(readFile(join(common, "probe")), { code: "ENOENT" });
 });
 
 test("project exports reach the requested provider and span, then retire", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {
