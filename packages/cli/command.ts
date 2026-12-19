@@ -288,7 +288,7 @@ async function withJobSignals(execute: (signal: AbortSignal) => Promise<number>)
 }
 
 async function doctor() {
-  const [{ checkNative, prepareWasm }, { installed, location, nativeImageArch, nodeAssetBase }] =
+  const [{ checkNative, prepareWasm }, { installed, location, nativeImageArch, nodeAssetBase, bundledMac }] =
     await Promise.all([import("./src/local.ts"), import("./src/build-dir.ts")]);
   process.stdout.write(`Node.js ${process.version}\n${location}\n`);
   const [native, wasm] = await Promise.allSettled([checkNative(), prepareWasm()]);
@@ -316,7 +316,7 @@ async function doctor() {
     process.stdout.write(`Transport ${describeTransportLink(link.address, { ...link, ...(roce && { roce }) })}\n`);
   }
   if (!helper) process.stdout.write(`RoCEv2 unavailable. ${reason}. Fleet roots and mounts use pinned TLS.\n`);
-  if (installed && !native.value.available) {
+  if (installed && !bundledMac && !native.value.available) {
     const image = `build/native-vm/${nativeImageArch}`;
     process.stdout.write(process.platform === "darwin"
       ? "native-vm needs the unkernel-vz helper and a Linux image, which this package does not ship. " +

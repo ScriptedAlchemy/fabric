@@ -20,9 +20,10 @@ and the last command prints `Linux aarch64`. To install into one project, drop
 `-g` and run `npx fabric`. The preview job signs `SHA256SUMS` for the eight
 package tarballs. [Check a canary](../RELEASING.md#commit-previews).
 
-The canary ships the Wasm kernels and boots the portable guest on macOS and
-Linux. Native VM images, the macOS virtualization helper and the optional Linux
-RoCEv2 binaries are built on each host. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package).
+Current previews include the native guest and virtualization helper for Apple
+Silicon. On macOS 13 or newer, use the npm command above with a current preview
+SHA and look for `native-vm (native) ready via vz` in `fabric doctor`. The older
+example SHA demonstrates portable mode. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package).
 
 ### Managed installation
 
@@ -72,7 +73,7 @@ When the SSH target needs Fabric, `add` installs from the installed release dire
 For a global installation, repeat the npm command with the new commit SHA.
 For a managed installation created by the canary installer, run
 `fabric update --preview "$COMMIT"`. The installed script stages the new
-packages, checks all eight versions, rebuilds native support if present and
+packages, checks all eight versions, validates native support if requested and
 runs `fabric doctor`. A failed check leaves the current command in place.
 
 The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. Update each host separately. If a provider runs from that installation, wait for its jobs to finish before restarting the service. Check `fabric status` before moving to the next host. Source checkouts and npm installs use their original installation method.
@@ -110,15 +111,30 @@ Run `fabric status` on both machines. Check that the SSH account uses the same `
 
 ## Enable native project images
 
-The portable installation runs the stock Linux guest in Wasm and is the default. Docker project images and custom root archives need a native VM. A global npm install ships no native VM image. The managed installer builds the native VM image and, on Apple Silicon, the signed virtualization helper from the `setup/` sources in `@fabric/cli`. The Mac build requires macOS 13 or later, the Xcode Command Line Tools and Go 1.26 or later.
+Project images and custom root archives need a native VM. On Apple Silicon with
+macOS 13 or newer, install a current preview with npm. No Go, Xcode or Docker
+installation is needed. Verify the native guest with
+
+```sh
+fabric doctor
+fabric run --preset local --no-project -- uname -sm
+```
+
+For a managed install that requires native support, run
 
 ```sh
 sh packages/cli/install.sh --preview "$COMMIT" --native
 ```
 
-For an offline Mac install, cache the helper’s dependencies while connected. Run `go -C native/vz/network mod download` from a checkout of the same commit, using the same account and Go module cache as the installer. Set `npm_config_offline=true` during installation to prevent npm and the Go helper build from downloading dependencies. You also need a prebuilt VM image from that checkout or the inputs for the Docker build.
+The installer checks the bundled ARM64 image against the packaged sources and
+verifies the Mac helper. Linux needs QEMU and access to KVM. A missing image
+requires Docker to build it. The Linux RoCEv2 helper and peer addon are optional.
 
-For an offline release directory, run `sh packages/cli/install.sh --native --release ./release`. To use a trusted checkout instead of the packaged setup tree, pass `--native-from /path/to/checkout`. The checkout's commit must match the installed release commit. The installer reuses an image in the checkout's `build/native-vm/` directory after comparing the manifest's source hashes with the checkout. Keep that checkout in place. If the hashes differ, rebuild the image using the command in the error and retry. When no image is present, the installer builds one into the private installation with Docker. On ARM64 macOS the installer builds and signs the helper and reuses the Span assets shipped with the release. Linux needs QEMU and access to KVM. The installer builds no RoCEv2 helper or peer addon on Linux. The launcher and service use the selected image, and the installer checks native availability with `fabric doctor`. Set up native support on each host that will run project images. Automatic installation over SSH supplies the portable runtime. [Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
+Local tarballs without release artifacts and older previews can build from source.
+Use `--native-from /path/to/checkout` to select a matching checkout and keep it
+in place. A source build of the Mac helper needs the Xcode Command Line Tools,
+Go 1.26 or later and access to the modules in `native/vz/network/go.mod`.
+[Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
 
 ## Existing installations
 

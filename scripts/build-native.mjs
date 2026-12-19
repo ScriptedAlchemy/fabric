@@ -24,9 +24,19 @@ const peerSanitizer = vzOnly ? undefined : process.env.FABRIC_PEER_SANITIZER;
 if (peerSanitizer !== undefined && !["address,undefined", "thread"].includes(peerSanitizer)) {
   throw new Error("FABRIC_PEER_SANITIZER must be address,undefined or thread");
 }
-if (!existsSync(join(dist, "node/mf-manifest.json"))) {
+if (!vzOnly && !existsSync(join(dist, "node/mf-manifest.json"))) {
   if (whenBuilt) process.exit(0);
   throw new Error(`Build the federation remote into ${dist} first`);
+}
+// Managed updates run the previous installer's --vz-only step against the new package.
+if (vzOnly && dist === resolve(root, "../remote") && existsSync(manifestPath)) {
+  const helper = join(out, "unkernel-vz");
+  const record = JSON.parse(readFileSync(manifestPath, "utf8"))[key]?.["unkernel-vz"];
+  if (record?.file !== "unkernel-vz" || record.sha256 !== createHash("sha256").update(readFileSync(helper)).digest("hex")) {
+    throw new Error("Invalid packaged unkernel-vz helper");
+  }
+  execFileSync("codesign", ["--verify", "--strict", helper], { stdio: "inherit" });
+  process.exit(0);
 }
 if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-span.mjs"), dist], { stdio: "inherit" });
 if (!vzOnly) execFileSync(process.execPath, [join(root, "scripts/build-bazel.mjs"), dist], { stdio: "inherit" });

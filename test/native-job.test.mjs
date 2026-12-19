@@ -1099,6 +1099,24 @@ test("a running native guest sees host mount edits within 1.5 seconds", {
   t.diagnostic(`${probe.hypervisor}: observed host changes in ${elapsed.toFixed(1)} ms`);
 });
 
+vm("concurrent 9P reads keep the live export connected across empty virtio buffers", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-export-read-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const files = [65510, 65536, 262144].map((size, i) => Buffer.alloc(size, i + 1));
+  await Promise.all(files.map((data, i) => writeFile(join(directory, String(i)), data)));
+  await writeFile(join(directory, "sums"), files.map((data, i) => digest(data) + "  " + i + "\n").join(""));
+  const result = await runNativeJob("sh", ["-ec", `
+cd /workspace
+for reader in 1 2 3 4; do
+  (for pass in 1 2 3 4; do sha256sum -c sums >/dev/null || exit 1; done; echo done) &
+done
+wait
+sha256sum -c sums >/dev/null
+`], { cpus: 2, memoryMiB: 256, exportMounts: [{ fs: nodeFs(directory), guest: "/workspace" }], signal: t.signal });
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.equal(result.stdout.toString(), "done\n".repeat(4), result.stderr.toString());
+});
+
 vm("a one-vCPU guest starts a command that lives on its export mount", async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-export-exec-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

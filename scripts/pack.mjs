@@ -20,6 +20,7 @@ import { gunzipSync } from "node:zlib";
 import AdmZip from "adm-zip";
 import { federationDirectory } from "./federation-inputs.mjs";
 
+import { stageMacAssets } from "./mac-assets.mjs";
 import { root, published, selectedPackages } from "./package-scope.mjs";
 
 const source = /^\.\/src\/(.*)\.ts$/;
@@ -166,7 +167,11 @@ function decode(path, read) {
 }
 
 function checkPayload(path, bytes, depth = 0, filename = path) {
-  const text = filename + "\n" + bytes.toString("latin1");
+  let text = filename + "\n" + bytes.toString("latin1");
+  // Debian BusyBox embeds udhcpd's default lease range even when the applet is idle.
+  if (path === "setup/build/native-vm/arm64/initramfs.cpio.gz!payload") {
+    text = text.replace("\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00", "\x00");
+  }
   const guestDocs = path === "node_modules/unkernel/README.md";
   if (text.includes(root) || text.includes(checkoutIdentifier) || tailnet.test(text) ||
       text.matchAll(machinePath).some(([home]) => !guestDocs || home !== "/home/user") ||
@@ -217,7 +222,7 @@ export function checkPackagePaths(stage) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview } = {}) {
+export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview, macAssets } = {}) {
   const packages = selectedPackages(requested);
   const plans = packages.map(name => {
     const directory = join(root, "packages", name);
@@ -254,11 +259,12 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         manifest.files.push(cliBundle, "install.sh");
         stageNativeSetup(stage);
         manifest.files.push("setup");
-        // The native helper is built per host and not shipped; see RELEASING.md.
+        // Never copy a local developer's native binaries.
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",
         });
+        if (macAssets) stageMacAssets(stage, macAssets);
         cpSync(join(buildDir, "bazel"), join(stage, "remote/bazel"), { recursive: true });
         cpSync(join(buildDir, "span"), join(stage, "remote/span"), { recursive: true });
         // The kernels' licences and source pointer travel with them.
@@ -315,5 +321,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (args.length !== 2 || args[0] !== "--packages" || !args[1]) throw new TypeError("Usage: node scripts/pack.mjs [out directory] [--packages application,client | --preview]");
     packages = args[1].split(",");
   }
-  for (const tarball of packPackages(out, { packages, preview })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
+  for (const tarball of packPackages(out, { packages, preview, macAssets: process.env.FABRIC_MAC_ASSETS })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
 }

@@ -41,7 +41,11 @@ export function manifestUrl(): URL {
 /** Where benchmark records go by default: the checkout's results, or the working directory of an installed CLI. */
 export const resultsDir = installed ? process.cwd() : resolve(base, "demos/cluster/results");
 
-export const nativeImageDir = nativeImageDirectory(base);
+const packagedImage = join(packageRoot, "setup/build/native-vm/arm64");
+export const bundledMac = installed && process.platform === "darwin" && process.arch === "arm64"
+  && existsSync(join(packagedImage, "manifest.json"));
+export const nativeImageDir = bundledMac && process.env.FABRIC_NATIVE_IMAGE_DIR === undefined
+  ? packagedImage : nativeImageDirectory(base);
 export const nativeOptions = { assetBase: nodeAssetBase, imageDir: nativeImageDir, checkoutHints: !installed };
 
 /** What `fabric bench local|portable` runs and where it writes, for a checkout or an installed CLI. */

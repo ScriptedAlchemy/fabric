@@ -46,7 +46,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
         ...(workspaces ? [{ kind: "process", cost: "host-user", user: "fixture" }] : [])], unavailable: [],
       ...(allowGuestNetwork && { directNetworking: true }),
       ...(allowGuestNetwork && nativeDirectNetwork === false && guestBackends.some(b => b.kind === "native-vm") &&
-        { nativeNetworkRefusal: nativeDirectNetworkReason ?? "No native NAT" }),
+        { nativeNetworkRefusal: nativeDirectNetworkReason ?? "Direct networking unavailable" }),
       limits: { cores: config.maxCpus, capacitySlots: config.concurrency,
         maxGuestMemoryMiB: Math.min(config.maxMemoryMiB, budget), maxSeconds: config.maxSeconds },
     }),

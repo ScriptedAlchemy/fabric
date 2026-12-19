@@ -40,7 +40,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json"]) {
     assert.ok(paths.has(file), file);
   }
-  assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "the native helper is not shipped");
+  assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "local packs exclude the build host helper");
   for (const file of [
     "scripts/build-native-vm-image.sh", "scripts/build-native.mjs", "scripts/native-image-check.mjs",
     "native/vz/unkernel-vz.swift", "native/vz/unkernel-vz.entitlements", "native/vm-image/Dockerfile",
