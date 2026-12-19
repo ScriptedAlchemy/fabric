@@ -190,14 +190,19 @@ func (n network) forward(ctx context.Context, s *stack.Stack) {
 		}
 		// A reset must interrupt both pumps even when one is blocked
 		// writing to the host and the other is waiting for a reply.
+		// gVisor also raises EventErr when an orderly close reaches
+		// TIME-WAIT or CLOSED, so only the error state counts.
 		flow, cancel := context.WithCancel(ctx)
 		defer cancel()
-		reset := waiter.NewFunctionEntry(waiter.EventErr, func(waiter.EventMask) { cancel() })
+		failed := func() {
+			if tcp.EndpointState(ep.State()) == tcp.StateError {
+				cancel()
+			}
+		}
+		reset := waiter.NewFunctionEntry(waiter.EventErr, func(waiter.EventMask) { failed() })
 		q.EventRegister(&reset)
 		defer q.EventUnregister(&reset)
-		if ep.Readiness(waiter.EventErr) != 0 {
-			cancel()
-		}
+		failed()
 		relayTCP(flow, conn, host, ep.Abort)
 	})
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, streams.HandlePacket)
