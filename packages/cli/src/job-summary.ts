@@ -124,6 +124,17 @@ export function jobHighlights(job: Job): string[] {
   return lines;
 }
 
+/** The last line of every run: the guest exit status, or the state of a job that has none, then where it ran and how to see more. */
+export function exitLine(job: Job) {
+  const outcome = job.exitCode === undefined ? job.state
+    : job.state === "failed" && job.exitCode === 0 ? "exit 0 · failed" : `exit ${job.exitCode}`;
+  const backends = [...new Set((job.resources ?? []).flatMap(host => host.backend ?? []))];
+  const seconds = ((job.finished ?? Date.now()) - job.started) / 1000;
+  return [`fabric: ${outcome}`, [job.placement, ...backends].join(" "),
+    ...job.distribution ? [`processes on ${job.distribution.usedProviders} of ${job.distribution.providers} providers`] : [],
+    `${seconds.toFixed(1)} s`, `fabric explain ${job.id.slice(0, 8)}`].join(" · ");
+}
+
 // Resolver errors from curl, wget, cargo, npm, pip, Go, Node, git and the C library.
 const nameResolutionFailure = new RegExp([
   "unknown host", "could not resolve host", "couldn't resolve host", "temporary failure in name resolution",

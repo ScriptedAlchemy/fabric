@@ -28,6 +28,7 @@ import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { busyboxRoot, cpioFile } from "./root-tar.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
 import { guestArchitecture } from "@fabric/contract";
+import { jobReceipt } from "./job-receipt.mjs";
 
 
 
@@ -308,7 +309,7 @@ test("installed fabric share under --allow OTHER serves the exporter too, in a b
   await mkdir(otherWork);
   const exporter = await membership.up("a", { work });
   const other = await membership.join("a", "b", { work: otherWork });
-  const receipt = text => JSON.parse(text.match(/^fabric: receipt (.+)$/m)[1]);
+  const receipt = text => jobReceipt(membership.home("a"), text);
   const native = await checkNative();
   const guest = await membership.call("a", "run", "--no-project", "--preset", "fleet", "--", "uname", "-s");
   assert.equal(guest.stdout, "Linux\n");

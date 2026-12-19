@@ -1060,6 +1060,27 @@ async function installedFabric(t, home, origin, access, onRequest) {
     const [code] = await once(child, "close");
     return { code, stdout, stderr };
   };
+  /** Runs the CLI with descriptor 3 open for --report-fd 3. */
+  call.reports = async (...args) => {
+    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000,
+      stdio: ["ignore", "pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "", reports = "";
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.stdio[3].on("data", chunk => { reports += chunk; });
+    const [code] = await once(child, "close");
+    return { code, stdout, stderr, reports };
+  };
+  /** Runs the CLI with its stdout reader already gone, as in fabric run ... | head -0. */
+  call.closedStdout = async (...args) => {
+    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000,
+      stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    const [code] = await once(child, "close");
+    return { code, stderr };
+  };
   return call;
 }
 
@@ -1264,7 +1285,10 @@ test("a failed isolated job whose output shows a resolver error says to rerun wi
   const offline = await call("run", "--on", "seed", "--no-project", "--", "fixture", "offline");
   assert.equal(offline.code, 101, offline.stderr);
   assert.match(offline.stderr, /Unknown host: static\.crates\.io/);
-  assert.equal(offline.stderr.trimEnd().split("\n").at(-1), `fabric: ${hint}`);
+  // The hint ends what went wrong, and the exit line still closes the run.
+  const lines = offline.stderr.trimEnd().split("\n");
+  assert.equal(lines.at(-2), `fabric: ${hint}`);
+  assert.match(lines.at(-1), /^fabric: exit 101 · /);
   const [job] = JSON.parse((await call("ps", "--json")).stdout);
   const explained = (await call("explain", job.id)).stdout;
   assert.match(explained, /Network: isolated/);
@@ -1319,10 +1343,36 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   const run = await call("run", "--no-project", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);
   assert.equal(run.stdout, "guest fixture");
-  assert.match(run.stderr, /^fabric: job [a-f0-9-]+ · guest · no automatic project mount\n/);
-  const receipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(run.stderr)?.[1] ?? assert.fail(run.stderr));
+  const [, id] = /^fabric: job ([a-f0-9-]+) · guest · no automatic project mount\n/.exec(run.stderr) ?? assert.fail(run.stderr);
+  // Without a terminal the run still ends with one line for people and agents, and the JSON receipt stays off stderr.
+  assert.match(run.stderr, new RegExp(`\\nfabric: exit 7 · seed wasm · \\d+\\.\\d s · fabric explain ${id.slice(0, 8)}\\n$`));
+  assert.doesNotMatch(run.stderr, /fabric: receipt/);
+  const receipt = JSON.parse((await call("inspect", id, "--json")).stdout).receipt;
   assert.equal(receipt.provider.id, seed.address.id);
   assert.equal(receipt.backend.kind, "wasm");
+
+  // --report-fd takes the run's reports, the JSON receipt and the exit line, and leaves stderr to the guest.
+  const reported = await call.reports("run", "--no-project", "--preset", "fleet", "--report-fd", "3", "--", "fixture", "output");
+  assert.equal(reported.code, 0, reported.reports);
+  assert.equal(reported.stdout, "guest first\n\nguest last");
+  assert.equal(reported.stderr, "guest diagnostic\ncontinued\n");
+  const reportedReceipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(reported.reports)?.[1] ?? assert.fail(reported.reports));
+  assert.equal(reportedReceipt.provider.id, seed.address.id);
+  assert.match(reported.reports, /\nfabric: exit 0 · seed wasm · \d+\.\d s · fabric explain [a-f0-9]{8}\n$/);
+
+  // A reader that exits early, as head does, stops only the local copy. The job finishes and its log keeps the output.
+  const headless = await call.closedStdout("run", "--no-project", "--preset", "fleet", "--", "fixture", "output");
+  assert.equal(headless.code, 0, headless.stderr);
+  assert.doesNotMatch(headless.stderr, /EPIPE|Error/);
+  const [, headlessId] = /^fabric: job ([a-f0-9-]+) /.exec(headless.stderr) ?? assert.fail(headless.stderr);
+  assert.match(headless.stderr, new RegExp(`\\nfabric: exit 0 · seed wasm · \\d+\\.\\d s · fabric explain ${headlessId.slice(0, 8)}\\n$`));
+  const kept = JSON.parse((await call("inspect", headlessId, "--json")).stdout);
+  assert.equal(kept.state, "succeeded");
+  assert.equal(kept.exitCode, 0);
+  assert.deepEqual(kept.readerClosed, ["stdout"]);
+  assert.equal(kept.problem, undefined);
+  assert.equal((await call("logs", headlessId)).stdout, "guest first\n\nguest lastguest diagnostic\ncontinued\n");
+  assert.match((await call("explain", headlessId)).stdout, /The local reader of stdout closed\. The job kept running/);
 
   const previous = [...seed.runs];
   await writeFile(path, 'echo fixture\n{"command":"fixture","command":"duplicate"}\n');

@@ -61,7 +61,7 @@ if (verb === "up" || verb === "share") {
       transfers: [{ kind: "job", links: [{ sender: "10.0.0.1", receiver: "10.0.0.2" }] }] }] };
   }
   console.log("fixture probe ran");
-  console.error("fabric: receipt " + JSON.stringify(receipt));
+  writeFileSync(Number(value("--report-fd")), "fabric: receipt " + JSON.stringify(receipt) + "\\n");
 }
 `);
     const probes = join(root, "probes");

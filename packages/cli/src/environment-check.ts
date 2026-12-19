@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { guestArchitecture } from "@fabric/contract";
@@ -17,6 +16,7 @@ import { compare, parseExpectation, preflight, sourceIdentity, verificationRepor
 import type { SourceIdentity } from "./check-inputs.ts";
 import { freezeWorkspace, parseOutputs, publishOutputs } from "./frozen-check.ts";
 import { writeOutput } from "./output.ts";
+import { runReporter } from "./run.ts";
 import { withdrawExport } from "./share.ts";
 import { duration, environmentUsage, guestAdmissionMs, reportDescriptor, UsageError } from "./usage.ts";
 
@@ -122,22 +122,25 @@ export async function checkEnvironment(directory: string, args: string[], signal
   const size = { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) };
   const deadlineMs = deadline ?? guestAdmissionMs(!!record.image);
   using store = await history();
-  return await store.track({
+  const reports = runReporter(reportFd);
+  return await reports.finish(store, signal, store.track({
     mode: "fleet", program: basename(program), placement: target ?? members?.join(", ") ?? "fleet",
     workload: createHash("sha256").update(JSON.stringify([record.id, program, argv, base, expect, before, ...frozen ? [outputs] : []])).digest("hex"), network, requested: size,
     reason: frozen ? `Check ${name} in a native guest on a private copy of the workspace taken before it starts.`
       : `Check ${name} in a native guest. Reads see the workspace and writes stay on the guest's work disk.`,
   }, signal, async job => {
-    const report = (line: string) => { writeSync(reportFd, line + "\n"); };
+    reports.started(job);
+    const { report } = reports;
     report(`fabric: job ${job.id} · checking ${name} · ${frozen ? "frozen copy" : "private writes, live reads"}`);
     const write = (stream: NodeJS.WriteStream) => (bytes: Uint8Array) => {
       job.output(bytes);
+      if (stream === process.stderr) reports.stderr(bytes);
       return writeOutput(stream, bytes, job.signal);
     };
     // A root image runs on one instruction set: the required one, the pinned provider's, or ARM64 among several.
     const architecture = record.image && (needs?.architecture ?? (target ? undefined : guestArchitecture("arm64")));
-    const io = { signal: job.signal, stdout: write(process.stdout), stderr: write(process.stderr), report };
-    const placement = { compact: reportFd === 2 && !!process.stderr.isTTY, mounts: [], deadlineMs, target, distributed: false,
+    const io = { signal: job.signal, stdout: write(process.stdout), stderr: write(process.stderr), report, ...(reports.receipt && { receipt: reports.receipt }) };
+    const placement = { mounts: [], deadlineMs, target, distributed: false,
       ...(members && { members }), stdin: false, job };
     if (before === undefined) {
       const home = fabricHome();
@@ -201,5 +204,5 @@ export async function checkEnvironment(directory: string, args: string[], signal
     job.update({ verification });
     if (verification.status !== "verified") throw new Error(verificationReport(name, verification));
     return status;
-  });
+  }));
 }
