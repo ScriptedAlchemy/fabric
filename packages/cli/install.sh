@@ -253,7 +253,8 @@ fi
 exec "$base/runtime/bin/node" "$base/app/node_modules/@fabric/cli/dist/cli/main.mjs" "$@"
 LAUNCH
 chmod 755 "$install_dir/fabric"
-if ! "$runtime" "$install_dir/app/node_modules/@fabric/cli/dist/cli/main.mjs" doctor > "$scratch/doctor"; then
+# Check this installation, not a checkout build the caller's environment names.
+if ! (unset UNKERNEL_BUILD_DIR; "$runtime" "$install_dir/app/node_modules/@fabric/cli/dist/cli/main.mjs" doctor) > "$scratch/doctor"; then
   cat "$scratch/doctor" >&2
   fail "The installed runtime did not pass fabric doctor."
 fi

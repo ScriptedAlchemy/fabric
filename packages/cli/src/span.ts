@@ -13,6 +13,7 @@ import { maxGrantTtlMs } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { describe, openFleet, prepareFleetGuest, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
+import { assertMembersBoot } from "./placement.ts";
 import type { GuestRequest } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments } from "./run.ts";
@@ -302,6 +303,7 @@ export async function spanCommand(args: string[], help: () => void) {
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
     const selected = selectDirectNetworkingProviders(initial, network, true,
       values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members", pinnedBackend === "native-vm");
+    assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots);
     const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
