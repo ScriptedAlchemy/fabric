@@ -96,7 +96,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(selected, pinned, agent);
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, spanGuest(request, selected, !!fleet.root),
-      { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned },
+      { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned, deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {
       const members = await span.ready();

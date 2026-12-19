@@ -12,6 +12,7 @@ import { PeerSessions } from "@fabric/peer";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./enrollment.ts";
 import { machineStatus } from "./status.ts";
+import { namedReadyProvider } from "./provider-names.ts";
 
 /** Resolve a current enrolled provider by name or ID and adopt only a caller-pinned release. */
 export async function adoptFrom(gate: FabricRemoteGate, from: string, digest: string,
@@ -25,12 +26,7 @@ export async function adoptFrom(gate: FabricRemoteGate, from: string, digest: st
 type Membership = Awaited<ReturnType<typeof discoverMembership>>;
 
 export function namedProvider({ registry }: Membership, from: string) {
-  const matches = registry.list().map(machineStatus).filter(machine => machine.name === from || machine.id === from);
-  const machine = matches[0];
-  if (!machine) throw new Error(`No ready provider named ${JSON.stringify(from)}. Check fabric status or use the provider ID.`);
-  if (matches.length > 1) throw new Error(`Multiple providers match ${JSON.stringify(from)}. Use a provider ID from fabric status --json.`);
-  if (machine.state !== "ready") throw new Error(`Provider ${machine.id} is unreachable. ${machine.why} ${machine.fix ?? "Check fabric status."}`);
-  return machine;
+  return machineStatus(namedReadyProvider(registry.list(), from));
 }
 
 async function outboundPeer({ registry, self }: Membership, provider: ProviderId, home: string, signal?: AbortSignal) {

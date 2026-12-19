@@ -28,6 +28,7 @@ import { duration, guestAdmissionMs, UsageError } from "./usage.ts";
 import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
 import { assertMembersBoot, eligibleMembers, memberBootRefusal, spanMemberSize } from "./placement.ts";
+import { ProviderNames } from "./provider-names.ts";
 import type { VitestRun } from "./vitest-run.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
@@ -129,6 +130,7 @@ interface FleetGuestOptions {
   backend?: GuestJob["backend"];
   requiredArchitecture?: GuestArchitecture;
   onRootTransfer?: FleetRootTransfer;
+  onRootStaging?: (provider: string) => void;
   onEvent?: (event: JobEvent) => void | Promise<void>;
   onStdin?: GuestIo["onStdin"];
   span?: import("@fabric/contract/span").SpanJob;
@@ -269,7 +271,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), provider, providers, backend, requiredArchitecture, onRootTransfer, onEvent, onStdin, onSettled, span }:
+    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), provider, providers, backend, requiredArchitecture, onRootTransfer, onRootStaging, onEvent, onStdin, onSettled, span }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
@@ -289,7 +291,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
         ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
         ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
         ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
-        ...(onRootTransfer && { onRootTransfer }),
+        ...(onRootTransfer && { onRootTransfer }), ...(onRootStaging && { onRootStaging }),
         ...(onEvent && { onEvent }), ...(onStdin && { onStdin }), ...(onSettled && { onSettled }),
       });
     })();
@@ -437,6 +439,8 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   const pinned = target ? selected![0]!.capabilities.id : undefined;
+  const names = new ProviderNames(selected);
+  if (pinned) tracking.update({ placement: names.name(pinned) });
   if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
   if (distributed && !members && fleet.root) {
@@ -499,8 +503,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
     if (event.type === "accepted") {
-      const provider = fleet.pool.registry.list().find(view => view.capabilities?.id === event.provider);
-      tracking.update({ placement: provider?.capabilities?.name ?? event.provider, state: "admitted" });
+      tracking.update({ placement: names.name(event.provider, fleet.pool.registry.list()), state: "admitted" });
     }
     if (event.type === "booted") tracking.update({ state: "running" });
     if (event.type !== "output") return;
@@ -514,7 +517,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking.update({
     ...(refusals.length && { refusals }),
-    ...(job.provider && { placement: job.provider.name }),
+    ...(job.provider && { placement: names.remember(job.provider).name(job.provider.id) }),
     ...(outcome.status !== "done" && { state: outcome.status, problem }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {
