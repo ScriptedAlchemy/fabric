@@ -131,6 +131,99 @@ func TestScaleSetDemandAndPartialAcquisition(t *testing.T) {
 	}
 }
 
+func TestScaleSetServesFreshDemandDuringUncertainHold(t *testing.T) {
+	p := (config{}).pools()[1]
+	p.setID = 4
+	f := newFakeScaleSet(p)
+	dir := t.TempDir()
+	m := marker{Name: p.label + "-aaaaaaaaaaaaaaaaaaaaaaaa", Phase: "dispatch", FabricID: fabricTestID,
+		SetID: p.setID, RunnerID: 7, At: f.now}
+	if err := writePrivate(filepath.Join(dir, "x64-1.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	f.units["x64-1"] = unit{failed: true, changed: 1}
+	f.inspect = fabricJob{ID: m.FabricID, State: "unknown", Finished: f.now.UnixMilli()}
+	f.set.Statistics.TotalAssignedJobs = 1
+	s := f.scaler(p, dir)
+	scaleOK(t, s, jobAvailable(123))
+	if len(f.starts) != 0 || len(f.acquisitions) != 0 || f.max != 1 || s.readReady().free != 0 {
+		t.Fatalf("cooldown: acquired %v, started %v, max %d, free %d", f.acquisitions, f.starts, f.max, s.readReady().free)
+	}
+
+	f.now = f.now.Add(10 * time.Minute)
+	f.set.Statistics.TotalAssignedJobs = 0
+	f.capacity = 1
+	scaleOK(t, s, nil)
+	if s.readReady().free != 0 {
+		t.Fatalf("held dispatch left %d free with one offered unit", s.readReady().free)
+	}
+	f.capacity = 2
+	scaleOK(t, s, nil)
+	f.partial = 1
+	message := jobAvailable(123)
+	scaleOK(t, s, message)
+	if !reflect.DeepEqual(f.acquisitions, [][]int64{{123}}) || !reflect.DeepEqual(f.starts, []string{"x64-2"}) || f.max != 1 || s.readReady().free != 0 {
+		t.Fatalf("fresh demand: acquired %v, started %v, max %d, free %d", f.acquisitions, f.starts, f.max, s.readReady().free)
+	}
+	scaleOK(t, s, message)
+	scaleOK(t, s, nil)
+	if len(f.acquisitions) != 1 || len(f.starts) != 1 || f.max != 1 || s.readReady().free != 0 {
+		t.Fatalf("repeated demand: acquired %v, started %v, max %d, free %d", f.acquisitions, f.starts, f.max, s.readReady().free)
+	}
+
+	f.now = m.At.Add(guestHold - time.Second)
+	scaleOK(t, s, nil)
+	if f.max != 1 || s.readReady().free != 0 {
+		t.Fatalf("before expiry: max %d, free %d", f.max, s.readReady().free)
+	}
+	f.now = f.now.Add(time.Second)
+	scaleOK(t, s, nil)
+	if len(f.starts) != 1 || f.max != 2 || s.readReady().free != 1 {
+		t.Fatalf("at expiry: started %v, max %d, free %d", f.starts, f.max, s.readReady().free)
+	}
+}
+
+func TestScaleSetForgetsClearedAssignment(t *testing.T) {
+	for _, changed := range []string{"marker", "activity", "session"} {
+		t.Run(changed, func(t *testing.T) {
+			p := (config{}).pools()[1]
+			p.setID = 4
+			f := newFakeScaleSet(p)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "x64-1.json")
+			m := marker{Name: p.label + "-aaaaaaaaaaaaaaaaaaaaaaaa", Phase: "dispatch", FabricID: fabricTestID,
+				SetID: p.setID, RunnerID: 7, At: f.now}
+			if err := writePrivate(path, m); err != nil {
+				t.Fatal(err)
+			}
+			s := f.scaler(p, dir)
+			scaleOK(t, s, nil)
+			if f.max != 1 || s.readReady().free != 1 {
+				t.Fatalf("cleared assignment: max %d, free %d", f.max, s.readReady().free)
+			}
+
+			f.set.Statistics.TotalAssignedJobs = 1
+			var msg *scaleset.RunnerScaleSetMessage
+			switch changed {
+			case "marker":
+				m.RunnerID++
+				if err := writePrivate(path, m); err != nil {
+					t.Fatal(err)
+				}
+			case "activity":
+				f.units["x64-1"] = unit{changed: 1}
+			case "session":
+				msg = &scaleset.RunnerScaleSetMessage{MessageID: listener.InitialMessageID, Statistics: f.set.Statistics}
+			}
+			scaleOK(t, s, msg)
+			scaleOK(t, s, nil)
+			if len(f.starts) != 0 || f.max != 2 || s.readReady().free != 1 {
+				t.Fatalf("uncertain assignment: started %v, max %d, free %d", f.starts, f.max, s.readReady().free)
+			}
+		})
+	}
+}
+
 func TestScaleSetReconnectChargesAnUncertainWorker(t *testing.T) {
 	p := testPool()
 	f := newFakeScaleSet(p)

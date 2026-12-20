@@ -71,6 +71,7 @@ type slotState struct {
 	name         string
 	occupied     bool
 	stillInOffer bool
+	heldDispatch *observation
 	retryAt      time.Time
 }
 
@@ -81,13 +82,15 @@ type placement struct {
 
 func planSlots(slots []slotState, free, assigned int, now time.Time) placement {
 	var available []string
-	occupied, stillInOffer := 0, 0
+	covered, stillInOffer := 0, 0
 	for _, slot := range slots {
 		if now.Before(slot.retryAt) {
 			free = 0
 		}
 		if slot.occupied {
-			occupied++
+			if slot.heldDispatch == nil || !slot.heldDispatch.assignmentCleared {
+				covered++
+			}
 			if slot.stillInOffer {
 				stillInOffer++
 			}
@@ -96,20 +99,22 @@ func planSlots(slots []slotState, free, assigned int, now time.Time) placement {
 		}
 	}
 	free = min(len(available), max(0, free-stillInOffer))
-	pending := max(0, assigned-occupied)
+	pending := max(0, assigned-covered)
 	return placement{
-		start: available[:min(free, pending)], max: occupied + free,
+		start: available[:min(free, pending)], max: covered + free,
 		free: max(0, free-pending),
 	}
 }
 
 type observation struct {
-	marker       marker
-	firstAbsent  time.Time
-	checked      bool
-	unitChange   time.Duration
-	failedUntil  time.Time
-	startPending time.Time
+	marker            marker
+	firstAbsent       time.Time
+	checked           bool
+	assignmentCleared bool
+	unitChange        time.Duration
+	failedChange      time.Duration
+	failedUntil       time.Time
+	startPending      time.Time
 }
 
 type poolRuntime struct {
@@ -158,12 +163,17 @@ func (s *scaler) slots(ctx context.Context) ([]slotState, error) {
 		}
 		if m != seen.marker {
 			seen.marker, seen.firstAbsent, seen.checked = m, time.Time{}, false
+			seen.assignmentCleared = false
 		}
 		if u.active {
 			seen.startPending, seen.firstAbsent = time.Time{}, time.Time{}
-		} else if u.failed && (seen.failedUntil.IsZero() || seen.unitChange != u.changed) {
-			seen.failedUntil, seen.unitChange = now.Add(retrySlotAfter), u.changed
+		} else if u.failed && (seen.failedUntil.IsZero() || seen.failedChange != u.changed) {
+			seen.failedUntil, seen.failedChange = now.Add(retrySlotAfter), u.changed
 		}
+		if u.active || seen.unitChange != u.changed {
+			seen.assignmentCleared = false
+		}
+		seen.unitChange = u.changed
 		slot := slotState{name: name, occupied: u.active || now.Before(seen.startPending), retryAt: seen.failedUntil}
 		if !slot.occupied && m.Phase == "dispatch" {
 			if seen.firstAbsent.IsZero() {
@@ -173,6 +183,9 @@ func (s *scaler) slots(ctx context.Context) ([]slotState, error) {
 				seen.checked = s.rt.inspect(ctx, m.FabricID).settled()
 			}
 			slot.occupied = !seen.checked && now.Before(seen.firstAbsent.Add(guestHold))
+			if slot.occupied {
+				slot.heldDispatch = seen
+			}
 		}
 		slot.stillInOffer = slot.occupied
 		if u.active && m.Phase == "dispatch" && m.FabricID != "" {
@@ -237,6 +250,13 @@ func (s *scaler) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMess
 			return placement{}, errors.New("assigned job count unavailable")
 		}
 		assigned := min(set.Statistics.TotalAssignedJobs, s.pool.limit)
+		if assigned == 0 || (msg != nil && msg.MessageID == listener.InitialMessageID) {
+			for _, slot := range slots {
+				if slot.heldDispatch != nil {
+					slot.heldDispatch.assignmentCleared = assigned == 0
+				}
+			}
+		}
 		return planSlots(slots, free, assigned, s.rt.now()), nil
 	}
 	plan, err := planAssigned()
@@ -264,7 +284,9 @@ func (s *scaler) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMess
 	}
 	s.max(plan.max)
 	for _, name := range plan.start {
-		s.seen[name].startPending = s.rt.now().Add(retrySlotAfter)
+		seen := s.seen[name]
+		seen.startPending = s.rt.now().Add(retrySlotAfter)
+		seen.assignmentCleared = false
 		if err := s.rt.start(ctx, name); err != nil {
 			return errors.New("worker activation was not confirmed")
 		}
