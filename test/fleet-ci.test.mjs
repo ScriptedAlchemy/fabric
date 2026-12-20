@@ -135,7 +135,7 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
   const now = 1_000_000;
   const internal = { internal: true };
   for (const input of [undefined, "broken", "null", "{}", snapshot(now - 180_000, 4, 2), snapshot(now + 1, 4, 2),
-    snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
+    snapshot(now, 5, 1), snapshot(now, 1, 3), snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
     JSON.stringify({ at: now, free: { [armLabel]: 1, unknown: 0 } }),
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2, unknown: 0 } }),
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2 }, extra: true })]) {
@@ -209,6 +209,8 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
   assert.deepEqual(run({}, fresh, "--smoke"), smoke);
   assert.deepEqual(run(main, fresh, "--smoke"), smoke);
   assert.deepEqual(run(internal, snapshot(0, 4, 2), "--smoke"), smoke);
+  assert.deepEqual(run(internal, snapshot(Date.now(), 1, 3), "--smoke"), smoke);
+  assert.deepEqual(run(internal, snapshot(Date.now(), 5, 1), "--smoke"), smoke);
   assert.deepEqual(run(internal, fresh), { fleet: hosted.fleet, helpers: hosted.helpers, checks: x64Label, kernel: hosted.warmKernel });
 });
 

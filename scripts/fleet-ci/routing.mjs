@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs";
 
 const armLabel = "fabric-jit-arm64";
 const x64Label = "fabric-jit-x64";
+const poolLimits = { [armLabel]: 4, [x64Label]: 2 };
 
 export function chooseRunners(snapshot, { internal, main, smoke = false }, now) {
   let capacity;
@@ -9,7 +10,10 @@ export function chooseRunners(snapshot, { internal, main, smoke = false }, now) 
   const { at, free } = capacity ?? {};
   const fresh = Number.isSafeInteger(at) && at >= 0 && at <= now && now - at < 180_000;
   const valid = fresh && Object.keys(capacity).length === 2 && free && Object.keys(free).length === 2
-    && [armLabel, x64Label].every(label => Number.isSafeInteger(free[label]) && free[label] >= 0);
+    && Object.entries(poolLimits).every(([label, limit]) => {
+      const count = free[label];
+      return Number.isSafeInteger(count) && count >= 0 && count <= limit;
+    });
   const slots = valid ? { ...free } : {};
   function take(...labels) {
     const label = labels.find(name => slots[name] > 0);
