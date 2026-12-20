@@ -1110,7 +1110,6 @@ test("environment startup refuses an incompatible pin or Span before publishing 
 async function installedFabric(t, home, origin, access, onRequest) {
   await enrolledControl(t, home, origin, access, onRequest);
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
-  // A fixture timer can turn the provider's exit into a CLI cancellation under load.
   const options = { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal };
   const execute = promisify(execFile);
   const call = (...args) => execute(process.execPath, [fabric, ...args], options)
