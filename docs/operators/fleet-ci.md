@@ -31,7 +31,7 @@ GitHub and package registries need outgoing traffic. On QEMU the new image block
 
 ## Provision a listener
 
-1. On a trusted machine of each architecture, build the [image](../../scripts/fleet-ci/Dockerfile) from a reviewed revision. Build Ubuntu 22.04 for glibc 2.35, with zstd and the pinned Node, Go and runner images. Transfer each image to the submitting machine with `docker save` and `docker load` if needed. Use separate tags. Record the local image ID and architecture **on the submitter**.
+1. On a trusted machine of each architecture, build the [image](../../scripts/fleet-ci/Dockerfile) from a reviewed revision. Use BuildKit so the target architecture selects the base image. x64 uses Ubuntu 26.04. ARM64 stays on Ubuntu 22.04 to build helpers for glibc 2.35. Both include zstd and the pinned Node, Go and runner images. Transfer each image to the submitting machine with `docker save` and `docker load` if needed. Use separate tags. Record the local image ID and architecture **on the submitter**.
 
    ```sh
    docker build -t fabric-ci:arm64 scripts/fleet-ci
