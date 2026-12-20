@@ -7,6 +7,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       libibverbs-dev librdmacm-dev openssl pkg-config procps python3 tar unzip util-linux xz-utils zlib1g zstd \
     && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
         fonts-liberation fonts-noto-color-emoji libasound2t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 \
         libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libwayland-client0 \
         libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2; \
@@ -17,10 +18,11 @@ COPY --from=go /usr/local/go /usr/local/go
 COPY --from=actions --chown=1001:1001 /home/runner/bin /home/runner/bin
 COPY --from=actions --chown=1001:1001 /home/runner/externals /home/runner/externals
 COPY --chmod=0755 start.sh listen.sh job-started.sh /opt/fabric-ci/
-COPY hook.mjs /opt/fabric-ci/
+COPY --chmod=0644 hook.mjs /opt/fabric-ci/
 ARG RUNNER_POLICY=fabric
 RUN test -n "$RUNNER_POLICY" && printf '%s\n' "$RUNNER_POLICY" > /opt/fabric-ci/policy
 ENV HOME=/home/runner PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /home/runner
 USER 1001:1001
-RUN node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+RUN printf 'int main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -static -x c - -o /tmp/arm64-check \
+    && rm /tmp/arm64-check && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag

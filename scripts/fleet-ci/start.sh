@@ -1,5 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+ulimit -n 65536
+tr -d '-' < /proc/sys/kernel/random/boot_id > /etc/machine-id
+chmod 0644 /etc/machine-id
 # QEMU places its DNS forwarder and host gateway on a directly connected /24.
 ip route add 10.0.2.3/32 dev eth0
 for range in 10.0.2.0/25 10.0.2.128/25 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do

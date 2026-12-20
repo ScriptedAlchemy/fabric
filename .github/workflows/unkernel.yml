@@ -55,13 +55,19 @@ jobs:
         working-directory: native/vz/network
         run: go test -race ./...
 
+      - name: Test the Fabric CI coordinator with the race detector
+        working-directory: scripts/fleet-ci/coordinator
+        env:
+          GOTOOLCHAIN: go1.27.4
+        run: go test -mod=readonly -race ./...
+
   fleet:
     needs: mac-helper
     if: >-
       ${{ !cancelled() && (
         (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
         ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
-    runs-on: ${{ github.event_name == 'pull_request' && (needs.mac-helper.outputs.fleet || 'ubuntu-24.04-arm') || 'fabric-fleet' }}
+    runs-on: ${{ needs.mac-helper.outputs.fleet || 'ubuntu-24.04-arm' }}
     timeout-minutes: 35
     steps:
       - name: Verify the disposable Linux runner
@@ -69,6 +75,8 @@ jobs:
         run: |
           test -x /opt/fabric-ci/listen.sh
           test "$(id -u)" != 0
+          test "$(ulimit -n)" -ge 65536
+          test "$(cat /etc/machine-id)" = "$(tr -d '-' < /proc/sys/kernel/random/boot_id)"
           grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
           test "$(findmnt -n -o FSTYPE -T "$GITHUB_WORKSPACE")" = ext4
           test ! -e /var/run/docker.sock
@@ -170,11 +178,11 @@ jobs:
         uses: ./.github/actions/pr-image
         with:
           variant: x86_64
-      - name: Recheck listener availability before smoke tests
+      - name: Recheck Fabric capacity before smoke tests
         id: route
         if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
         env:
-          FABRIC_RUNNERS: ${{ vars.FABRIC_IDLE_RUNNERS }}
+          FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: node scripts/fleet-ci/routing.mjs --smoke
 
@@ -283,8 +291,9 @@ jobs:
           ARM_READY: ${{ steps.arm.outputs.hit }}
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
-          FABRIC_RUNNERS: ${{ vars.FABRIC_IDLE_RUNNERS }}
+          FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+          MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         run: node scripts/fleet-ci/routing.mjs
 
   linux-helpers:

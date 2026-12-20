@@ -1,44 +1,53 @@
 import { appendFileSync } from "node:fs";
 
-import { knownLabels } from "./availability.mjs";
+const armLabel = "fabric-jit-arm64";
+const x64Label = "fabric-jit-x64";
 
-const labels = new Set(Object.values(knownLabels));
-
-export function chooseRunners(snapshot, internal, now, cache) {
-  let ready;
-  try { ready = JSON.parse(snapshot); } catch {}
-  const fresh = internal && Number.isSafeInteger(ready?.at) && ready.at <= now && now - ready.at < 180_000;
-  const valid = fresh && Array.isArray(ready.labels) && ready.labels.every(label => labels.has(label))
-    && new Set(ready.labels).size === ready.labels.length;
-  const available = label => valid && ready.labels.includes(label);
-  const arm = available(knownLabels.arm);
-  const portable = available(knownLabels.portable);
+export function chooseRunners(snapshot, { internal, main, smoke = false }, now) {
+  let capacity;
+  try { capacity = JSON.parse(snapshot); } catch {}
+  const { at, free } = capacity ?? {};
+  const fresh = Number.isSafeInteger(at) && at >= 0 && at <= now && now - at < 180_000;
+  const valid = fresh && Object.keys(capacity).length === 2 && free && Object.keys(free).length === 2
+    && [armLabel, x64Label].every(label => Number.isSafeInteger(free[label]) && free[label] >= 0);
+  const slots = valid ? { ...free } : {};
+  function take(...labels) {
+    const label = labels.find(name => slots[name] > 0);
+    if (label) slots[label]--;
+    return label;
+  }
+  if (smoke) {
+    return {
+      arm: (internal && take(armLabel)) || "ubuntu-24.04-arm",
+      x64: (internal && take(x64Label)) || "ubuntu-24.04",
+    };
+  }
   return {
-    checks: portable ? knownLabels.portable : "ubuntu-26.04",
-    kernel: kernelRunner(portable, cache),
-    helpers: arm ? knownLabels.arm : "ubuntu-26.04-arm",
-    fleet: [knownLabels.fleet, knownLabels.portable].find(available) ?? "ubuntu-24.04-arm",
-    arm: arm ? knownLabels.arm : "ubuntu-24.04-arm",
-    x64: available(knownLabels.x64) ? knownLabels.x64 : "ubuntu-24.04",
+    checks: (internal && take(x64Label, armLabel)) || "ubuntu-26.04",
+    helpers: (internal && take(armLabel)) || "ubuntu-26.04-arm",
+    fleet: ((internal || main) && take(armLabel, x64Label)) || "ubuntu-24.04-arm",
+    warmKernel: (internal && take(armLabel, x64Label)) || "ubuntu-26.04-arm",
   };
 }
 
-function kernelRunner(portable, { wasm, arm, largePages, x64 }) {
+export function kernelRunner(routes, { wasm, arm, largePages, x64 }) {
   if (!wasm || !arm || !largePages) return "ubuntu-26.04-arm";
   if (!x64) return "ubuntu-26.04";
-  return portable ? knownLabels.portable : "ubuntu-26.04-arm";
+  return routes.warmKernel;
 }
 
 if (import.meta.main) {
-  const { FABRIC_RUNNERS, INTERNAL_PR, GITHUB_OUTPUT } = process.env;
-  const routes = chooseRunners(FABRIC_RUNNERS, INTERNAL_PR === "true", Date.now(), {
-    wasm: process.env.WASM_READY === "true", arm: process.env.ARM_READY === "true",
-    largePages: process.env.LARGE_PAGES_READY === "true", x64: process.env.X64_READY === "true",
+  const env = process.env;
+  const smoke = process.argv[2] === "--smoke";
+  const { warmKernel, ...outputs } = chooseRunners(env.FABRIC_RUNNERS, {
+    internal: env.INTERNAL_PR === "true", main: env.MAIN_FLEET === "true", smoke,
+  }, Date.now());
+  if (!smoke) outputs.kernel = kernelRunner({ warmKernel }, {
+    wasm: env.WASM_READY === "true", arm: env.ARM_READY === "true",
+    largePages: env.LARGE_PAGES_READY === "true", x64: env.X64_READY === "true",
   });
-  const { arm, x64 } = routes;
-  const outputs = process.argv[2] === "--smoke" ? { arm, x64 } : routes;
   for (const [name, runner] of Object.entries(outputs)) {
     console.log(name, runner);
-    appendFileSync(GITHUB_OUTPUT, name + "=" + runner + "\n");
+    appendFileSync(env.GITHUB_OUTPUT, name + "=" + runner + "\n");
   }
 }
