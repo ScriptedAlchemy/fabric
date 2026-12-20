@@ -1,32 +1,52 @@
 # Run Linux CI in Fabric guests
 
-The [fleet job](../../.github/workflows/unkernel.yml) runs the GitHub Actions listener, checkout and tests as an unprivileged user in a disposable Linux VM. A listener takes one job and exits. The next listener starts in a new VM. Fabric selects an eligible Linux provider from the existing enrollment. GitHub hosts the macOS jobs.
+The [PR workflow](../../.github/workflows/unkernel.yml) asks GitHub for one macOS job and six Linux jobs on an internal PR. The macOS helper also checks cache keys and chooses Linux labels. The existing Linux submitter starts disposable GitHub Actions listeners through Fabric. The submitter needs no inbound endpoint or separate repository.
 
-## Build and cache the image
+| Work on a same-repository PR | Preferred label | When unavailable |
+| --- | --- | --- |
+| Type checks, tests and Go race tests for VZ networking | `fabric-pr-x64` | Hosted x64 |
+| Linux helpers built against glibc 2.35 | `fabric-pr-arm64` | Hosted Ubuntu 22.04 ARM64 |
+| Tests and Go race tests for Span and Bazel | `fabric-fleet`, then `fabric-pr-arm64` | Hosted ARM64 |
+| x64 smoke, Chromium and demos | `fabric-pr-x64` | Hosted x64 |
+| ARM64 smoke | `fabric-pr-arm64` | Hosted ARM64 |
+| Wasm kernels and three native images | `fabric-pr-arm64`, then `fabric-pr-x64` for cache hits | One hosted Docker job |
 
-On the submitting machine, build from a reviewed revision. The [Dockerfile](../../scripts/fleet-ci/Dockerfile) uses the public GitHub Actions runner and Ubuntu 24.04, with the Node, Go, Git and C tools this repository needs. See GitHub's [Ubuntu inventory](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) for the full hosted tool list.
+With both architectures idle, all six Linux jobs can use Fabric. A cache miss moves the combined kernel job to GitHub because the guests have no Docker daemon. Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64. Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the guest job with a rerun instruction.
 
-```sh
-docker build -t fabric-ci:linux scripts/fleet-ci
-image=$(docker image inspect --format '{{.Id}}' fabric-ci:linux)
-```
+The [availability timer](../../scripts/fleet-ci/fabric-pr-availability.timer) publishes only a timestamp and idle labels in the repository variable `FABRIC_RUNNERS` once a minute. [Routing](../../scripts/fleet-ci/routing.mjs) uses the snapshot available to the workflow. A missing, invalid, future or three-minute-old snapshot sends Linux jobs to GitHub. A busy, offline or absent label can also increase the hosted count. Each registration accepts one job at a time. Jobs sharing a label can queue. A listener that goes offline after selection can leave a job queued until it returns. A new snapshot cannot move a queued job. Cancel and rerun after checking whether any work already ran.
 
-Keep the image ID with the service definition. Fabric caches the exported image on the submitter and the read-only root on each provider that uses it. The writable layer, checkout and guest home are private to the VM. Rebuild after updating a tool or runner pin and switch the service to the new image ID. Never add a registration to a build context.
+Main keeps the separate hosted image builds and preview signing. Its dedicated fleet job still requires `fabric-fleet`. Physical KVM, RDMA and two-machine probes need a separate trusted hardware run.
 
-## Start a listener
+## Trust boundary
 
-1. [Register a repository runner](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners) with the `fabric-fleet` label in a private directory outside the checkout. Keep its host service disabled. Only the guest may use this registration.
-2. Use the submitting provider's existing `FABRIC_HOME`. Check `fabric status` for a Linux provider with native virtualization, direct guest networking, four free CPUs and enough memory for an 8 GiB guest. The workflow needs outbound access to GitHub and package registries. Direct networking can also reach private services accessible through that provider.
-3. Run the following from a trusted installation. For x64, build the corresponding Linux image and pass `amd64` as the last argument. A service manager can restart the command after exit. Use one concurrent listener per registration.
+Keep the [repository approval policy](https://github.com/ScriptedAlchemy/fabric/settings/actions) set to require approval for all outside contributors. Approved forks use hosted runners and skip the dedicated fleet check. The [job hook](../../scripts/fleet-ci/job-started.sh) runs before checkout, removes the guest's credential files and checks the event against the [runner policy](../../scripts/fleet-ci/hook.mjs). It rejects forks even if the PR changes its requested labels. Only same-repository PRs and main pushes or dispatches in this workflow qualify. Restrict branch write access to trusted contributors.
 
-```sh
-scripts/fleet-ci/submit.sh "$HOME/actions-runner" "$image" arm64
-```
+A listener accepts one job, then exits with its VM. An idle listener retires after 15 minutes so a 35-minute test job fits in the 59-minute lifetime. Each waiting listener reserves four CPUs and 8 GiB. [Startup](../../scripts/fleet-ci/start.sh) requires a private work disk, mounts it for the checkout, temporary files and caches, then drops root and sets `no_new_privs`. The [submitter](../../scripts/fleet-ci/submit.sh) sends only the three registration files over stdin. No host checkout, Docker socket, Fabric identity or admin token is mounted. The listener itself holds credentials in memory. Rotate a registration after a suspected compromise.
 
-Inside the VM, [startup](../../scripts/fleet-ci/start.sh) mounts the private work disk for temporary files, the checkout and the runner cache. It drops root privileges and sets `no_new_privs` before the [listener](../../scripts/fleet-ci/listen.sh) reads its registration. If the disk is missing, startup fails.
+GitHub and package registries need outgoing traffic. On QEMU the new image blocks routes to the host gateway, private IPv4 ranges, link-local and shared address space, preserves the DNS forwarder and disables IPv6 on the guest interface. These guest rules supplement the event policy. Direct networking still uses the provider's network and resolver. Host-enforced egress isolation would be needed to admit untrusted jobs. Existing registrations need the rebuilt image to gain these routes.
 
-The [submitter](../../scripts/fleet-ci/submit.sh) sends only the three registration files over guest stdin. It never mounts the host checkout or a Docker socket. Keep the registration and Fabric identity private. The [job hook](../../scripts/fleet-ci/job-started.sh) removes the guest's registration credentials before any workflow step and checks the event against the [runner policy](../../scripts/fleet-ci/hook.mjs). Rotate the runner registration if a provider or guest is compromised.
+## Provision a listener
 
-The listener retires after 15 idle minutes so a 35-minute job fits inside the 59-minute VM lifetime. A waiting listener reserves the requested CPU and memory. The workflow admits same-repository pull requests and pushes or manual runs on main. Keep write access restricted to trusted contributors. Forks use GitHub-hosted checks.
+1. On a trusted machine of each architecture, build the [image](../../scripts/fleet-ci/Dockerfile) from a reviewed revision. Build Ubuntu 22.04 for glibc 2.35, with zstd and the pinned Node, Go and runner images. Transfer each image to the submitting machine with `docker save` and `docker load` if needed. Use separate tags. Record the local image ID and architecture **on the submitter**.
 
-The VM runs `npm test` and Go race tests for the Linux Span and Bazel agents. The hosted smoke jobs use the built kernel artifacts. Physical KVM, RDMA and two-machine probes need a separate trusted hardware run. CI has no host workspace approval.
+   ```sh
+   docker build -t fabric-ci:arm64 scripts/fleet-ci
+   docker image inspect --format '{{.Id}} {{.Architecture}}' fabric-ci:arm64
+   ```
+
+2. Check `fabric status` on the submitter for an eligible native Linux provider with direct guest networking, sufficient memory, CPU and runtime. Use its existing enrollment. Install Node 26, GitHub CLI and the managed Fabric CLI there. Set `PATH` with absolute directories and `FABRIC_HOME` in a private `~/.config/fabric-ci.env`. The publisher needs GitHub access to list repository runners and set the Actions variable. Keep that access on the submitter.
+3. [Register repository runners](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners) in separate private directories under `~/.local/share/fabric-ci`. Use `arm64/` for `fabric-pr-arm64` and `x64/` for `fabric-pr-x64`. Leave host runner services disabled. Keep registration files outside all build contexts. Create private `arm64.env` and `x64.env` alongside the directories. Each contains `IMAGE=sha256:…` and `PLATFORM=arm64` or `PLATFORM=amd64`. Run one listener per registration.
+4. From a trusted checkout on the submitter, install the scripts and user units. The template uses the existing `fabric.service`. Keep the original `fabric-fleet` registration and its service separate.
+
+   ```sh
+   install -d -m 700 ~/.local/share/fabric-ci ~/.config/systemd/user
+   install -m 755 scripts/fleet-ci/submit.sh ~/.local/share/fabric-ci/
+   install -m 644 scripts/fleet-ci/availability.mjs ~/.local/share/fabric-ci/
+   install -m 644 scripts/fleet-ci/fabric-pr*.service scripts/fleet-ci/fabric-pr-availability.timer ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now fabric-pr@arm64 fabric-pr@x64 fabric-pr-availability.timer
+   ```
+
+Check `journalctl --user -u fabric-pr@x64 -u fabric-pr@arm64 -u fabric-pr-availability.service` and the repository's Actions runners. Rebuild after a tool or runner pin changes. Update the ID in the matching environment file before the next guest starts. Fabric caches the exported image and each provider's read-only root.
+
+To return PR Linux work to hosted runners, stop the availability timer, delete the `FABRIC_RUNNERS` variable and start a fresh run. Let already assigned jobs finish before disabling the new listener units. Keep the original dedicated listener for main.

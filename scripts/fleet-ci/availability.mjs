@@ -1,0 +1,19 @@
+import { execFileSync } from "node:child_process";
+
+const labels = ["fabric-pr-arm64", "fabric-pr-x64", "fabric-fleet"];
+
+export function readyLabels(runners) {
+  return labels.filter(label => runners.some(runner =>
+    runner.status === "online" && runner.busy === false && runner.labels.some(item => item.name === label)));
+}
+
+if (import.meta.main) {
+  const repository = process.argv[2];
+  if (!repository) throw new Error("Pass the repository as OWNER/REPO");
+  const actions = "repos/" + repository + "/actions";
+  const gh = (...args) => execFileSync("gh", args, { encoding: "utf8", timeout: 20_000 });
+  const pages = gh("api", "--paginate", actions + "/runners?per_page=100", "--jq", ".runners|@json");
+  const runners = pages.trim().split("\n").flatMap(page => JSON.parse(page));
+  const value = JSON.stringify({ at: Date.now(), labels: readyLabels(runners) });
+  gh("variable", "set", "FABRIC_RUNNERS", "--repo", repository, "--body", value);
+}

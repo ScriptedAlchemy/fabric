@@ -1,0 +1,52 @@
+name: Check a native guest image
+description: Look up a PR build input, or restore, build and publish it.
+inputs:
+  variant:
+    description: Native image variant
+    required: true
+  lookup:
+    description: Check cache availability without downloading
+    default: 'false'
+outputs:
+  hit:
+    description: Exact cache match
+    value: ${{ steps.cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        lookup-only: ${{ inputs.lookup }}
+        key: native-image-${{ inputs.variant }}-${{ hashFiles('native/vm-image/**', 'scripts/build-native-vm-image.sh') }}
+        path: native-assets/images/${{ inputs.variant }}
+    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VARIANT: ${{ inputs.variant }}
+      run: |
+        if [[ "$RUNNER_ENVIRONMENT" != github-hosted ]]; then
+          echo "::error::The $VARIANT cache disappeared after lookup. Rerun to select a Docker builder."
+          exit 1
+        fi
+        if [[ "$VARIANT" == x86_64 && "$(uname -m)" == aarch64 ]]; then
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
+        fi
+        NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
+    - if: inputs.lookup != 'true'
+      shell: bash
+      env:
+        VARIANT: ${{ inputs.variant }}
+      run: node scripts/fleet-ci/check-image.mjs "$VARIANT"
+    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+        path: native-assets/images/${{ inputs.variant }}
+    - if: inputs.lookup != 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: native-image-${{ inputs.variant }}
+        path: native-assets/images/${{ inputs.variant }}
+        if-no-files-found: error
+        retention-days: 1

@@ -22,13 +22,15 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    needs: mac-helper
+    runs-on: ${{ needs.mac-helper.outputs.checks }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: runner.environment == 'github-hosted'
         with:
           node-version: '26'
           package-manager-cache: false
@@ -36,6 +38,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: runner.environment == 'github-hosted'
         with:
           go-version-file: native/vz/network/go.mod
           cache: false
@@ -44,13 +47,15 @@ jobs:
         run: go test -race ./...
 
   fleet:
+    needs: mac-helper
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
-    runs-on: [self-hosted, fabric-fleet]
+    runs-on: ${{ github.event_name == 'pull_request' && needs.mac-helper.outputs.fleet || 'fabric-fleet' }}
     timeout-minutes: 35
     steps:
       - name: Verify the disposable Linux runner
+        if: runner.environment == 'self-hosted'
         run: |
           test -x /opt/fabric-ci/listen.sh
           test "$(id -u)" != 0
@@ -62,6 +67,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - if: runner.environment == 'github-hosted'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - if: runner.environment == 'github-hosted'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: native/vz/network/go.mod
+          cache: false
       - run: npm ci --no-audit --no-fund
       - run: npm test
       - name: Check the Linux Span and Bazel agents
@@ -70,44 +85,49 @@ jobs:
           go -C native/bazel test -race ./...
 
   kernel:
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 240
+    needs: mac-helper
+    runs-on: ${{ needs.mac-helper.outputs.kernel }}
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - id: sources
-        run: |
-          inputs=$(git ls-tree -r HEAD -- third_party/unkernel scripts/build-kernel.sh scripts/build-kernel-common.sh scripts/extract-userland.mjs scripts/replace-kwbox.mjs package-lock.json | sha256sum | cut -d' ' -f1)
-          echo "digest=$inputs" >> "$GITHUB_OUTPUT"
-          if [[ "$inputs" == "$(cat .github/kernel/inputs)" ]]; then
-            echo "seed=true" >> "$GITHUB_OUTPUT"
-          fi
       - name: Restore the verified kernel pair for these inputs
-        if: steps.sources.outputs.seed == 'true'
+        if: needs.mac-helper.outputs.seed == 'true'
         run: |
           mkdir -p build
           for file in unkernel.wasm unkernel-memory64.wasm; do
             gzip -dc ".github/kernel/$file.gz" > "build/$file"
           done
           sha256sum -c .github/kernel/SHA256SUMS
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: steps.sources.outputs.seed != 'true'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: needs.mac-helper.outputs.seed != 'true'
         id: kernel-cache
         with:
-          key: kernel-pair-arm64-${{ steps.sources.outputs.digest }}
+          key: kernel-pair-arm64-${{ needs.mac-helper.outputs.digest }}
           path: |
             build/unkernel.wasm
             build/unkernel-memory64.wasm
-      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: runner.environment == 'github-hosted'
         with:
           node-version: '26'
           package-manager-cache: false
-      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
+      - if: needs.mac-helper.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
+          if [[ "$RUNNER_ENVIRONMENT" != github-hosted ]]; then
+            echo "::error::The kernel cache disappeared after lookup. Rerun to select a Docker builder."
+            exit 1
+          fi
           npm ci
           JOBS="$(nproc)" scripts/build-kernel.sh
+      - if: needs.mac-helper.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: subtree-kernel
@@ -117,19 +137,33 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pr-image
+        with:
+          variant: arm64
+      - if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pr-image
+        with:
+          variant: arm64-64k
+      - if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pr-image
+        with:
+          variant: x86_64
+
   smoke:
-    needs: kernel
+    needs: [kernel, mac-helper]
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+        arch: [x64, arm]
+    runs-on: ${{ needs.mac-helper.outputs[matrix.arch] }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: runner.environment == 'github-hosted'
         with:
           node-version: '26'
           package-manager-cache: false
@@ -138,15 +172,26 @@ jobs:
         with:
           name: subtree-kernel
           path: build
-      - if: matrix.runner == 'ubuntu-24.04'
-        run: npm exec -- playwright install --with-deps chromium
+      - if: matrix.arch == 'x64'
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then npm exec -- playwright install-deps chromium; fi
+          npm exec -- playwright install chromium
       - run: npm run build
       - run: npm test
-      - if: matrix.runner == 'ubuntu-24.04'
+      - if: matrix.arch == 'x64'
         run: npm run test:demos
 
   mac-helper:
     runs-on: macos-26
+    outputs:
+      digest: ${{ steps.sources.outputs.digest }}
+      seed: ${{ steps.sources.outputs.seed }}
+      kernel: ${{ steps.route.outputs.kernel }}
+      checks: ${{ steps.route.outputs.checks }}
+      helpers: ${{ steps.route.outputs.helpers }}
+      fleet: ${{ steps.route.outputs.fleet }}
+      arm: ${{ steps.route.outputs.arm }}
+      x64: ${{ steps.route.outputs.x64 }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -168,19 +213,65 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - id: sources
+        run: |
+          inputs=$(git ls-tree -r HEAD -- third_party/unkernel scripts/build-kernel.sh scripts/build-kernel-common.sh scripts/extract-userland.mjs scripts/replace-kwbox.mjs package-lock.json | shasum -a 256 | cut -d' ' -f1)
+          echo "digest=$inputs" >> "$GITHUB_OUTPUT"
+          if [[ "$inputs" == "$(cat .github/kernel/inputs)" ]]; then echo "seed=true" >> "$GITHUB_OUTPUT"; fi
+      - id: wasm
+        if: github.event_name == 'pull_request' && steps.sources.outputs.seed != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          lookup-only: true
+          key: kernel-pair-arm64-${{ steps.sources.outputs.digest }}
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
+      - id: arm
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pr-image
+        with:
+          lookup: 'true'
+          variant: arm64
+      - id: large
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pr-image
+        with:
+          lookup: 'true'
+          variant: arm64-64k
+      - id: x64
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/pr-image
+        with:
+          lookup: 'true'
+          variant: x86_64
+      - id: route
+        env:
+          WASM_READY: ${{ steps.sources.outputs.seed == 'true' || steps.wasm.outputs.cache-hit == 'true' }}
+          ARM_READY: ${{ steps.arm.outputs.hit }}
+          LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
+          X64_READY: ${{ steps.x64.outputs.hit }}
+          FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNERS }}
+          INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: node scripts/fleet-ci/routing.mjs
+
   linux-helpers:
     # The oldest ARM64 runner, so the RoCEv2 helper and peer addon load against its glibc 2.35 and newer ones.
-    runs-on: ubuntu-22.04-arm
+    needs: mac-helper
+    runs-on: ${{ needs.mac-helper.outputs.helpers }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: runner.environment == 'github-hosted'
         with:
           node-version: '26'
           package-manager-cache: false
-      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libibverbs-dev librdmacm-dev
+      - if: runner.environment == 'github-hosted'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libibverbs-dev librdmacm-dev
+      - run: test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
       - run: node scripts/build-native.mjs --helpers-only native-assets/linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -190,6 +281,7 @@ jobs:
           retention-days: 1
 
   image:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
