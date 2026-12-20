@@ -25,11 +25,11 @@ runs:
       env:
         VARIANT: ${{ inputs.variant }}
       run: |
-        if [[ "$RUNNER_ENVIRONMENT" != github-hosted ]]; then
+        if [[ "$RUNNER_ENVIRONMENT" != github-hosted || ( "$VARIANT" != x86_64 && "$RUNNER_ARCH" != ARM64 ) ]]; then
           echo "::error::The $VARIANT cache disappeared after lookup. Rerun to select a Docker builder."
           exit 1
         fi
-        if [[ "$VARIANT" == x86_64 && "$(uname -m)" == aarch64 ]]; then
+        if [[ "$VARIANT" == x86_64 && "$RUNNER_ARCH" == ARM64 ]]; then
           docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
         fi
         NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
@@ -47,6 +47,7 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: native-image-${{ inputs.variant }}
-        path: native-assets/images/${{ inputs.variant }}
+        # The first wildcard keeps images/<variant>/ in each downloaded archive.
+        path: native-assets/*/${{ inputs.variant }}/*
         if-no-files-found: error
         retention-days: 1

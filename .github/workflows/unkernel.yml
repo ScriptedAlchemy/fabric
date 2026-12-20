@@ -115,7 +115,7 @@ jobs:
           package-manager-cache: false
       - if: needs.mac-helper.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
-          if [[ "$RUNNER_ENVIRONMENT" != github-hosted ]]; then
+          if [[ "$RUNNER_ENVIRONMENT" != github-hosted || "$RUNNER_ARCH" != ARM64 ]]; then
             echo "::error::The kernel cache disappeared after lookup. Rerun to select a Docker builder."
             exit 1
           fi
