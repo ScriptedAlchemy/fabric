@@ -3,7 +3,7 @@
 # is named below with its digest; a mismatch fails the build. The final stage
 # holds only the kernel, the initial RAM filesystem and manifest.json.
 ARG GO_IMAGE=docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56
-ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+ARG DEBIAN_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 FROM ${GO_IMAGE} AS tools
 ARG TARGETARCH
