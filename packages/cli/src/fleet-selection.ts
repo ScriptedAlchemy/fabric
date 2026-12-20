@@ -59,7 +59,7 @@ export async function fleetMembers(sources: readonly FleetSource[], discover: (h
       if (!members.length) warnings.push(`No enrolled providers available from ${enrollment.fabricName}.`);
       return members;
     } catch (error) {
-      warnings.push(error instanceof Error ? error.message : String(error));
+      warnings.push(`Discovery failed for Fabric home ${home} · ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   }));

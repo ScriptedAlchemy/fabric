@@ -1,6 +1,7 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFile, cp, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { publishedNames } from "../../../scripts/package-scope.mjs";
+import { downloadSignedPreview } from "../src/preview-release.ts";
 import { listenControl } from "../src/control-socket.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 import { mainModule } from "../src/build-dir.ts";
@@ -303,6 +305,24 @@ for (const [label, signed, reason] of [
     await assertNoStaging(prefix);
   });
 }
+
+test("a bad signed package stops outstanding downloads before staging cleanup", async t => {
+  const root = await fixture(t);
+  const preview = await previewOrigin(t, join(root, "preview"));
+  await preview.publish(commit, new Map(packages.map(name => [name, installer])), { tamper: ["guest"] });
+  t.mock.property(process, "env", { ...process.env, FABRIC_PREVIEW_ORIGIN: preview.origin });
+  const request = globalThis.fetch;
+  let settled = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (!url.endsWith("/contract@" + commit)) return request(url, options);
+    await once(options.signal, "abort");
+    await new Promise(resolve => setImmediate(resolve));
+    settled = true;
+    throw options.signal.reason;
+  });
+  await assert.rejects(downloadSignedPreview(commit, root, t.signal), /@fabric\/guest .*does not match its signed SHA-256/);
+  assert.ok(settled, "a package was still downloading when cleanup began");
+});
 
 test("update checks the staged installation, not the caller's checkout build", async t => {
   const checkout = join(tmpdir(), "old-checkout", "dist");

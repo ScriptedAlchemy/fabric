@@ -314,6 +314,7 @@ async function launch({ command, args, home }: Launch) {
     ]);
     const workDisks = !native.available ? undefined : await openWorkDisks(join(home, "work-disks"), {
       pendingBytes: filesystem => roots?.pendingBytes(filesystem) ?? 0,
+      reclaimableBytes: filesystem => roots?.reclaimableBytes(filesystem) ?? 0,
       reclaim: async (bytes, signal, filesystem) => { await roots?.reclaimDisk(bytes, signal, filesystem); },
     }).then(disks => ({ supported: true as const, disks }), error => {
       if (!(error instanceof WorkDiskUnsupported)) throw error;
@@ -474,7 +475,11 @@ async function launch({ command, args, home }: Launch) {
     const sampleCpu = hostCpuSampler();
     using cpuInterval = setInterval(sampleCpu, 1000).unref();
     const membership = computeMembership({
-      id, authority, ...(localScopes && { localScopes }), verify, address: () => address, capabilities: () => verifiedCapabilities,
+      id, authority, ...(localScopes && { localScopes }), verify, address: () => address,
+      capabilities() {
+        const refusal = workDisks?.supported && workDisks.disks.admissionRefusal(workDiskMiB);
+        return refusal ? { ...verifiedCapabilities, nativeAdmissionRefusal: refusal } : verifiedCapabilities;
+      },
       admissionRefusal: () => quietState(home)?.reason,
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
       offer: () => {

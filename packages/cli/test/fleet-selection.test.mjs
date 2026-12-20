@@ -116,6 +116,12 @@ test("fabric ls and fabric status list the same providers across configured home
     registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
   const sources = [{ home: "/main" }, { home: "/extra", providers: new Set([providerId, thirdId]) }];
   const fleet = await fleetMembers(sources, discover);
+  const partial = await fleetMembers(sources, home => {
+    if (home === "/extra") throw new Error("connect ECONNREFUSED");
+    return discover(home);
+  });
+  assert.deepEqual(partial.warnings, ["Discovery failed for Fabric home /extra · connect ECONNREFUSED"]);
+  assert.deepEqual(fleetMachines(partial).map(m => m.id).sort(), [providerId, secondId].sort());
   const statusIds = fleetMachines(fleet).map(machine => machine.id).sort();
   assert.deepEqual(statusIds, [providerId, secondId, thirdId].sort());
   const previous = process.env.FABRIC_HOME;

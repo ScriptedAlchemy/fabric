@@ -99,6 +99,8 @@ export interface WorkDiskOptions {
   floorBytes?: number;
   /** Bytes already promised to other files on `filesystem`, the work disks' device, and not yet allocated: a root upload in flight. */
   pendingBytes?: (filesystem: bigint) => number;
+  /** Idle files that reclaim can remove on the work disk's filesystem. */
+  reclaimableBytes?: (filesystem: bigint) => number;
   /** Make room for this many bytes on `filesystem`, for example by removing idle cached root images. Called before a refusal. */
   reclaim?: (bytes: number, signal: AbortSignal, filesystem: bigint) => Promise<void>;
   /** The filesystem's free bytes. */
@@ -274,7 +276,7 @@ const outOfSpace = (error: unknown) => String(field(error, "stderr")).includes("
  * host can verify. Files a dead process left are removed. A VM dies with the process that started it, so such a
  * file has no reader. A reused process ID keeps one until that process exits too.
  */
-export async function openWorkDisks(location: string, { floorBytes = diskFloorBytes, pendingBytes = () => 0, reclaim, freeBytes }: WorkDiskOptions = {}) {
+export async function openWorkDisks(location: string, { floorBytes = diskFloorBytes, pendingBytes = () => 0, reclaimableBytes, reclaim, freeBytes }: WorkDiskOptions = {}) {
   await checkWorkDiskTools();
   await mkdir(location, { recursive: true, mode: 0o700 });
   const directory = await realpath(location);
@@ -313,6 +315,11 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
     return bavail * bsize;
   });
 
+  function usable(backing: string) {
+    checkDirectory();
+    return free(backing) - floorBytes - pendingBytes(device);
+  }
+
   async function inTurn<T>(signal: AbortSignal, allocation: () => Promise<T>) {
     const ahead = allocating.get(device) ?? Promise.resolve();
     const done = Promise.withResolvers<void>();
@@ -329,6 +336,17 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
 
   return {
     directory,
+    admissionRefusal(mib: number) {
+      try {
+        const bytes = mib * MiB;
+        const available = usable(directory);
+        if (bytes <= available) return;
+        const afterReclaim = available + (reclaimableBytes?.(device) ?? 0);
+        if (bytes > afterReclaim) return new WorkDiskRefused(bytes, afterReclaim).message;
+      } catch {
+        return "Cannot check available space for native work disks.";
+      }
+    },
     async allocate(mib: number, signal: AbortSignal): Promise<WorkDisk> {
       if (!Number.isSafeInteger(mib * MiB) || !Number.isInteger(mib) || mib < minimumMiB) throw new RangeError(`A work disk takes at least ${minimumMiB} MiB`);
       signal.throwIfAborted();
@@ -345,21 +363,17 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
         const handle = await openDirectory();
         const backing = descriptorPath(handle, directory);
         const entry = join(backing, name);
-        const usable = () => {
-          checkDirectory();
-          return free(backing) - floorBytes - pendingBytes(device);
-        };
         let file: FileHandle | undefined;
         let info: BigIntStats | undefined;
         try {
           checkDirectory(await handle.stat({ bigint: true }));
           signal.throwIfAborted();
-          if (bytes > usable() && reclaim) {
+          if (bytes > usable(backing) && reclaim) {
             checkDirectory();
             await reclaim(bytes, signal, device);
           }
           signal.throwIfAborted();
-          const beforeAllocation = usable();
+          const beforeAllocation = usable(backing);
           if (bytes > beforeAllocation) throw new WorkDiskRefused(bytes, beforeAllocation);
           checkDirectory();
           file = await open(entry, "wx+", 0o600);
@@ -368,13 +382,13 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
           if (info.dev !== device) throw directoryChanged();
           await preallocate(file, path, bytes, signal);
           checkFile(info);
-          const afterAllocation = usable();
+          const afterAllocation = usable(backing);
           if (afterAllocation < 0) throw new WorkDiskRefused(bytes, afterAllocation + bytes);
           return { handle, file, info, entry };
         } catch (error) {
           try {
             if (info) unlinkOwned(entry, info);
-            if (outOfSpace(error)) throw new WorkDiskRefused(bytes, usable());
+            if (outOfSpace(error)) throw new WorkDiskRefused(bytes, usable(backing));
             throw error;
           } finally {
             try { await file?.close(); }

@@ -229,6 +229,7 @@ test("a fleet job runs in Wasm and the receipt names the provider's native probe
 for (const [failure, start, refusal] of [
   ["whose home is in memory", async t => providerIn(t, await temporaryIn(t, "/dev/shm", "fabric-no-disk-")),
     /Native guests keep their files on a local disk\. \/dev\/shm\/fabric-no-disk-\S+work-disks is on tmpfs\. Put FABRIC_HOME on a local disk\./],
+  ["without room for its work disk", t => fleet(t, {}, ["--work-disk-mib", "4294967296"]), /work disk needs 4503599627370496 bytes/],
   ["without mkfs.ext4", async t => {
     const shims = await temporary(t, "fabric-no-mkfs-");
     await writeFile(join(shims, "mkfs.ext4"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });

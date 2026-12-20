@@ -236,6 +236,8 @@ function details(job) {
   const receipt = job.receipt
   const target = !receipt && (["starting","refused","queued","failed","unknown"].includes(job.state) || job.placement === job.mode)
   if (job.state === "admitted") fact("Progress", "The provider accepted the job. Waiting for the guest to boot.")
+  if (job.state === "finishing") fact("Progress", "The guest exited. Fabric is cleaning up the project.")
+  if (job.mode === "fleet" && receipt?.job) fact("Provider job", receipt.job)
   if (job.state === "cancelling") fact("Progress", "Cancellation requested. Waiting for the job to stop.")
   const mode = modeLabel(job)
   if (mode) fact("Mode", mode === "Span" ? "Span · "+(job.vitest ? "test shards" : "distributed execution") : mode)

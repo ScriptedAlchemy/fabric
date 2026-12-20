@@ -422,7 +422,7 @@ export class EnrolledProviderPool {
         else pending.set(work.index, work);
       };
       const retry = (state: string, why: string) => {
-        work.refusals.set(JSON.stringify([provider.id, state, why]), { provider: provider.id, name: provider.name, state, why });
+        work.refusals.set(JSON.stringify([provider.id, state]), { provider: provider.id, name: provider.name, state, why });
         work.retryAt.set(provider.id, performance.now() + 500);
         park();
       };

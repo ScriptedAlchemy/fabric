@@ -93,7 +93,9 @@ export function gateAllowsSkip(reason, {
 export function gateFailureReport(output, tail = 100) {
   const lines = stripVTControlCharacters(output).trimEnd().split("\n");
   const failed = [...new Set(lines.filter(line => /^\s*(?:✖|✗|×|not ok\b)/u.test(line)).map(line => line.trim()))];
-  return [...(failed.length ? ["Failed tests:", ...failed, ""] : []), ...lines.slice(-tail)].join("\n");
+  const summary = lines.lastIndexOf("✖ failing tests:");
+  const details = summary < 0 ? [] : lines.slice(summary + 1, Math.min(summary + 41, lines.length - tail));
+  return [...(failed.length ? ["Failed tests:", ...failed, ""] : []), ...details, ...lines.slice(-tail)].join("\n");
 }
 
 export function gateSkips(output, capabilities = { chromium: false }) {
