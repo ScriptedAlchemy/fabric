@@ -153,6 +153,7 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
   const help = () => { process.stdout.write(commandUsage(command)); };
   const job = (run: (signal: AbortSignal) => Promise<number>) => withJobSignals(signal => run(signal).catch(usageFromArguments));
   switch (command) {
+    case "ci": return job(async () => (await import("./src/ci.ts")).ciCommand(args));
     case "init":
     case "add": return job(async signal => (await import("./src/setup.ts")).setupCommand(command, args, signal));
     case "agent": return job(async signal => (await import("./src/agent-tools.ts")).agentCommand(args, signal));

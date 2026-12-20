@@ -2,7 +2,7 @@ import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,19 +36,25 @@ test("the Linux release checks the glibc requirements of each helper", () => {
   }
 });
 
-test("the fleet runner hook admits main and same-repository pull requests only", t => {
+function runnerHook(t, policy) {
   const dir = mkdtempSync(join(tmpdir(), "fabric-hook-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "event.json");
+  const approval = join(dir, "policy");
+  if (policy !== undefined) writeFileSync(approval, policy + "\n");
   const hook = fileURLToPath(new URL("../scripts/fleet-ci/hook.mjs", import.meta.url));
-  function run(name, event, env = {}, refusal) {
+  return function run(name, event, env = {}, refusal) {
     writeFileSync(path, JSON.stringify(event));
-    const result = spawnSync(process.execPath, [hook], {
+    const result = spawnSync(process.execPath, [hook, approval], {
       env: { ...base, GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: path, ...env }, encoding: "utf8",
     });
     assert.equal(result.status, refusal ? 1 : 0, result.stderr);
     if (refusal) assert.match(result.stderr, refusal);
-  }
+  };
+}
+
+test("the fleet runner hook admits main and same-repository pull requests only", t => {
+  const run = runnerHook(t, "fabric");
   const main = { GITHUB_REF: "refs/heads/main" };
   run("push", {}, main);
   run("workflow_dispatch", {}, main);
@@ -59,6 +65,26 @@ test("the fleet runner hook admits main and same-repository pull requests only",
   run("pull_request_target", pullRequest(repository), {}, /pull_request_target events never reach/);
   run("push", {}, { ...main, GITHUB_WORKFLOW_REF: repository + "/.github/workflows/other.yml@refs/heads/main" },
     /not this repository's unkernel.yml/);
+});
+
+test("a dedicated listener admits only its baked manual workflow, repository, branch and job", t => {
+  const repo = "owner/project";
+  const workflow = `${repo}/.github/workflows/fabric-pilot.yml@refs/heads/master`;
+  const run = runnerHook(t, `${workflow}#benchmark-harness`);
+  const event = { repository: { full_name: repo } };
+  const env = { GITHUB_REPOSITORY: repo, GITHUB_REF: "refs/heads/master", GITHUB_WORKFLOW_REF: workflow, GITHUB_JOB: "benchmark-harness" };
+  const refused = /only its approved manual workflow/;
+  run("workflow_dispatch", event, env);
+  for (const name of ["pull_request", "pull_request_target", "workflow_call", "push"]) run(name, event, env, refused);
+  run("workflow_dispatch", {}, env, refused);
+  for (const change of [{ GITHUB_JOB: "release" }, { GITHUB_REPOSITORY: "fork/project" }, { GITHUB_REF: "refs/heads/topic" },
+    { GITHUB_WORKFLOW_REF: workflow.replace("master", "main") }, { GITHUB_WORKFLOW_REF: workflow.replace("pilot", "other") }]) {
+    run("workflow_dispatch", event, { ...env, ...change }, refused);
+  }
+  run("workflow_dispatch", event, { ...base, GITHUB_REF: "refs/heads/main" }, refused);
+  runnerHook(t, "fabric")("workflow_dispatch", event, env, /unkernel/);
+  runnerHook(t, undefined)("workflow_dispatch", event, env, /cannot read/);
+  runnerHook(t, "")("workflow_dispatch", event, env, refused);
 });
 
 test("the fleet job applies the same admission before GitHub assigns it a runner", () => {
@@ -85,6 +111,21 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(workflow, /^  mac-helper:\n    runs-on: macos-\d+$/m);
 });
 
+test("self-hosted Linux checks report the architecture and verify runner isolation before checkout", () => {
+  const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
+  const beforeCheckout = checks.split("uses: actions/checkout@")[0];
+  assert.match(beforeCheckout, /if: runner\.environment == 'self-hosted'\n +run: \|/);
+  for (const command of [
+    "uname -m",
+    'test "$(id -u)" != 0',
+    "test ! -e /var/run/docker.sock",
+    'test ! -e "$HOME/.credentials"',
+    'test ! -e "$HOME/.credentials_rsaparams"',
+  ]) {
+    assert.ok(beforeCheckout.includes(`          ${command}\n`), `the checks job runs ${command} before checkout`);
+  }
+});
+
 const armLabel = "fabric-jit-arm64";
 const x64Label = "fabric-jit-x64";
 const snapshot = (at, arm, x64) => JSON.stringify({ at, free: { [armLabel]: arm, [x64Label]: x64 } });
@@ -100,7 +141,12 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2 }, extra: true })]) {
     assert.deepEqual(chooseRunners(input, internal, now), hosted);
   }
-  assert.deepEqual(chooseRunners(snapshot(now, 1, 1), internal, now), { ...hosted, fleet: armLabel, checks: x64Label });
+  assert.deepEqual(chooseRunners(snapshot(now, 1, 1), internal, now), { ...hosted, helpers: armLabel, checks: x64Label });
+  assert.deepEqual(chooseRunners(snapshot(now, 1, 0), internal, now), { ...hosted, checks: armLabel });
+  assert.deepEqual(chooseRunners(snapshot(now, 0, 2), internal, now), { ...hosted, checks: x64Label, fleet: x64Label });
+  assert.deepEqual(chooseRunners(snapshot(now, 1, 2), internal, now), {
+    ...hosted, checks: x64Label, helpers: armLabel, fleet: x64Label,
+  });
   assert.deepEqual(chooseRunners(snapshot(now, 2, 2), internal, now), {
     fleet: armLabel, helpers: armLabel, checks: x64Label, warmKernel: x64Label,
   });
@@ -109,12 +155,26 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
   });
   assert.deepEqual(chooseRunners(snapshot(now, 4, 2), {}, now), hosted);
   assert.deepEqual(chooseRunners(snapshot(now, 4, 2), { main: true }, now), { ...hosted, fleet: armLabel });
-  assert.deepEqual(chooseRunners(snapshot(now, 0, 2), { main: true }, now), hosted);
+  assert.deepEqual(chooseRunners(snapshot(now, 0, 2), { main: true }, now), { ...hosted, fleet: x64Label });
+});
+
+test("portable jobs can use either architecture without spending any slot twice", () => {
+  for (let arm = 0; arm <= 4; arm++) {
+    for (let x64 = 0; x64 <= 2; x64++) {
+      const routes = chooseRunners(snapshot(1, arm, x64), { internal: true }, 1);
+      const labels = Object.values(routes);
+      const armUsed = labels.filter(label => label === armLabel).length;
+      const x64Used = labels.filter(label => label === x64Label).length;
+      assert.ok(armUsed <= arm && x64Used <= x64);
+      assert.equal(armUsed + x64Used, Math.min(arm + x64, 4));
+      assert.notEqual(routes.helpers, x64Label);
+    }
+  }
 });
 
 test("only a Docker build or an unavailable guest needs a hosted kernel job", () => {
   const warm = { wasm: true, arm: true, largePages: true, x64: true };
-  for (const [arm, x64, expected] of [[0, 0, "ubuntu-26.04-arm"], [3, 0, armLabel], [0, 2, x64Label], [3, 2, armLabel]]) {
+  for (const [arm, x64, expected] of [[0, 0, "ubuntu-26.04-arm"], [4, 0, armLabel], [2, 2, x64Label], [3, 2, armLabel]]) {
     const routes = chooseRunners(snapshot(1, arm, x64), { internal: true }, 1);
     assert.equal(kernelRunner(routes, warm), expected);
     for (const key of Object.keys(warm)) {
@@ -168,6 +228,65 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
   assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
   assert.match(fleet, /needs\.mac-helper\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
+});
+
+test("the runner submits only the registration to a native Linux guest", t => {
+  const root = mkdtempSync(join(tmpdir(), "fabric-ci-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of [".runner", ".credentials", ".credentials_rsaparams", ".env", "unrelated"]) {
+    writeFileSync(join(root, name), "fixture");
+  }
+  writeFileSync(join(root, "fabric"), '#!/bin/sh\nprintf "%s\\n" "$@" > args\ntar -tf -\n', { mode: 0o700 });
+  const submit = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
+  const result = spawnSync("bash", [submit, root, "sha256:" + "a".repeat(64)], {
+    cwd: root, env: { PATH: root + ":" + process.env.PATH }, encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split("\n"), [".runner", ".credentials", ".credentials_rsaparams"]);
+  const args = readFileSync(join(root, "args"), "utf8").trim().split("\n");
+  assert.equal(args[0], "run");
+  assert.equal(args[args.indexOf("--platform") + 1], "linux/arm64");
+  const submitFor = platform => spawnSync("bash", [submit, root, "sha256:" + "a".repeat(64), platform], {
+    cwd: root, env: { PATH: root + ":" + process.env.PATH }, encoding: "utf8",
+  });
+  assert.equal(submitFor("amd64").status, 0);
+  assert.match(readFileSync(join(root, "args"), "utf8"), /^linux\/amd64$/m);
+  assert.equal(submitFor("unsupported").status, 2);
+  assert.equal(args[args.indexOf("--requires") + 1], "native,host=linux");
+  assert.equal(args[args.indexOf("--image") + 1], "sha256:" + "a".repeat(64));
+  assert.equal(args[args.indexOf("--network") + 1], "direct");
+  assert.ok(args.includes("--no-project") && args.includes("--stdin"));
+  assert.equal(args[args.indexOf("--user") + 1], "0:0");
+  assert.deepEqual(args.slice(-2), ["--", "/opt/fabric-ci/start.sh"]);
+  assert.doesNotMatch(args.join(" "), /--mount|--workspace|--live|--project\b|--on\b/);
+});
+
+test("a lost listener holds its registration across restarts until the guest lifetime has elapsed", t => {
+  const root = mkdtempSync(join(tmpdir(), "fabric-hold-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const file of [".runner", ".credentials", ".credentials_rsaparams"]) writeFileSync(join(root, file), "fixture");
+  writeFileSync(join(root, "fabric"), `#!/bin/sh
+cat >/dev/null
+echo run >> calls
+echo "fabric: exit 0 · untrusted guest output" >&2
+echo "fabric: $OUTCOME · listener" >&3
+exit 1
+`, { mode: 0o700 });
+  const submit = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
+  const run = outcome => spawnSync("bash", [submit, root, "sha256:" + "b".repeat(64)], {
+    cwd: root, env: { PATH: root + ":" + process.env.PATH, OUTCOME: outcome }, encoding: "utf8",
+  });
+  const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").length;
+  for (const outcome of ["refused", "queued", "exit 1", "lost"]) assert.equal(run(outcome).status, 1);
+  assert.equal(calls(), 4);
+  assert.match(run("exit 1").stderr, /exit unconfirmed/);
+  assert.match(run("exit 1").stderr, /exit unconfirmed/);
+  assert.equal(calls(), 4);
+  utimesSync(join(root, ".fabric-hold"), 1, 1);
+  assert.equal(run("unknown").status, 1);
+  assert.equal(calls(), 5);
+  assert.match(run("exit 1").stderr, /exit unconfirmed/);
+  assert.equal(calls(), 5);
 });
 
 test("the PR image check accepts each production variant and rejects damaged or stale artifacts", t => {

@@ -1,7 +1,17 @@
 import { readFileSync } from "node:fs";
 
-function fleetJobRefusal(env, event) {
+function fleetJobRefusal(env, event, policy) {
   const repository = env.GITHUB_REPOSITORY;
+  if (policy !== "fabric") {
+    const ref = env.GITHUB_REF;
+    const workflow = env.GITHUB_WORKFLOW_REF;
+    if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !repository || event?.repository?.full_name !== repository ||
+        !ref?.startsWith("refs/heads/") || !workflow?.startsWith(`${repository}/.github/workflows/`) ||
+        !workflow.endsWith(`@${ref}`) || !env.GITHUB_JOB || policy !== `${workflow}#${env.GITHUB_JOB}`) {
+      return "this listener accepts only its approved manual workflow, branch and job";
+    }
+    return;
+  }
   if (!repository || !env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/unkernel.yml@`)) {
     return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's unkernel.yml`;
   }
@@ -18,14 +28,15 @@ function fleetJobRefusal(env, event) {
   }
 }
 
-let event;
+let event, policy;
 try {
+  policy = readFileSync(process.argv[2], "utf8").trim();
   event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
 } catch (error) {
-  console.error(`fleet runner: cannot read the event payload: ${error.message}`);
+  console.error(`fleet runner: cannot read the runner policy or event payload: ${error.message}`);
   process.exit(1);
 }
-const refusal = fleetJobRefusal(process.env, event);
+const refusal = fleetJobRefusal(process.env, event, policy);
 if (refusal) {
   console.error(`fleet runner: refused: ${refusal}`);
   process.exit(1);

@@ -19,8 +19,10 @@ COPY --from=actions --chown=1001:1001 /home/runner/bin /home/runner/bin
 COPY --from=actions --chown=1001:1001 /home/runner/externals /home/runner/externals
 COPY --chmod=0755 start.sh listen.sh job-started.sh /opt/fabric-ci/
 COPY --chmod=0644 hook.mjs /opt/fabric-ci/
+ARG RUNNER_POLICY=fabric
+RUN test -n "$RUNNER_POLICY" && printf '%s\n' "$RUNNER_POLICY" > /opt/fabric-ci/policy
 ENV HOME=/home/runner PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /home/runner
 USER 1001:1001
 RUN printf 'int main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -static -x c - -o /tmp/arm64-check \
-    && rm /tmp/arm64-check && test -r /opt/fabric-ci/hook.mjs && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+    && rm /tmp/arm64-check && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag

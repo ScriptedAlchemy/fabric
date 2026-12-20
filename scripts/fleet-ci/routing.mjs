@@ -10,19 +10,23 @@ export function chooseRunners(snapshot, { internal, main, smoke = false }, now) 
   const fresh = Number.isSafeInteger(at) && at >= 0 && at <= now && now - at < 180_000;
   const valid = fresh && Object.keys(capacity).length === 2 && free && Object.keys(free).length === 2
     && [armLabel, x64Label].every(label => Number.isSafeInteger(free[label]) && free[label] >= 0);
-  const arm = valid && (internal || main) ? free[armLabel] : 0;
-  const x64 = valid && internal ? free[x64Label] : 0;
+  const slots = valid ? { ...free } : {};
+  function take(...labels) {
+    const label = labels.find(name => slots[name] > 0);
+    if (label) slots[label]--;
+    return label;
+  }
   if (smoke) {
     return {
-      arm: internal && arm > 0 ? armLabel : "ubuntu-24.04-arm",
-      x64: x64 > 0 ? x64Label : "ubuntu-24.04",
+      arm: (internal && take(armLabel)) || "ubuntu-24.04-arm",
+      x64: (internal && take(x64Label)) || "ubuntu-24.04",
     };
   }
   return {
-    fleet: arm > 0 ? armLabel : "ubuntu-24.04-arm",
-    helpers: internal && arm > 1 ? armLabel : "ubuntu-26.04-arm",
-    checks: x64 > 0 ? x64Label : "ubuntu-26.04",
-    warmKernel: internal && arm > 2 ? armLabel : x64 > 1 ? x64Label : "ubuntu-26.04-arm",
+    checks: (internal && take(x64Label, armLabel)) || "ubuntu-26.04",
+    helpers: (internal && take(armLabel)) || "ubuntu-26.04-arm",
+    fleet: ((internal || main) && take(armLabel, x64Label)) || "ubuntu-24.04-arm",
+    warmKernel: (internal && take(armLabel, x64Label)) || "ubuntu-26.04-arm",
   };
 }
 

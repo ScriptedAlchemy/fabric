@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [fabric-jit-arm64, fabric-jit-x64, ubuntu-26.04, ubuntu-26.04-arm]
+  labels: [fabric-jit-arm64, fabric-jit-x64, fabric-linux, fabric-linux-arm64, fabric-linux-x64, ubuntu-26.04, ubuntu-26.04-arm]
