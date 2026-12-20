@@ -1,6 +1,6 @@
 # Run Linux CI in Fabric guests
 
-The [fleet job](../../.github/workflows/unkernel.yml) runs the GitHub Actions listener, checkout and tests in one unprivileged Linux VM. A listener takes one job and exits. The next listener starts in a new VM. Fabric selects an eligible Linux provider from the existing enrollment. GitHub hosts the macOS jobs.
+The [fleet job](../../.github/workflows/unkernel.yml) runs the GitHub Actions listener, checkout and tests as an unprivileged user in a disposable Linux VM. A listener takes one job and exits. The next listener starts in a new VM. Fabric selects an eligible Linux provider from the existing enrollment. GitHub hosts the macOS jobs.
 
 ## Build and cache the image
 
@@ -22,6 +22,8 @@ Keep the image ID with the service definition. Fabric caches the exported image 
 ```sh
 scripts/fleet-ci/submit.sh "$HOME/actions-runner" "$image" arm64
 ```
+
+Inside the VM, [startup](../../scripts/fleet-ci/start.sh) mounts the private work disk for temporary files, the checkout and the runner cache. It drops root privileges and sets `no_new_privs` before the [listener](../../scripts/fleet-ci/listen.sh) reads its registration. If the disk is missing, startup fails.
 
 The [submitter](../../scripts/fleet-ci/submit.sh) sends only the three registration files over guest stdin. It never mounts the host checkout or a Docker socket. Keep the registration and Fabric identity private. The [job hook](../../scripts/fleet-ci/job-started.sh) removes the guest's registration credentials before any workflow step and checks the event against the [runner policy](../../scripts/fleet-ci/hook.mjs). Rotate the runner registration if a provider or guest is compromised.
 

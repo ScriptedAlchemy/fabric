@@ -331,7 +331,8 @@ test("a provider ignores an individually mounted foreign file and stops offering
 test("unrelated blocks at the publication name never pay for a TLS or image upload", { skip: await workDisksUnsupported() }, async t => {
   const image = { ...archive, archiveBytes: 2048, imageBytes: 24 * MiB };
   const capacity = image.imageBytes + 16 * MiB - MiB / 2;
-  const { directory, storage, roots } = await storeWithStandInHelper(t, { cap: GiB, freeBytes: () => capacity });
+  const workDisks = await openWorkDisks(await diskDirectory(t, "fabric-builder-"), { floorBytes: 0 });
+  const { directory, storage, roots } = await storeWithStandInHelper(t, { cap: GiB, freeBytes: () => capacity, workDisks });
   const other = join(directory, "unrelated.img"), published = join(storage, image.sha256);
   const data = Buffer.alloc(MiB, 7);
   await writeFile(other, data);
@@ -356,8 +357,8 @@ test("unrelated blocks at the publication name never pay for a TLS or image uplo
       ? roots.stage(Object.assign(new Readable({ read() {} }), { socket: { localAddress: "127.0.0.1", remoteAddress: "127.0.0.1" } }),
         image, job, member, stop.signal, () => {})
       : roots.stageRdma({ links, builder }, image, job, member, stop.signal, 100, 0, () => {});
+    await Promise.race([entered.promise, stage.then(result => assert.fail(`${kind} ended before staging: ${JSON.stringify(result)}`))]);
     try {
-      await entered.promise;
       assert.equal(roots.pendingBytes(), image.imageBytes + (kind === "TLS archive" ? image.archiveBytes : 0), kind);
       await assert.rejects(async () => {
         await releaseWorkDisk(await disks.allocate(16, t.signal));

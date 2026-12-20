@@ -47,6 +47,12 @@ test("the fleet job applies the same admission before GitHub assigns it a runner
 
 test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(fleet, /test -x \/opt\/fabric-ci\/listen\.sh/);
+  const listener = readFileSync(new URL("../scripts/fleet-ci/listen.sh", import.meta.url), "utf8");
+  const hook = readFileSync(new URL("../scripts/fleet-ci/job-started.sh", import.meta.url), "utf8");
+  assert.match(listener, /^exec bin\/Runner\.Listener run --once$/m);
+  assert.match(hook, /^rm -f \.credentials \.credentials_rsaparams$/m);
+  assert.match(fleet, /NoNewPrivs/);
+  assert.match(fleet, /findmnt .*GITHUB_WORKSPACE/);
   assert.match(fleet, /persist-credentials: false/);
   assert.match(fleet, /run: npm test/);
   assert.doesNotMatch(fleet, /--workspace|fabric on|--live|sudo|ssh /);
@@ -70,7 +76,9 @@ test("the runner submits only the registration to a native Linux guest", t => {
   assert.equal(args[0], "run");
   assert.equal(args[args.indexOf("--requires") + 1], "native,host=linux");
   assert.equal(args[args.indexOf("--image") + 1], "sha256:" + "a".repeat(64));
+  assert.equal(args[args.indexOf("--network") + 1], "direct");
   assert.ok(args.includes("--no-project") && args.includes("--stdin"));
-  assert.deepEqual(args.slice(-2), ["--", "/opt/fabric-ci/listen.sh"]);
+  assert.equal(args[args.indexOf("--user") + 1], "0:0");
+  assert.deepEqual(args.slice(-2), ["--", "/opt/fabric-ci/start.sh"]);
   assert.doesNotMatch(args.join(" "), /--mount|--workspace|--live|--project\b|--on\b/);
 });

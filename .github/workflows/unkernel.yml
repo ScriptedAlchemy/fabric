@@ -54,7 +54,10 @@ jobs:
         run: |
           test -x /opt/fabric-ci/listen.sh
           test "$(id -u)" != 0
+          grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+          test "$(findmnt -n -o FSTYPE -T "$GITHUB_WORKSPACE")" = ext4
           test ! -e /var/run/docker.sock
+          test ! -e "$HOME/.credentials"
           test ! -e "$HOME/.credentials_rsaparams"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
