@@ -7,6 +7,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       libibverbs-dev librdmacm-dev openssl pkg-config procps python3 tar unzip util-linux xz-utils zlib1g zstd \
     && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
         fonts-liberation fonts-noto-color-emoji libasound2t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 \
         libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libwayland-client0 \
         libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2; \
@@ -21,4 +22,5 @@ COPY --chmod=0644 hook.mjs /opt/fabric-ci/
 ENV HOME=/home/runner PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /home/runner
 USER 1001:1001
-RUN test -r /opt/fabric-ci/hook.mjs && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+RUN printf 'int main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -static -x c - -o /tmp/arm64-check \
+    && rm /tmp/arm64-check && test -r /opt/fabric-ci/hook.mjs && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag

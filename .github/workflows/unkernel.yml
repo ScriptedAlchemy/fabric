@@ -67,6 +67,8 @@ jobs:
         run: |
           test -x /opt/fabric-ci/listen.sh
           test "$(id -u)" != 0
+          test "$(ulimit -n)" -ge 65536
+          test "$(cat /etc/machine-id)" = "$(tr -d '-' < /proc/sys/kernel/random/boot_id)"
           grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
           test "$(findmnt -n -o FSTYPE -T "$GITHUB_WORKSPACE")" = ext4
           test ! -e /var/run/docker.sock
