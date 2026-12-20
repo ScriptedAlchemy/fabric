@@ -13,7 +13,7 @@ import { maxGrantTtlMs } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { describe, openFleet, prepareFleetGuest, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
-import { assertMembersBoot } from "./placement.ts";
+import { assertMembersBoot, runsNativeSpan } from "./placement.ts";
 import type { GuestRequest } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments, runReporter } from "./run.ts";
@@ -110,10 +110,11 @@ async function readAgent() {
 
 export async function prepareSpanMembers(selected: readonly ReadyProviderView[], backend: Backend | undefined, agent?: Uint8Array) {
   const wasmOnly = new Set<ProviderId>();
-  for (const { capabilities: { id, name, backends, architecture } } of selected) {
+  for (const { capabilities } of selected) {
+    const { id, name, backends, architecture } = capabilities;
     if (!backends.length) throw new UsageError(`Provider ${name} does not offer any guest backends. Check fabric status.`);
     if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
-    if (architecture !== "arm64" || !backends.some(offer => offer.kind === "native-vm")) {
+    if (!runsNativeSpan(capabilities)) {
       if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} runs ${guestPlatform(architecture)}.`);
       wasmOnly.add(id);
     }
@@ -166,7 +167,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     // Create on the host so the elected member only needs to open the seed file over 9P.
     await writeFile(join(shared, ".seed-pending"), "", { flag: "wx", mode: 0o600 });
     ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: maxGrantTtlMs },
-      scratch.publicationId));
+      scratch.publicationId, io.signal));
     const stopSpan = new AbortController();
     const stopSeed = new AbortController();
     localExports.add(name);

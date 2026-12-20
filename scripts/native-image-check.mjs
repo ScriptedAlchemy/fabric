@@ -31,6 +31,18 @@ export function nativeSourceDigest(directory) {
   return hash.digest("hex");
 }
 
+export const helperSources = {
+  "unkernel-vz": ["native/vz"],
+  "fabric-rdma": ["native/rdma"],
+  "fabric-peer-link": ["native/peer-link", "native/rdma", "packages/contract/native"],
+};
+
+export function helperSourceDigest(root, name) {
+  const hash = createHash("sha256");
+  for (const directory of helperSources[name]) hash.update(directory + "\0" + nativeSourceDigest(join(root, directory)) + "\n");
+  return hash.digest("hex");
+}
+
 export function readNativeImage(directory, source = recipe, expectedVariant) {
   const path = join(directory, "manifest.json");
   let text;

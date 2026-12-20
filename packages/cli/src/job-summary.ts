@@ -99,6 +99,7 @@ export function refusalSummary(refusals: readonly FleetDiagnostic[]) {
 export function jobHighlights(job: Job): string[] {
   const lines: string[] = [];
   const parsed = job.receipt === undefined ? undefined : parseReceipt(job.receipt);
+  if (job.mode === "fleet" && parsed?.ok) lines.push(`Job ${job.id} · provider job ${parsed.value.job}`);
   const filesystem = parsed?.ok && parsed.value.kind === "guest" ? parsed.value.filesystem : undefined;
   if (filesystem) {
     lines.push(`Filesystem: ${filesystem.readBytes} bytes read · ${filesystem.writeBytes} bytes written`);

@@ -112,7 +112,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       const [clientHost, ...physical] = await sample();
       if (!clientHost) throw new Error("Missing client host identity.");
       const name = `span-bench-${randomUUID()}`;
-      const { response, published } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: providers.map(p => p.id), ttlMs: tier === "real" ? 21_600_000 : 3_600_000 });
+      const { response, published } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: providers.map(p => p.id), ttlMs: tier === "real" ? 21_600_000 : 3_600_000 }, undefined, signal);
       try {
         const mounts = [...requested.mounts, parseMountArgument(`${name}:${spanMount}`)];
         const { deadlineMs } = requested;

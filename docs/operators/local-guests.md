@@ -8,7 +8,9 @@ These examples keep project files out of the guest. Every run appears in `fabric
 
 ## What you need
 
-You need a [built checkout and the host tools](README.md#before-you-start). A native guest also needs its image, which `scripts/build-native-vm-image.sh arm64` builds once with Docker. On a Mac it needs Apple Silicon and the Apple Virtualization helper that `npm run build` signs. The `local` preset, the default, runs a native VM when this machine can and a Wasm guest otherwise. The `portable` preset always runs Wasm.
+[Install Fabric](../setup.md#install-a-pkgprnew-canary) and check the [host requirements](README.md#before-you-start). The verified portable example runs Wasm. A full preview includes the [native guest image](../setup.md#enable-native-project-images) for Apple Silicon and Linux ARM64 or x86-64. Only a [source build](../reference.md#native-linux-images-and-jobs) needs Docker to build the image.
+
+The default `local` preset runs a native VM when available and a Wasm guest otherwise. The `portable` preset always runs Wasm.
 
 ## See what this machine can run
 
@@ -23,7 +25,7 @@ wasm (emulated) ready. Kernel SHA-256 c80d…2335
 native-vm (native) ready via kvm. Image SHA-256 2ffb…0d3d. Guest pages 4 KiB
 ```
 
-`wasm` ready means the portable guest can boot. `native-vm` ready means this machine can boot a KVM guest from the image with that hash. Without the image, the `native-vm` line names what is missing and the command that builds it. The block leaves out one `Transport` line for each network address.
+`wasm` ready means the portable guest can boot. `native-vm` ready means this machine can boot a KVM guest from the image with that hash. On Apple Silicon, look for `ready via vz`. If the native guest is unavailable, the `native-vm` line gives the reason. The block leaves out one `Transport` line for each network address.
 
 ## Run one command
 

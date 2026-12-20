@@ -28,6 +28,7 @@ import { providerIdentity } from "@fabric/provider/provider-identity";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { guestSession, interruptedSession } from "../packages/cli/src/environment-session.ts";
 import { createEntry, entryPath } from "../packages/cli/src/environment-store.ts";
+import { locateSeed } from "../packages/cli/src/enrollment.ts";
 import { openFleet } from "../packages/cli/src/fleet.ts";
 import { fleetAdmission } from "../packages/cli/src/fleet-admission.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
@@ -83,6 +84,10 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       if (command === "/bin/sh") assert.deepEqual(args, ["-c", "echo fixture"]);
       runs.push(command);
       starts.emit("guest", command);
+      if (args[0] === "abort-after-boot") {
+        onEvent({ type: "booted" });
+        throw new DOMException("The operation was aborted", "AbortError");
+      }
       if (command === "wait") {
         onEvent({ type: "booted" });
         await delay(5_000, undefined, { signal });
@@ -198,6 +203,52 @@ test("a wrong TLS identity aborts before sending any HTTP request", async t => {
     headers: auth("local fixture secret"),
   }), /TLS identity.*does not match/);
   assert.equal(received, 0);
+});
+
+test("a changed seed port is discovered once and a different key receives no credentials", async t => {
+  const { seed, authority } = await enrollment(t);
+  const { seed: other } = await enrollment(t);
+  const stale = { ...seed.address, url: other.address.url };
+  const saved = { fabricName: "fixture", seed: stale, access: authority.self };
+  let requests = 0;
+  other.server.on("request", () => requests++);
+  const calls = [];
+  const locate = address => locateSeed(address, "127.0.0.1", async (network, peers) => {
+    calls.push({ network, peers });
+    if (network) throw new Error("Multicast unavailable");
+    return [other.address, stale, seed.address];
+  });
+  const client = membershipClient(saved, locate);
+  const expected = [{ ...seed.address, name: "seed" }];
+  assert.deepEqual(await client.providers(), expected);
+  assert.deepEqual(await client.providers(), expected);
+  assert.equal(requests, 0);
+  assert.deepEqual(calls, [
+    { network: undefined, peers: new Set(["127.0.0.1"]) },
+    { network: "127.0.0.1", peers: undefined },
+  ]);
+  assert.deepEqual(saved.seed, stale);
+  const spoofed = membershipClient({ ...saved, seed: { ...stale, url: "https://127.0.0.1:1" } }, async () => stale);
+  await assert.rejects(spoofed.providers(), /TLS identity/);
+  assert.equal(requests, 0);
+  assert.equal(spoofed.seedAddress().url, "https://127.0.0.1:1");
+});
+
+test("a dispatched membership request never triggers rediscovery or replay", async t => {
+  const { seedKey, authority } = await enrollment(t);
+  let requests = 0, searches = 0;
+  const server = createHttpsServer(seedKey, request => { requests++; request.socket.destroy(); });
+  t.after(() => server[Symbol.asyncDispose]());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const seed = { id: seedKey.id, url: `https://127.0.0.1:${server.address().port}` };
+  const client = membershipClient({ fabricName: "fixture", seed, access: authority.self }, async address => {
+    searches++;
+    return address;
+  });
+  await assert.rejects(client.register(seed.url));
+  assert.equal(requests, 1);
+  assert.equal(searches, 0);
 });
 
 test("a shared link keeps the pin, falls back before dispatch, and never replays a sent request", async t => {
@@ -809,6 +860,16 @@ test("fleet notifies a job that completes after a retry while an earlier job sti
   assert.deepEqual(beta.peer.runs, ["fixture"]);
 });
 
+test("a changing capacity refusal keeps only the latest reason and never replays an accepted job", async t => {
+  const samples = [1056, 1064, 8192];
+  const { seed, reader } = await enrollment(t, { readAvailableMemoryMiB: () => samples.shift() ?? 8192, staleGuestOffer: true });
+  const [result] = await pool(reader).schedule([guest()]);
+  assert.equal(result.outcome.status, "done");
+  assert.deepEqual(seed.runs, ["fixture"]);
+  assert.equal(result.refusals.length, 1);
+  assert.match(result.refusals[0].why, /1064 MiB available host memory/);
+});
+
 test("local-socket fleet retries a confirmed low-memory refusal on a healthy provider", { timeout: 10_000 }, async t => {
   const { seed, reader, member } = await enrollment(t, { readAvailableMemoryMiB: () => 1056, staleGuestOffer: true });
   const beta = await member("beta", ["guest-jobs"]);
@@ -913,6 +974,7 @@ for (const accepted of [false, true]) {
     assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, accepted ? "lost" : "unknown"], [1, "done"], [2, "done"]]);
     assert.deepEqual(notifications.sort((a, b) => a.index - b.index), results);
     assert.equal(results[0].outcome.provider, target);
+    assert.match(results[0].outcome.reason, accepted ? /Peer stream \(admitted, guest boot unconfirmed\)/ : /Peer stream \(admission unconfirmed\)/);
     assert.equal(attempts, 1);
     assert.deepEqual(seed.runs, ["fixture", "fixture"]);
     assert.deepEqual(beta.peer.runs, accepted ? ["hold"] : []);
@@ -1289,6 +1351,20 @@ test("installed fabric status counts a machine enrolled twice once and names bot
   assert.equal(stopped.hosts.length, 3);
 });
 
+test("a provider abort after boot identifies the stage and machine in the CLI and job history", { skip: unixSocketUnavailable }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const run = await call("run", "--on", "seed", "--no-project", "--", "fixture", "abort-after-boot");
+  assert.equal(run.code, 1, run.stderr);
+  const expected = /Provider reported failure \(guest booted\): The operation was aborted · seed\. Check for side effects/;
+  assert.match(run.stderr, expected);
+  const [job] = JSON.parse((await call("ps", "--json")).stdout);
+  assert.equal(job.state, "lost");
+  assert.match(job.problem, expected);
+  assert.equal(job.exitCode, undefined);
+  assert.deepEqual(seed.runs, ["fixture"]);
+});
+
 test("job history records the selected provider's name for a job no provider admitted", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
@@ -1385,6 +1461,7 @@ test("installed fabric run keeps its receipt in history and writes it to the req
   const receipt = JSON.parse((await call("inspect", id, "--json")).stdout).receipt;
   assert.equal(receipt.provider.id, seed.address.id);
   assert.equal(receipt.backend.kind, "wasm");
+  assert.ok((await call("explain", id)).stdout.includes(`Job ${id} · provider job ${receipt.job}`));
 
   // --report-fd takes the run's reports, the JSON receipt and the exit line, and leaves stderr to the guest.
   const reported = await call.reports("run", "--no-project", "--preset", "fleet", "--report-fd", "3", "--", "fixture", "output");

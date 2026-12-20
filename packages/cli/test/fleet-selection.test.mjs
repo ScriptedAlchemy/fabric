@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
-import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
+import { fleetConfig, fleetSources, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
 import { chooseFleet, fleetMembers, uniqueMembers } from "../src/fleet-selection.ts";
 import { providerListing } from "../src/membership.ts";
 import { unknownProviderMessage } from "../src/provider-names.ts";
@@ -22,6 +22,8 @@ test("extra fleets require a private, strict configuration and explicit provider
   assert.deepEqual((await fleetConfig(home)).sources, [{ home }]);
   await writeFile(path, '{"homes":[],"homes":[]}', { mode: 0o600 });
   await assert.rejects(fleetConfig(home), /Invalid fleets.json/);
+  assert.ok(process.env.FABRIC_HOME);
+  assert.deepEqual(await fleetSources(home), [{ home }], "an explicit home bypasses the multi-home configuration");
   const extra = { home: "/extra", providers: [providerId] };
   await writeFile(path, JSON.stringify({ homes: [extra] }));
   assert.deepEqual((await fleetConfig(home)).sources, [{ home }, { home: "/extra", providers: new Set([providerId]) }]);
@@ -114,6 +116,12 @@ test("fabric ls and fabric status list the same providers across configured home
     registry: { list: () => homes[home], route: () => undefined, target: () => undefined } });
   const sources = [{ home: "/main" }, { home: "/extra", providers: new Set([providerId, thirdId]) }];
   const fleet = await fleetMembers(sources, discover);
+  const partial = await fleetMembers(sources, home => {
+    if (home === "/extra") throw new Error("connect ECONNREFUSED");
+    return discover(home);
+  });
+  assert.deepEqual(partial.warnings, ["Discovery failed for Fabric home /extra · connect ECONNREFUSED"]);
+  assert.deepEqual(fleetMachines(partial).map(m => m.id).sort(), [providerId, secondId].sort());
   const statusIds = fleetMachines(fleet).map(machine => machine.id).sort();
   assert.deepEqual(statusIds, [providerId, secondId, thirdId].sort());
   const previous = process.env.FABRIC_HOME;

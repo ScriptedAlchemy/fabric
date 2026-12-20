@@ -1,17 +1,25 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFile, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { copyFile, cp, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { publishedNames } from "../../../scripts/package-scope.mjs";
+import { downloadSignedPreview } from "../src/preview-release.ts";
+import { listenControl } from "../src/control-socket.ts";
+import { unixSocketUnavailable } from "./support/unix-socket.ts";
 import { mainModule } from "../src/build-dir.ts";
 import { launchdPlist, serviceLayout, systemdUnit } from "../src/service.ts";
 import { previewOrigin, previewSigner } from "./support/sigstore-preview.mjs";
 
 const installer = fileURLToPath(new URL("../install.sh", import.meta.url));
-const packages = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"];
+const packages = publishedNames.map(pkg => pkg.slice("@fabric/".length));
+const native = `native-${process.platform}-${process.arch}`;
 const commit = "a".repeat(40);
 const version = "0.0.0-preview." + commit;
 
@@ -19,7 +27,6 @@ const cliMain = `
 const args = process.argv.slice(2);
 if (args[0] === "doctor") {
   console.log("doctor ok");
-  if (process.env.FABRIC_NATIVE_IMAGE_DIR) console.log("native-vm (native) ready via fixture");
   process.exit(0);
 }
 console.log(JSON.stringify({ args, releaseDir: process.env.FABRIC_RELEASE_DIR ?? null }));
@@ -29,39 +36,6 @@ async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "fabric-preview-install-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
-}
-
-function hostVariant() {
-  let variant = process.arch === "x64" ? "x86_64" : "arm64";
-  if (process.platform === "linux" && process.arch === "arm64" && execFileSync("getconf", ["PAGESIZE"], { encoding: "utf8" }).trim() === "65536") {
-    variant = "arm64-64k";
-  }
-  return variant;
-}
-
-function git(cwd, args) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const result = spawnSync("git", ["-c", "core.hooksPath=", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
-  return result.stdout.trim();
-}
-
-async function makeCheckout(root, name = "native-checkout") {
-  const checkout = join(root, name);
-  await mkdir(join(checkout, "scripts"), { recursive: true });
-  await writeFile(join(checkout, "scripts", "build-native-vm-image.sh"), `#!/bin/sh
-set -eu
-if [ -n "\${FABRIC_NATIVE_TEST_LOG:-}" ]; then printf '%s\\n' "$0" >> "$FABRIC_NATIVE_TEST_LOG"; fi
-mkdir -p "$NATIVE_VM_IMAGE_DIR"
-printf '{"variant":"%s"}\\n' "$1" > "$NATIVE_VM_IMAGE_DIR/manifest.json"
-`, { mode: 0o755 });
-  await writeFile(join(checkout, "scripts", "build-native.mjs"), `import { appendFileSync } from "node:fs";
-if (process.env.FABRIC_NATIVE_TEST_LOG) appendFileSync(process.env.FABRIC_NATIVE_TEST_LOG, process.argv[1] + "\\n");
-`, { mode: 0o755 });
-  git(checkout, ["init", "-q"]);
-  git(checkout, ["add", "."]);
-  git(checkout, ["-c", "user.email=test@example.invalid", "-c", "user.name=Fabric Test", "commit", "-q", "-m", "checkout"]);
-  return { checkout, head: git(checkout, ["rev-parse", "HEAD"]) };
 }
 
 async function makeTarball(root, name, packageVersion, archiveVersion = packageVersion, bundle = false) {
@@ -84,6 +58,7 @@ async function makeServer(root, options = {}) {
   await mkdir(server, { recursive: true });
   const releaseVersion = options.version ?? version;
   for (const name of packages) {
+    if (options.native === false && name === native) continue;
     await makeTarball(root, name, options.packageVersions?.[name] ?? releaseVersion, releaseVersion, options.bundle);
   }
   return server;
@@ -158,7 +133,6 @@ test("installer rejects empty option values before choosing a mode or running to
   const server = await makeServer(root);
   const prefix = join(root, "prefix");
   for (const [option, pattern] of [
-    ["--native-from", /--native-from needs a non-empty checkout path/],
     ["--release", /--release needs a non-empty directory/],
     ["--preview", /--preview needs a non-empty commit/],
   ]) {
@@ -187,43 +161,19 @@ test("preview installation binds installed packages to the preview version", asy
   const success = await runInstall(rootMatch, serverMatch, ["--preview", sha], { env: { FAKE_PREVIEW_SERVER: serverMatch } });
   assert.equal(success.result.status, 0, success.result.stderr);
   assert.equal(JSON.parse(await readFile(join(success.prefix, "lib", "fabric-cli", "app", "node_modules", "@fabric", "cli", "package.json"), "utf8")).version, `0.0.0-preview.${sha}`);
-});
 
-test("native-from requires matching short release commits in local release mode", async t => {
-  const root = await fixture(t);
-  const checkout = await makeCheckout(root);
-  const short = checkout.head.slice(0, 12);
-  const otherShort = (short[0] === "0" ? "1" : "0") + short.slice(1);
-  const releaseVersion = `0.0.0-rc.20261215T000000Z.g${otherShort}`;
-  const server = await makeServer(root, { version: releaseVersion });
-
-  const releaseRun = await runInstall(root, server, ["--native-from", checkout.checkout, "--release", server], { prefix: join(root, "release-prefix") });
-  assert.notEqual(releaseRun.result.status, 0);
-  assert.match(releaseRun.result.stderr, new RegExp(`native checkout must match the release commit ${otherShort}`));
-  await assert.rejects(stat(join(releaseRun.prefix, "bin", "fabric")), { code: "ENOENT" });
-  await assert.rejects(stat(join(releaseRun.prefix, "lib", "fabric-cli")), { code: "ENOENT" });
-});
-
-test("native-from accepts a matching short release commit and rejects a mismatched preview commit", async t => {
-  const root = await fixture(t);
-  const checkout = await makeCheckout(root);
-  const releaseVersion = `0.0.0-rc.20261215T000000Z.g${checkout.head.slice(0, 12)}`;
-  const server = await makeServer(root, { version: releaseVersion });
-  const log = join(root, "native.log");
-  const { result, prefix } = await runInstall(root, server, ["--native-from", checkout.checkout, "--release", server], {
-    env: { FABRIC_NATIVE_TEST_LOG: log },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(await readFile(join(prefix, "lib", "fabric-cli", "native-vm", "manifest.json"), "utf8")).variant, hostVariant());
-  assert.ok((await readFile(log, "utf8")).includes(join(checkout.checkout, "scripts", "build-native-vm-image.sh")));
-
-  const preview = await runInstall(root, server, ["--native-from", checkout.checkout, "--preview", "f".repeat(40)], {
-    prefix: join(root, "preview-prefix"),
-  });
-  assert.notEqual(preview.result.status, 0);
-  assert.match(preview.result.stderr, /native checkout must match the preview commit f{40}/);
-  await assert.rejects(stat(join(preview.prefix, "bin", "fabric")), { code: "ENOENT" });
-  await assert.rejects(stat(join(preview.prefix, "lib", "fabric-cli")), { code: "ENOENT" });
+  for (const [options, pattern] of [
+    [{ native: false }, new RegExp(`did not install @fabric/${native}`)],
+    [{ packageVersions: { [native]: `0.0.0-preview.${other}` } }, new RegExp(`Expected @fabric/${native} version 0\\.0\\.0-preview\\.${sha}, found @fabric/${native} 0\\.0\\.0-preview\\.${other}`)],
+  ]) {
+    const root = await fixture(t);
+    const server = await makeServer(root, { version: `0.0.0-preview.${sha}`, ...options });
+    const refused = await runInstall(root, server, ["--preview", sha], { env: { FAKE_PREVIEW_SERVER: server } });
+    assert.notEqual(refused.result.status, 0);
+    assert.match(refused.result.stderr, pattern);
+    await assert.rejects(stat(join(refused.prefix, "bin", "fabric")), { code: "ENOENT" });
+    await assert.rejects(stat(join(refused.prefix, "lib", "fabric-cli")), { code: "ENOENT" });
+  }
 });
 
 // The doctor fails when it would read a build other than the installed package's.
@@ -261,7 +211,7 @@ async function updateFixture(t, options = {}) {
   const command = join(prefix, "bin", "fabric");
   await (options.copiedCommand ? copyFile : link)(join(installDir, "fabric"), command);
   const home = join(root, "home");
-  await mkdir(home);
+  await mkdir(home, { mode: 0o700 });
   await writeFile(join(home, "membership.json"), "enrolled");
   const user = join(root, "user");
   const serviceLog = join(root, "service-manager.log");
@@ -276,7 +226,7 @@ async function updateFixture(t, options = {}) {
   const npmCalls = () => readArgsLog(npmLog).catch(error => { if (error.code === "ENOENT") return []; throw error; });
   const serviceCalls = () => readFile(serviceLog, "utf8").then(text => text.trim().split("\n"), () => []);
   const layout = serviceLayout({ homeDirectory: user });
-  return { root, server, prefix, installDir, cli, command, home, update, fabric, installedVersion, npmCalls, bin, layout, serviceCalls };
+  return { root, server, prefix, installDir, cli, command, home, update, fabric, installedVersion, npmCalls, bin, layout, serviceCalls, env };
 }
 
 /** systemctl, launchctl and loginctl stand-ins that log their arguments and remember whether the service is loaded. */
@@ -287,11 +237,11 @@ async function fakeServiceManager(bin) {
   *--property=LoadState*) if [ -e ${loaded} ]; then echo loaded; else echo not-found; fi ;;
   *--property=Version*) echo 256 ;;
   *--property=MainPID*) echo 0 ;;
-  *enable*) : > ${loaded} ;;
+  *enable*) [ -z "$STOP_BEFORE_START" ] || exit 5; : > ${loaded} ;;
 esac`), { mode: 0o755 });
   await writeFile(join(bin, "launchctl"), script(`case "$1" in
   print) [ -e ${loaded} ] || exit 113 ;;
-  bootstrap) : > ${loaded} ;;
+  bootstrap) [ -z "$STOP_BEFORE_START" ] || exit 5; : > ${loaded} ;;
   bootout) rm -f ${loaded} ;;
 esac`), { mode: 0o755 });
   await writeFile(join(bin, "loginctl"), script("echo Linger=yes"), { mode: 0o755 });
@@ -319,6 +269,8 @@ test("update swaps a managed installation in place and can run again from the re
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`Updated ${command} to ${commit}\\.`));
     assert.equal(await installedVersion(), version);
+    const platform = JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric", native, "package.json")));
+    assert.equal(platform.version, version);
     const [after, launcher] = await Promise.all([stat(command), stat(join(installDir, "fabric"))]);
     assert.equal(after.ino, before.ino, `round ${round} keeps the command inode`);
     assert.equal(launcher.ino, before.ino);
@@ -334,6 +286,7 @@ test("update swaps a managed installation in place and can run again from the re
 for (const [label, signed, reason] of [
   ["checksums signed by another workflow ref", { identity: previewSigner.identity.replace("refs/heads/main", "refs/heads/feature") },
     /signed by https:\/\/github\.com\/ScriptedAlchemy\/fabric\/\.github\/workflows\/unkernel\.yml@refs\/heads\/feature through https:\/\/token\.actions\.githubusercontent\.com, not by .*@refs\/heads\/main/],
+  ["a modified platform package", { tamper: [native] }, /@fabric\/native-.* does not match its signed SHA-256/],
   ["a package that does not match its signed checksum", { tamper: ["guest"] },
     /@fabric\/guest from http:\/\/127\.0\.0\.1:\d+\/ScriptedAlchemy\/fabric\/@fabric\/guest@a{40} does not match its signed SHA-256/],
   ["a preview without a signature bundle", { bundle: false },
@@ -352,6 +305,24 @@ for (const [label, signed, reason] of [
     await assertNoStaging(prefix);
   });
 }
+
+test("a bad signed package stops outstanding downloads before staging cleanup", async t => {
+  const root = await fixture(t);
+  const preview = await previewOrigin(t, join(root, "preview"));
+  await preview.publish(commit, new Map(packages.map(name => [name, installer])), { tamper: ["guest"] });
+  t.mock.property(process, "env", { ...process.env, FABRIC_PREVIEW_ORIGIN: preview.origin });
+  const request = globalThis.fetch;
+  let settled = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (!url.endsWith("/contract@" + commit)) return request(url, options);
+    await once(options.signal, "abort");
+    await new Promise(resolve => setImmediate(resolve));
+    settled = true;
+    throw options.signal.reason;
+  });
+  await assert.rejects(downloadSignedPreview(commit, root, t.signal), /@fabric\/guest .*does not match its signed SHA-256/);
+  assert.ok(settled, "a package was still downloading when cleanup began");
+});
 
 test("update checks the staged installation, not the caller's checkout build", async t => {
   const checkout = join(tmpdir(), "old-checkout", "dist");
@@ -446,6 +417,80 @@ test("update moves an installed service from a private copy to the updated insta
   assert.match(again.stdout, /fabric service restart/);
   assert.deepEqual(JSON.parse(await readFile(layout.recordPath, "utf8")), record);
 });
+
+async function npmSetup(t, signed) {
+  const { root, home, cli, env, bin, layout, npmCalls } = await updateFixture(t, { signed });
+  await rm(join(home, "membership.json"));
+  const global = join(root, "global", "node_modules", "@fabric", "cli");
+  await cp(cli, global, { recursive: true });
+  await writeFile(join(global, "package.json"), JSON.stringify({ name: "@fabric/cli", version }));
+  const init = () => spawnSync(process.execPath, [join(global, "dist/cli/main.mjs"), "init", "--name", "alpha", "--listen", "127.0.0.1:0"], {
+    cwd: root, env: { ...env, STOP_BEFORE_START: "1" }, encoding: "utf8",
+  });
+  return { global, home, init, layout, npmCalls, env, bin };
+}
+
+test("init from npm verifies and installs a private runtime, then reuses it if service startup was interrupted", async t => {
+  const { global, home, init, layout, npmCalls } = await npmSetup(t);
+  const managed = join(home, "service", "lib", "fabric-cli");
+  for (const attempt of [1, 2]) {
+    const result = init();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /service files were saved/, result.stderr);
+    const record = JSON.parse(await readFile(layout.recordPath, "utf8"));
+    assert.equal(record.cli, join(managed, "app/node_modules/@fabric/cli/dist/cli/main.mjs"));
+    assert.equal(record.execPath, join(managed, "runtime/bin/node"));
+    assert.equal((await npmCalls()).filter(arg => arg === "--prefix").length, 1, `attempt ${attempt}`);
+    assert.equal(JSON.parse(await readFile(join(global, "package.json"), "utf8")).version, version);
+    await rm(layout.recordPath);
+    await rm(layout.unitPath ?? layout.plistPath);
+  }
+  const manifest = join(managed, "app/node_modules/@fabric/cli/package.json");
+  const other = JSON.stringify({ name: "@fabric/cli", version: "0.0.0-preview." + "c".repeat(40) });
+  await writeFile(manifest, other);
+  assert.match(init().stderr, /service installation.*update --preview/);
+  assert.equal(await readFile(manifest, "utf8"), other);
+  await assert.rejects(stat(layout.recordPath), { code: "ENOENT" });
+});
+
+test("npm setup rejects a modified native package before installing a service", async t => {
+  const { home, init, layout, npmCalls } = await npmSetup(t, { tamper: [native] });
+  const result = init();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /native-.*does not match its signed SHA-256/, result.stderr);
+  assert.deepEqual(await npmCalls(), []);
+  assert.ok(!(await readdir(home)).some(name => name.startsWith(".service-setup-")));
+  await assert.rejects(stat(join(home, "service")), { code: "ENOENT" });
+  await assert.rejects(stat(layout.recordPath), { code: "ENOENT" });
+});
+
+for (const tamper of [true, false]) {
+  test(`add from npm ${tamper ? "rejects a modified release before SSH installation" : "sends the verified release over SSH"}`,
+    { skip: unixSocketUnavailable }, async t => {
+      const { global, home, env, bin } = await npmSetup(t, tamper ? { tamper: [native] } : {});
+      const self = { id: "SHA256:" + "a".repeat(64), url: "https://127.0.0.1:4100" };
+      const calls = [];
+      await using listener = await listenControl(createServer((req, res) => {
+        calls.push(req.url);
+        res.end(JSON.stringify({ self, enrollment: { schema: 1, seed: self, fabricName: "demo",
+          access: { id: self.id, credential: "x".repeat(43) } } }));
+      }), home);
+      const sent = join(home, "files");
+      await writeFile(join(bin, "ssh"), `#!/bin/sh
+case "$*" in
+  *"command -v fabric"*) exit 42 ;;
+  *) tar -tf - > "$FABRIC_HOME/files"; exit 1 ;;
+esac
+`, { mode: 0o755 });
+      await assert.rejects(promisify(execFile)(process.execPath, [join(global, "dist/cli/main.mjs"), "add", "beta"],
+        { env: { ...env, FABRIC_RELEASE_DIR: "" } }), tamper ? /does not match its signed SHA-256/ : /installation on beta failed/);
+      assert.deepEqual(calls, ["/"]);
+      assert.ok(!(await readdir(home)).some(name => name.startsWith(".peer-setup-")));
+      if (tamper) await assert.rejects(stat(sent), { code: "ENOENT" });
+      else assert.deepEqual((await readFile(sent, "utf8")).trim().split("\n").sort(),
+        ["install.sh", ...packages.map(name => `fabric-${name}-${version}.tgz`)].sort());
+    });
+}
 
 test("service install from a managed installation records that installation, and restart reloads it", async t => {
   const { root, installDir, home, fabric, layout, serviceCalls } = await updateFixture(t);

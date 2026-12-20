@@ -8,7 +8,7 @@ import type { ProjectGitDirectory } from "./project-git.ts";
 import { copiedCommand, copyArchiveAt, copyOutputsAt, gitTrust } from "./project-copy.ts";
 import type { ProjectCopy } from "./project-copy.ts";
 import { createReadStream } from "node:fs";
-import { cachedRootSource, inspectRootArchive } from "@fabric/guest/root-image";
+import { cachedRootSource } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { detectRdma, probeTransports, startRootRdma } from "@fabric/guest/rdma";
@@ -20,6 +20,7 @@ import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestNetwork, 
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
+import { readLocalRoot } from "./root-architecture.ts";
 import { enrolledPool } from "./enrollment.ts";
 import { fleetAdmission } from "./fleet-admission.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
@@ -220,8 +221,8 @@ function describeArchitectures(byArchitecture: Map<GuestArchitecture, readonly R
  * Open this machine's enrolled fleet. With `roots`, the fleet is ready to send a root, which `attach` then supplies
  * once. assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given.
  */
-export async function openFleet({ home, signal, assetBase, roots: withRoots }: { home?: string; signal: AbortSignal; assetBase?: URL; roots: boolean }) {
-  const helper = withRoots ? (await detectRdma(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal)).helper : undefined;
+export async function openFleet({ home, signal, assetBase, roots: withRoots, rootDeadline }: { home?: string; signal: AbortSignal; assetBase?: URL; roots: boolean; rootDeadline?: number }) {
+  const helper = withRoots ? (await detectRdma(assetBase ?? (await import("./build-dir.ts")).nativeAssetBase, signal)).helper : undefined;
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
   const fleetHome = home ?? fabricHome();
@@ -236,7 +237,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots }: {
     if (archive !== undefined) throw new Error("The fleet already has a root.");
     if (source.lease) roots.use(source.lease);
     cached = roots.use(helper ? await cachedRootSource(source.archive, join(fleetHome, "roots")).catch(() => undefined) : undefined);
-    root = source.root ?? cached?.root ?? await inspectRootArchive(source.archive, signal, join(fleetHome, "root-digests"));
+    root = source.root ?? cached?.root ?? await readLocalRoot(source.archive, rootDeadline ?? performance.now() + guestAdmissionMs(true), signal, join(fleetHome, "root-digests"));
     architecture = source.architecture;
     archive = source.archive;
   }
@@ -403,8 +404,8 @@ export function spanMissingCommand(program: string) {
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest, copy }: {
-    home?: string; mounts: readonly Mount[]; deadlineMs: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
+  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, rootDeadline, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest, copy }: {
+    home?: string; mounts: readonly Mount[]; deadlineMs: number; rootDeadline?: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
     /** The project copy being staged. The guest unpacks it onto its own disk instead of mounting the project. */
@@ -412,7 +413,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
-  await using fleet = await openFleet({ signal, roots, ...(home && { home }) });
+  await using fleet = await openFleet({ signal, roots, ...(home && { home }), ...(rootDeadline !== undefined && { rootDeadline }) });
   const span = target || distributed || project || network === "direct" || needs ? await import("./span.ts") : undefined;
   let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture, signal);
   let allowedProviders: ReadonlySet<ProviderId> | undefined;
@@ -447,6 +448,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   if (pinned) tracking.update({ placement: providerName(selected!, pinned) });
   if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
+  if (rootDeadline !== undefined) {
+    deadlineMs = Math.ceil(rootDeadline - performance.now());
+    if (deadlineMs <= 0) throw new Error("Admission deadline elapsed preparing the local root. No guest was submitted.");
+  }
   if (distributed && !members && fleet.root) {
     selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag, undefined, network);
   }
@@ -467,7 +472,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const recipients = project ? selected!.map(view => view.capabilities.id) : [];
   const exportName = "project-" + tracking.id;
   const share = async (directory: string, name: string, id: string | undefined, mode: Mount["mode"], at: Mount["at"]) =>
-    publications.use(await projectExport(fleet.home, directory, recipients, name, id, mode, at)).mount;
+    publications.use(await projectExport(fleet.home, { directory, providers: recipients, name, publicationId: id, mode, at, signal })).mount;
   const publication = project ? await share(staged?.archiveDirectory ?? project, exportName, staged?.publications.archive ?? publicationId,
     staged || workspaceOverlay || vitest ? "ro" : "rw", staged ? copyArchiveAt : "/workspace") : undefined;
   const published = publication ? [publication] : [];
@@ -529,12 +534,12 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const { outcome } = job;
   if (outcome.status === "done") tracking.exited(outcome.exitCode);
   const problem = outcome.status === "unknown" || outcome.status === "lost"
-    ? `${describe(job)} Check for side effects before retrying.` : describe(job);
+    ? `${describe(job)}${job.provider ? ` · ${job.provider.name}` : ""}. Check for side effects before retrying.` : describe(job);
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking.update({
     ...(refusals.length && { refusals }),
     ...(job.provider && { placement: job.provider.name }),
-    ...(outcome.status !== "done" && { state: outcome.status, problem }),
+    ...(outcome.status !== "done" ? { state: outcome.status, problem } : publication && { state: "finishing" }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {
     if (!streamed) {
@@ -552,6 +557,6 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }
   if (outcome.status !== "done") report(`fabric: ${problem}`);
   if (outcome.status === "queued") report(`fabric: No provider admitted the job within the ${deadlineMs / 1000} s queue deadline. Pass --deadline to wait longer.`);
-  for (const refusal of job.refusals) report(`fabric: ${refusal.name} (${refusal.state}): ${refusal.why}`);
+  for (const refusal of job.refusals) report(`fabric: earlier placement · ${refusal.name} (${refusal.state}): ${refusal.why}`);
   return outcome.status === "done" ? outcome.exitCode : 1;
 }

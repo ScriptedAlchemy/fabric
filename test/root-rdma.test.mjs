@@ -188,6 +188,8 @@ test("a root upload in flight counts against a guest's work disk, and a work dis
   assert.ok(typeof complete === "object" && "transferMs" in complete, JSON.stringify(complete));
   assert.deepEqual(atPublication, [archive.imageBytes, 0], "an image whose every block has arrived is owed nothing more, so its space is not counted twice");
 
+  assert.equal(roots.reclaimableBytes(roots.filesystem + 1n), 0);
+  assert.equal(roots.reclaimableBytes(roots.filesystem), (await stat(join(storage, idle))).blocks * 512);
   await roots.reclaimDisk(Number.MAX_SAFE_INTEGER, t.signal, roots.filesystem + 1n);
   assert.equal(roots.has(idle), true, "a work disk on another filesystem gains nothing from this store's images");
   await roots.reclaimDisk(Number.MAX_SAFE_INTEGER, t.signal);

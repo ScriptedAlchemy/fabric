@@ -53,13 +53,12 @@ async function writeState(home: string, state: ProviderUpdateState, phase: Provi
 
 /** The managed installation an update replaces: the one this provider runs, or the one in the default prefix. */
 async function updateTarget() {
-  try { return await managedInstall(mainModule); }
-  catch {
-    const prefix = process.env.FABRIC_INSTALL_PREFIX ?? join(homedir(), ".local");
-    return managedInstallAt(join(prefix, "bin", "fabric")).catch(error => {
-      throw new Error(`No installation made by install.sh to update. ${message(error)} Install one in ${prefix} first.`);
-    });
-  }
+  const current = await managedInstall(mainModule);
+  if (current) return current;
+  const prefix = process.env.FABRIC_INSTALL_PREFIX ?? join(homedir(), ".local");
+  return managedInstallAt(join(prefix, "bin", "fabric")).catch(error => {
+    throw new Error(`No installation made by install.sh to update. ${message(error)} Install one in ${prefix} first.`);
+  });
 }
 
 /** The installed Fabric service, when it runs this provider's home. */
@@ -237,7 +236,7 @@ async function awaitProvider(home: string, expected: string, previous: number) {
 }
 
 /** Boots a guest with the new installation on this host, in the native VM when the installation has one. */
-async function smoke(install: ManagedInstall, home: string, id: string) {
+async function smoke(install: ManagedInstall, home: string, id: string, native: boolean) {
   const marker = `fabric-update-${id}`;
   const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(install.launcher, ["run", "--preset", "local", "--no-project", "--cpus", "1", "--memory-mib", "256", "--timeout", "3m",
@@ -251,7 +250,7 @@ async function smoke(install: ManagedInstall, home: string, id: string) {
   if (result.code !== 0 || !result.stdout.includes(marker)) {
     throw new Error(`The guest smoke test failed with ${result.code}. ${result.stderr.trim()}`);
   }
-  if (install.native && /native-vm unavailable/.test(result.stderr)) {
+  if (native && /native-vm unavailable/.test(result.stderr)) {
     throw new Error(`The guest smoke test fell back to Wasm. ${result.stderr.trim()}`);
   }
 }
@@ -262,8 +261,11 @@ export async function applyProviderUpdate(home: string) {
   if (state?.phase !== "swapping") throw new Error(`No drained update is waiting in ${home}.`);
   const install = await managedInstallAt(state.launcher);
   const never = new AbortController().signal;
-  try { await swapInstall(install, stagedOf(install), never); }
-  catch (error) { return finish(home, state, "failed", message(error)); }
+  let nativeWorkedBeforeSwap: boolean;
+  try {
+    nativeWorkedBeforeSwap = (await (await import("./local.ts")).checkNative()).available;
+    await swapInstall(install, stagedOf(install), never);
+  } catch (error) { return finish(home, state, "failed", message(error)); }
   let replaced: ServiceRecord | undefined;
   let running = state.provider;
   try {
@@ -272,7 +274,7 @@ export async function applyProviderUpdate(home: string) {
     await restartService();
     state = await writeState(home, state, "verifying");
     running = await awaitProvider(home, state.to, running);
-    await smoke(install, home, state.id);
+    await smoke(install, home, state.id, nativeWorkedBeforeSwap);
     return await finish(home, state, "updated");
   } catch (error) {
     const why = message(error);

@@ -104,6 +104,28 @@ test("a directory in memory cannot hold work disks", { skip }, async t => {
   assert.deepEqual(await readdir(directory), []);
 });
 
+test("live work disk capacity accounts for pending uploads and idle roots without allocating or reclaiming", {
+  skip: process.platform === "darwin" ? false : skip,
+}, async t => {
+  const floorBytes = 100 * MiB;
+  let free = floorBytes + size * MiB;
+  let pending = 1;
+  let reclaimable = 0;
+  const { directory, disks } = await store(t, {
+    floorBytes, freeBytes: () => free, pendingBytes: () => pending, reclaimableBytes: () => reclaimable,
+    reclaim: () => assert.fail("discovery must leave the cache alone"),
+  });
+  assert.match(disks.admissionRefusal(size), /work disk needs 33554432 bytes.*33554431 available/);
+  reclaimable = 1;
+  assert.equal(disks.admissionRefusal(size), undefined);
+  reclaimable = pending = 0;
+  free--;
+  assert.match(disks.admissionRefusal(size), /work disk needs/);
+  free++;
+  assert.equal(disks.admissionRefusal(size), undefined);
+  assert.deepEqual(await images(directory), []);
+});
+
 test("a work disk that would cross the floor is refused before any file exists", { skip }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-work-disk-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

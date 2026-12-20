@@ -1,14 +1,13 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 
-const managedEntries = new Set(["app", "fabric", "node", "release", "runtime", "native-vm"]);
+const managedEntries = new Set(["app", "fabric", "node", "release", "runtime"]);
 
 /** An installation made by install.sh: `PREFIX/lib/fabric-cli`, run through the hard-linked launcher `PREFIX/bin/fabric`. */
 export type ManagedInstall = {
   prefix: string;
   installDir: string;
   launcher: string;
-  native: boolean;
   dev: number;
   ino: number;
 };
@@ -22,14 +21,13 @@ export async function managedInstallAt(launcher: string): Promise<ManagedInstall
   return checked(prefix, join(prefix, "lib", "fabric-cli"));
 }
 
-/** The installation that holds `modulePath`, or an error naming where this command runs from. */
-export async function managedInstall(modulePath: string): Promise<ManagedInstall> {
+export async function managedInstall(modulePath: string): Promise<ManagedInstall | undefined> {
   const module = await realpath(modulePath);
   const marker = `${sep}app${sep}node_modules${sep}@fabric${sep}cli${sep}`;
   const at = module.lastIndexOf(marker);
   const installDir = at < 0 ? "" : module.slice(0, at);
   if (!installDir || basename(installDir) !== "fabric-cli" || basename(dirname(installDir)) !== "lib") {
-    throw new Error(`This command needs an installation made by install.sh. It runs from ${module}.`);
+    return undefined;
   }
   return checked(dirname(dirname(installDir)), installDir);
 }
@@ -47,5 +45,5 @@ async function checked(prefix: string, installDir: string): Promise<ManagedInsta
   if (!command?.isFile() || !own?.isFile() || command.ino !== own.ino || command.dev !== own.dev) {
     throw new Error(`${launcher} is not the launcher of ${installDir}. Use only an installation made by install.sh.`);
   }
-  return { prefix, installDir, launcher, native: entries.includes("native-vm"), dev: info.dev, ino: info.ino };
+  return { prefix, installDir, launcher, dev: info.dev, ino: info.ino };
 }

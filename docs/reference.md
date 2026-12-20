@@ -56,6 +56,8 @@ To build a `--root` tar from a JS setup script instead of a Dockerfile, see [bui
 
 Add `--preset fleet` to run on an enrolled native provider. A bare mount source such as `fixtures:/work` mounts a Fabric export in a native or Wasm fleet guest. With `--image`, the submitting machine exports the image through Docker for the one platform its ready native providers run, such as `linux/arm64`, and places the job only on providers of that platform. When they run several, it refuses before exporting anything and asks for `--platform linux/ARCH`. The export is kept in `FABRIC_HOME/image-archives` by image ID and platform, so a later run of the same image exports and reads nothing, and a new image ID for the same reference replaces it. A local run always uses this host's platform. A `--root` archive names its own platform: Fabric reads the first executable ELF file in it, places the job only on providers of that instruction set, and refuses a `--platform` or a local run for another one. An archive without an ELF executable still needs `--platform` on a mixed fleet. With `--root`, the submitting machine keeps the archive's SHA-256 in `FABRIC_HOME/root-digests` by path, file identity, link count, size, modification time and change time, so a later run of the unchanged archive reads none of it. A replaced or rewritten archive is read again. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. Admission defaults to 15 minutes with a root or image and 60 seconds otherwise. For a longer first upload or build, use `--deadline 30m`. The command's `--timeout` begins at guest admission.
 
+For fleet runs, `--deadline` includes the local `--root` archive check. If Fabric reports that the deadline elapsed reading the local archive, no guest was submitted. Check that the submitting machine can read the file and that its volume is responding.
+
 For live and snapshot exports, `--ttl` on `fabric share` sets how long a job has to bind its mount after the grant is issued. The default is 10 minutes and the maximum is 24 hours. A bound mount lasts until the job ends, the export is withdrawn, or the mount loses its membership lease or peer session. Removing a member ends its lease.
 
 When both hosts have the [Linux ARM64 RoCEv2 helper](../RELEASING.md#what-runs-from-an-installed-package), Fabric uses up to two shared RoCE links for the transfer. A local cached image from a compatible builder goes as a ready-to-boot disk and the receipt reports `buildMs: 0`. An archive goes as a tar that the provider verifies against its SHA-256 and builds inside a VM. Without an available RoCE path, the client streams the archive over pinned TLS.
@@ -74,18 +76,17 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 
 ### Install Fabric
 
-Install a commit canary from pkg.pr.new by its full SHA. In a Node project, run
+Install the verified portable preview in a Node project with Node.js 24.20 or newer.
 
 ```sh
-COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
-npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
 npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```
 
-The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The package includes the Wasm kernels, the ARM64 Span guest programs and the Bazel helpers. Native VM images and host helpers are built on each host. [Setup](setup.md#install-a-pkgprnew-canary) · [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
+The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The pinned preview predates the unpublished platform packages. In a full preview, npm installs eight JavaScript packages and selects one of four optional platform packages. Keep optional dependencies enabled. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
 
-For a host without access to pkg.pr.new, [build the eight release tarballs](../RELEASING.md#make-the-tarballs) and run `npm install /path/to/release/*.tgz` in the project.
+Without access to pkg.pr.new, use the [tarball installer](setup.md#offline-installation-from-tarballs) to select the correct platform.
 
 ### The library
 
@@ -139,6 +140,9 @@ fabric: exit 0 · my-mac native-vm · 0.4 s · fabric explain caea9fbc
 
 - `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`.
 - `--report-fd 3` writes the report lines, the receipt and the exit line to descriptor 3 and leaves stderr to the command. Each line keeps its `fabric: ` prefix, so the output is text lines and not bare JSON. `fabric inspect JOB --json` returns the same receipt later.
+- Use the local job ID with `fabric inspect`, `fabric logs` and `fabric cancel`. The submitter sends a separate ID to the provider and records it in `receipt.job`. `fabric explain JOB` shows both IDs for a fleet guest.
+- Earlier placement messages summarize the last refusal at each stage on each provider. They can appear after the receipt. An accepted guest is never resubmitted on the strength of those messages. A project job in `finishing` has exited and the submitter is cleaning up. If the local provider does not confirm an export withdrawal within 30 seconds, the job fails and retains its receipt.
+- If a fleet job loses its result, `fabric explain last` shows the provider and the last confirmed stage. A provider failure and an interrupted peer stream have different messages. A boot confirms that the guest started. Only a receipt confirms the outcome. Check for side effects before retrying.
 - `--stdin` streams input into the command.
 - The [hello demo](../demos/hello/README.md) explains each receipt field, and the [local guests walkthrough](operators/local-guests.md) covers sizing, input and limits.
 
@@ -396,7 +400,9 @@ node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 
 ### Stay joined
 
-`fabric up` and `fabric join` run in the foreground. `fabric service install` records that command and the current `FABRIC_HOME`, then installs a per-user service that runs it and restarts it after a failure. An installed CLI must come from `install.sh`. Its service runs that installation's Node runtime and CLI, which `fabric update` replaces in place. A checkout's service runs the checkout. `fabric service restart` loads the current installation and stops any active jobs, so run it when the provider is idle.
+`fabric up` and `fabric join` run in the foreground. For a service, start with [`fabric init` and `fabric add`](setup.md#enroll-a-second-machine). From a signed full npm preview, setup installs the private service runtime automatically.
+
+Use `fabric service install` from a managed installation or a checkout for custom provider options. It records the command and `FABRIC_HOME` and restarts the provider after a failure. A managed service runs its own Node runtime and CLI. A checkout's service runs the checkout. `fabric service restart` stops active jobs. Run it only when the provider is idle or use [a rolling update](setup.md#update-every-provider).
 
 A provider runs guests concurrently while their CPUs and RAM fit. `--max-jobs`, `--memory-budget-mib` and `--memory-floor-mib` set the limits. Each native guest also needs room for its [work disk](#work-disks), which `--work-disk-mib` sizes. [Providers walkthrough](operators/providers.md#limit-what-a-provider-admits) · [Guest memory admission](../demos/fabric/MEMBERSHIP.md#guest-memory-admission)
 
@@ -540,7 +546,9 @@ Omit `changes` to discard all private edits.
 
 ### Native Linux images and jobs
 
-On Apple Silicon, `npm run build` builds and signs the Virtualization.framework helper. On Linux ARM64 or x86-64, install the matching QEMU system emulator and util-linux `setpriv`, and make `/dev/kvm` accessible. Build the reference image once:
+For a full preview, check the [host requirements](setup.md#enable-native-project-images). The platform package supplies the image.
+
+In a source checkout, `npm run build` builds and signs the Virtualization.framework helper on Apple Silicon. Build the image for the host architecture with Docker. Use `arm64` on Apple Silicon and Linux ARM64, or substitute `x86_64` on Linux x86-64.
 
 ```sh
 scripts/build-native-vm-image.sh arm64

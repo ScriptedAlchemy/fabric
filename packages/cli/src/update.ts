@@ -1,9 +1,9 @@
 import { execFile, spawn, type SpawnOptions } from "node:child_process";
-import { link, lstat, mkdir, readFile, realpath, rename, rm, symlink } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
+import { link, lstat, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import { managedInstall, type ManagedInstall } from "./managed-install.ts";
+import { managedInstall, managedInstallAt, type ManagedInstall } from "./managed-install.ts";
 import { downloadSignedPreview } from "./preview-release.ts";
 import { UsageError } from "./usage.ts";
 
@@ -17,9 +17,8 @@ export async function updateCommand(args: string[], signal: AbortSignal) {
   if (preview?.length !== 1 || !commit || !fullCommit.test(commit)) {
     throw new UsageError("Use fabric update --preview COMMIT with a full 40-character commit SHA.");
   }
-  const install = await managedInstall(fileURLToPath(import.meta.url)).catch(error => {
-    throw new Error(`fabric update replaces only an installation made by install.sh. ${error instanceof Error ? error.message : error}`);
-  });
+  const install = await managedInstall(fileURLToPath(import.meta.url));
+  if (!install) throw new Error("fabric update replaces only an installation made by install.sh. For a global npm install, repeat npm install with the new preview URL.");
   const staging = await claimStaging(install);
   try {
     const staged = await stagePreview(install, staging, commit, signal, ["ignore", 2, 2]);
@@ -57,37 +56,26 @@ export async function claimStaging(install: ManagedInstall) {
   return staging;
 }
 
-/**
- * Downloads the preview for `commit`, checks it against CI's signed checksums and installs those files into
- * `staging` with install.sh, which checks all eight package versions, then gives it the installation's launcher
- * inode. Returns the staged installation directory.
- */
-export async function stagePreview(install: ManagedInstall, staging: string, commit: string, signal: AbortSignal,
-  stdio: SpawnOptions["stdio"], installer = join(install.installDir, "app/node_modules/@fabric/cli/install.sh")) {
+export async function installSignedPreview(installer: string, prefix: string, staging: string, commit: string,
+  signal: AbortSignal, stdio: SpawnOptions["stdio"]) {
   const release = await downloadSignedPreview(commit, staging, signal);
-  const stagedPrefix = join(staging, "prefix");
-  const env: NodeJS.ProcessEnv = { ...process.env, FABRIC_INSTALL_PREFIX: stagedPrefix, FABRIC_TRANSIENT_RELEASE: "1" };
+  const env: NodeJS.ProcessEnv = { ...process.env, FABRIC_INSTALL_PREFIX: prefix, FABRIC_TRANSIENT_RELEASE: "1" };
   delete env.FABRIC_NATIVE_IMAGE_DIR;
   delete env.FABRIC_RELEASE_DIR;
-  await run("sh", [installer, "--release", release, ...(install.native ? ["--native"] : [])], signal, { env, stdio });
+  delete env.UNKERNEL_BUILD_DIR;
+  await run("sh", [installer, "--release", release], signal, { env, stdio });
+  return managedInstallAt(join(prefix, "bin", "fabric"));
+}
 
-  const staged = join(stagedPrefix, "lib", "fabric-cli");
+export async function stagePreview(install: ManagedInstall, staging: string, commit: string, signal: AbortSignal,
+  stdio: SpawnOptions["stdio"]) {
+  const installer = join(install.installDir, "app/node_modules/@fabric/cli/install.sh");
+  const { installDir: staged } = await installSignedPreview(installer, join(staging, "prefix"), staging, commit, signal, stdio);
   if (!(await readFile(join(staged, "fabric"))).equals(await readFile(join(install.installDir, "fabric")))) {
     throw new Error(`The launcher ${install.launcher} differs from the one in ${commit}. Install that preview into a new prefix instead.`);
   }
-  if (install.native) {
-    const image = join(staged, "native-vm");
-    const target = await realpath(image);
-    if (!target.startsWith(staged + sep) || !(await lstat(target)).isDirectory()) {
-      throw new Error("The new native VM image must be inside the installation.");
-    }
-    if (target !== image) {
-      await rm(image);
-      await symlink(relative(staged, target), image);
-    }
-  }
   const current = await managedInstall(join(install.installDir, "app/node_modules/@fabric/cli/package.json")).catch(() => undefined);
-  if (current?.dev !== install.dev || current.ino !== install.ino || current.native !== install.native) {
+  if (current?.dev !== install.dev || current.ino !== install.ino) {
     throw new Error("The installation changed during the update.");
   }
   await link(install.launcher, join(staged, ".fabric-launcher"));

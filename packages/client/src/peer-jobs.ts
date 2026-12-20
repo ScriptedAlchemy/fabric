@@ -223,19 +223,27 @@ export class PeerJobClient {
     const provider = target.id;
     const network = job.network ?? "isolated";
     const mounts = (job.mounts ?? []).map(parseMount);
+    let phase = "admission unconfirmed";
+    const admitted = () => { phase = "admitted, guest boot unconfirmed"; };
+    const observe = (event: JobEvent) => {
+      if (event.type === "booted") phase = "guest booted";
+      if (event.type === "output") phase = "guest output received";
+      if (event.type === "stopped") phase = "guest stopped";
+      return onEvent(event);
+    };
     let result: PeerJobResult;
     try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants,
-      ...(onStdin && { stdin: true }), ...(span && { span }) }, { signal, onEvent, ...(onStdin && { onStdin }), settle: !!span }); }
+      ...(onStdin && { stdin: true }), ...(span && { span }) }, { signal, onAdmitted: admitted, onEvent: observe, ...(onStdin && { onStdin }), settle: !!span }); }
     catch (error) {
-      return { status: "unknown", provider, reason: message(error) };
+      return { status: "unknown", provider, reason: `Submitter (${phase}): ${message(error)}` };
     }
     if ("refused" in result) {
       return { status: "refused", reason: { kind: "no-fit", providers: [{ name: result.refused.host, state: "ready", why: result.refused.message }] } };
     }
-    if ("cancelled" in result) return { status: "lost", provider, reason: message(signal.reason) };
-    if ("lost" in result) return { status: result.admitted ? "lost" : "unknown", provider, reason: result.lost };
+    if ("cancelled" in result) return { status: "lost", provider, reason: `Submitter cancelled (${phase}): ${message(signal.reason)}` };
+    if ("lost" in result) return { status: result.admitted ? "lost" : "unknown", provider, reason: `Peer stream (${phase}): ${result.lost}` };
     const { outcome } = result;
-    if (outcome.status === "lost" && outcome.provider === provider) return outcome;
+    if (outcome.status === "lost" && outcome.provider === provider) return { ...outcome, reason: `Provider reported failure (${phase}): ${outcome.reason}` };
     if ((outcome.status !== "done" && outcome.status !== "killed") || outcome.receipt.job !== id ||
         outcome.receipt.kind !== "guest" || outcome.receipt.provider.id !== provider ||
         ((job.root || job.backend === "native-vm") && outcome.receipt.backend.kind !== "native-vm") ||

@@ -15,7 +15,7 @@ import { certificateIdentity } from "@fabric/contract/membership-tls";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { localExportControl } from "../src/membership.ts";
 import { projectExport } from "../src/project.ts";
-import { publicationIdHeader, publishExport, unshareCommand, withdrawExport } from "../src/share.ts";
+import { publicationIdHeader, publishExport, shareCommand, unshareCommand, withdrawExport } from "../src/share.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const certificate = rootCertificates[0];
@@ -47,8 +47,8 @@ async function fixture(t, handle = localExportControl) {
 
 test("disposing a project export preserves a manual replacement under its original name", { skip: unixSocketUnavailable }, async t => {
   const { home, one, two, files, requests } = await fixture(t);
-  const original = await projectExport(home, one, [exporter], name);
-  assert.equal(await unshareCommand([name]), 0);
+  const original = await projectExport(home, { directory: one, providers: [exporter], name });
+  assert.equal(await unshareCommand([name], new AbortController().signal), 0);
   assert.deepEqual(files.list(), []);
   const { published, response } = await publishExport(home, { name, directory: two, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
   assert.equal(published.directory, two);
@@ -58,14 +58,14 @@ test("disposing a project export preserves a manual replacement under its origin
   const [[, , originalId], , , withdrawal] = requests;
   assert.match(originalId, /^[a-f0-9-]{36}$/);
   assert.deepEqual(withdrawal, ["DELETE", "/exports/" + name, originalId]);
-  assert.equal(await unshareCommand([name]), 0);
+  assert.equal(await unshareCommand([name], new AbortController().signal), 0);
   assert.deepEqual(files.list(), []);
 });
 
 test("conditional withdrawal requires the recorded publication ID and confirms matching removal", { skip: unixSocketUnavailable }, async t => {
   const { home, one, files } = await fixture(t);
   const publicationId = randomUUID();
-  await using project = await projectExport(home, one, [exporter], name, publicationId);
+  await using project = await projectExport(home, { directory: one, providers: [exporter], name, publicationId });
   assert.equal(await withdrawExport(home, name, randomUUID()), false);
   await assert.rejects(withdrawExport(home, name, ""), /provider refused to remove/);
   assert.deepEqual(files.list().map(entry => entry.name), [name]);
@@ -164,9 +164,94 @@ test("disposing a project export withdraws the publication it created", { skip: 
   const { home, one, files } = await fixture(t);
   const publish = t.mock.method(files, "publish");
   {
-    await using project = await projectExport(home, one, [exporter], name);
+    await using project = await projectExport(home, { directory: one, providers: [exporter], name });
     assert.equal(publish.mock.calls[0].arguments[0].ttlMs, 3_600_000);
     assert.deepEqual(files.list().map(entry => entry.name), [name]);
   }
   assert.deepEqual(files.list(), []);
+});
+
+for (const command of ["share", "unshare"]) {
+  test(`cancelling ${command} closes a silent control request`, { skip: unixSocketUnavailable }, async t => {
+    const opened = Promise.withResolvers();
+    const { one } = await fixture(t, (_request, response) => {
+      opened.resolve({ closed: once(response, "close") });
+      return true;
+    });
+    const pending = new AbortController();
+    const action = command === "share" ? shareCommand([one], pending.signal) : unshareCommand([name], pending.signal);
+    const { closed } = await opened.promise;
+    const rejected = assert.rejects(action, /abort/i);
+    pending.abort();
+    await rejected;
+    await closed;
+  });
+}
+
+for (const headers of [false, true]) {
+  test(`cancelling export setup closes a silent provider ${headers ? "after" : "before"} headers`, { skip: unixSocketUnavailable }, async t => {
+    const opened = Promise.withResolvers();
+    const { home, one } = await fixture(t, (_request, response) => {
+      if (headers) response.writeHead(200).flushHeaders();
+      opened.resolve({ closed: once(response, "close") });
+      return true;
+    });
+    const pending = new AbortController();
+    const connecting = projectExport(home, { directory: one, providers: [exporter], name, signal: pending.signal });
+    const { closed } = await opened.promise;
+    const rejected = assert.rejects(connecting, /abort|closed the export/i);
+    pending.abort();
+    await rejected;
+    await closed;
+  });
+}
+
+test("an export that ends without a description fails setup", { skip: unixSocketUnavailable }, async t => {
+  const { home, one } = await fixture(t, (_request, response) => {
+    response.writeHead(200).end("{}");
+    return true;
+  });
+  await assert.rejects(projectExport(home, { directory: one, providers: [exporter], name }), /closed the export before describing it/);
+});
+
+test("a stalled export reports the local publication phase", { skip: unixSocketUnavailable }, async t => {
+  const opened = Promise.withResolvers();
+  const { home, one } = await fixture(t, (_request, response) => {
+    response.writeHead(200).flushHeaders();
+    opened.resolve();
+    return true;
+  });
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const connecting = projectExport(home, { directory: one, providers: [exporter], name });
+  await opened.promise;
+  deadline.abort();
+  await assert.rejects(connecting, /Timed out publishing project-known on the local provider/);
+});
+
+test("publication deadlines stop at readiness and a silent withdrawal never reports success", { skip: unixSocketUnavailable }, async t => {
+  const removing = Promise.withResolvers();
+  const { home, one, files } = await fixture(t, (request, response, exports) => {
+    if (request.method !== "DELETE") return localExportControl(request, response, exports);
+    removing.resolve();
+    return true;
+  });
+  const deadlines = [];
+  t.mock.method(AbortSignal, "timeout", () => {
+    const clock = new AbortController();
+    deadlines.push(clock);
+    return clock.signal;
+  });
+  const pending = new AbortController();
+  const project = await projectExport(home, { directory: one, providers: [exporter], name, signal: pending.signal });
+  pending.abort();
+  for (const clock of deadlines.splice(0)) clock.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(files.list().length, 1);
+  const disposing = project[Symbol.asyncDispose]();
+  await removing.promise;
+  const refused = assert.rejects(disposing, /Timed out withdrawing project-known from the local provider. Cleanup is unconfirmed/);
+  for (const clock of deadlines) clock.abort();
+  await refused;
+  await project.closed;
 });

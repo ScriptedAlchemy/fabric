@@ -11,7 +11,7 @@ import { parseVmStat, readHostAvailableMemoryMiB } from "@fabric/provider/host-m
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { DiskBackingError, requireDisk } from "@fabric/guest/disk-backing";
 import { detectRdma } from "@fabric/guest/rdma";
-import { nodeAssetBase } from "./build-dir.ts";
+import { nativeAssetBase } from "./build-dir.ts";
 
 const exec = promisify(execFile);
 const linux = process.platform === "linux";
@@ -66,7 +66,7 @@ export async function guardHost(directory = fabricHome()) {
 export async function sampleSpeedHost() {
   const [resources, sample, swap, page, { helper }] = await Promise.all([
     hostResources(), sampleFleetHost(), swapUsedMiB(),
-    exec("/usr/bin/getconf", ["PAGESIZE"], { timeout: 3000 }), detectRdma(nodeAssetBase),
+    exec("/usr/bin/getconf", ["PAGESIZE"], { timeout: 3000 }), detectRdma(nativeAssetBase),
   ]);
   const interfaces = Object.values(networkInterfaces()).flatMap(entries => (entries ?? []).flatMap(entry =>
     entry.family === "IPv4" ? [{ address: entry.address, netmask: entry.netmask }] : []));

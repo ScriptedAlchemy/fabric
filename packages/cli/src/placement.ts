@@ -76,6 +76,10 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
 const nativeNetworkBlock = ({ capabilities }: ReadyProviderView, network: GuestNetwork | undefined) =>
   network === "direct" ? capabilities.nativeNetworkRefusal : undefined;
 
+export function runsNativeSpan({ architecture, backends }: ReadyProviderView["capabilities"]) {
+  return architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
+}
+
 /**
  * Why a Span member can never boot this guest, whatever capacity it frees. A member boots a native VM on ARM64 unless
  * the job pins Wasm, the guest is below the native minimum, or a direct guest finds no native network. Otherwise it
@@ -83,11 +87,11 @@ const nativeNetworkBlock = ({ capabilities }: ReadyProviderView, network: GuestN
  * cannot be made.
  */
 export function memberBootRefusal(view: ReadyProviderView, size: GuestSize, required: GuestJob["backend"], network?: GuestNetwork) {
-  const { name, architecture, backends, limits, nativeAdmissionRefusal } = view.capabilities;
+  const { name, limits, nativeAdmissionRefusal } = view.capabilities;
   const sentence = (text: string) => text.endsWith(".") ? text : text + ".";
   const blocked = nativeNetworkBlock(view, network);
   const memory = size.memoryMiB ?? Math.min(wasmGuestMaximumMiB, limits.maxGuestMemoryMiB);
-  const runsNative = architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
+  const runsNative = runsNativeSpan(view.capabilities);
   const diskRefusal = nativeAdmissionRefusal ? sentence(`${name}: ${nativeAdmissionRefusal}`) : undefined;
   if (size.cpus !== undefined && size.cpus > limits.cores) return `${name} allows at most ${limits.cores} vCPUs per guest.`;
   if (memory > limits.maxGuestMemoryMiB) return `${name} allows at most ${limits.maxGuestMemoryMiB} MiB per guest.`;
@@ -122,23 +126,23 @@ export function assertMembersBoot(selected: readonly ReadyProviderView[], size: 
   if (refusals.length) throw new UsageError(`Every selected Span member must be able to boot this guest. ${refusals.join(" ")} Choose other providers or a smaller guest.`);
 }
 
+export function hasRootCapacity({ offer }: ReadyProviderView, { memoryMiB }: GuestSize) {
+  return !!offer.roots && (memoryMiB === undefined || memoryMiB <= offer.freeMemoryMiB);
+}
+
 export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot, needsRoot = !!root,
   network?: GuestNetwork) {
   return views.filter((view): view is ReadyProviderView => {
     if (view.state !== "ready") return false;
-    const { architecture, backends } = view.capabilities;
-    // The provider falls back to Wasm for an unpinned direct guest when its native launcher has no network.
-    const canBootNative = required !== "wasm" && !nativeNetworkBlock(view, network) && architecture === "arm64" &&
-      backends.some(backend => backend.kind === "native-vm");
-    const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
-    if (required === "native-vm" && (!canBootNative || memory < nativeVmMinimumMiB)) return false;
-    if (needsRoot && (!view.offer.roots || (size.memoryMiB !== undefined && memory > view.offer.freeMemoryMiB))) return false;
-    // An unpinned ARM64 member uses native admission unless the guest is too small.
-    if (canBootNative && memory >= nativeVmMinimumMiB && view.capabilities.nativeAdmissionRefusal) return false;
-    const backend = canBootNative ? required : "wasm";
-    return !!placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],
-      ...size, ...(backend && { backend }), ...(root && { root }), ...(network && { network }) }, [view]);
+    if (needsRoot && !hasRootCapacity(view, size)) return false;
+    const native = runsNativeSpan(view.capabilities);
+    if (!native && required === "native-vm") return false;
+    return !!placeFleetJob({ where: { kind: "any" }, ...size, backend: native ? required : "wasm", root, network }, [view]);
   }).sort((a, b) => a.capabilities.name.localeCompare(b.capabilities.name) || a.capabilities.id.localeCompare(b.capabilities.id));
+}
+
+function localPlacement(reason: string) {
+  return { mode: "local" as const, reason };
 }
 
 export async function automaticPlacement(
@@ -147,18 +151,18 @@ export async function automaticPlacement(
 ) {
   const choose = spanChoices(jobs, workload);
   const choice = choose(Infinity);
-  if (!choice.distributed) return { reason: choice.reason };
+  if (!choice.distributed) return localPlacement(choice.reason);
   if (native && architecture !== undefined && architecture !== "arm64") {
-    return { reason: `Running locally for ${guestPlatform(architecture)}. Native Span agents require an ARM64 guest.` };
+    return localPlacement(`Running locally for ${guestPlatform(architecture)}. Native Span agents require an ARM64 guest.`);
   }
   const views = await providers();
-  if (!views) return { reason: "No local provider. Running locally. Use fabric init to start a fleet." };
+  if (!views) return localPlacement("No local provider. Running locally. Use fabric init to start a fleet.");
   const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined, undefined, native);
   if (eligible.length < 2) {
-    return { reason: `Only ${eligible.length} of ${views.length} providers can admit this guest now. Running locally. See fabric status.` };
+    return localPlacement(`Only ${eligible.length} of ${views.length} providers can admit this guest now. Running locally. See fabric status.`);
   }
   const actual = choose(eligible.length);
-  return actual.distributed ? spanPlacement(eligible, actual) : { reason: actual.reason };
+  return actual.distributed ? spanPlacement(eligible, actual) : localPlacement(actual.reason);
 }
 
 async function placementProviders() {
@@ -173,7 +177,7 @@ function spanPlacement(eligible: readonly ReadyProviderView[], { reason, width }
   const idle = ({ offer }: ReadyProviderView) => offer.freeCores * (100 - (offer.hostCpuPercent ?? 50));
   const selected = width !== undefined && width < eligible.length ? eligible.toSorted((a, b) => idle(b) - idle(a)).slice(0, width) : eligible;
   const members = selected.map(({ capabilities: { name, id } }) => ({ name, id }));
-  return { members, reason: reason + " Eligible providers: " + members.map(m => m.name).join(", ") + "." };
+  return { mode: "span" as const, members, reason: reason + " Eligible providers: " + members.map(m => m.name).join(", ") + "." };
 }
 
 export async function automaticProjectPlacement(jobs: readonly Job[], workload: string, size: GuestSize,
@@ -181,25 +185,18 @@ export async function automaticProjectPlacement(jobs: readonly Job[], workload: 
   providers: () => Promise<readonly ProviderView[] | undefined> = placementProviders) {
   const choose = spanChoices(jobs, workload);
   const choice = choose(Infinity);
-  const local = (reason: string) => ({ mode: "local" as const, reason });
-  if (!choice.distributed && choice.uncertain) return local(choice.uncertain);
+  if (!choice.distributed && choice.uncertain) return localPlacement(choice.uncertain);
   const views = await providers();
-  if (!views) return local("No local provider. Use fabric init to start a fleet.");
+  if (!views) return localPlacement("No local provider. Use fabric init to start a fleet.");
   if (allowSpan && choice.distributed && (!native || architecture === undefined || architecture === "arm64")) {
     const eligible = eligibleMembers(views, size, native ? "native-vm" : undefined, undefined, native);
     const actual = choose(eligible.length);
-    if (eligible.length >= 2 && actual.distributed) return { mode: "span" as const, ...spanPlacement(eligible, actual) };
+    if (eligible.length >= 2 && actual.distributed) return spanPlacement(eligible, actual);
   }
-  const candidates = views.filter((view): view is ReadyProviderView => {
-    if (view.state !== "ready") return false;
-    const memory = size.memoryMiB ?? Math.min(2048, view.capabilities.limits.maxGuestMemoryMiB);
-    if (native && (!view.offer.roots || memory < nativeVmMinimumMiB || (size.memoryMiB !== undefined && memory > view.offer.freeMemoryMiB))) return false;
-    return memory < nativeVmMinimumMiB || !view.capabilities.nativeAdmissionRefusal ||
-      !view.capabilities.backends.some(backend => backend.kind === "native-vm");
-  });
-  const fit = placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [], ...size,
-    ...(native && { backend: "native-vm" }), ...(architecture && { architecture }) }, candidates);
-  if (!fit) return local("No ready provider can admit this guest now. See fabric status.");
+  const candidates = views.filter((view): view is ReadyProviderView =>
+    view.state === "ready" && (!native || hasRootCapacity(view, size)));
+  const fit = placeFleetJob({ where: { kind: "any" }, ...size, backend: native ? "native-vm" : undefined, architecture }, candidates);
+  if (!fit) return localPlacement("No ready provider can admit this guest now. See fabric status.");
   return { mode: "fleet" as const, architecture: native ? fit.view.capabilities.architecture : undefined,
     reason: "The scheduler selects one ready provider with capacity for this job." };
 }

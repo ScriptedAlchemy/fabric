@@ -2,36 +2,36 @@
 
 ## Install a pkg.pr.new canary
 
-Use Node.js 24.20 or newer. Copy the full 40-character commit SHA from a
-successful [Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml).
-Use a commit you trust. Each Fabric dependency resolves to that same commit.
-The commit below is a verified canary that runs these commands as written.
+On macOS or Linux with Node.js 24.20 or newer, install this verified portable preview.
 
 ```sh
-COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
-npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
 ```
 
-npm puts `fabric` in its global bin directory, which a standard Node
-installation already has on the `PATH`. `doctor` reports `wasm (emulated) ready`
-and the last command prints `Linux aarch64`. To install into one project, drop
-`-g` and run `npx fabric`. The preview job signs `SHA256SUMS` for the eight
-package tarballs. [Check a canary](../RELEASING.md#commit-previews).
+`fabric doctor` should report `wasm (emulated) ready`. The guest prints `Linux aarch64`.
+For a project install, omit `-g` and use `npx fabric`.
 
-Current previews include the native guest and virtualization helper for Apple
-Silicon. On macOS 13 or newer, use the npm command above with a current preview
-SHA and look for `native-vm (native) ready via vz` in `fabric doctor`. The older
-example SHA demonstrates portable mode. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package).
+The pinned commit predates this checkout's multi-platform preview. That change
+is unpublished. For a full preview, use the install command from a successful
+[Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml)
+whose [signed checksums](../RELEASING.md#commit-previews) list all twelve tarballs.
+Each Fabric dependency uses the same 40-character commit SHA.
+
+A full preview contains eight JavaScript packages and four optional platform
+packages. Leave optional dependencies enabled. npm may download all four to
+read their platform metadata. It installs only the package for your OS and CPU,
+even with `--ignore-scripts`. See [native guest requirements](#enable-native-project-images).
 
 ### Managed installation
 
-The managed installer keeps a private Node runtime for the launcher and the
-per-user service, and `fabric update` replaces it in one step. From a trusted
-checkout of that commit, run
+With a signed full npm preview, run `fabric init --name alpha`. Fabric verifies the signed packages for the same commit and sets up a private service runtime under `$FABRIC_HOME/service` (by default `~/.fabric/service`). It leaves your npm command in place. The same setup runs before redeeming an invite on a peer that already has the npm CLI. A retry reuses a matching installation. The portable example above predates this feature.
+
+For a separate managed command on your `PATH`, run the installer from a trusted checkout of a full preview.
 
 ```sh
+COMMIT=$(git rev-parse HEAD)
 sh packages/cli/install.sh --preview "$COMMIT"
 export PATH="$HOME/.local/bin:$PATH"
 ```
@@ -43,7 +43,7 @@ The installer puts the CLI in `~/.local/bin` and its dependencies under `~/.loca
 
 ### Offline installation from tarballs
 
-For a host without access to pkg.pr.new, [build the eight release tarballs](../RELEASING.md#make-the-tarballs) and copy them to `release/` in a Fabric checkout. Then run
+If the host cannot reach pkg.pr.new, copy all twelve [release tarballs](../RELEASING.md#make-the-tarballs) into `release/` in a Fabric checkout. The installer selects the matching platform package. Passing every tarball directly to npm would request incompatible packages.
 
 ```sh
 sh packages/cli/install.sh
@@ -53,47 +53,60 @@ For another release directory, pass `--release /path/to/release`. Keep exactly o
 
 ## Enroll a second machine
 
+Both machines need OpenSSL. On beta, and on alpha if you use `fabric init`,
+sign in with a systemd user session on Linux or a desktop session on macOS.
+Use the same account for SSH and the session on beta.
+
+Start the first provider on `alpha` with one of these commands.
+
+- Run `fabric up --name alpha` in a separate terminal and keep it open.
+- Run `fabric init --name alpha` for a per-user service with [automatic setup](#managed-installation) from a signed full preview.
+
+On alpha, use a trusted SSH alias for `beta` that connects without a prompt.
+
 ```sh
-fabric init --name alpha
 fabric add beta --name beta
 fabric status
 fabric run --on beta --no-project uname -sm
 ```
 
-Here `beta` is an SSH host alias. SSH must already recognize its host key and authenticate noninteractively. The `--name beta` flag sets the provider name used by `--on beta`. Both machines need OpenSSL and a user session that can run services. On Linux, sign in with a systemd user session. On macOS, sign in to the desktop with the same account that SSH uses.
+The `--name beta` flag sets the provider name used by `--on beta`.
 
-`fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. Both hosts must be able to reach each other's advertised address and port. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
+`fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. A running provider checks for address changes every 15 seconds and registers changes with the seed. If the seed moves, Fabric looks it up on the LAN and at its known IPv4 addresses. Both hosts still need a working network route. When both machines run Tailscale, Fabric can use their Tailscale addresses automatically.
 
-When the SSH target needs Fabric, `add` installs from the installed release directory named by `FABRIC_RELEASE_DIR`, the original local release directory, or the installed commit preview. A global canary install counts as a commit preview, and the peer gets a managed installation of the same commit. If you installed from tarballs, keep them accessible for future installs or supply `fabric add beta --release /path/to/release`. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
+Discovery uses UDP port 47691. Fabric checks the enrolled TLS key before it sends a credential. Another service on the same machine cannot take over the enrollment. Use `--no-announce` with `fabric up` or `fabric join` to disable discovery replies. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
+
+If the SSH target needs Fabric, `add` verifies the signed preview for the seed’s commit and sends the tarballs over SSH. For an offline install, keep the original release directory accessible, set `FABRIC_RELEASE_DIR` or pass `fabric add beta --release /path/to/release`. Fabric trusts locally supplied tarballs. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
 
 `add` checks a fresh signature from the peer’s Fabric key and sends a ten-minute, one-use guest invite over the same SSH connection. The peer saves its enrollment, removes its temporary invite and starts its service. Run `fabric status` on the seed to see the available CPUs and the separate limit for one guest. If a machine detects a native backend but cannot allocate work disks, the status also shows the reason. If the connection drops during enrollment, check that status and the peer's `fabric service logs` before trying again. A machine with another enrollment or installed service keeps its configuration. The provider guide covers manual starts, CPU and memory limits, scope approvals, logout behavior and revocation. [Manage providers](operators/providers.md).
 
 ## Update an installed CLI
 
-For a global installation, repeat the npm command with the new commit SHA.
-For a managed installation created by the canary installer, run
+For a global CLI, repeat the npm command with the new commit SHA. To update the service it created, run [`fabric fleet update`](#update-every-provider) on the seed. Updating the global CLI alone leaves the service running its current version.
+For a managed installation, set `COMMIT` to the full SHA of the new preview and run
 `fabric update --preview "$COMMIT"`. The update downloads `SHA256SUMS` and its
 Sigstore bundle from the commit's `preview-COMMIT` GitHub release and checks
 that the preview job on `main` signed it through GitHub Actions OIDC. It then
-downloads the eight packages from pkg.pr.new and refuses any package whose
-SHA-256 differs from the signed one. The installed script installs those files,
-checks all eight versions, validates native support if requested and runs
-`fabric doctor`. A missing or invalid signature or a failed check leaves the
-current command, service and enrollment in place. Commits without a successful
-preview job on `main` cannot be installed this way.
+downloads all twelve tarballs from pkg.pr.new and checks each signed digest.
+The installer checks the versions of the eight JavaScript packages and the
+matching platform package, then runs `fabric doctor`. A missing or invalid
+signature or a failed check leaves the current command, service and
+enrollment in place. This update requires a successful preview job on `main`.
 
 The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version at its next restart. The update also moves a service that ran from another copy onto the managed installation without restarting it. When its provider has no jobs, run `fabric service restart`. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
 
 ### Update every provider
 
-On the seed, update the enrolled providers one at a time:
+If your installed version predates `fabric fleet update`, upgrade the fleet together. Let active jobs finish, stop submitting new work and install the same signed preview on every host. Restart the seed first, then the other providers. Keep each provider’s existing Fabric home. Check that `fabric status --json` lists the same provider IDs before resuming work. Mixing membership protocol versions can cause an `Invalid membership field name` error.
+
+Once every service supports fleet updates, run either command on the seed.
 
 ```sh
 fabric fleet update "$COMMIT"
 fabric fleet update "$COMMIT" --providers beta,gamma --deadline 2h
 ```
 
-Each provider must run as the service installed with `fabric service install`. A provider accepts the update only from its fabric's seed or from itself. It downloads the eight packages and checks their signed checksums and versions as `fabric update` does. It then declines new jobs, like `fabric quiet`, and waits until its jobs and peer sessions end. `--deadline` bounds that wait and defaults to 30 minutes. A provider still busy at the deadline keeps its installation and reports `busy`.
+Each provider must run as a Fabric service, set up by `fabric init`, `fabric add` or `fabric service install`. Foreground providers cannot restart themselves. A provider accepts the update only from its fabric's seed or from itself. It downloads all twelve tarballs and checks their signed checksums and versions as `fabric update` does. It then declines new jobs, like `fabric quiet`, and waits until its jobs and peer sessions end. `--deadline` bounds that wait and defaults to 30 minutes. A provider still busy at the deadline keeps its installation and reports `busy`.
 
 A drained provider swaps its managed installation and restarts its service. The new provider must answer with the new version and boot a guest from the new installation, in its native VM when it has one. If any step fails, the provider swaps the previous installation back, restores the service definition and restarts again. The launcher, service settings and enrollment stay in every case. Ctrl-C cancels an update that has not swapped yet. This machine's provider updates last.
 
@@ -132,30 +145,29 @@ Run `fabric status` on both machines. Check that the SSH account uses the same `
 
 ## Enable native project images
 
-Project images and custom root archives need a native VM. On Apple Silicon with
-macOS 13 or newer, install a current preview with npm. No Go, Xcode or Docker
-installation is needed. Verify the native guest with
+Project images and custom root archives need a native VM. A [full preview](../RELEASING.md#what-runs-from-an-installed-package)
+includes the guest image on supported hosts. You need no compiler, Go, Xcode
+or Docker to boot the stock guest. Docker is still needed to export Docker images.
+
+| Host | Native guest requirements |
+| --- | --- |
+| Apple Silicon | macOS 13 or newer, Apple Virtualization and APFS. The package includes the signed helper. |
+| Intel Mac | Use `--preset portable`. Fabric has no native VM on this host. |
+| Linux ARM64 | `qemu-system-aarch64` and the Linux requirements below. The package includes 4 KiB and 64 KiB page images. |
+| Linux x86-64 | `qemu-system-x86_64` and the Linux requirements below. |
+
+On Linux, enable KVM and give the account running Fabric read and write access
+to `/dev/kvm`. Install `setpriv` and `fallocate` from util-linux and `mkfs.ext4`
+from e2fsprogs. Keep [work disks](reference.md#work-disks) on local ext4 or XFS.
 
 ```sh
 fabric doctor
 fabric run --preset local --no-project -- uname -sm
 ```
 
-For a managed install that requires native support, run
-
-```sh
-sh packages/cli/install.sh --preview "$COMMIT" --native
-```
-
-The installer checks the bundled ARM64 image against the packaged sources and
-verifies the Mac helper. Linux needs QEMU and access to KVM. A missing image
-requires Docker to build it. The Linux RoCEv2 helper and peer addon are optional.
-
-Local tarballs without release artifacts and older previews can build from source.
-Use `--native-from /path/to/checkout` to select a matching checkout and keep it
-in place. A source build of the Mac helper needs the Xcode Command Line Tools,
-Go 1.26 or later and access to the modules in `native/vz/network/go.mod`.
-[Native runtime prerequisites](../RELEASING.md#what-runs-from-an-installed-package).
+Look for `native-vm (native) ready via vz` on Apple Silicon or `via kvm` on Linux.
+Check that the run's exit line says `native-vm`. The local preset can fall back to Wasm.
+For a source checkout, [build the image](reference.md#native-linux-images-and-jobs).
 
 ## Existing installations
 

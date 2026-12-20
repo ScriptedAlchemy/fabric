@@ -11,12 +11,12 @@ import { promisify } from "node:util";
 import { buildDir, mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { launchdPlist, serviceLayout, systemdUnit } from "../packages/cli/src/service.ts";
 import { previewOrigin } from "../packages/cli/test/support/sigstore-preview.mjs";
+import { publishedNames, published as packages, nativePlatforms } from "../scripts/package-scope.mjs";
 import { publishedManifest } from "../scripts/pack.mjs";
 
 const run = promisify(execFile);
 const installer = fileURLToPath(new URL("../packages/cli/install.sh", import.meta.url));
 const manager = fileURLToPath(new URL("./fixtures/fake-service-manager.mjs", import.meta.url));
-const packages = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"];
 export const previewVersion = sha => `0.0.0-preview.${sha}`;
 
 function stub(broken) {
@@ -107,9 +107,15 @@ export async function managedProviderFixture(t) {
     await rm(root, { recursive: true, force: true });
   });
 
-  /** Packs and publishes the eight packages of one preview commit. A broken release cannot run guests. */
   async function release(sha, { packageVersions = {}, broken = false, signed } = {}) {
     const directory = join(releases, sha);
+    await mkdir(directory, { recursive: true });
+    for (const key of Object.keys(nativePlatforms)) {
+      const native = join(root, "source", sha, "native", "package");
+      await mkdir(native, { recursive: true });
+      await writeFile(join(native, "package.json"), JSON.stringify({ name: `@fabric/native-${key}`, version: previewVersion(sha) }));
+      await run("tar", ["-czf", join(directory, `fabric-native-${key}-${previewVersion(sha)}.tgz`), "-C", dirname(native), "package"]);
+    }
     for (const name of packages) {
       const source = join(root, "source", sha, name, "package");
       await mkdir(source, { recursive: true });
@@ -128,7 +134,7 @@ export async function managedProviderFixture(t) {
       await mkdir(directory, { recursive: true });
       await run("tar", ["-czf", join(directory, `fabric-${name}-${previewVersion(sha)}.tgz`), "-C", dirname(source), "package"]);
     }
-    await origin.publish(sha, new Map(packages.map(name => [name, join(directory, `fabric-${name}-${previewVersion(sha)}.tgz`)])), signed);
+    await origin.publish(sha, new Map(publishedNames.map(pkg => pkg.slice("@fabric/".length)).map(name => [name, join(directory, `fabric-${name}-${previewVersion(sha)}.tgz`)])), signed);
   }
 
   const seed = startProvider(["up", "--fabric-name", "updates", "--name", "seed", "--listen", "127.0.0.1:0", "--no-announce"], seedEnv);
