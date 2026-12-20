@@ -61,7 +61,7 @@ export {
 export { workspaceOwners } from "./placement.ts";
 export type { WorkspaceOwners, WorkspaceOwnership } from "./placement.ts";
 export { readLines } from "./streaming.ts";
-export { decodeJsonText, MAX_JSON_BYTES } from "./validation.ts";
+export { decodeJsonText, MAX_JSON_BYTES, MAX_STRING_LENGTH } from "./validation.ts";
 export { filesystemChunkBytes, filesystemBytesType, filesystemWriteHeader } from "./filesystem.ts";
 export type {
   ArtifactCapability,

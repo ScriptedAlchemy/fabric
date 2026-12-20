@@ -55,6 +55,31 @@ function owner(state, id) {
   finally { db.close(); }
 }
 
+test("oversized fleet arguments are usage errors and leave no recorded job", async t => {
+  const state = await home(t);
+  const fleet = ["--preset", "fleet", "--no-project"];
+  const limit = "private-input".padEnd(65_536, "x");
+  const over = limit + "x";
+  for (const command of [["run"], ["run", "--dry-run"], ["submit"]]) {
+    const result = await call(state, [...command, ...fleet, "--root", "unavailable.tar",
+      "--", "sh", "-c", "true", "p", "a", "b", "c", over]);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /Argument 7.*65537.*65536.*fabric run --stdin/);
+    assert.doesNotMatch(result.stderr, /private-input/);
+  }
+  const executable = await call(state, ["run", ...fleet, "--", over]);
+  assert.equal(executable.status, 2);
+  assert.match(executable.stderr, /Executable path.*65537.*65536/);
+  assert.doesNotMatch(executable.stderr, /private-input|--stdin/);
+  assert.deepEqual(await jobs(state), []);
+
+  for (const [flags, value] of [[fleet, limit], [["--no-project", "--local"], over], [["--no-project", "--distributed"], over]]) {
+    const plan = await call(state, ["run", "--dry-run", ...flags, "--", "true", value]);
+    assert.equal(plan.status, 0, plan.stderr);
+  }
+});
+
 test("submit prints the registered job and wait returns its guest exit", { skip: needsFederationBuild }, async t => {
   const state = await home(t);
   const secret = "submit-secret-" + randomUUID();

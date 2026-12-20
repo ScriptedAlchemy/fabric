@@ -1,7 +1,7 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -84,17 +84,18 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.equal(first.stdout, "yes 1000 /home/dev /work\n2\n");
   const readReceipt = ({ stderr }) => jobReceipt(cluster.home, stderr);
   const cold = readReceipt(first);
+  const digest = createHash("sha256").update(bytes).digest("hex");
   assert.match(first.stderr, /Preparing guest root · isolated network · 900s admission deadline/);
   assert.equal(cold.backend.kind, "native-vm");
-  assert.equal(cold.root.sha256, root.sha256);
+  assert.equal(root.sha256, digest);
+  assert.equal(cold.root.sha256, digest);
   assert.equal(cold.root.cache, "miss");
   assert.ok(cold.root.buildMs > 0);
   assert.deepEqual(cold.transfers.find(transfer => transfer.kind === "root"),
     { kind: "root", protocol: "tls", links: [{ sender: "127.0.0.1", receiver: "127.0.0.1" }] });
   assert.match(first.stderr, new RegExp(`received ${bytes.length} root archive bytes`));
-  // The submitter keeps the archive's digest for its file version, so a repeat run need not read the archive.
-  assert.equal((await readdir(join(cluster.home, "root-digests"))).length, 1);
 
+  assert.equal((await readdir(join(cluster.home, "root-digests"))).length, 1);
   const pool = await enrolledPool(cluster.home);
   await pool.registry.refresh();
   const offers = pool.registry.list();
@@ -102,7 +103,7 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.ok(offers.every(view => view.state === "ready"));
   const holder = offers.find(view => view.capabilities.id === cold.provider.id);
   const other = offers.find(view => view !== holder);
-  assert.deepEqual(holder.offer.roots.cached, [root.sha256]);
+  assert.deepEqual(holder.offer.roots.cached, [digest]);
   assert.deepEqual(other.offer.roots.cached, []);
   // Compare cache locality with enough idle CPU on both providers.
   const ranked = [
@@ -120,15 +121,17 @@ test("fleet root uploads once, prefers the holder and runs from the read-only ro
   assert.equal(warm.stdout, "tool ran\n");
   assert.doesNotMatch(warm.stderr, /received .*root archive bytes/);
   assert.equal(readReceipt(warm).provider.id, cold.provider.id);
-  assert.deepEqual(readReceipt(warm).root, { sha256: root.sha256, cache: "hit" });
+  assert.deepEqual(readReceipt(warm).root, { sha256: digest, cache: "hit" });
   assert.deepEqual(readReceipt(warm).transfers.map(transfer => transfer.kind), ["job"]);
   const prepared = ["run", "--no-project", "--on", cold.provider.name, "--root", second, "--"];
   await assert.rejects(cluster.run([...prepared, "/usr/local/bin/missing-tool"]),
     error => error.code === 127 && /Check PATH.*fabric image build/.test(error.stderr));
   await assert.rejects(cluster.run([...prepared, "sh", "-c", "echo 'fabric: sh: command not found' >&2; exit 127"]),
     error => error.code === 127 && !error.stderr.includes("fabric image build"));
-  assert.deepEqual(await readdir(rootPath(cluster, cold.provider.name)), [root.sha256]);
-  assert.deepEqual(await readdir(rootPath(cluster, other.capabilities.name)), []);
+  await pool.registry.refresh();
+  for (const view of pool.registry.list()) {
+    assert.deepEqual(view.offer.roots.cached, view.capabilities.id === cold.provider.id ? [digest] : []);
+  }
 
   // A caller with a different build-space estimate still identifies the existing image by digest.
   const [verified] = await pool.schedule([guest({ ...root, imageBytes: root.imageBytes + 4096 }, target)], {
