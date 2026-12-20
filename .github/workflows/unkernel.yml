@@ -48,21 +48,23 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     runs-on: [self-hosted, fabric-fleet]
-    timeout-minutes: 240
-    env:
-      REPO: https://github.com/${{ github.repository }}.git
-      SHA: ${{ github.sha }}
-      CHECKOUT_AND_RUN: >-
-        exec 7>checkout.lock; flock 7;
-        test -d checkout/.git || git init -q checkout;
-        git -C checkout fetch -q --no-tags "$1" "$2";
-        git -C checkout checkout -q -f --detach "$2";
-        exec bash checkout/scripts/fleet-ci.sh "$3" "$2"
+    timeout-minutes: 35
     steps:
-      - name: Gate on the less busy ARM64 KVM host
-        run: fabric on arm host=linux --workspace fleet-a --workspace fleet-b --timeout 180m -- /bin/sh -ec "$CHECKOUT_AND_RUN" fleet-ci "$REPO" "$SHA" gate
-      - name: Span probes across two physical machines
-        run: fabric on arm host=linux --workspace fleet-a --timeout 50m -- /bin/sh -ec "$CHECKOUT_AND_RUN" fleet-ci "$REPO" "$SHA" span
+      - name: Verify the disposable Linux runner
+        run: |
+          test -x /opt/fabric-ci/listen.sh
+          test "$(id -u)" != 0
+          test ! -e /var/run/docker.sock
+          test ! -e "$HOME/.credentials_rsaparams"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Check the Linux Span and Bazel agents
+        run: |
+          go -C native/span test -race ./...
+          go -C native/bazel test -race ./...
 
   kernel:
     runs-on: ubuntu-26.04-arm

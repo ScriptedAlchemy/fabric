@@ -1374,7 +1374,7 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
 
 test("installed fabric run keeps its receipt in history and writes it to the requested descriptor", { skip: unixSocketUnavailable }, async t => {
   const { dir, seed, authority } = await enrollment(t);
-  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("run only reads the enrollment"));
   const run = await call("run", "--no-project", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);
   assert.equal(run.stdout, "guest fixture");
@@ -1398,7 +1398,7 @@ test("installed fabric run keeps its receipt in history and writes it to the req
 
 test("a closed stdout reader leaves the fleet job running and its logs available", { skip: unixSocketUnavailable }, async t => {
   const { dir, seed, authority } = await enrollment(t);
-  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("run only reads the enrollment"));
   const headless = await call.closedStdout("run", "--no-project", "--preset", "fleet", "--", "fixture", "output");
   assert.equal(headless.code, 0, headless.stderr);
   assert.doesNotMatch(headless.stderr, /EPIPE|Error/);

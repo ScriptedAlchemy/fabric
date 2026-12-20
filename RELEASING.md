@@ -16,7 +16,7 @@ To try other commands, run `npm run test:preview -- --serve`. Copy the printed `
 On pushes to `main` or manual dispatch on `main` with `publish_preview=true`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
 
 The canary job checks a local installation and guest boot before publication.
-It runs alongside the full test jobs, including the [fleet job](docs/operators/fleet-ci.md) that checks KVM, native images and two-machine Span on ARM64 hosts. RDMA device tests can skip. CI restores the compressed Wasm pair in
+It runs alongside the full test jobs, including the [fleet job](docs/operators/fleet-ci.md) that runs Linux tests in a fresh native guest. Hardware checks require a separate trusted run. CI restores the compressed Wasm pair in
 `.github/kernel` only when the source input digest matches. It verifies both
 uncompressed files against `SHA256SUMS`. Changed inputs use the source build.
 
