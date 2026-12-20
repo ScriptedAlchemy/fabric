@@ -1,12 +1,20 @@
 # Run Linux CI in Fabric guests
 
+Use `runs-on: fabric-linux` when either x64 or ARM64 can run the job. GitHub assigns one idle listener. Each job gets one fresh Linux VM with four vCPUs and 8 GiB. Two idle listeners reserve eight vCPUs and 16 GiB across the pool. A single job uses one machine. Pin the architecture for a native binary and every job that consumes it.
+
+Run `fabric ci doctor .github/workflows/ci.yml --job benchmark-harness` before changing a job. It reads local YAML and flags long or dynamic timeouts, Docker actions and services, write permissions, Tailscale enrollment and artifact transfers between jobs. Exit 1 means review the findings. Exit 2 means the input needs fixing. It cannot inspect shell commands, follow composite actions, authorize a workflow or check live capacity.
+
+Keep the usual checkout and test steps. GitHub still owns logs, artifacts and cancellation. The listener starts before checkout. No project code runs on the submitter. The label does not install dependencies or apply `fabric.ts`. Run the project's ordinary install and test commands inside the guest. Keep jobs that need a Docker daemon, another VM or hosted-only OIDC on their current runners.
+
+## Fabric pull requests
+
 The [PR workflow](../../.github/workflows/unkernel.yml) asks GitHub for one macOS job and six Linux jobs on an internal PR. The macOS helper checks cache keys and selects the first Linux jobs. The kernel job selects the two smoke jobs after the image steps. The existing Linux submitter starts disposable GitHub Actions listeners through Fabric. The submitter needs no inbound endpoint or separate repository.
 
 | Work on a same-repository PR | Preferred label | When unavailable |
 | --- | --- | --- |
-| Type checks, tests and Go race tests for VZ networking | `fabric-pr-x64` | Hosted x64 |
+| Type checks, tests and Go race tests for VZ networking | `fabric-linux`, then `fabric-pr-x64` | Hosted x64 |
 | Linux helpers compatible with glibc 2.35 | `fabric-pr-arm64` | Hosted Ubuntu 26.04 ARM64 |
-| Tests and Go race tests for Span and Bazel | `fabric-fleet`, then `fabric-pr-arm64` | Hosted ARM64 |
+| Tests and Go race tests for Span and Bazel | `fabric-fleet`, then `fabric-linux`, then `fabric-pr-arm64` | Hosted ARM64 |
 | x64 smoke, Chromium and demos | `fabric-pr-x64` | Hosted x64 |
 | ARM64 smoke | `fabric-pr-arm64` | Hosted ARM64 |
 | Wasm kernels and three native images | `fabric-pr-arm64`, then `fabric-pr-x64` for cache hits | One hosted Docker job |
@@ -53,4 +61,24 @@ GitHub and package registries need outgoing traffic. On QEMU the new image block
 
 Check `journalctl --user -u fabric-pr@x64 -u fabric-pr@arm64 -u fabric-pr-availability.service` and the repository's Actions runners. Rebuild after a tool or runner pin changes. Update the ID in the matching environment file before the next guest starts. Fabric caches the exported image and each provider's read-only root.
 
+For an existing Fabric pool, install the updated `availability.mjs` from step 4 and add `fabric-linux` to both PR registrations. Keep each original architecture label. The next timer tick publishes the additional label. To undo the change, remove only `fabric-linux` and wait for a fresh snapshot.
+
 To return PR Linux work to hosted runners, stop the availability timer, delete `FABRIC_IDLE_RUNNERS` from the `fabric-ci-routing` environment and start a fresh run. Let already assigned jobs finish before disabling the new listener units. Keep the original dedicated listener for main.
+
+## Pilot one manual job in a second repository
+
+After review and merge, use the trusted Linux submitter and the unit template above. Keep the two registrations scoped to the second repository. For TraceDecay, its base-branch runner policy must approve the exact manual workflow before that workflow lands. Regular CI, fork checks and releases stay hosted.
+
+1. Build on each native architecture from the reviewed Fabric revision. Set `arch=amd64` on x64 and `arch=arm64` on ARM64. Use the full, case-sensitive workflow reference and job ID. The image stores this policy outside the checkout. A missing or unreadable policy fails closed.
+
+   ```sh
+   policy='ScriptedAlchemy/tracedecay/.github/workflows/fabric-pilot.yml@refs/heads/master#benchmark-harness'
+   docker build --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
+   docker image inspect --format '{{.Id}} {{.Architecture}}' "tracedecay-ci:$arch"
+   ```
+
+2. Load both images on the submitter. Verify each image ID and architecture there. Register `tracedecay-x64` and `tracedecay-arm64` in the corresponding private directories from step 3. Give both the custom label `fabric-linux`. Use `--no-default-labels` and add `fabric-linux-x64` or `fabric-linux-arm64` respectively. Match each `.env` file to its image ID and platform. Keep the host listeners stopped.
+3. Start one unit at a time with `systemctl --user enable --now fabric-pr@tracedecay-x64` or `systemctl --user enable --now fabric-pr@tracedecay-arm64`. Dispatch **Fabric Linux harness** on `master` twice on each architecture. Check the Actions runner name and result, then match the unit journal to `fabric explain JOB` for the provider, image transfer or cache hit and guest exit. Confirm a new workspace each time. After verification, enable both units together.
+4. Verify cancellation and an empty pool separately. The 15-minute Fabric admission deadline limits each listener submission. A single-label Actions job can still queue while both listeners are offline. Cancel queued work in Actions. Check the Actions result and Fabric exit before another dispatch. Leave the registration hold intact after an uncertain exit. Never resubmit work that might have started. Hosted fallback requires a routing decision before assignment, as in Fabric's PR workflow.
+
+To roll back, disable the manual workflow, drain assigned work, then run `systemctl --user disable --now fabric-pr@tracedecay-x64 fabric-pr@tracedecay-arm64`. Remove only those two registrations from TraceDecay after confirming both guests exited. Fabric's own listeners and the hosted harness continue independently.

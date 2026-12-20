@@ -35,7 +35,7 @@ async function regular(path: string) {
   }
 }
 
-async function projectFile(directory: string, name: string) {
+export async function projectFile(directory: string, name: string) {
   const path = join(directory, name);
   const limit = 1024 * 1024;
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)

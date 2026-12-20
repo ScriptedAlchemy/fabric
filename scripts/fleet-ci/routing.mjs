@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs";
 
-const knownLabels = ["fabric-pr-arm64", "fabric-pr-x64", "fabric-fleet"];
+import { knownLabels } from "./availability.mjs";
 
 export function chooseRunners(snapshot, internal, now) {
   let ready;
@@ -12,9 +12,9 @@ export function chooseRunners(snapshot, internal, now) {
   const arm = available("fabric-pr-arm64");
   const x64 = available("fabric-pr-x64");
   return {
-    checks: x64 ? "fabric-pr-x64" : "ubuntu-26.04",
+    checks: ["fabric-linux", "fabric-pr-x64"].find(available) ?? "ubuntu-26.04",
     helpers: arm ? "fabric-pr-arm64" : "ubuntu-26.04-arm",
-    fleet: available("fabric-fleet") ? "fabric-fleet" : arm ? "fabric-pr-arm64" : "ubuntu-24.04-arm",
+    fleet: ["fabric-fleet", "fabric-linux", "fabric-pr-arm64"].find(available) ?? "ubuntu-24.04-arm",
     arm: arm ? "fabric-pr-arm64" : "ubuntu-24.04-arm",
     x64: x64 ? "fabric-pr-x64" : "ubuntu-24.04",
   };

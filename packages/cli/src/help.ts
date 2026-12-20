@@ -113,6 +113,7 @@ const usage = {
   batch: "  fabric batch FILE [--deadline DURATION] [--json]",
   groups: "  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]",
   doctor: "  fabric doctor",
+  ci: "  fabric ci doctor [WORKFLOW] [--job ID]",
   update: "  fabric update --preview COMMIT",
   fleet: `  ${fleetUpdateUsage}`,
   open: "  fabric open [--build-dir DIR] [--no-browser]",
@@ -140,6 +141,7 @@ export function isCommand(name: string): name is Command {
 const shareNote = "fabric share exports DIR from the running provider on this machine until interrupted or fabric unshare.";
 
 const guides: Record<Command, string> = {
+  ci: "Check a GitHub Actions workflow for migration to fabric-linux. Defaults to .github/workflows/ci.yml. Checks timeouts, hosted-only steps and artifact handoffs without running the workflow or contacting GitHub. Exit 1 means review is needed. This does not check runner availability or authorize a job.",
   doctor: "Check which guests this machine can boot and which network transports it can use. A full preview installs the platform package automatically. Keep npm optional dependencies enabled. Try fabric run --preset portable --no-project -- uname -sm to check Wasm.",
   bazel: "Serve Bazel remote execution on an absolute socket path in a private directory. Only trusted local clients should have access. The action cache lasts until shutdown.",
   build: "Bundle fabric.ts or named task files into a sealed release under your Fabric home. Export a literal task object and a run(args) function. An optional project export supplies local defaults. Use --wasm for portable Rspack (npm required on first use). Add --publish-release DIR to provider startup to serve it, or use --publish-task FILE to build on startup.",
