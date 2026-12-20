@@ -823,7 +823,8 @@ test("the RoCEv2 helper builds with its own OpenSSL declarations, and doctor rep
   const flags = (await run("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm"])).trim().split(/\s+/);
   const built = join(directory, "fabric-rdma");
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-DFABRIC_RDMA_OWN_OPENSSL_DECLARATIONS",
-    fileURLToPath(new URL("../native/rdma/fabric-rdma.c", import.meta.url)), ...flags, "-l:libcrypto.so.3", "-o", built]);
+    ...["fabric-rdma.c", "writeback.c"].map(file => fileURLToPath(new URL("../native/rdma/" + file, import.meta.url))),
+    ...flags, "-l:libcrypto.so.3", "-o", built]);
   assert.equal(await run(built, ["devices"]), await run(helper.path, ["devices"]));
 
   const doctor = await run(process.execPath, [bin, "doctor"]);

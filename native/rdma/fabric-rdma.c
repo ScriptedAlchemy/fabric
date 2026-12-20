@@ -1,10 +1,10 @@
-#define _GNU_SOURCE
+#define _DEFAULT_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <infiniband/verbs.h>
 #include "verbs-common.h"
-#include <linux/magic.h>
+#include "writeback.h"
 #include <poll.h>
 #include <pthread.h>
 #include <rdma/rdma_cma.h>
@@ -19,7 +19,6 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
-#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -154,26 +153,11 @@ static bool memory_available(size_t bytes, unsigned long floor_mib)
     return kib / 1024 > floor_mib && bytes / 1024 <= kib - floor_mib * 1024;
 }
 
-static bool on_memory_filesystem(int file)
-{
-    struct statfs backing;
-    return fstatfs(file, &backing) || backing.f_type == TMPFS_MAGIC || backing.f_type == RAMFS_MAGIC ||
-        backing.f_type == HUGETLBFS_MAGIC;
-}
-
 static bool open_source(struct session *s, const char *path)
 {
     struct stat info;
     s->file = open(path, O_RDONLY | O_CLOEXEC);
     return s->file >= 0 && !fstat(s->file, &info) && S_ISREG(info.st_mode) && (uint64_t)info.st_size == s->bytes;
-}
-
-static bool preallocate_destination(struct session *s, int fd)
-{
-    struct stat info;
-    s->file = fd;
-    return !fstat(fd, &info) && S_ISREG(info.st_mode) && !info.st_size && !on_memory_filesystem(fd) &&
-        !fallocate(fd, 0, 0, (off_t)s->bytes);
 }
 
 static bool write_all(int file, const uint8_t *bytes, size_t length, off_t offset)
@@ -345,16 +329,6 @@ static bool claim_slot(struct lane *lane, size_t message)
 static void release_slot(struct lane *lane, size_t message)
 {
     lane->owner[message % lane->slots] = 0;
-}
-
-static bool start_writeback(int file, off_t offset, size_t length)
-{
-    return !sync_file_range(file, offset, length, SYNC_FILE_RANGE_WRITE);
-}
-
-static bool finish_writeback(int file, off_t offset, size_t length)
-{
-    return !sync_file_range(file, offset, length, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
 }
 
 static bool bound_dirty(struct lane *lane, size_t written)
@@ -876,6 +850,7 @@ int main(int argc, char **argv)
     if (argc < 9 || (argc - 6) % 3 || (argc - 6) / 3 > max_links ||
         (strcmp(argv[1], "receive") && strcmp(argv[1], "send"))) return 2;
     s.receiver = !strcmp(argv[1], "receive");
+    if (s.receiver) s.file = 3;
     s.bytes = decimal(argv[3]);
     if (!s.bytes || s.bytes > 64ULL << 30 || !hex(argv[4], s.archive)) return 2;
     if (!read_secret(&s, s.archive, digest_bytes)) return 2;
@@ -887,7 +862,7 @@ int main(int argc, char **argv)
     if ((!floor && strcmp(argv[5], "0")) || floor > UINT32_MAX) return 2;
     struct lane lanes[max_lanes] = { 0 };
     size_t pinned = plan_pinned_rings(&s, lanes);
-    if (!memory_available(pinned, floor) || !(s.receiver ? (!strcmp(argv[2], "3") && preallocate_destination(&s, 3)) : open_source(&s, argv[2]))) {
+    if (!memory_available(pinned, floor) || !(s.receiver ? (!strcmp(argv[2], "3") && preallocate_destination(s.file, s.bytes)) : open_source(&s, argv[2]))) {
         fail(&s, "the file could not be opened on disk above the host memory floor");
         return unavailable;
     }

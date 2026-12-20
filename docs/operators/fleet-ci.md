@@ -5,7 +5,7 @@ The [PR workflow](../../.github/workflows/unkernel.yml) asks GitHub for one macO
 | Work on a same-repository PR | Preferred label | When unavailable |
 | --- | --- | --- |
 | Type checks, tests and Go race tests for VZ networking | `fabric-pr-x64` | Hosted x64 |
-| Linux helpers built against glibc 2.35 | `fabric-pr-arm64` | Hosted Ubuntu 22.04 ARM64 |
+| Linux helpers compatible with glibc 2.35 | `fabric-pr-arm64` | Hosted Ubuntu 26.04 ARM64 |
 | Tests and Go race tests for Span and Bazel | `fabric-fleet`, then `fabric-pr-arm64` | Hosted ARM64 |
 | x64 smoke, Chromium and demos | `fabric-pr-x64` | Hosted x64 |
 | ARM64 smoke | `fabric-pr-arm64` | Hosted ARM64 |
@@ -31,7 +31,7 @@ GitHub and package registries need outgoing traffic. On QEMU the new image block
 
 ## Provision a listener
 
-1. On a trusted machine of each architecture, build the [image](../../scripts/fleet-ci/Dockerfile) from a reviewed revision. Use BuildKit so the target architecture selects the base image. x64 uses Ubuntu 26.04. ARM64 stays on Ubuntu 22.04 to build helpers for glibc 2.35. Both include zstd and the pinned Node, Go and runner images. Transfer each image to the submitting machine with `docker save` and `docker load` if needed. Use separate tags. Record the local image ID and architecture **on the submitter**.
+1. On a trusted machine of each architecture, build the [image](../../scripts/fleet-ci/Dockerfile) from a reviewed revision. Both architectures use Ubuntu 26.04 with zstd and the pinned Node, Go and runner images. The [release build](../../scripts/build-native.mjs) uses `readelf` to check the ARM64 RoCEv2 helper and peer addon for compatibility with glibc 2.35 before upload. Transfer each image to the submitting machine with `docker save` and `docker load` if needed. Use separate tags. Record the local image ID and architecture **on the submitter**.
 
    ```sh
    docker build -t fabric-ci:arm64 scripts/fleet-ci
