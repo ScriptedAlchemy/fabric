@@ -21,62 +21,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  runner-canary:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ci/on-demand-fabric-runners'
-    name: Runner canary (${{ matrix.id }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: arm-a
-            runner: fabric-jit-arm64
-            machine: aarch64
-          - id: arm-b
-            runner: fabric-jit-arm64
-            machine: aarch64
-          - id: x64
-            runner: fabric-jit-x64
-            machine: x86_64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    env:
-      PROBE: ${{ matrix.id }}
-      MACHINE: ${{ matrix.machine }}
-    steps:
-      - name: Verify the VM before checkout
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = "$MACHINE"
-          test "$(id -u)" = 1001
-          test "$(findmnt -n -o FSTYPE -T "$GITHUB_WORKSPACE")" = ext4
-          test "$(findmnt -n -o FSTYPE -T /tmp)" = ext4
-          test -x /opt/fabric-ci/listen.sh
-          test ! -e /var/run/docker.sock
-          test ! -e "$HOME/.credentials"
-          test ! -e "$HOME/.credentials_rsaparams"
-          test ! -e "$HOME/.fabric"
-          test -z "${ACTIONS_RUNNER_INPUT_JITCONFIG+x}"
-          test -z "${FABRIC_HOME+x}"
-          grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
-          ip route show type prohibit | grep -F '192.168.0.0/16'
-          test ! -e /tmp/fabric-canary
-          echo "$PROBE" > /tmp/fabric-canary
-          boot=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d ' ' -f 1)
-          echo "CANARY_BOOT=$boot" >> "$GITHUB_ENV"
-          echo "FABRIC_CANARY begin $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $PROBE $RUNNER_NAME $boot $(date +%s%3N)"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: go -C scripts/fleet-ci/coordinator test -race -mod=readonly ./...
-      - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - name: Verify the same private VM finished
-        run: |
-          set -euo pipefail
-          test "$PROBE" = "$(cat /tmp/fabric-canary)"
-          test "$CANARY_BOOT" = "$(sha256sum /proc/sys/kernel/random/boot_id | cut -d ' ' -f 1)"
-          echo "FABRIC_CANARY end $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $PROBE $RUNNER_NAME $CANARY_BOOT $(date +%s%3N)"
-
   checks:
     needs: mac-helper
     if: ${{ !cancelled() }}

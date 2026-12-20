@@ -55,7 +55,14 @@ The executable also accepts `serve` and `worker INSTANCE`. The coordinator calls
 
 ## Check a rollout and recover jobs
 
-Check `journalctl` for `fabric-jit-coordinator.service` and the `fabric-jit@` instances. The journal pairs a runner name with a Fabric job ID and GitHub run and request IDs. Use `fabric inspect JOB_ID` to check the recorded guest outcome and GitHub Actions to check the workflow outcome. Before cutover, verify overlapping jobs on the same label, distinct Fabric job IDs, both architectures, coordinator restart with active jobs, and a return to zero active worker units.
+Use the unique runner name from GitHub Actions to match a workflow run to its Fabric job ID in the journal. GitHub can report request ID `0` for several jobs and deliver start events after a short job finishes. Check current worker state before restarting the coordinator during a rollout test.
+
+```sh
+journalctl --user -u fabric-jit-coordinator.service -u 'fabric-jit@*.service' --since '1 hour ago'
+systemctl --user list-units 'fabric-jit@*.service'
+```
+
+Use `fabric inspect JOB_ID` to check the guest outcome and GitHub Actions to check the workflow outcome. Before cutover, verify overlapping jobs on the same label, distinct Fabric job IDs, both architectures, coordinator restart with active jobs, and a return to zero active worker units.
 
 To stop new Fabric routing, stop `fabric-jit-coordinator.service`. The worker units continue running. Confirm `FABRIC_RUNNER_CAPACITY` contains two zeros in GitHub or remove the variable if the final publish failed. Start a fresh workflow run to use hosted capacity. Inspect queued and active jobs in GitHub before cancelling or starting a replacement. During a migration, keep the previous service definitions and workflow revision until the new scale sets pass the rollout check.
 
