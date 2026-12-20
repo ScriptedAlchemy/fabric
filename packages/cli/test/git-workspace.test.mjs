@@ -210,6 +210,26 @@ test("one working tree becomes the destination itself, including a branch with n
   assert.equal(git(destination, "show", ":staged.txt"), "staged\n");
 });
 
+test("imports a committed branch without an upstream or with a pruned tracking ref", async t => {
+  const base = await temporary(t);
+  const source = await repository(join(base, "source"));
+  git(source, "commit", "--allow-empty", "-qm", "local");
+  const head = git(source, "rev-parse", "HEAD");
+  for (const mode of ["local", "pruned"]) {
+    if (mode === "pruned") {
+      git(source, "remote", "add", "origin", join(base, "missing"));
+      git(source, "config", "branch.main.remote", "origin");
+      git(source, "config", "branch.main.merge", "refs/heads/main");
+    }
+    const copy = join(base, mode);
+    await importGitWorkspace([source], copy, t.signal);
+    assert.equal(git(copy, "rev-parse", "HEAD"), head);
+    assert.equal(git(copy, "symbolic-ref", "HEAD").trim(), "refs/heads/main");
+    assert.equal(git(copy, "for-each-ref", "--format=%(upstream)", "refs/heads/main").trim(), "");
+    assert.equal(git(copy, "remote"), "");
+  }
+});
+
 test("intent-to-add entries are refused before import without running a Git filter", async t => {
   const base = await temporary(t);
   const source = await repository(join(base, "checkout"));

@@ -181,6 +181,23 @@ test("groups keeps guest failures and output errors and never publishes a partia
   assert.deepEqual((await readdir(parent)).sort(), ["outside", "plan.json"]);
 });
 
+test("groups publishes when GNU mv lacks --no-copy", { skip: process.platform !== "linux" && "needs Linux" }, async t => {
+  const { out, run, parent } = await fixture(t);
+  const path = process.env.PATH;
+  await writeFile(join(parent, "mv"), '#!/bin/sh\necho "$1" > "$0.called"\nexit 1\n', { mode: 0o755 });
+  process.env.PATH = parent + ":" + path;
+  t.after(() => { process.env.PATH = path; });
+  control.schedule = async ([job]) => {
+    await writeFile(join(exports.get(job.mounts[0].export).directory, "proof"), "verified");
+    return [done(0, alpha)];
+  };
+  const { code, result } = await run([group("build")]);
+  assert.equal(await readFile(join(parent, "mv.called"), "utf8"), "--no-copy\n");
+  assert.equal(code, 0, result.error);
+  assert.equal(result.published, true);
+  assert.equal(await readFile(join(out, "build", "proof"), "utf8"), "verified");
+});
+
 test("groups leaves an existing destination alone, including one created during the run", async t => {
   const { out, run, parent } = await fixture(t);
   await mkdir(out);
