@@ -184,6 +184,26 @@ test("only a Docker build or an unavailable guest needs a hosted kernel job", ()
   }
 });
 
+test("a job that can run on a Fabric runner stops within the 35-minute job limit there", () => {
+  const jobs = workflow.split("\njobs:\n")[1].split(/\n  (?=[a-z-]+:\n)/).map(job => job.replace(/^ +/, ""));
+  const routed = jobs.filter(job => /\n    runs-on: .*needs\.[a-z-]+\.outputs/.test(job));
+  assert.deepEqual(routed.map(job => job.split(":")[0]), ["checks", "fleet", "kernel", "smoke", "linux-helpers"]);
+  for (const job of routed) {
+    const timeout = job.match(/\n    timeout-minutes: (.+)/)?.[1];
+    if (job.startsWith("kernel:")) {
+      assert.equal(timeout, "${{ startsWith(needs.mac-helper.outputs.kernel, 'fabric-jit-') && 35 || 360 }}");
+      assert.equal(chooseRunners(snapshot(1, 4, 2), { internal: true }, 1).warmKernel.startsWith("fabric-jit-"), true);
+    } else assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
+  }
+});
+
+test("the demo smokes keep their Fabric home on the runner's work disk", () => {
+  const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
+  assert.match(start, /\n    mount --bind \/mnt\/jobs \/home\/runner\/_work\n/);
+  const smoke = workflow.split("\n  smoke:\n")[1].split("\n  mac-helper:\n")[0];
+  assert.match(smoke, /\n      - if: matrix\.arch == 'x64'\n        env:\n          FABRIC_HOME: \$\{\{ runner\.temp \}\}\/fabric-home\n        run: npm run test:demos\n/);
+});
+
 test("the router emits fresh smoke outputs and keeps fork and main smoke jobs hosted", t => {
   const dir = mkdtempSync(join(tmpdir(), "fabric-routing-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
