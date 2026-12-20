@@ -25,7 +25,7 @@ A command that needs macOS tools can [call a host function](host-calls.md) throu
 
 ## Open a span
 
-Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider, and the first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
+Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider by default. With `--max-resources` it takes only providers that can admit a native ARM64 Span guest now. The first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
 
 ```sh
 fabric span --cpus 20 --memory-mib 16384 -- nproc
@@ -42,12 +42,15 @@ On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span 
 | `--provider NAME` | Picks a machine. Repeat it for each member. |
 | `--origin NAME` | Picks the guest where the command starts |
 | `--image REF`, `--root FILE.tar` | Boots every guest from your Docker image or root archive |
+| `--max-resources` | Sizes each native guest from its provider's live CPU and RAM offer |
 | `--mount NAME:/path` | Mounts a `fabric share` export in every guest |
 | `--cwd PATH`, `--env KEY=VALUE` | Sets the command's directory and environment |
 | `--network isolated\|direct` | Sets networking for every member. Defaults to `isolated`. |
 | `--stdin` | Forwards your terminal's input to the command |
 | `--record FILE` | Writes one JSON line for the root and one for each process placed on another member |
 | `--report-fd FD` | Writes the warnings, the JSON receipt and the exit line to an open descriptor of 3 or higher |
+
+Use `--max-resources` with `--backend native-vm`, `--image` or `--root` in place of `--cpus` and `--memory-mib`. Each guest gets the free cores up to its provider's per-guest CPU limit. Its RAM is the smallest of the available host headroom, remaining guest RAM budget and per-guest RAM limit. Every selected provider must have an offer large enough to boot a native Span guest. The scheduler checks the requested sizes again at admission.
 
 The dashboard and `fabric ps` list the command on the machine that started it. Open the job or run `fabric explain JOB` to see which members ran processes. The submitting machine retains the same bounded output as `fabric run`. Use `fabric logs JOB` to read it.
 
