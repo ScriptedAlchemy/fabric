@@ -240,11 +240,12 @@ export async function resolveGuestRequest(requested: RequestedGuest, source: { r
 type Submission = Awaited<ReturnType<typeof selectSubmission>>;
 type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
 
-function checkFleetCommand(command: readonly string[]) {
+function checkFleetCommand(command: readonly string[], configured: boolean) {
   for (const [index, value] of command.entries()) {
     if (value.length <= MAX_STRING_LENGTH) continue;
-    const item = index === 0 ? "Executable path" : `Argument ${index}`;
-    const hint = index === 0 ? "Use a shorter path." : "Use a file. If the command reads standard input, try fabric run --stdin.";
+    const item = (index === 0 ? "Executable path" : `Argument ${index}`) + (configured ? " of prepare in fabric.ts" : "");
+    const hint = index === 0 ? "Use a shorter path." : configured ? "Move the value into a project file."
+      : "Use a file. If the command reads standard input, try fabric run --stdin.";
     throw new UsageError(`${item} is ${value.length} UTF-16 code units long. The fleet limit is ${MAX_STRING_LENGTH}. ${hint}`);
   }
 }
@@ -256,6 +257,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
     throw new UsageError("Use fabric prepare [--project DIR] [--on NAME] TOOL with a single project tool, such as npm.");
   }
   let program = basename(original?.[0] ?? "image");
+  let sized: readonly string[] | undefined = original;
   let projectReason: string | undefined;
   let projectAuto = false;
   let projectCache = false;
@@ -277,7 +279,10 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
       if (profile.image) options = { ...options, image: profile.image };
       options.request.command = profile.argv;
       if (profile.env) options.request.env = { ...profile.env, ...options.request.env };
-      if (action === "prepare") program = basename(profile.program);
+      if (action === "prepare") {
+        program = basename(profile.program);
+        sized = profile.argv.slice(profile.argv.indexOf(profile.program));
+      }
       if (profile.cpus !== undefined) options.request.size.cpus ??= profile.cpus;
       if (profile.memoryMiB !== undefined) options.request.size.memoryMiB ??= profile.memoryMiB;
       projectReason = profile.reason;
@@ -304,7 +309,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   }
   if (needs?.backend === "wasm" && (options.image || options.request.root)) throw new UsageError("A guest image needs native execution.");
   if (needs?.architecture) options = { ...options, architecture: needs.architecture };
-  if (original && options.preset === "fleet" && !options.distributed && !projectAuto) checkFleetCommand(original);
+  if (sized && options.preset === "fleet" && !options.distributed && !projectAuto) checkFleetCommand(sized, action === "prepare");
   let rootBytes: number | undefined;
   let rootDeadline: number | undefined;
   if (options.request.root !== undefined) {
@@ -350,7 +355,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
       memberNames = choice.members.map(member => member.name);
       options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
     } else if (choice.mode === "fleet") {
-      if (original) checkFleetCommand(original);
+      if (sized) checkFleetCommand(sized, action === "prepare");
       options = { ...options, architecture: choice.architecture };
     } else if (projectAuto) {
       if (options.architecture && options.architecture !== hostArchitecture) {

@@ -133,13 +133,14 @@ A `lib/fabric-cli/native-vm` directory or symlink under the old prefix identifie
 [Verify the twelve release tarballs](../RELEASING.md#commit-previews) and set `RELEASE` to their directory. From a trusted checkout of the same commit, run the installer with your existing `FABRIC_HOME`.
 
 ```sh
+unset FABRIC_NATIVE_IMAGE_DIR UNKERNEL_BUILD_DIR
 export FABRIC_INSTALL_PREFIX="$HOME/.local/share/fabric-prebuilt"
 sh packages/cli/install.sh --release "$RELEASE" &&
   export PATH="$FABRIC_INSTALL_PREFIX/bin:$PATH" &&
   fabric doctor
 ```
 
-Check that `fabric doctor` reports the expected version and native backend. Keep the new prefix's `bin` first on `PATH` in future shells.
+Check that `fabric doctor` reports the expected version and native backend. Either variable, if exported, points the CLI at the old guest image or build while the service runs the packaged ones, so `fabric doctor` would describe the wrong files. Remove them from your shell profile and keep the new prefix's `bin` first on `PATH` in future shells.
 
 For a fleet, pause submissions and let active jobs finish on every provider. Install the same preview on all hosts. Use each service's original account, working directory, `FABRIC_HOME` and provider options. Run `fabric service install up` on the seed first, then `fabric service install join` on each enrolled member without an invite file. These commands restart the services. Verify the versions and provider IDs with `fabric status --json` before resuming work.
 
