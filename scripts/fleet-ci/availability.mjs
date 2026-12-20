@@ -1,9 +1,14 @@
 import { execFileSync } from "node:child_process";
 
-const labels = ["fabric-pr-arm64", "fabric-pr-x64", "fabric-fleet"];
+export const knownLabels = {
+  portable: "fabric-linux",
+  arm: "fabric-linux-arm64",
+  x64: "fabric-linux-x64",
+  fleet: "fabric-fleet",
+};
 
 export function readyLabels(runners) {
-  return labels.filter(label => runners.some(runner =>
+  return Object.values(knownLabels).filter(label => runners.some(runner =>
     runner.status === "online" && runner.busy === false && runner.labels.some(item => item.name === label)));
 }
 

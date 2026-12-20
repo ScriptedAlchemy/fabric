@@ -18,6 +18,8 @@ COPY --from=actions --chown=1001:1001 /home/runner/bin /home/runner/bin
 COPY --from=actions --chown=1001:1001 /home/runner/externals /home/runner/externals
 COPY --chmod=0755 start.sh listen.sh job-started.sh /opt/fabric-ci/
 COPY hook.mjs /opt/fabric-ci/
+ARG RUNNER_POLICY=fabric
+RUN test -n "$RUNNER_POLICY" && printf '%s\n' "$RUNNER_POLICY" > /opt/fabric-ci/policy
 ENV HOME=/home/runner PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /home/runner
 USER 1001:1001

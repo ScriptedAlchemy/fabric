@@ -1,15 +1,23 @@
 # Run Linux CI in Fabric guests
 
+Use `runs-on: fabric-linux` when either x64 or ARM64 can run the job. GitHub assigns one idle listener. Each job gets one fresh Linux VM with four vCPUs and 8 GiB. Two idle listeners reserve eight vCPUs and 16 GiB across the pool. A single job uses one machine. Use `fabric-linux-x64` or `fabric-linux-arm64` for a native binary and every job that consumes it.
+
+Run `fabric ci doctor .github/workflows/ci.yml --job benchmark-harness` before changing a job. It reads local YAML and flags long or dynamic timeouts, Docker actions and services, write permissions, Tailscale enrollment and artifact transfers between jobs. Exit 1 means review the findings. Exit 2 means the input needs fixing. It cannot inspect shell commands, follow composite actions, authorize a workflow or check live capacity.
+
+Keep the usual checkout and test steps. GitHub still owns logs, artifacts and cancellation. The listener starts before checkout. No project code runs on the submitter. The label does not install dependencies or apply `fabric.ts`. Run the project's ordinary install and test commands inside the guest. Keep jobs that need a Docker daemon, another VM or hosted-only OIDC on their current runners.
+
+## Fabric pull requests
+
 The [PR workflow](../../.github/workflows/unkernel.yml) asks GitHub for one macOS job and six Linux jobs on an internal PR. The macOS helper checks cache keys and selects the first Linux jobs. The kernel job selects the two smoke jobs after the image steps. The existing Linux submitter starts disposable GitHub Actions listeners through Fabric. The submitter needs no inbound endpoint or separate repository.
 
 | Work on a same-repository PR | Preferred label | When unavailable |
 | --- | --- | --- |
-| Type checks, tests and Go race tests for VZ networking | `fabric-pr-x64` | Hosted x64 |
-| Linux helpers compatible with glibc 2.35 | `fabric-pr-arm64` | Hosted Ubuntu 26.04 ARM64 |
-| Tests and Go race tests for Span and Bazel | `fabric-fleet`, then `fabric-pr-arm64` | Hosted ARM64 |
-| x64 smoke, Chromium and demos | `fabric-pr-x64` | Hosted x64 |
-| ARM64 smoke | `fabric-pr-arm64` | Hosted ARM64 |
-| Wasm kernels and three native images | `fabric-pr-arm64`, then `fabric-pr-x64` for cache hits | One hosted Docker job |
+| Type checks, tests and Go race tests for VZ networking | `fabric-linux` | Hosted x64 |
+| Linux helpers compatible with glibc 2.35 | `fabric-linux-arm64` | Hosted Ubuntu 26.04 ARM64 |
+| Tests and Go race tests for Span and Bazel | `fabric-fleet`, then `fabric-linux` | Hosted ARM64 |
+| x64 smoke, Chromium and demos | `fabric-linux-x64` | Hosted x64 |
+| ARM64 smoke | `fabric-linux-arm64` | Hosted ARM64 |
+| Wasm kernels and three native images | `fabric-linux` for cache hits | One hosted Docker job |
 
 With both architectures idle, all six Linux jobs can use Fabric. The trusted submitter uses Docker to prepare the runner images. A PR that needs to compile a kernel or build a guest image uses one GitHub runner because the enrolled CI guests have no Docker daemon. Never mount a provider’s Docker socket into a job. Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64. Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the guest job with a rerun instruction.
 
@@ -39,7 +47,7 @@ GitHub and package registries need outgoing traffic. On QEMU the new image block
    ```
 
 2. Check `fabric status` on the submitter for an eligible native Linux provider with direct guest networking, sufficient memory, CPU and runtime. Use its existing enrollment. Install Node 26, GitHub CLI and the managed Fabric CLI there. Set `PATH` with absolute directories and `FABRIC_HOME` in a private `~/.config/fabric-ci.env`. Create a dedicated GitHub Actions environment named `fabric-ci-routing` with no secrets. The publisher needs GitHub access to list repository runners and set that environment’s variable. Install util-linux for `flock` on the Linux submitter. Keep that access on the submitter.
-3. [Register repository runners](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners) in separate private directories under `~/.local/share/fabric-ci`. Use `arm64/` for `fabric-pr-arm64` and `x64/` for `fabric-pr-x64`. Leave host runner services disabled. Keep registration files outside all build contexts. Create private `arm64.env` and `x64.env` alongside the directories. Each contains `IMAGE=sha256:…` and `PLATFORM=arm64` or `PLATFORM=amd64`. Run one listener per registration.
+3. [Register repository runners](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/adding-self-hosted-runners) in separate private directories under `~/.local/share/fabric-ci`. Give both the `fabric-linux` label. Add `fabric-linux-arm64` to the registration in `arm64/` and `fabric-linux-x64` to the one in `x64/`. Leave host runner services disabled. Keep registration files outside all build contexts. Create private `arm64.env` and `x64.env` alongside the directories. Each contains `IMAGE=sha256:…` and `PLATFORM=arm64` or `PLATFORM=amd64`. Run one listener per registration.
 4. From a trusted checkout on the submitter, install the scripts and user units. The template uses the existing `fabric.service`. Keep the original `fabric-fleet` registration and its service separate.
 
    ```sh
@@ -53,4 +61,26 @@ GitHub and package registries need outgoing traffic. On QEMU the new image block
 
 Check `journalctl --user -u fabric-pr@x64 -u fabric-pr@arm64 -u fabric-pr-availability.service` and the repository's Actions runners. Rebuild after a tool or runner pin changes. Update the ID in the matching environment file before the next guest starts. Fabric caches the exported image and each provider's read-only root.
 
+For an existing Fabric pool, add the two labels from step 3 to each corresponding PR registration after merge. Install the updated publisher from step 4. Check the next snapshot for the shared label and the correct architecture pin on each idle runner. An older snapshot with unknown labels sends new PRs to hosted runners. Let jobs that already requested the old labels finish, then remove the old labels from GitHub. Keep `fabric-fleet` on its dedicated registration. The service instance names and registration directories stay the same.
+
 To return PR Linux work to hosted runners, stop the availability timer, delete `FABRIC_IDLE_RUNNERS` from the `fabric-ci-routing` environment and start a fresh run. Let already assigned jobs finish before disabling the new listener units. Keep the original dedicated listener for main.
+
+To restore the previous routing after a revert, leave the timer stopped while you restore the previous revision's architecture labels on the two PR registrations. Install its `availability.mjs` and check that its matching workflow has landed. Restart the timer and verify the published snapshot against the idle runners. Remove the replacement labels only after all jobs requesting them have drained. No registration needs to be recreated.
+
+## Pilot one manual job in a second repository
+
+After review and merge, use the trusted Linux submitter and the unit template above. Keep the two registrations scoped to the second repository. For TraceDecay, its base-branch runner policy must approve the exact manual workflow before that workflow lands. Regular CI, fork checks and releases stay hosted.
+
+1. Build on each native architecture from the reviewed Fabric revision. Set `arch=amd64` on x64 and `arch=arm64` on ARM64. Use the full, case-sensitive workflow reference and job ID. The image stores this policy outside the checkout. A missing or unreadable policy fails closed.
+
+   ```sh
+   policy='ScriptedAlchemy/tracedecay/.github/workflows/fabric-pilot.yml@refs/heads/master#benchmark-harness'
+   docker build --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
+   docker image inspect --format '{{.Id}} {{.Architecture}}' "tracedecay-ci:$arch"
+   ```
+
+2. Load both images on the submitter. Verify each image ID and architecture there. Register `tracedecay-x64` and `tracedecay-arm64` in the corresponding private directories from step 3. Give both the custom label `fabric-linux`. Use `--no-default-labels` and add `fabric-linux-x64` or `fabric-linux-arm64` respectively. Match each `.env` file to its image ID and platform. Keep the host listeners stopped.
+3. Start one unit at a time with `systemctl --user enable --now fabric-pr@tracedecay-x64` or `systemctl --user enable --now fabric-pr@tracedecay-arm64`. Dispatch **Fabric Linux harness** on `master` twice on each architecture. Check the Actions runner name and result, then match the unit journal to `fabric explain JOB` for the provider, image transfer or cache hit and guest exit. Confirm a new workspace each time. After verification, enable both units together.
+4. Verify cancellation and an empty pool separately. The 15-minute Fabric admission deadline limits each listener submission. A single-label Actions job can still queue while both listeners are offline. Cancel queued work in Actions. Check the Actions result and Fabric exit before another dispatch. Leave the registration hold intact after an uncertain exit. Never resubmit work that might have started. Hosted fallback requires a routing decision before assignment, as in Fabric's PR workflow.
+
+To roll back, disable the manual workflow, drain assigned work, then run `systemctl --user disable --now fabric-pr@tracedecay-x64 fabric-pr@tracedecay-arm64`. Remove only those two registrations from TraceDecay after confirming both guests exited. Fabric's own listeners and the hosted harness continue independently.

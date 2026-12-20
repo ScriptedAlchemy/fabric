@@ -27,6 +27,14 @@ jobs:
     runs-on: ${{ needs.mac-helper.outputs.checks || 'ubuntu-26.04' }}
     timeout-minutes: 35
     steps:
+      - name: Verify the self-hosted Linux checks runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          uname -m
+          test "$(id -u)" != 0
+          test ! -e /var/run/docker.sock
+          test ! -e "$HOME/.credentials"
+          test ! -e "$HOME/.credentials_rsaparams"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
