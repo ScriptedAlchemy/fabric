@@ -280,10 +280,9 @@ jobs:
         run: node scripts/fleet-ci/routing.mjs
 
   linux-helpers:
-    # The oldest ARM64 runner, so the RoCEv2 helper and peer addon load against its glibc 2.35 and newer ones.
     needs: mac-helper
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.mac-helper.outputs.helpers || 'ubuntu-22.04-arm' }}
+    runs-on: ${{ needs.mac-helper.outputs.helpers || 'ubuntu-26.04-arm' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -296,7 +295,6 @@ jobs:
           package-manager-cache: false
       - if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libibverbs-dev librdmacm-dev
-      - run: test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
       - run: node scripts/build-native.mjs --helpers-only native-assets/linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

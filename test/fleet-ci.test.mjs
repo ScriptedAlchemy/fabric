@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
-import { isNativeSetupInput } from "../scripts/native-image-check.mjs";
+import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import { readyLabels } from "../scripts/fleet-ci/availability.mjs";
 import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
@@ -18,12 +18,23 @@ const repository = "owner/fabric";
 const base = { GITHUB_REPOSITORY: repository, GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/unkernel.yml@refs/heads/main` };
 const pullRequest = head => ({ pull_request: { head: { repo: { full_name: head } } } });
 
-test("the ARM64 runner keeps the Linux helper's glibc baseline while x64 uses Ubuntu 26.04", () => {
+test("both runner architectures use the same pinned Ubuntu 26.04 base", () => {
   const dockerfile = readFileSync(new URL("../scripts/fleet-ci/Dockerfile", import.meta.url), "utf8");
-  assert.match(dockerfile, /^FROM ubuntu:22\.04@sha256:[a-f0-9]{64} AS runner-arm64\nRUN test "\$\(getconf GNU_LIBC_VERSION\)" = "glibc 2\.35"$/m);
-  assert.match(dockerfile, /^FROM ubuntu:26\.04@sha256:[a-f0-9]{64} AS runner-amd64$/m);
-  assert.match(dockerfile, /^FROM runner-\$\{TARGETARCH\}$/m);
-  assert.match(workflow, /test "\$\(getconf GNU_LIBC_VERSION\)" = "glibc 2\.35"/);
+  assert.match(dockerfile.match(/^FROM .+$/gm).at(-1), /^FROM ubuntu:26\.04@sha256:[a-f0-9]{64}$/);
+});
+
+test("the Linux release checks the glibc requirements of each helper", () => {
+  const versions = (...names) => names.map(name => "  0x0010:   Name: " + name + "  Flags: none  Version: 3").join("\n");
+  for (const file of ["fabric-rdma", "fabric-peer-link.node"]) {
+    checkGlibcVersions(file, versions("GLIBC_2.9", "GLIBC_2.17", "GLIBC_2.35", "OPENSSL_3.0.0"));
+    for (const name of ["GLIBC_2.35.1", "GLIBC_2.38", "GLIBC_3.0", "GLIBC_PRIVATE", "GLIBC_ABI_DT_RELR"]) {
+      assert.throws(() => checkGlibcVersions(file, versions("GLIBC_2.17", name, "GLIBC_2.34")),
+        { message: file + ": " + name + " is incompatible with glibc 2.35" });
+    }
+    for (const output of ["", "No version information found in this file.", versions("OPENSSL_3.0.0")]) {
+      assert.throws(() => checkGlibcVersions(file, output), /missing glibc version requirements/);
+    }
+  }
 });
 
 test("the fleet runner hook admits main and same-repository pull requests only", t => {
@@ -75,7 +86,7 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
 test("only a recent idle registration qualifies an internal PR for its matching architecture", () => {
   const now = 1_000_000;
   const runner = (name, status = "online", busy = false) => ({ status, busy, labels: [{ name }] });
-  const hosted = { checks: "ubuntu-26.04", helpers: "ubuntu-22.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
+  const hosted = { checks: "ubuntu-26.04", helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
   const snapshot = (at, ...runners) => JSON.stringify({ at, labels: readyLabels(runners) });
   const x64 = runner("fabric-pr-x64");
   const arm = runner("fabric-pr-arm64");
@@ -143,7 +154,7 @@ esac
   const hostedSmoke = { arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
   assert.deepEqual(run("false", published, "--smoke"), hostedSmoke);
   assert.deepEqual(run("true", JSON.stringify({ ...JSON.parse(published), at: 0 }), "--smoke"), hostedSmoke);
-  const fallback = { helpers: "ubuntu-22.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm" };
+  const fallback = { helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm" };
   assert.deepEqual(run("true"), { ...fallback, checks: "fabric-pr-x64", x64: "fabric-pr-x64", kernel: "fabric-pr-x64" });
   assert.deepEqual(run("false"), { ...fallback, checks: "ubuntu-26.04", x64: "ubuntu-24.04", kernel: "ubuntu-26.04-arm" });
 });
@@ -160,7 +171,7 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(workflow, /smoke:\n    needs: kernel\n[^]*?runs-on: .*needs\.kernel\.outputs\[matrix\.arch\]/);
   assert.match(workflow, /needs\.mac-helper\.outputs\.kernel \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /needs\.mac-helper\.outputs\.checks \|\| 'ubuntu-26\.04'/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.helpers \|\| 'ubuntu-22\.04-arm'/);
+  assert.match(workflow, /needs\.mac-helper\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
   assert.match(fleet, /needs\.mac-helper\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 

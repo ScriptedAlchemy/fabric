@@ -13,7 +13,7 @@ export function chooseRunners(snapshot, internal, now) {
   const x64 = available("fabric-pr-x64");
   return {
     checks: x64 ? "fabric-pr-x64" : "ubuntu-26.04",
-    helpers: arm ? "fabric-pr-arm64" : "ubuntu-22.04-arm",
+    helpers: arm ? "fabric-pr-arm64" : "ubuntu-26.04-arm",
     fleet: available("fabric-fleet") ? "fabric-fleet" : arm ? "fabric-pr-arm64" : "ubuntu-24.04-arm",
     arm: arm ? "fabric-pr-arm64" : "ubuntu-24.04-arm",
     x64: x64 ? "fabric-pr-x64" : "ubuntu-24.04",

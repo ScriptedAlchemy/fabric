@@ -43,6 +43,18 @@ export function helperSourceDigest(root, name) {
   return hash.digest("hex");
 }
 
+// Check each release binary's ELF requirements independently of the build host.
+export function checkGlibcVersions(file, versions) {
+  const names = [...versions.matchAll(/\bName:\s+(GLIBC_\S+)/g)].map(match => match[1]);
+  if (!names.length) throw new Error(file + ": missing glibc version requirements");
+  for (const name of names) {
+    const version = /^GLIBC_2\.(\d+)(?:\.(\d+))?$/.exec(name);
+    if (!version || Number(version[1]) > 35 || (Number(version[1]) === 35 && Number(version[2]) > 0)) {
+      throw new Error(file + ": " + name + " is incompatible with glibc 2.35");
+    }
+  }
+}
+
 export function readNativeImage(directory, source = recipe, expectedVariant) {
   const path = join(directory, "manifest.json");
   let text;

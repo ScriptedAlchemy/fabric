@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { helperSourceDigest } from "./native-image-check.mjs";
+import { checkGlibcVersions, helperSourceDigest } from "./native-image-check.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const directory = process.argv.slice(2).find(argument => !argument.startsWith("--"));
@@ -68,7 +68,7 @@ const targets = {
   linux: rdma?.status === 0 ? [{
     name: "fabric-rdma", file: "fabric-rdma",
     command: ["cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", stripBuildPaths,
-      join(root, "native/rdma/fabric-rdma.c"), ...rdma.stdout.trim().split(/\s+/)],
+      join(root, "native/rdma/fabric-rdma.c"), join(root, "native/rdma/writeback.c"), ...rdma.stdout.trim().split(/\s+/)],
   }, ...(existsSync(join(nodeHeaders, "node_api.h")) ? [{
     name: "fabric-peer-link", file: "fabric-peer-link.node",
     command: [peerSanitizer ? "gcc" : "cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", stripBuildPaths, "-I", nodeHeaders,
@@ -89,6 +89,12 @@ for (const target of targets) {
   else {
     const [compiler, ...args] = target.command;
     execFileSync(compiler, [...args, "-o", path], { stdio: "inherit" });
+  }
+  if (helpersOnly && key === "linux-arm64") {
+    const versions = execFileSync("readelf", ["--version-info", "--wide", path], {
+      encoding: "utf8", env: { ...process.env, LC_ALL: "C" },
+    });
+    checkGlibcVersions(target.file, versions);
   }
   const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
   manifest[key][target.name] = { file: target.file, sha256, source: helperSourceDigest(root, target.name) };
