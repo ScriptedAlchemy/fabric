@@ -10,7 +10,7 @@ import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import { readyLabels } from "../scripts/fleet-ci/availability.mjs";
-import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
+import { chooseRunners } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
 const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
@@ -125,48 +125,61 @@ test("self-hosted Linux checks report the architecture and verify runner isolati
   }
 });
 
-test("fresh idle registrations route internal PR jobs while preserving architecture-specific choices", () => {
-  const now = 1_000_000;
-  const runner = (name, status = "online", busy = false) => ({ status, busy, labels: [{ name }] });
-  const hosted = { checks: "ubuntu-26.04", helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
-  const snapshot = (at, ...runners) => JSON.stringify({ at, labels: readyLabels(runners) });
-  const x64 = runner("fabric-pr-x64");
-  const arm = runner("fabric-pr-arm64");
-  const all = [x64, arm, runner("fabric-fleet")];
-  const portable = runner("fabric-linux");
-  const unavailable = [runner("fabric-linux", "offline"), runner("fabric-linux", "online", true)];
-  assert.deepEqual(readyLabels([portable, portable]), ["fabric-linux"]);
-  assert.deepEqual(chooseRunners(snapshot(now, portable), true, now), { ...hosted, checks: "fabric-linux", fleet: "fabric-linux" });
-  const legacy = {
-    arm: "fabric-pr-arm64", x64: "fabric-pr-x64", checks: "fabric-pr-x64", helpers: "fabric-pr-arm64", fleet: "fabric-fleet",
+function linuxRunner(arch, ...labels) {
+  return {
+    status: "online", busy: false,
+    labels: ["self-hosted", "Linux", arch, ...labels].map(name => ({ name })),
   };
-  assert.deepEqual(chooseRunners(snapshot(now - 1, ...all), true, now), legacy);
-  assert.deepEqual(chooseRunners(snapshot(now, portable, ...all), true, now), { ...legacy, checks: "fabric-linux" });
-  assert.deepEqual(chooseRunners(snapshot(now, x64, arm, portable), true, now), { ...legacy, checks: "fabric-linux", fleet: "fabric-linux" });
-  assert.deepEqual(chooseRunners(snapshot(now, x64, arm, ...unavailable), true, now), { ...legacy, fleet: "fabric-pr-arm64" });
-  assert.deepEqual(chooseRunners(snapshot(now, portable, ...all), false, now), hosted);
-  for (const input of [undefined, "broken", "null", "{}", snapshot(now - 180_000, portable, ...all), snapshot(now + 1, portable, ...all),
-    ...[null, {}, "unknown", "fabric-linux"].map(extra => JSON.stringify({ at: now, labels: ["fabric-linux", extra] })),
-    snapshot(now, ...unavailable),
-    snapshot(now, runner("unrelated"), runner("fabric-pr-x64", "offline"), runner("fabric-pr-arm64", "online", true))]) {
-    assert.deepEqual(chooseRunners(input, true, now), hosted);
-  }
-  assert.deepEqual(chooseRunners(snapshot(now, x64), true, now), { ...hosted, x64: "fabric-pr-x64", checks: "fabric-pr-x64" });
+}
+
+const armRunner = linuxRunner("ARM64", "fabric-linux", "fabric-linux-arm64");
+const x64Runner = linuxRunner("X64", "fabric-linux", "fabric-linux-x64");
+const fleetRunner = linuxRunner("ARM64", "fabric-fleet");
+const armPinOnly = linuxRunner("ARM64", "fabric-linux-arm64");
+const x64PinOnly = linuxRunner("X64", "fabric-linux-x64");
+const now = 1_000_000;
+const snapshot = (at, ...runners) => JSON.stringify({ at, labels: readyLabels(runners) });
+const warm = { wasm: true, arm: true, largePages: true, x64: true };
+const routesFor = (...runners) => chooseRunners(snapshot(now, ...runners), true, now, warm);
+const hosted = {
+  checks: "ubuntu-26.04", helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm",
+  arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04", kernel: "ubuntu-26.04-arm",
+};
+
+test("either idle architecture can route portable work and each pin routes its own jobs", () => {
+  const portable = { ...hosted, checks: "fabric-linux", fleet: "fabric-linux", kernel: "fabric-linux" };
+  const arm = { helpers: "fabric-linux-arm64", arm: "fabric-linux-arm64" };
+  const x64 = { x64: "fabric-linux-x64" };
+  assert.deepEqual(readyLabels([armRunner, x64Runner]).sort(), ["fabric-linux", "fabric-linux-arm64", "fabric-linux-x64"]);
+  assert.deepEqual(routesFor(armRunner), { ...portable, ...arm });
+  assert.deepEqual(routesFor(x64Runner), { ...portable, ...x64 });
+  assert.deepEqual(routesFor(armRunner, x64Runner), { ...portable, ...arm, ...x64 });
+  assert.deepEqual(routesFor(armRunner, x64Runner, fleetRunner), { ...portable, ...arm, ...x64, fleet: "fabric-fleet" });
+  assert.deepEqual(routesFor(fleetRunner), { ...hosted, fleet: "fabric-fleet" });
+  assert.deepEqual(routesFor(armPinOnly, x64PinOnly), { ...hosted, ...arm, ...x64 });
+  assert.deepEqual(routesFor({ ...armRunner, busy: true }, x64Runner), { ...portable, ...x64 });
+  assert.deepEqual(routesFor({ ...armRunner, busy: true }, { ...x64Runner, status: "offline" }), hosted);
 });
 
-test("only a Docker build or an unavailable guest needs a hosted kernel job", () => {
-  const warm = { wasm: true, arm: true, largePages: true, x64: true };
-  for (const labels of [[], ["fabric-pr-arm64"], ["fabric-pr-x64"], ["fabric-pr-arm64", "fabric-pr-x64"]]) {
-    const routes = chooseRunners(JSON.stringify({ at: 1, labels: ["fabric-linux", ...labels] }), true, 1);
-    assert.equal(kernelRunner(routes, warm), labels[0] ?? "ubuntu-26.04-arm");
-    for (const key of Object.keys(warm)) {
-      assert.equal(kernelRunner(routes, { ...warm, [key]: false }), key === "x64" ? "ubuntu-26.04" : "ubuntu-26.04-arm");
-    }
-    assert.equal(kernelRunner(routes, { ...warm, arm: false, x64: false }), "ubuntu-26.04-arm");
-  }
+test("forks and invalid or stale availability use hosted runners", () => {
+  const runners = [armRunner, x64Runner, fleetRunner];
+  assert.deepEqual(chooseRunners(snapshot(now, ...runners), false, now, warm), hosted);
+  const invalid = [undefined, "broken", "null", "{}", snapshot(now - 180_000, ...runners), snapshot(now + 1, ...runners),
+    JSON.stringify({ at: now, labels: "fabric-linux" }),
+    ...[null, {}, "unknown", "fabric-linux"].map(extra => JSON.stringify({ at: now, labels: ["fabric-linux", extra] }))];
+  for (const input of invalid) assert.deepEqual(chooseRunners(input, true, now, warm), hosted);
 });
 
-test("the publisher and router carry idle labels across pages and emit only hosted jobs for a fork", t => {
+test("cold Docker builds use the required hosted architecture even when both guests are idle", () => {
+  const pool = snapshot(now, armRunner, x64Runner);
+  const kernel = misses => chooseRunners(pool, true, now, { ...warm, ...misses }).kernel;
+  for (const key of Object.keys(warm)) {
+    assert.equal(kernel({ [key]: false }), key === "x64" ? "ubuntu-26.04" : "ubuntu-26.04-arm");
+  }
+  assert.equal(kernel({ arm: false, x64: false }), "ubuntu-26.04-arm");
+});
+
+test("the publisher and router follow paginated idle capacity and route forks to hosted jobs", t => {
   const dir = mkdtempSync(join(tmpdir(), "fabric-routing-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const scripts = new URL("../scripts/fleet-ci/", import.meta.url);
@@ -179,9 +192,9 @@ test("the publisher and router carry idle labels across pages and emit only host
   writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$1" in
   api)
-    echo '[{"status":"online","busy":true,"labels":[{"name":"fabric-pr-arm64"}]}]'
+    echo '${JSON.stringify([{ ...armRunner, busy: true }])}'
     case " $* " in
-      *" --paginate "*) echo '[{"status":"online","busy":false,"labels":[{"name":"fabric-pr-x64"}]},{"status":"online","busy":false,"labels":[{"name":"fabric-linux"}]}]' ;;
+      *" --paginate "*) cat last-page ;;
     esac ;;
   variable)
     test "$2" = set && test "$3" = FABRIC_IDLE_RUNNERS && test "$4" = --env && test "$5" = fabric-ci-routing || exit 1
@@ -190,8 +203,12 @@ case "$1" in
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
-  cli("availability.mjs", [repository], {});
-  const published = readFileSync(join(dir, "published"), "utf8");
+  const publish = runner => {
+    writeFileSync(join(dir, "last-page"), JSON.stringify([runner]) + "\n");
+    cli("availability.mjs", [repository], {});
+    return readFileSync(join(dir, "published"), "utf8");
+  };
+  const published = publish(x64Runner);
   const run = (internal, snapshot = published, ...args) => {
     const output = join(dir, internal + args.join(""));
     rmSync(output, { force: true });
@@ -201,18 +218,20 @@ esac
     });
     return Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=")));
   };
-  assert.deepEqual(run("true", published, "--smoke"), { arm: "ubuntu-24.04-arm", x64: "fabric-pr-x64" });
+  assert.deepEqual(run("true", published, "--smoke"), { arm: "ubuntu-24.04-arm", x64: "fabric-linux-x64" });
   const hostedSmoke = { arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
   assert.deepEqual(run("false", published, "--smoke"), hostedSmoke);
   const stale = JSON.stringify({ ...JSON.parse(published), at: 0 });
   assert.deepEqual(run("true", stale, "--smoke"), hostedSmoke);
   assert.deepEqual(run("true"), {
     helpers: "ubuntu-26.04-arm", arm: "ubuntu-24.04-arm", fleet: "fabric-linux",
-    checks: "fabric-linux", x64: "fabric-pr-x64", kernel: "fabric-pr-x64",
+    checks: "fabric-linux", x64: "fabric-linux-x64", kernel: "fabric-linux",
   });
-  const fallback = { ...hostedSmoke, helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm", checks: "ubuntu-26.04", kernel: "ubuntu-26.04-arm" };
-  assert.deepEqual(run("false"), fallback);
-  assert.deepEqual(run("true", stale), fallback);
+  assert.deepEqual(run("false"), hosted);
+  assert.deepEqual(run("true", stale), hosted);
+  const lost = publish({ ...x64Runner, busy: true });
+  assert.deepEqual(run("true", lost, "--smoke"), hostedSmoke);
+  assert.deepEqual(run("true", lost), hosted);
 });
 
 test("PR checks keep independent failure results and recheck the smoke labels after the image builds", () => {
