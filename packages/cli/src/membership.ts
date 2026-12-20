@@ -118,8 +118,9 @@ export function providerNetwork(listen: string, interfaces = networkInterfaces, 
   return async (): Promise<Listener> => {
     const available = interfaces();
     const listener = await listenAddress(listen, available);
-    if (listener.host !== "0.0.0.0") return listener;
-    const candidates = Object.values(available).flatMap(entries => entries?.map(entry => entry.address) ?? [])
+    const candidates = (listener.host === "0.0.0.0"
+      ? Object.values(available).flatMap(entries => entries?.map(entry => entry.address) ?? [])
+      : listener.links.map(link => link.address))
       .filter(isTailAddress);
     if (verified && !candidates.includes(verified)) verified = undefined;
     if (!verified && candidates.length) {

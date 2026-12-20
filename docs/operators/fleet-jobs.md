@@ -109,7 +109,9 @@ Fabric estimates execution time from the median of up to five recent successful 
 
 Live projects, mounts, direct guest networking and Span stay on the primary enrollment. Setting `FABRIC_HOME` limits selection to that home.
 
-A provider listening on all IPv4 interfaces includes its own Tailscale address in its enrolled links when the local Tailscale client confirms that address on a running interface. Two such machines can connect without a host map. An explicit IP bind advertises only that address. UDP discovery replies contain only a public ID and an address hint.
+A provider listening on all IPv4 interfaces advertises its LAN and its verified Tailscale address. An explicit IP bind advertises only that address. When the local Tailscale client confirms the bound IP, Fabric uses the tailnet prefix even if the interface reports `/32`. A tailnet-only provider can then reach a peer that advertises both networks without a host map.
+
+Run `fabric route PROVIDER` on each machine to check both directions. A provider that runs a project must also reach the machine that exports the files. UDP discovery replies contain only a public ID and an address hint.
 
 The optional `tailnet` field maps enrolled provider IDs to Tailscale host names. Fabric can use an online peer's address when the name has a unique match. The provider still has to authenticate with its enrolled key. Fabric reads Tailscale status without changing your DNS settings. A tailnet address is an extra route beside the provider's enrolled address. If that name no longer resolves to one online peer, Fabric keeps the enrolled routes. The enrollment, grants and saved membership stay as they were.
 

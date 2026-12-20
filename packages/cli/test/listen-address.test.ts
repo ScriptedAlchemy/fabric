@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { NetworkInterfaceInfo } from "node:os";
 import test from "node:test";
 import { membershipProviderId } from "@fabric/contract/membership";
+import { transportCandidates } from "@fabric/contract/transports";
 import { listenAddress, providerAnnouncements, providerNetwork, refreshProviderAddress } from "../src/membership.ts";
 
 function ipv4(address: string, internal = false): NetworkInterfaceInfo {
@@ -104,6 +105,31 @@ test("a wildcard listener shares its own verified Tailscale route without a host
   assert.deepEqual((await read()).links, [lan], "an unrelated VPN also uses shared address space");
   tunnel = [];
   assert.deepEqual((await read()).links, [lan]);
+});
+
+test("an explicit Tailscale bind can reach an enrolled peer's alternate tailnet address", async () => {
+  const host = "100.90.4.1";
+  const other = "100.90.4.2";
+  const port = 4096;
+  const interfaces = () => ({ eth0: [ipv4("192.168.4.10")], utun4: [ipv4(other)],
+    tailscale0: [{ ...ipv4(host), cidr: `${host}/32`, netmask: "255.255.255.255" }] });
+  const lan = "https://192.168.1.2:4096";
+  const tail = "https://100.111.4.2:4096";
+  const peer = { id, url: lan, links: [{ url: lan, prefix: 24, mbps: null }, { url: tail, prefix: 10, mbps: null }] };
+  const read = (self?: string) => providerNetwork(`${host}:${port}`, interfaces,
+    async () => self ? { self, addresses: new Map() } : undefined)();
+
+  for (const self of [undefined, other]) {
+    const listener = await read(self);
+    assert.deepEqual(listener.links, [{ address: host, prefix: 32, mbps: null }]);
+    assert.deepEqual(transportCandidates(listener.links, peer).map(route => route.url), [lan]);
+  }
+
+  const listener = await read(host);
+  const routes = transportCandidates(listener.links, peer);
+  assert.deepEqual(routes.map(route => route.url), [tail, lan]);
+  assert.equal(routes[0]?.local, host);
+  assert.deepEqual(listener, { host, port, advertise: host, links: [{ address: host, prefix: 10, mbps: null }] });
 });
 
 test("a provider registers only changed addresses, retries failure and stops on shutdown", async () => {
