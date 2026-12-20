@@ -19,6 +19,7 @@ Each guide covers one Fabric workflow. Field reports name the hosts and checkout
 | Keep service state across calls | [Application services](application-services.md) | `createApplicationFabric()` | A later call needs an earlier call's memory |
 | Add CPUs to a running guest and restore snapshots | [CPU online and snapshots](cpu-and-snapshots.md) | `onlineCpu()` | One guest must grow or resume |
 | Map one memory region into several processes | [Shared memory](shared-memory.md) | `npm run demo:shared-memory` | Everything that maps it runs on one machine |
+| Run Linux CI in a disposable VM | [Fleet CI](fleet-ci.md) | A registered runner inside a Fabric guest | |
 | Check health and measure | [Diagnostics and benchmarks](diagnostics-and-benchmarks.md) | `fabric doctor`, `fabric bench` | Before you trust a placement or a number |
 
 ## Before you start

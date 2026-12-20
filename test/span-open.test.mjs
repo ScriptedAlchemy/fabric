@@ -364,7 +364,7 @@ echo two`], { env: { FABRIC_SPAN: "local" } });
       // Late placements keep their original owner and reach only the span report.
       const placements = second.processes.map(record => `${record.argv0}@${record.provider.name}`);
       assert.deepEqual(placements, ["/bin/sh@fleet-1"]);
-      const third = await span.run("/bin/sh", ["-c", "touch /tmp/stop-loop; while [ ! -e /tmp/loop-done ]; do :; done; cat /tmp/loop-done"]);
+      const third = await span.run("/bin/sh", ["-c", "touch /tmp/stop-loop; while [ ! -s /tmp/loop-done ]; do :; done; cat /tmp/loop-done"]);
       assert.equal(third.stdout, "done\n");
     });
 

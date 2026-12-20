@@ -239,17 +239,32 @@ export async function stageProjectCopy(home: string, project: string, outputs: r
 const prelude = `cwd=$1
 shift
 mkdir -p /workspace 2>/dev/null && test -w /workspace || { echo "fabric: this guest user cannot create /workspace for the project copy. Pass --live or --user root." >&2; exit 125; }
-# The mount reads uncached, one request per read call. Eight readers fetch megabyte ranges at once onto this disk.
-archive=$(mktemp /var/tmp/fabric-copy.XXXXXX) && size=$(stat -c %s ${copyArchiveAt}/project.tar) && part=$(( (size / 1048576 + 8) / 8 )) && {
+source=${copyArchiveAt}/project.tar
+block=1048576
+copy_ranges() {
+  part=$(( (size + 8 * block - 1) / (8 * block) ))
   pids= failed=
   for i in 0 1 2 3 4 5 6 7; do
-    dd if=${copyArchiveAt}/project.tar of="$archive" bs=1048576 skip=$((i * part)) seek=$((i * part)) count=$part conv=notrunc 2>/dev/null &
+    [ $((i * part * block)) -lt "$size" ] || break
+    dd if="$source" of="$archive" bs=$block skip=$((i * part)) seek=$((i * part)) count=$part conv=notrunc 2>/dev/null &
     pids="$pids $!"
   done
   for pid in $pids; do wait "$pid" || failed=1; done
-  test -z "$failed" && test "$(stat -c %s "$archive")" -eq "$size" && tar -xf "$archive" -C /workspace
-} || { echo "fabric: could not unpack the project copy into /workspace." >&2; exit 125; }
-rm -f "$archive"
+  test -z "$failed" && test "$(stat -c %s "$archive")" -eq "$size"
+}
+unpack() {
+  size=$(stat -c %s "$source") || return 1
+  if [ "$size" -le "$block" ] || [ ! -w /var/tmp ]; then
+    tar -xf "$source" -C /workspace
+    return
+  fi
+  archive=$(mktemp /var/tmp/fabric-copy.XXXXXX) || return 1
+  result=0
+  copy_ranges && tar -xf "$archive" -C /workspace || result=1
+  rm -f "$archive"
+  return "$result"
+}
+unpack || { echo "fabric: could not unpack the project copy into /workspace." >&2; exit 125; }
 cd "$cwd"
 test -s ${copyArchiveAt}/outputs || exec "$@"
 status=0

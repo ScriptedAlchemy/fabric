@@ -118,6 +118,7 @@ test("the guest prelude unpacks the copy, keeps the command's status and hands b
   const project = join(root, "project");
   await mkdir(project);
   await writeFile(join(project, "input"), "hello\n");
+  await writeFile(join(project, "padding"), Buffer.alloc(2 * 1024 * 1024 + 1, 42));
   await writeFile(join(project, "result.txt"), "stale\n");
   const stage = await stageProjectCopy(join(root, "home"), project, ["out/result.txt"], AbortSignal.timeout(60_000));
   t.after(() => stage.discard());
@@ -125,7 +126,7 @@ test("the guest prelude unpacks the copy, keeps the command's status and hands b
   // The guest paths, moved under this test's directory.
   const run = (...command) => {
     const [shell, flag, script, ...rest] = copiedCommand(command, workspace);
-    const local = script.replaceAll("/var/tmp/", `${root}/`).replaceAll("/fabric-project", stage.archiveDirectory)
+    const local = script.replaceAll("/var/tmp", root).replaceAll("/fabric-project", stage.archiveDirectory)
       .replaceAll("/fabric-outputs", stage.outputsDirectory).replaceAll("/workspace", workspace);
     return spawnSync(shell, [flag, local, ...rest], { encoding: "utf8" });
   };
@@ -136,6 +137,7 @@ test("the guest prelude unpacks the copy, keeps the command's status and hands b
   const passed = run("sh", "-c", "pwd; mkdir out; cat input > out/result.txt");
   assert.equal(passed.status, 0, passed.stderr);
   assert.equal(passed.stdout, workspace + "\n");
+  assert.deepEqual(await readFile(join(workspace, "padding")), await readFile(join(project, "padding")));
   assert.equal(await readFile(join(stage.outputsDirectory, "out", "result.txt"), "utf8"), "hello\n");
   assert.equal(await readFile(join(project, "result.txt"), "utf8"), "stale\n");
 });

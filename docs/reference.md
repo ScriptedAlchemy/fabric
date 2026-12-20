@@ -672,7 +672,7 @@ npm test -- --project federation test/rstest/federation/release-gate.test.mjs
 
 After a current build, `node scripts/test.mjs` accepts the same selectors without rerunning npm's preparation steps. With no selectors, `npm test` keeps the complete Node and Rstest gate.
 
-`npm run gate` starts with a clean build of the packages, CLI and remotes. It then runs the tests, demo smokes, portable filesystem smoke and native VM checks. Supply the subtree kernels in `build/` and the host's native VM image before running the gate. On a host without Chromium, the gate runs the Node portion of the portable filesystem and consumer smokes and reports the skipped browser checks.
+`npm run gate` starts with a clean build of the packages, CLI and remotes. It then runs the tests, demo smokes, portable filesystem smoke and native VM checks. Supply the subtree kernels in `build/` and the host's native VM image before running the gate. The [fleet job](operators/fleet-ci.md) runs the Linux test suite inside a VM. Run hardware checks separately on trusted builds. On a host without Chromium, the gate runs the Node portion of the portable filesystem and consumer smokes and reports the skipped browser checks.
 
 </details>
 

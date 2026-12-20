@@ -1325,7 +1325,7 @@ test("a failed isolated job whose output shows a resolver error says to rerun wi
   assert.doesNotMatch((await call("explain", other.id)).stdout, /rerun with --network direct/);
 });
 
-test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
+test("installed fabric batch parses both formats and reports ordered receipts, failures and queued jobs", { skip: unixSocketUnavailable }, async t => {
   const { dir, seed, authority } = await enrollment(t);
   const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("batch only reads the enrollment"));
   const path = join(dir, "jobs");
@@ -1364,6 +1364,17 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.match(lines[6], /^2 done, 0 failed, 0 queued · /);
   assert.equal(successful.stderr, "#2 seed stderr | guest diagnostic\n#2 seed stderr | continued\n");
 
+  const previous = [...seed.runs];
+  await writeFile(path, 'echo fixture\n{"command":"fixture","command":"duplicate"}\n');
+  const malformed = await call("batch", path);
+  assert.equal(malformed.code, 2);
+  assert.match(malformed.stderr, /Batch line 2/);
+  assert.deepEqual(seed.runs, previous);
+});
+
+test("installed fabric run keeps its receipt in history and writes it to the requested descriptor", { skip: unixSocketUnavailable }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("run only reads the enrollment"));
   const run = await call("run", "--no-project", "--preset", "fleet", "--", "fixture", "fail");
   assert.equal(run.code, 7, run.stderr);
   assert.equal(run.stdout, "guest fixture");
@@ -1383,8 +1394,11 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   const reportedReceipt = JSON.parse(/^fabric: receipt (.+)$/m.exec(reported.reports)?.[1] ?? assert.fail(reported.reports));
   assert.equal(reportedReceipt.provider.id, seed.address.id);
   assert.match(reported.reports, /\nfabric: exit 0 · seed wasm · \d+\.\d s · fabric explain [a-f0-9]{8}\n$/);
+});
 
-  // A reader that exits early, as head does, stops only the local copy. The job finishes and its log keeps the output.
+test("a closed stdout reader leaves the fleet job running and its logs available", { skip: unixSocketUnavailable }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => assert.fail("run only reads the enrollment"));
   const headless = await call.closedStdout("run", "--no-project", "--preset", "fleet", "--", "fixture", "output");
   assert.equal(headless.code, 0, headless.stderr);
   assert.doesNotMatch(headless.stderr, /EPIPE|Error/);
@@ -1397,13 +1411,6 @@ test("installed fabric batch parses both formats and reports ordered receipts, f
   assert.equal(kept.problem, undefined);
   assert.equal((await call("logs", headlessId)).stdout, "guest first\n\nguest lastguest diagnostic\ncontinued\n");
   assert.match((await call("explain", headlessId)).stdout, /The local reader of stdout closed\. The job kept running/);
-
-  const previous = [...seed.runs];
-  await writeFile(path, 'echo fixture\n{"command":"fixture","command":"duplicate"}\n');
-  const malformed = await call("batch", path);
-  assert.equal(malformed.code, 2);
-  assert.match(malformed.stderr, /Batch line 2/);
-  assert.deepEqual(seed.runs, previous);
 });
 
 test("fleet scheduling refuses a job too large for one peer frame before placing anything", async t => {
