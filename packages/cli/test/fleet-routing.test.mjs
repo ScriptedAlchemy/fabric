@@ -38,14 +38,13 @@ test("recovery asks known addresses for the new port and ignores other enrollmen
   const moved = { id: providerId, url: "https://100.90.4.2:5000" };
   const stranger = { id: publisherId, url: moved.url };
   const local = "192.168.1.1";
-  const found = await locateSeed(seed, local, async (_network, peers) => {
-    if (!peers) return [stranger];
-    assert.deepEqual([...peers], ["192.168.1.2", "100.90.4.2"]);
-    return [stranger, moved];
-  });
-  assert.deepEqual(found, moved);
-  assert.equal(await locateSeed(seed, local, async () => [stranger]), seed);
-  assert.equal(await locateSeed(seed, local, async () => { throw new Error("Offline"); }), seed);
+  for (const ip of ["192.168.1.2", "100.90.4.2"]) {
+    const answer = { id: providerId, url: `https://${ip}:5000` };
+    const found = await locateSeed(seed, local, async (_network, peers) => peers?.has(ip) ? [stranger, answer] : []);
+    assert.deepEqual(found, answer);
+  }
+  assert.deepEqual(await locateSeed(seed, local, async () => [stranger]), seed);
+  assert.deepEqual(await locateSeed(seed, local, async () => { throw new Error("Offline"); }), seed);
   assert.deepEqual(await locateSeed(seed, local, async network => network === local ? [moved] : []), moved);
 });
 

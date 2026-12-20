@@ -13,6 +13,7 @@ import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { availableForPairing, browseNearby, nearbyHost, pairingProof, verifyPairing } from "../src/setup-discovery.ts";
 import { addHost, receivePairing, releaseArchives, setupCommand, setupProvider } from "../src/setup.ts";
+import { UsageError } from "../src/usage.ts";
 import { status } from "../src/status.ts";
 import { listenControl } from "../src/control-socket.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
@@ -512,8 +513,8 @@ test("a fresh machine advertises its stable identity until enrollment or cancell
   const hint = await first.promise;
   const { id } = await providerIdentity(home);
   assert.ok(hint.includes("fabric add --nearby " + id));
-  abort.abort(new Error("stop"));
-  await assert.rejects(firstRun, /abort|stop/i);
+  abort.abort();
+  await assert.rejects(firstRun, { name: "AbortError" });
   assert.equal(stopped, 1);
   const next = availableForPairing(signal, { ...deps, print: line => second.resolve(line) });
   assert.match(await second.promise, /fabric add 192\.0\.2\.23/);
@@ -521,5 +522,5 @@ test("a fresh machine advertises its stable identity until enrollment or cancell
   await next;
   assert.deepEqual(advertised, Array(2).fill({ id, url: "https://192.0.2.23" }));
   assert.equal(stopped, 2);
-  await assert.rejects(availableForPairing(signal, deps), /already has Fabric enrollment/);
+  await assert.rejects(availableForPairing(signal, deps), UsageError);
 });

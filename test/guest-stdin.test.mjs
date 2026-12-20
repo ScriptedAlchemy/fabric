@@ -172,6 +172,23 @@ test("native peer output arrives in full after its submitter resumes reading", {
   assert.equal(received, 64 * peerBulkBytes);
 });
 
+test("input too large for a fleet argument reaches the guest over stdin as one job", { skip: built }, async t => {
+  await using fleet = await startLoopbackFleet(t.signal);
+  const input = "private-input".padEnd(65_537, "x");
+  const flags = ["run", "--preset", "fleet", "--no-project", "--memory-mib", "96"];
+  const history = async () => JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  await assert.rejects(fleet.run([...flags, "--", "wc", "-c", input]), { code: 2, stdout: "" });
+  assert.deepEqual(await history(), []);
+  const child = spawn(process.execPath, [bin, ...flags, "--stdin", "--", "wc", "-c"],
+    { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal });
+  const closed = once(child, "close");
+  child.stdin.end(input);
+  const [stdout, stderr, exit] = await Promise.all([buffer(child.stdout), buffer(child.stderr), closed]);
+  assert.deepEqual(exit, [0, null], stderr.toString());
+  assert.equal(stdout.toString().trim(), "65537");
+  assert.deepEqual((await history()).map(job => job.state), ["succeeded"]);
+});
+
 test("fleet timing history separates streamed input from the same command with no input", { skip: built }, async t => {
   await using fleet = await startLoopbackFleet(t.signal);
   const command = ["--no-project", "--preset", "fleet", "--memory-mib", "96", "--", "true"];
