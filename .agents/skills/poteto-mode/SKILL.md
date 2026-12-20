@@ -7,7 +7,7 @@ description: poteto's agent style for concise, detailed responses, deliberate su
 
 T3 supplies absolute pack/models paths and resolved roles in `<t3_pstack>`. Use the project copy of a skill when present. Resolve other skills under `<pstack>/skills/` and other playbooks, scripts and references under `<pstack>/skills/poteto-mode/`. Use the harness question and plan tools when available; otherwise ask in plain text and end the turn for an answer, or keep the plan in the reply. If T3 orchestration tools remain unavailable after the harness's documented fallback, say `pstack needs the t3-code tools, which this session does not expose.` and stop.
 
-Use the absolute path of this project skill in every `poteto-agent` prompt. Resolve its worker file and orchestration playbook relative to this file.
+Use the absolute path of this project skill in every `poteto-agent` prompt. Resolve its worker file, [bug fix playbook](playbooks/bug-fix.md) and [orchestration playbook](playbooks/orchestrate.md) relative to this file.
 
 ## Non-negotiables
 
@@ -67,6 +67,8 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 ## Autonomy
 
+Keep Fabric routing and enforcement out of agent harness hooks, both in the project and in user settings. Use repository commands and document them in `AGENTS.md`.
+
 **Just do it.** Use any MCP tool. Reversible work and external actions (team chat, ticket updates, kicking off evals) proceed without asking.
 
 **Always pause** for irreversible writes: force-push to shared branches, deploys, data deletion, customer messages.
@@ -86,6 +88,8 @@ A child receives only `task`. Give it the absolute pack and models paths and the
 **Honor the resolved role.** Targets in `<t3_pstack>` override defaults named in a persona, harness rule, or models file. Explicit user changes supersede that snapshot and need validation against fresh `orchestrator_capabilities`. Do not adjust model, effort, or other options for a spawn. Change role choices through `$pstack:setup-pstack`; they take effect on the next pstack invocation. To use newly saved choices in this turn, validate the exact new targets and options against fresh capabilities first; do not reuse the old block for changed roles. Panels retain every resolved seat, including inherited ones.
 
 Every implementation brief names a starting file, function or failing test. Ask for the first diff with a focused test result or a specific blocker. Assign the build to one owner. If the parent builds, name the installed checks it will run and leave their targets intact.
+
+Inspect the incident before delegating research. Give the researcher the question, what you found and the machine, absolute checkout path and revision for each relevant copy. Say which copies you couldn't inspect.
 
 You own each delegate's result. Read the diff and the commit messages (`git log --format=%B base..branch`), and give your own summary. Fix or relay every anomaly the delegate's report flags. A brief for long work names the points where the child messages you before it continues: cutting the workload, resizing the thing under test, or passing its time budget. Not polling is not the same as not reading: when something else wakes you, read each running child's latest messages before you report it as still running. For a second opinion, send the same prompt to a different model family.
 
