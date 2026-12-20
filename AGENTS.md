@@ -279,6 +279,7 @@ Each rule below is paired with what enforces it. If you are corrected for someth
 | A failed job with isolated networking whose retained output has a name-resolution error ends its run, just before the exit line, and its `fabric explain` with "Guest network was isolated; rerun with --network direct." Other failures get no such line. | `test/membership.test.mjs` runs a stand-in cargo failure and a plain failure through the installed CLI. |
 | Job history records the selected provider's name, so `fabric ps` and `fabric explain` show it for a job no provider admitted and for a provider that became unreachable. | `test/membership.test.mjs` pins a job by provider ID that no provider admits. |
 | `fabric ls` lists the providers `fabric status` lists across configured homes, each once, and gives every provider's selected route, the local one included. A route without a round trip says why it was not timed, and no probe time is printed when none ran. | `packages/cli/test/fleet-selection.test.mjs` compares both listings for two homes. `test/membership.test.mjs` checks the installed `fabric ls` output. |
+| For a single fleet guest, reject oversized command arguments before staging the root or recording a job. Report the position, length and limit without printing the value. | `packages/cli/test/root-architecture.test.mjs` checks the installed command, dry run, detached submission, boundary length and unchanged local and Span plans. |
 
 Judgment calls, which nothing enforces:
 

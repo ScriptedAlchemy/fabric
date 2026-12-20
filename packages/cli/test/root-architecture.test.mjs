@@ -1,7 +1,7 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -56,6 +56,35 @@ test("a root archive's first executable ELF names its platform", async t => {
   assert.match(local.stderr, /A local native VM runs linux\/.* Use --preset fleet/);
   assert.equal(plan("--preset", "fleet", "--root", arm).status, 0);
   assert.equal(plan("--preset", "fleet", "--root", none, "--platform", "linux/amd64").status, 0);
+});
+
+test("a single fleet guest refuses oversized arguments before checking the archive or recording a job", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "fabric-argv-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "arm.tar"), archive([["bin/sh", 0o755, elf(183)]]));
+  const call = (...args) => spawnSync(process.execPath, [mainModule, ...args], {
+    cwd: dir, encoding: "utf8", env: { ...process.env, FABRIC_HOME: dir },
+  });
+  const fleet = ["--preset", "fleet", "--no-project"];
+  const limit = "private-input".padEnd(65_536, "x");
+  const over = limit + "x";
+  for (const command of [["run"], ["run", "--dry-run"], ["submit"]]) {
+    const result = call(...command, ...fleet, "--root", "arm.tar", "--platform", "linux/amd64",
+      "--", "sh", "-c", "true", "p", "a", "b", "c", over);
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /Argument 7.*65537.*65536.*fabric run --stdin/);
+    assert.doesNotMatch(result.stderr, /private-input|Preparing guest root|fabric: job/);
+  }
+  const executable = call("run", ...fleet, "--", over);
+  assert.equal(executable.status, 2);
+  assert.match(executable.stderr, /Executable.*65537.*65536/);
+  assert.doesNotMatch(executable.stderr, /private-input|--stdin/);
+  assert.deepEqual(await readdir(dir), ["arm.tar"]);
+  assert.equal(call("run", "--dry-run", ...fleet, "--", "true", limit).status, 0);
+  assert.equal(call("run", "--dry-run", "--no-project", "--local", "--", "true", over).status, 0);
+  assert.equal(call("run", "--dry-run", "--no-project", "--distributed", "--", "true", over).status, 0);
 });
 
 test("local root inspection returns the size for placement and the digest for staging", async t => {
