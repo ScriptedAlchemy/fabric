@@ -83,7 +83,10 @@ If the SSH target needs Fabric, `add` verifies the signed preview for the seed�
 ## Update an installed CLI
 
 For a global CLI, repeat the npm command with the new commit SHA. To update the service it created, run [`fabric fleet update`](#update-every-provider) on the seed. Updating the global CLI alone leaves the service running its current version.
-For a managed installation, set `COMMIT` to the full SHA of the new preview and run
+
+If an earlier installer built a native guest on this host, follow [Move to prebuilt guests](#move-to-prebuilt-guests) once. That updater expects build files that full previews no longer ship.
+
+For a managed installation with prebuilt guests, set `COMMIT` to the full SHA of the new preview and run
 `fabric update --preview "$COMMIT"`. The update downloads `SHA256SUMS` and its
 Sigstore bundle from the commit's `preview-COMMIT` GitHub release and checks
 that the preview job on `main` signed it through GitHub Actions OIDC. It then
@@ -95,9 +98,24 @@ enrollment in place. This update requires a successful preview job on `main`.
 
 The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version at its next restart. The update also moves a service that ran from another copy onto the managed installation without restarting it. When its provider has no jobs, run `fabric service restart`. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
 
+### Move to prebuilt guests
+
+Check for a `lib/fabric-cli/native-vm` directory or symlink under the old installation prefix. If it exists, use a separate installation for the first upgrade. Keep that installation available for rollback. [Verify the twelve release tarballs](../RELEASING.md#commit-previews), set `RELEASE` to their directory and run the installer from a trusted checkout of the same commit. Choose an unused prefix.
+
+```sh
+export FABRIC_INSTALL_PREFIX="$HOME/.local/share/fabric-prebuilt"
+sh packages/cli/install.sh --release "$RELEASE" &&
+  export PATH="$FABRIC_INSTALL_PREFIX/bin:$PATH" &&
+  fabric doctor
+```
+
+Check that `fabric doctor` reports the expected version and native backend. Keep the new prefix first on your `PATH` in future shells. The old command stays in its original directory.
+
+For a service, wait for active jobs to finish. Use the service’s original account, working directory and `FABRIC_HOME`. Run `fabric service install up` on the seed first, then `fabric service install join` on each member. Include the original provider options on each command and omit the invite file. Installing the service restarts it. Check the provider IDs with `fabric status --json`.
+
 ### Update every provider
 
-If your installed version predates `fabric fleet update`, upgrade the fleet together. Let active jobs finish, stop submitting new work and install the same signed preview on every host. Restart the seed first, then the other providers. Keep each provider’s existing Fabric home. Check that `fabric status --json` lists the same provider IDs before resuming work. Mixing membership protocol versions can cause an `Invalid membership field name` error.
+If any provider predates `fabric fleet update` or [built its native guest locally](#move-to-prebuilt-guests), upgrade the fleet together. Pause submissions, let active jobs finish and install the same signed preview on every host. Restart the seed first, then the other providers. Keep each provider’s existing Fabric home. Check that `fabric status --json` lists the same provider IDs before resuming work. Mixing membership protocol versions can cause an `Invalid membership field name` error.
 
 Once every service supports fleet updates, run either command on the seed.
 
