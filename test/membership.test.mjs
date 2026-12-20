@@ -1110,15 +1110,16 @@ test("environment startup refuses an incompatible pin or Span before publishing 
 async function installedFabric(t, home, origin, access, onRequest) {
   await enrolledControl(t, home, origin, access, onRequest);
   const fabric = fileURLToPath(new URL("../node_modules/.bin/fabric", import.meta.url));
+  const options = { env: { ...process.env, FABRIC_HOME: home }, signal: t.signal };
   const execute = promisify(execFile);
-  const call = (...args) => execute(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 })
+  const call = (...args) => execute(process.execPath, [fabric, ...args], options)
     .then(result => ({ code: 0, ...result }), error => {
       if (typeof error.code !== "number") throw error;
       return { code: error.code, stdout: error.stdout, stderr: error.stderr };
     });
   /** Runs the CLI with `input` piped to its stdin, which is read to the end before the command needs it. */
   call.input = async (input, ...args) => {
-    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000 });
+    const child = spawn(process.execPath, [fabric, ...args], options);
     child.stdin.end(input);
     let stdout = "", stderr = "";
     child.stdout.on("data", chunk => { stdout += chunk; });
@@ -1128,8 +1129,7 @@ async function installedFabric(t, home, origin, access, onRequest) {
   };
   /** Runs the CLI with descriptor 3 open for --report-fd 3. */
   call.reports = async (...args) => {
-    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000,
-      stdio: ["ignore", "pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [fabric, ...args], { ...options, stdio: ["ignore", "pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "", reports = "";
     child.stdout.on("data", chunk => { stdout += chunk; });
     child.stderr.on("data", chunk => { stderr += chunk; });
@@ -1139,8 +1139,7 @@ async function installedFabric(t, home, origin, access, onRequest) {
   };
   /** Runs the CLI with its stdout reader already gone, as in fabric run ... | head -0. */
   call.closedStdout = async (...args) => {
-    const child = spawn(process.execPath, [fabric, ...args], { env: { ...process.env, FABRIC_HOME: home }, timeout: 8_000,
-      stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [fabric, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.destroy();
     let stderr = "";
     child.stderr.on("data", chunk => { stderr += chunk; });
