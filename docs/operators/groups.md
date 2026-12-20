@@ -9,7 +9,7 @@ The session below ran on December 14, 2026, at Fabric `19ec728b`, on two GX10s: 
 - Two [enrolled providers](providers.md#enroll-a-second-machine) of one architecture, both listing `native-vm` in `fabric ls`. This session started each with `--no-announce --memory-floor-mib 20480 --memory-budget-mib 4096 --work-disk-mib 2048 --max-jobs 2`.
 - Docker on the machine where you type `fabric groups`. Fabric exports the image there once and sends it to each provider.
 - The checkout on a local disk. Every selected provider receives all of it, hidden files included. This one held 265,527 files in 5.4 GiB.
-- On a Linux client, GNU `mv` with `--no-copy`.
+- On a Linux client, GNU `mv` with `--no-copy` or `/usr/bin/python3` with libc support for `renameat2`. Both publish the directory atomically without replacing an existing destination.
 
 ## Run two packages on two machines
 

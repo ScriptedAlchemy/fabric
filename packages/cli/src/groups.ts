@@ -210,8 +210,20 @@ function run([source, target]) { return $.renamex_np(source, target, 4); }`;
     if (result.stdout.trim() === "0") return;
   } else {
     // GNU mv uses an exclusive rename with -n. --no-copy prevents a non-atomic copy on failure.
-    await runFile("mv", ["--no-copy", "--no-clobber", "--no-target-directory", "--", stage, out])
-      .catch(async error => { await requireUnused(out); throw error; });
+    try {
+      await runFile("mv", ["--no-copy", "--no-clobber", "--no-target-directory", "--", stage, out]);
+    } catch (error) {
+      await requireUnused(out);
+      if (process.platform !== "linux") throw error;
+      // Older coreutils lacks --no-copy. RENAME_NOREPLACE also protects a destination created during this call.
+      const python = `import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 1) != 0:
+    code = ctypes.get_errno()
+    raise OSError(code, os.strerror(code))`;
+      await runFile("/usr/bin/python3", ["-I", "-c", python, stage, out])
+        .catch(async failure => { await requireUnused(out); throw failure; });
+    }
     if (await lstat(stage).then(() => false, error => errorCode(error) === "ENOENT")) return;
   }
   await requireUnused(out);

@@ -150,7 +150,9 @@ async function snapshot(source: string, base: string | undefined, signal: AbortS
     (await git(source, ["rev-parse", "-q", "--verify", "--end-of-options", revision + "^{commit}"], signal, { optional: true })).trim();
   const branch = (await git(source, ["symbolic-ref", "-q", "HEAD"], signal, { optional: true })).trim();
   const head = await commit("HEAD");
-  const upstream = branch && head ? await name("@{upstream}") : "";
+  // Older Git exits 128 for @{upstream} on an unpublished branch, even with rev-parse -q.
+  const tracking = branch && head ? (await git(source, ["for-each-ref", "--format=%(upstream)", branch], signal)).trim() : "";
+  const upstream = tracking && await name(tracking);
   const baseRef = base === undefined ? "" : await name(base);
   const staged = await git(source, ["ls-files", "-v", "-s", "-z", "--debug"], signal);
   if (staged.includes("\uFFFD")) throw new UsageError(`${source} has a file name that is not UTF-8.`);

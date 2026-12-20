@@ -1,5 +1,11 @@
 #!/bin/bash
 set -euo pipefail
+# QEMU places its DNS forwarder and host gateway on a directly connected /24.
+ip route add 10.0.2.3/32 dev eth0
+for range in 10.0.2.0/25 10.0.2.128/25 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do
+  ip route add prohibit "$range"
+done
+echo 1 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6
 for device in /sys/block/vd*; do
   if [[ $(<"$device/serial") == fabric-work ]]; then
     mount -t ext4 -o nodiscard "/dev/${device##*/}" /mnt

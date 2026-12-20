@@ -20,7 +20,8 @@ for (const sanitized of [false, true]) {
   test(`the Span shims preserve framing, credentials and descriptor behavior ${variant}`, { skip: unavailable }, t => {
     const dir = mkdtempSync(join(tmpdir(), "span-shim-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const flags = sanitized ? sanitize : ["-static"];
+    // Measure the stripped static artifact we ship in scripts/build-span.mjs.
+    const flags = sanitized ? sanitize : ["-static", "-s"];
     if (sanitized) {
       const probe = join(dir, "probe.c");
       const bin = join(dir, "probe");

@@ -452,7 +452,8 @@ Pins must resolve within the list. The deadline bounds admission. The report lis
 guest's provider, outcome, and timings in plan order.
 
 Declare every file under `/out`. Fabric computes each file's SHA-256 and checks
-any digest you supply. Linux clients need GNU `mv` with `--no-copy`.
+any digest you supply. Linux clients need GNU `mv` with `--no-copy` or
+`/usr/bin/python3` with libc support for `renameat2`.
 See [how the fleet prepares images](../demos/fleet/README.md#when-a-job-waits-for-an-image)
 if a group waits even though the provider has spare cores.
 The [mixed workload comparison](../native/span/mix-work/README.md#compare-independent-fleet-guests)
