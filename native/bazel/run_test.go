@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -67,33 +68,39 @@ func runFixture(t *testing.T) (*server, *repb.Action, *repb.Command, string) {
 	return s, &repb.Action{InputRootDigest: root}, command, trace
 }
 
+const registeredRecord = `{"type":"registered","id":"` + fakeRunJobID + `"}` + "\n"
+
+func settledRecord(fields string, stdoutClipped bool) string {
+	return fmt.Sprintf(`{"type":"settled","id":%q,%s,"provider":"peer","backend":"native-vm","clipped":{"stdout":%t,"stderr":false}}`+"\n", fakeRunJobID, fields, stdoutClipped)
+}
+
 func TestRunFabricAction(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		cliExit    int
+		settled    string
 		jobFields  string
 		statusCode codes.Code
 	}{
-		{"success", 0, `"state":"succeeded","exitCode":0,"finished":42`, codes.OK},
-		{"failed guest", 7, `"state":"failed","exitCode":7,"finished":42`, codes.OK},
-		{"lost guest", 1, `"state":"lost","finished":42,"problem":"peer disconnected"`, codes.Internal},
-		{"unknown guest", 0, `"state":"unknown","finished":42`, codes.Internal},
-		{"killed guest", 1, `"state":"killed","finished":42`, codes.Internal},
-		{"refused guest", 1, `"state":"refused","finished":42`, codes.FailedPrecondition},
-		{"queued guest", 1, `"state":"queued","finished":42`, codes.Unavailable},
-		{"unconfirmed failure", 1, `"state":"failed","finished":42`, codes.Internal},
-		{"unfinished job", 0, `"state":"succeeded","exitCode":0`, codes.Internal},
-		{"inconsistent exit", 1, `"state":"failed","exitCode":7,"finished":42`, codes.Internal},
-		{"action cleanup failed", 1, `"state":"failed","exitCode":1,"finished":42,"problem":"export cleanup failed"`, codes.Internal},
-		{"truncated guest output", 0, `"state":"succeeded","exitCode":0,"finished":42`, codes.ResourceExhausted},
+		{"success", 0, `"state":"succeeded","exitCode":0`, `"state":"succeeded","exitCode":0,"finished":42`, codes.OK},
+		{"failed guest", 7, `"state":"failed","exitCode":7`, `"state":"failed","exitCode":7,"finished":42`, codes.OK},
+		{"lost guest", 1, `"state":"lost"`, `"state":"lost","finished":42,"problem":"peer disconnected"`, codes.Internal},
+		{"unknown guest", 0, `"state":"unknown"`, `"state":"unknown","finished":42`, codes.Internal},
+		{"killed guest", 1, `"state":"killed"`, `"state":"killed","finished":42`, codes.Internal},
+		{"refused guest", 1, `"state":"refused"`, `"state":"refused","finished":42`, codes.FailedPrecondition},
+		{"queued guest", 1, `"state":"queued"`, `"state":"queued","finished":42`, codes.Unavailable},
+		{"unconfirmed failure", 1, `"state":"failed"`, `"state":"failed","finished":42`, codes.Internal},
+		{"unfinished job", 0, `"state":"succeeded","exitCode":0`, `"state":"succeeded","exitCode":0`, codes.Internal},
+		{"inconsistent exit", 1, `"state":"failed","exitCode":7`, `"state":"failed","exitCode":7,"finished":42`, codes.Internal},
+		{"action cleanup failed", 1, `"state":"failed","exitCode":1`, `"state":"failed","exitCode":1,"finished":42,"problem":"export cleanup failed"`, codes.Internal},
+		{"truncated guest output", 0, `"state":"succeeded","exitCode":0`, `"state":"succeeded","exitCode":0,"finished":42`, codes.ResourceExhausted},
+		{"history disagrees with settlement", 0, `"state":"succeeded","exitCode":0`, `"state":"failed","exitCode":0,"finished":42`, codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, action, command, trace := runFixture(t)
 			t.Setenv("FABRIC_RUN_TEST_EXIT", strconv.Itoa(tc.cliExit))
 			t.Setenv("FABRIC_RUN_TEST_JOB", fmt.Sprintf(`{"id":%q,%s}`, fakeRunJobID, tc.jobFields))
-			if tc.statusCode == codes.ResourceExhausted {
-				t.Setenv("FABRIC_RUN_TEST_TRUNCATED", "1")
-			}
+			t.Setenv("FABRIC_RUN_TEST_RECORD", registeredRecord+settledRecord(tc.settled, tc.statusCode == codes.ResourceExhausted))
 			result, err := s.run(t.Context(), action, command)
 			if status.Code(err) != tc.statusCode {
 				t.Fatalf("run status = %v, want %v", err, tc.statusCode)
@@ -120,6 +127,47 @@ func TestRunFabricAction(t *testing.T) {
 				if err != nil || !bytes.Equal(data, blob.want) {
 					t.Fatalf("CAS blob = %v, %v, want %v", data, err, blob.want)
 				}
+			}
+		})
+	}
+}
+
+func TestRunReadsOnlyTheJobRecord(t *testing.T) {
+	succeeded := settledRecord(`"state":"succeeded","exitCode":0`, false)
+	for _, tc := range []struct {
+		name, report, record string
+		want                 codes.Code
+	}{
+		{"reworded report", "Job registered as something else entirely\nfabric: The provider truncated the captured output.\n", registeredRecord + succeeded, codes.OK},
+		{"empty report", "", registeredRecord + succeeded, codes.OK},
+		{"old report without record", "fabric: job " + fakeRunJobID + " · guest · /x mounted read-write at /workspace\n", "", codes.Internal},
+		{"missing settlement", "", registeredRecord, codes.Internal},
+		{"settlement first", "", succeeded + registeredRecord, codes.Internal},
+		{"unterminated settlement", "", registeredRecord + strings.TrimSuffix(succeeded, "\n"), codes.Internal},
+		{"malformed JSON", "", registeredRecord + "{\"type\":\"settled\"\n", codes.Internal},
+		{"trailing delimiter", "", registeredRecord + strings.TrimSuffix(succeeded, "\n") + "]\n", codes.Internal},
+		{"invalid UTF-8", "", registeredRecord + strings.Replace(succeeded, "peer", "\xff", 1), codes.Internal},
+		{"unknown field", "", registeredRecord + strings.Replace(succeeded, `"type"`, `"extra":1,"type"`, 1), codes.Internal},
+		{"settles another job", "", registeredRecord + strings.Replace(succeeded, fakeRunJobID, "00000000-0000-0000-0000-000000000000", 1), codes.Internal},
+		{"exit code on refusal", "", registeredRecord + settledRecord(`"state":"refused","exitCode":1`, false), codes.Internal},
+		{"success without exit", "", registeredRecord + settledRecord(`"state":"succeeded"`, false), codes.Internal},
+		{"unknown state", "", registeredRecord + settledRecord(`"state":"finished","exitCode":0`, false), codes.Internal},
+		{"missing clipped", "", registeredRecord + `{"type":"settled","id":"` + fakeRunJobID + `","state":"succeeded","exitCode":0}` + "\n", codes.Internal},
+		{"third record", "", registeredRecord + succeeded + succeeded, codes.Internal},
+		{"oversized line", "", registeredRecord + strings.Replace(succeeded, `"peer"`, `"`+strings.Repeat("p", recordLineLimit)+`"`, 1), codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, action, command, _ := runFixture(t)
+			t.Setenv("FABRIC_RUN_TEST_EXIT", "0")
+			t.Setenv("FABRIC_RUN_TEST_JOB", fmt.Sprintf(`{"id":%q,"state":"succeeded","exitCode":0,"finished":42}`, fakeRunJobID))
+			t.Setenv("FABRIC_RUN_TEST_REPORT", tc.report)
+			t.Setenv("FABRIC_RUN_TEST_RECORD", tc.record)
+			result, err := s.run(t.Context(), action, command)
+			if status.Code(err) != tc.want {
+				t.Fatalf("run status = %v, want %v", err, tc.want)
+			}
+			if tc.want != codes.OK && result != nil {
+				t.Fatalf("unconfirmed result = %v", result)
 			}
 		})
 	}
@@ -237,7 +285,7 @@ func TestFakeFabricForRun(t *testing.T) {
 	}
 	project := args[4]
 	appendTrace("run\n" + project)
-	if !slices.Equal(args[5:], []string{"--no-profile", "--report-fd", "3", "--cwd", "/workspace/work", "--root", "/guest.tar",
+	if !slices.Equal(args[5:], []string{"--no-profile", "--live", "--report-fd", "3", "--record-fd", "4", "--cwd", "/workspace/work", "--root", "/guest.tar",
 		"--platform", "linux/arm64", "--cpus", "2", "--env=-KEY=has = and spaces", "--", "/guest-tool", "--literal", "space $(ignored)", ""}) {
 		t.Fatalf("run args = %q", args)
 	}
@@ -253,12 +301,12 @@ func TestFakeFabricForRun(t *testing.T) {
 	if err := os.WriteFile(output, append(input, []byte(", guest output")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	report := os.NewFile(3, "report")
-	if _, err := fmt.Fprintf(report, "fabric: job %s · guest · %s mounted read-write at /workspace\n", fakeRunJobID, project); err != nil {
+	if _, err := os.NewFile(3, "report").WriteString(os.Getenv("FABRIC_RUN_TEST_REPORT")); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("FABRIC_RUN_TEST_TRUNCATED") != "" {
-		if _, err := fmt.Fprintln(report, "fabric: The provider truncated the captured output."); err != nil {
+	record, recordFile := os.Getenv("FABRIC_RUN_TEST_RECORD"), os.NewFile(4, "record")
+	for _, part := range []string{record[:len(record)/2], record[len(record)/2:]} {
+		if _, err := recordFile.WriteString(part); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -287,4 +335,32 @@ func TestFakeFabricForRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Exit(code)
+}
+
+func TestJobRecordLineBoundary(t *testing.T) {
+	data, err := os.ReadFile("testdata/job-records.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		MaxLineBytes        int
+		Registered, Settled json.RawMessage
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{fixture.MaxLineBytes, fixture.MaxLineBytes + 1} {
+		f, err := os.CreateTemp(t.TempDir(), "job")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := fmt.Fprintf(f, "%s\n%-*s\n", fixture.Registered, size-1, fixture.Settled); err != nil {
+			t.Fatal(err)
+		}
+		_, err = readRunRecord(f, 0)
+		if (err == nil) != (size == fixture.MaxLineBytes) {
+			t.Fatalf("settlement of %d bytes: %v", size, err)
+		}
+	}
 }

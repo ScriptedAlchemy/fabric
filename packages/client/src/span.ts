@@ -187,6 +187,7 @@ export interface SpanMember extends Omit<SpanHello, "t"> {
 export type SpanCommand = Pick<SpanSpawn, "path" | "argv" | "env" | "cwd">;
 
 export interface SpanRunIo {
+  onDispatch?: () => void;
   /**
    * Kills the command: SIGKILL to the root's process group in the origin, whose stubs then end the processes they
    * stand for, and to every process the hub placed on another member while the command ran. A placement the origin
@@ -751,6 +752,7 @@ export function startSpan(options: SpanOptions): Span {
       await untilAbort(() => previous, waiting);
       await startup(waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
+      io.onDispatch?.();
       active = root;
       const started = start(spawn, origin, root);
       io.signal?.addEventListener("abort", abort, { once: true });

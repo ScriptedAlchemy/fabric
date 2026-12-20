@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { writeSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { lstat } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { guestArchitecture, guestPlatform, parseGuestPlatform, parseReceipt } from "@fabric/contract";
@@ -27,7 +28,7 @@ import { checkProjectGitPlacement, projectGitDirectories, projectGitEnv } from "
 import type { ProjectGitDirectory } from "./project-git.ts";
 import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
 import { requirements } from "./requirements.ts";
-import { duration, guestAdmissionMs, parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
+import { duration, guestAdmissionMs, parseNetworkOption, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
 import { readerClosed, writeOutput } from "./output.ts";
 import { exitLine, isolatedNetworkFailure, outputTail } from "./job-summary.ts";
 
@@ -49,8 +50,9 @@ const runOptions = {
   placement: { type: "string" }, "no-profile": { type: "boolean" },
   requires: { type: "string", multiple: true },
   auto: { type: "boolean" }, "dry-run": { type: "boolean" }, json: { type: "boolean" }, network: { type: "string" }, project: { type: "string" }, "no-project": { type: "boolean" },
+  "check-providers": { type: "boolean" },
   live: { type: "boolean" }, output: { type: "string", multiple: true },
-  "report-fd": { type: "string" }, user: { type: "string" }, timeout: { type: "string" },
+  "report-fd": { type: "string" }, "record-fd": { type: "string" }, user: { type: "string" }, timeout: { type: "string" },
   stdin: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } as const;
 
@@ -80,6 +82,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
   if (flags.help) return { help: true } as const;
+  if (flags["check-providers"] && !flags["dry-run"]) throw new UsageError("--check-providers requires --dry-run.");
   const placementRequirement = flags.preset === "fleet" || flags.distributed ? undefined : flags.requires;
   const selected = [flags.auto, flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, placementRequirement]
     .filter(value => value !== undefined);
@@ -121,6 +124,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const parsed = parseGuestArguments(flags, preset, command, profile);
   if (flags.network !== undefined) parsed.request.network = network;
   const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
+  const recordFd = recordDescriptor(flags["record-fd"], reportFd);
   if (needsAccess) {
     throw new UsageError("Before --, pass --project . to include this directory or --no-project to run without it.");
   }
@@ -132,10 +136,10 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     parsed.request.cwd ??= "/workspace";
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
   }
-  return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!(flags.distributed || flags.span), span: !!flags.span, target: flags.on,
+  return { help: false, dryRun: !!flags["dry-run"], checkProviders: !!flags["check-providers"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!(flags.distributed || flags.span), span: !!flags.span, target: flags.on,
     implicitPlacement: selected.length === 0, useProjectPlacement, automaticConflict, profile, needs,
     defaultDeadline: flags.deadline === undefined, live: !!flags.live, outputs,
-    stdin: flags.stdin, reportFd, ...parsed } as const;
+    stdin: flags.stdin, reportFd, recordFd, ...parsed } as const;
 }
 
 type GuestFlags = { [K in keyof typeof guestOptions]?: typeof guestOptions[K] extends { multiple: true } ? string[] : string }
@@ -365,30 +369,63 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
 
 type PlannedRun = Awaited<ReturnType<typeof planRun>>;
 
-async function previewRun({ options, spec, members, memberNames, gitMounts, access }: PlannedRun, sources: readonly FleetSource[]) {
-  const { request, network, project, image, localMounts, mounts, target } = options;
-  const { program, mode, placement, reason, requested } = spec;
-  const named = target ? [target] : members;
-  if (named?.length && (mode === "fleet" || mode === "span")) await checkProviderNames(named, sources);
-
+async function previewRun({ options, spec, members, memberNames, gitMounts, access, primaryOnly }: PlannedRun,
+  sources: readonly FleetSource[], cancelled: AbortSignal, action: "run" | "prepare") {
+  const { program, mode, placement, reason } = spec;
+  const named = [...options.target === undefined ? [] : [options.target], ...members ?? []];
+  const fleet = mode === "fleet" || mode === "span";
+  if (options.checkProviders && (action !== "run" || !fleet)) {
+    throw new UsageError("--check-providers applies to a fleet or Span run. Use --preset fleet, --on PROVIDER or --distributed.");
+  }
+  const snapshot = options.checkProviders
+    ? await (await import("./live-plan.ts")).livePlan(
+      mode === "fleet" && (!primaryOnly || options.target) ? sources : sources.slice(0, 1),
+      { ...options, names: named, primaryOnly }, cancelled)
+    : undefined;
+  if (!snapshot && named.length && fleet) await checkProviderNames(named, sources);
+  const { request, network, project, image, localMounts, mounts } = options;
   const filesystem = image ?? request.root ?? "stock Linux";
+  const { cpus, memoryMiB } = request.size;
   const files: RunPlan["files"] = [];
   for (const m of localMounts) files.push({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" });
   for (const m of mounts) files.push({ source: m.export, at: m.at, mode: m.mode });
-  if (project && access && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: access });
+  if (project && options.preset !== "local" && access) files.push({ source: project, at: "/workspace", mode: access });
+  if (project && access === "copy") {
+    const git = join(project, ".git");
+    if ((await lstat(git).catch(() => undefined))?.isDirectory()) files.push({ source: git, at: "/workspace/.git", mode: "ro" });
+  }
   for (const { host, guest } of gitMounts) files.push({ source: host, at: guest, mode: "ro" });
-
-  if (options.json) {
-    const publicPlan: RunPlan = { program, mode, placement, ...(members && { members }), reason, filesystem, files,
-      network, requested, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true };
-    console.log(JSON.stringify(publicPlan));
-  } else {
-    const providers = target ?? (memberNames ?? members)?.join(", ");
+  const platform = options.architecture ? guestPlatform(options.architecture)
+    : mode === "portable" || options.span ? "linux/arm64"
+    : mode === "local" && (image || request.root || hostArchitecture === "arm64") ? guestPlatform(hostArchitecture) : undefined;
+  const plan: RunPlan = { program, mode, placement, ...(members && { members }), reason, filesystem, files, access: access ?? "none", network,
+    ...(platform && { platform }), ...(request.timeoutMs !== undefined && { timeoutMs: request.timeoutMs }),
+    ...(fleet && { deadlineMs: options.deadlineMs }), ...(options.outputs.length && { outputs: options.outputs }),
+    verification: !snapshot ? "unchecked" : snapshot.eligibility.length ? "snapshot" : "unavailable",
+    ...(snapshot && { eligibility: snapshot.eligibility }), ...(snapshot?.warnings.length && { warnings: snapshot.warnings }),
+    requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true };
+  if (options.json) console.log(JSON.stringify(plan));
+  else {
+    const providers = options.target ?? (memberNames ?? members)?.join(", ");
     console.log(`${program} · ${mode} guest${providers ? " on " + providers : ""} · ${filesystem}`);
     console.log(reason);
-    console.log(`${requested.cpus ?? (options.preset === "fleet" ? 1 : "available")} CPUs · ${requested.memoryMiB ?? "up to 2048"} MiB per guest · ${network} network`);
+    console.log(`${cpus ?? (options.preset === "fleet" ? 1 : "available")} CPUs · ${memoryMiB ?? "up to 2048"} MiB per guest · ${network} network`);
     for (const file of files) console.log(`${file.source} → ${file.at} (${file.mode === "copy" ? "private copy" : file.mode === "ro" ? "read-only" : "read-write"})`);
     if (!files.length) console.log("No project files mounted.");
+    if (plan.outputs) console.log(`Publish on success to artifacts/JOB in your Fabric home · ${plan.outputs.join(", ")}`);
+    if (platform) console.log("Guest platform", platform);
+    if (plan.deadlineMs !== undefined) console.log("Queue deadline", durationText(plan.deadlineMs));
+    if (plan.timeoutMs !== undefined) console.log("Requested timeout", durationText(plan.timeoutMs));
+    for (const warning of plan.warnings ?? []) console.log(warning);
+    if (fleet) console.log(plan.verification === "unchecked" ? "Provider capacity unchecked. Add --check-providers to sample offers."
+      : plan.verification === "unavailable" ? "Provider offers unavailable." : "Provider snapshot");
+    for (const row of plan.eligibility ?? []) {
+      console.log([row.name, row.verdict, row.platform, row.backend, row.why,
+        row.availableJobs !== undefined && `${row.availableJobs} matching ${row.availableJobs === 1 ? "job fits" : "jobs fit"} now`,
+        row.effectiveTimeoutMs !== undefined && "up to " + durationText(row.effectiveTimeoutMs),
+        row.rootSizePending && "root staging size pending"].filter(Boolean).join(" · "));
+    }
+    if (mode === "span" && snapshot) console.log("A Span needs at least two providers. Every explicitly selected member must be able to start.");
     console.log("Plan only. Admission, image and file access are checked at launch.");
   }
   return 0;
@@ -403,7 +440,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     return 0;
   }
   const plan = await planRun(parsed, action, cancelled);
-  if (plan.options.dryRun) return previewRun(plan, sources);
+  if (plan.options.dryRun) return previewRun(plan, sources, cancelled, action);
 
   const { options, spec, primaryOnly, projectCache } = plan;
   const { workload, mode } = spec;
@@ -434,7 +471,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   try {
     const jobSpec = selected ? { ...spec, reason: spec.reason + " " + selected.reason } : spec;
     return await reports.finish(store, cancelled, store.track(jobSpec, cancelled, job =>
-      execute(plan, reports.started(job), reports, { selected, cacheEnv, previous })));
+      execute(plan, reports.started(job), reports, { selected, cacheEnv, previous }), options.recordFd));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => reports.report(`fabric: cache cleanup failed ${error.message}`));

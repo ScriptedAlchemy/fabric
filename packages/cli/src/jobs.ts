@@ -1,14 +1,17 @@
 import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
+import { decodeJsonText, parseReceipt, type ProviderId } from "@fabric/contract";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
+import { encodeJobRecord } from "./job-record.ts";
+import type { JobRecord, SettledRecord } from "./job-record.ts";
 import { isolatedNetworkFailure, jobHighlights, localBaseline } from "./job-summary.ts";
 import type { Distribution } from "./job-summary.ts";
 import type { CheckVerification } from "./check-inputs.ts";
@@ -52,9 +55,14 @@ export interface Job extends JobSpec {
   receipt?: unknown;
   verification?: CheckVerification;
   vitest?: ReturnType<typeof verifyVitest>;
+  /** History retained only the first 1 MiB of output. */
   clipped?: boolean;
+  /** The provider's captured copy was cut and no output events carried the rest. */
+  truncated?: { stdout: boolean; stderr: boolean };
   distribution?: Distribution;
   refusals?: string[];
+  /** The providers running the job, once they have admitted it. */
+  providers?: ProviderId[];
   /** Local streams whose reader exited while the job ran. The job kept running and its log kept filling. */
   readerClosed?: ("stdout" | "stderr")[];
   resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number; successfulProcesses?: number }[];
@@ -87,13 +95,35 @@ export function ownerGone(pid: number, expected?: string) {
   return !!current && current !== expected;
 }
 
+function settlement(job: Job): SettledRecord {
+  const parsed = job.receipt === undefined ? undefined : parseReceipt(job.receipt);
+  const receipt = parsed?.ok ? parsed.value : undefined;
+  const lost = (stream: "stdout" | "stderr") => !!job.truncated?.[stream] || !!receipt?.undelivered?.[stream] || !!job.readerClosed?.includes(stream);
+  return {
+    type: "settled", id: job.id, state: job.state as SettledRecord["state"],
+    ...(receipt && { provider: receipt.provider.name, backend: receipt.backend.kind }),
+    clipped: { stdout: lost("stdout"), stderr: lost("stderr") },
+    ...(job.exitCode !== undefined && { exitCode: job.exitCode }),
+  };
+}
+
+function storedJob(value: unknown): value is Job & { ownerStart?: string } {
+  return !!value && typeof value === "object" && "id" in value && typeof value.id === "string" &&
+    "started" in value && Number.isSafeInteger(value.started) && "state" in value && typeof value.state === "string" &&
+    (!("ownerStart" in value) || typeof value.ownerStart === "string");
+}
+
 function jobReader(db: DatabaseSync, persist?: (job: Job) => void) {
   const all = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC");
   const latest = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC LIMIT 1");
   const lookup = db.prepare("SELECT details,owner,cancelled FROM jobs WHERE substr(id,1,length(?))=? LIMIT 2");
   const output = db.prepare("SELECT coalesce(substr(output,?),x'') AS bytes FROM jobs WHERE id=?");
   function readRow(row: Record<string, unknown>) {
-    const { ownerStart, ...job }: Job & { ownerStart?: string } = JSON.parse(String(row.details));
+    const details = String(row.details);
+    const decoded = decodeJsonText(details, { maxNodes: details.length });
+    const value: unknown = decoded.ok && decoded.value;
+    if (!storedJob(value)) throw new Error("Invalid job history entry.");
+    const { ownerStart, ...job } = value;
     if (job.finished === undefined) {
       if (row.cancelled) job.state = "cancelling";
       if (ownerGone(Number(row.owner), ownerStart)) {
@@ -190,7 +220,7 @@ export async function history(home = fabricHome()) {
       }
       return job.id;
     },
-    async track(spec: JobSpec, parent: AbortSignal, execute: (context: JobContext) => Promise<number>) {
+    async track(spec: JobSpec, parent: AbortSignal, execute: (context: JobContext) => Promise<number>, recordFd?: number) {
       prune(Date.now() - week, 99);
       const localMedianMs = spec.mode === "span" ? localBaseline(list(), spec.workload) : undefined;
       const job: Job = { ...spec, id: randomUUID(), started: Date.now(), state: "starting" };
@@ -204,6 +234,7 @@ export async function history(home = fabricHome()) {
       db.prepare("INSERT INTO jobs(id,owner,started,details) VALUES (?,?,?,?)")
         .run(job.id, process.pid, job.started, details());
       acknowledgeSubmission(job.id);
+      const record = (value: JobRecord) => { if (recordFd !== undefined) writeSync(recordFd, encodeJobRecord(value)); };
       let remaining = logLimit;
       let pending = 0;
       let exitCode: number | undefined;
@@ -221,6 +252,7 @@ export async function history(home = fabricHome()) {
       }, 200);
       timer.unref();
       try {
+        record({ type: "registered", id: job.id });
         signal.throwIfAborted();
         return await execute({
           id: job.id, signal,
@@ -269,6 +301,7 @@ export async function history(home = fabricHome()) {
         job.finished = Date.now();
         if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
         update();
+        if (recordFd !== undefined) record(settlement(job));
       }
     },
   };
@@ -280,7 +313,7 @@ export interface JobContext {
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "reason" | "state" | "problem" | "receipt" | "resources" | "distribution" | "refusals" | "verification" | "vitest" | "readerClosed">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "providers" | "reason" | "state" | "problem" | "receipt" | "truncated" | "resources" | "distribution" | "refusals" | "verification" | "vitest" | "readerClosed">>): void;
 }
 
 function processSummary(host: NonNullable<Job["resources"]>[number]) {

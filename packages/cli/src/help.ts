@@ -70,7 +70,7 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. Speed exits 3 when it could make no measurement.
 The report gives the reason for a skip.`;
 
-const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]";
+const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network] [--activity-viewer PROVIDER_ID]...";
 
 const usage = {
   build: "  fabric build [--wasm] [--json] [TASK_FILE ...]",
@@ -79,8 +79,8 @@ const usage = {
   bindgen: "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]",
   on: `  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]`,
-  run: `  fabric run [--dry-run [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
-  fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [-- COMMAND [ARG ...]]`,
+  run: `  fabric run [--dry-run [--check-providers] [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
   prepare: "  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL",
   dev: `  fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
   fabric dev [NAME] [--setup | --prepare] [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]`,
@@ -108,7 +108,7 @@ const usage = {
   inspect: "  fabric inspect JOB [--json]",
   explain: "  fabric explain JOB|last [--json]",
   cancel: "  fabric cancel JOB [--json]",
-  span: "  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] -- COMMAND [ARG ...]",
+  span: "  fabric span [--provider NAME]... [--origin NAME] [--cpus N] [--memory-mib N] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]",
   image: "  fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]",
   batch: "  fabric batch FILE [--deadline DURATION] [--json]",
   groups: "  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]",
@@ -180,7 +180,8 @@ Project settings
 Set defaults in fabric.ts with export const project = { cpus: 2, placement: "fleet" }.
 Use --placement project to apply the provider choice from fabric.ts. Project placement "auto" can select an eligible fleet guest or Span. Set cache: true to keep tool caches in .fabric-cache.
 Use --no-profile to skip project settings and toolchain inference. It cannot be combined with --placement project.
-Use --dry-run to see placement, networking and writable mounts without starting a guest or pulling an image.
+Use --dry-run to see placement, file access, networking and time limits without starting a guest or pulling an image.
+Add --check-providers to sample fleet offers and runtime caps without reserving capacity.
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
 
 Network
@@ -228,7 +229,8 @@ Output
 Run reports go to stderr by default. The last line gives the guest exit status, or the job state when there is
 none, with the provider, backend, elapsed time and job ID, as in fabric: exit 0 · alpha native-vm · 1.2 s · fabric explain 1a2b3c4d.
 Use --report-fd with an open writable descriptor of 3 or higher to get separate workload stdout, workload stderr,
-and reports, which then include the JSON receipt line fabric: receipt {...}. fabric inspect JOB --json also has the receipt.`,
+and reports, which then include the JSON receipt line fabric: receipt {...}. fabric inspect JOB --json also has the receipt.
+--record-fd FD writes two JSON lines for programs. The first registers the job ID. The second gives its outcome.`,
   span: `fabric span starts one member guest per selected ready provider. It runs the command in the origin
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
 Every member receives the same mounts. /tmp, /var/tmp and the command user's home directory are shared by every

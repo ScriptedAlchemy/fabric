@@ -20,7 +20,7 @@ node demos/fabric/workspace-build-queue.mjs 4 clean --cpus 5
 
 The driver sends ordinary background command lines to one shell and records command placement, elapsed time, and verified outputs. Use `8` in place of `4` for sixteen worktrees.
 
-The earlier [native worktree measurements](../cluster/results/native-rspack-t3-worktrees.json) used a different scheduler and a benchmark-only adapter, now removed. Its [pinned source](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/4ccae684386f3666dcdfd517134bae037c504693/demos/fabric/worktree-trial.mjs) records the method behind those results. Current workspace runs have their own receipts and admission behavior; the historical timings are not measurements of the current shell.
+The earlier [native worktree measurements](../cluster/results/native-rspack-t3-worktrees.json) used a different scheduler and a benchmark-only adapter, now removed. Its [pinned source](https://github.com/ScriptedAlchemy/fabric/blob/4ccae684386f3666dcdfd517134bae037c504693/demos/fabric/worktree-trial.mjs) records the method behind those results. Current workspace runs have their own receipts and admission behavior; the historical timings are not measurements of the current shell.
 
 ## Mixed jobs in the workspace shell
 

@@ -6,6 +6,8 @@ import { Readable, addAbortSignal } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { evaluateGuest } from "@fabric/client/provider-pool";
+import type { ProviderView } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
 import { isRecord } from "@fabric/contract/wire";
 import { membershipBodyLimit, membershipName, membershipProviderId, membershipWire } from "@fabric/contract/membership";
@@ -14,7 +16,7 @@ import { MembershipHttpError } from "@fabric/contract/membership-tls";
 import { fabricHome, privateDirectory, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { buildDir, checkoutRoot, installed, mainModule, nativeImageDir, version } from "./build-dir.ts";
-import { localControl } from "./enrollment.ts";
+import { discoverMembership, localControl } from "./enrollment.ts";
 import { requireLock } from "./environment-store.ts";
 import { managedInstall, managedInstallAt } from "./managed-install.ts";
 import { platformPackages, published } from "./release-packages.ts";
@@ -268,6 +270,27 @@ export async function addHost(host: string, name: string | undefined, release: s
   signal.throwIfAborted();
   const member = await deps.pairViaSsh(host, name, seed, expected, peer => deps.invite(peer, seed), signal);
   await deps.confirm(seed, member);
+  return member;
+}
+
+export function pairedCapacity(view?: ProviderView) {
+  if (view?.state !== "ready" || Math.abs(Date.now() - view.offer.at) > 60_000) {
+    return "Capacity unavailable. Run fabric status to check the provider.";
+  }
+  const { capabilities, offer } = view;
+  const lines = [`${capabilities.name} · ${capabilities.architecture} · ${offer.freeSlots}/${capabilities.limits.capacitySlots} slots free`];
+  for (const [label, backend, network] of [["Portable", "wasm", "isolated"], ["Native", "native-vm", "isolated"],
+    ["Native with direct network", "native-vm", "direct"]] as const) {
+    const fit = evaluateGuest({ backend, network }, view, false);
+    lines.push(`${label} · ${fit.verdict}${fit.why ? " · " + fit.why : ""}`);
+  }
+  return lines.join("\n");
+}
+
+async function showPairedCapacity(id: string) {
+  const discovery = await discoverMembership().catch(() => undefined);
+  const view = discovery?.registry.list().find(view => (view.state === "ready" ? view.capabilities.id : view.id) === id);
+  console.log(pairedCapacity(view));
 }
 
 export async function inputInvite(path: string, signal: AbortSignal) {
@@ -365,14 +388,16 @@ export async function setupCommand(command: string, args: string[], signal: Abor
     try { expected = membershipProviderId(values.nearby); }
     catch { throw new UsageError("Pass the full SHA256: provider ID shown by fabric add --available to --nearby."); }
     const host = nearbyHost(expected, values.user, await browse());
-    await addHost(host, values.name, values.release, signal, expected);
-    console.log(`Paired ${expected}. Run fabric status to see available capacity.`);
+    const id = await addHost(host, values.name, values.release, signal, expected);
+    console.log(`Paired ${id}.`);
+    await showPairedCapacity(id);
   } else if (values.user !== undefined) throw new UsageError("--user selects the SSH account for --nearby.");
   else if (invite !== undefined && invite && !positionals.length && values.release === undefined) {
     console.log(await setupProvider("join", providerArgs, await inputInvite(invite, signal), signal));
   } else if (invite === undefined && positionals.length === 1 && values.listen === undefined) {
-    await addHost(positionals[0]!, values.name, values.release, signal, undefined);
-    console.log(`Added ${positionals[0]}. Run fabric status to see available capacity.`);
+    const id = await addHost(positionals[0]!, values.name, values.release, signal, undefined);
+    console.log(`Added ${positionals[0]}.`);
+    await showPairedCapacity(id);
   } else throw new UsageError("Use fabric add HOST [--name NAME] [--release DIR], or fabric add --invite-file FILE [--name NAME] [--listen IPv4:PORT].");
   return 0;
 }

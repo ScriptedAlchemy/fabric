@@ -37,7 +37,8 @@ test.skipIf(Boolean(kernelMissing))("the HTTP control expose reads one submitter
   const options = { home };
   const control = openControl(options);
   options.home = join(home, "other");
-  assert.deepEqual(Object.keys(control).sort(), ["inspect", "jobs", "logs", "status", "storage"]);
+  assert.deepEqual(Object.keys(control).sort(), ["activity", "inspect", "jobs", "logs", "status", "storage"]);
+  await assert.rejects(control.activity(), /No running Fabric provider/);
   assert.deepEqual(await control.jobs(), []);
   await assert.rejects(control.inspect("missing"), /No matching job/);
   await assert.rejects(control.logs("missing"), /No matching job/);

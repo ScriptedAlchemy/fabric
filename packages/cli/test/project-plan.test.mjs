@@ -204,6 +204,34 @@ test("a single fleet guest previews a private copy of the project unless --live 
   assert.deepEqual(await readdir(cwd), ["package.json"]);
 });
 
+test("an ordinary plan shows write destinations and time limits without staging a job", async t => {
+  const { root, cwd, plan } = await fixture(t);
+  await mkdir(join(cwd, ".git"));
+  const copied = plan("run", "--preset", "fleet", "--image", "invalid.invalid/ci:no-pull", "--platform", "linux/amd64",
+    "--timeout", "4m", "--deadline", "7s", "--output", "dist/app.js", "--env", "BUILD_TOKEN=private-value", "sh", "-c", "private-argument");
+  assert.equal(copied.access, "copy");
+  assert.deepEqual(copied.files.map(({ at, mode }) => [at, mode]), [["/workspace", "copy"], ["/workspace/.git", "ro"]]);
+  assert.deepEqual(copied.outputs, ["dist/app.js"]);
+  assert.equal(copied.platform, "linux/amd64");
+  assert.equal(copied.timeoutMs, 240_000);
+  assert.equal(copied.deadlineMs, 7000);
+  assert.equal(copied.verification, "unchecked");
+  assert.equal(copied.eligibility, undefined);
+  assert.doesNotMatch(JSON.stringify(copied), /private-value|private-argument/);
+
+  const live = plan("run", "--preset", "fleet", "--live", "sh");
+  assert.equal(live.access, "rw");
+  assert.deepEqual(live.files.map(({ at, mode }) => [at, mode]), [["/workspace", "rw"]]);
+  const unavailable = plan("run", "--preset", "fleet", "--no-project", "--check-providers", "sh");
+  assert.equal(unavailable.access, "none");
+  assert.equal(unavailable.verification, "unavailable");
+  assert.deepEqual(unavailable.eligibility, []);
+  assert.match(unavailable.warnings.join(" "), /No running Fabric provider/);
+  assert.deepEqual(parseRunPlan(JSON.stringify(unavailable)), unavailable);
+  assert.throws(() => parseRunArgs(["--check-providers", "--preset", "fleet", "sh"]), /requires --dry-run/);
+  assert.deepEqual(await readdir(root), ["project"]);
+});
+
 test("project placement refuses conflicting or missing project access and ambiguous provider selections", async t => {
   const { cwd } = await fixture(t);
   const select = (...args) => parseRunArgs(["--placement", "project", ...args, "node"]);

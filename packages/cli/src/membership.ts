@@ -48,6 +48,7 @@ import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdm
 import { DiskBackingError } from "@fabric/guest/disk-backing";
 import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
+import { readActivity } from "./activity.ts";
 import { nativeOptions, nativeAssetBase, nodeBuildDir, version } from "./build-dir.ts";
 import { listenControl } from "./control-socket.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
@@ -243,7 +244,7 @@ export async function localExportControl(request: IncomingMessage, response: Ser
 }
 
 async function launch({ command, args, home }: Launch) {
-  const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces } = parseProviderOptions(command, args);
+  const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces, activityViewers } = parseProviderOptions(command, args);
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
   const concurrency = Math.min(cpus, maxJobs ?? cpus);
@@ -525,6 +526,7 @@ async function launch({ command, args, home }: Launch) {
         return refusal ? { ...verifiedCapabilities, nativeAdmissionRefusal: refusal } : verifiedCapabilities;
       },
       admissionRefusal: () => quietState(home)?.reason,
+      ...(activityViewers.size && { activity: { viewers: activityViewers, read: () => readActivity(home) } }),
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
       offer: () => {
         const hostCpuPercent = sampleCpu();

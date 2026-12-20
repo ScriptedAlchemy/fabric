@@ -55,7 +55,7 @@ The pack script produces the eight JavaScript packages below and [four platform 
 | `@fabric/bench` | yes | Compiled benchmark harness | 26 KiB / 94 KiB |
 | `@fabric/cli` | yes | The `fabric` bin, the Node remote with its Wasm kernels in `remote/node`, and the browser page and web remote in `remote/client` and `remote/web` | 15.4 MiB / 45.0 MiB |
 
-The sizes are historical measurements from [the build before the retired execution APIs were removed](https://github.com/ScriptedAlchemy/unkernel-runner-lab/tree/4ccae684386f3666dcdfd517134bae037c504693); the release script prints fresh sizes for each pack. In that build, `remote/node` held `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installed 12 packages, 65.6 MiB in `node_modules`: the six, four `@module-federation` runtime packages, `playwright` and `playwright-core`.
+The sizes are historical measurements from [the build before the retired execution APIs were removed](https://github.com/ScriptedAlchemy/fabric/tree/4ccae684386f3666dcdfd517134bae037c504693); the release script prints fresh sizes for each pack. In that build, `remote/node` held `unkernel.wasm` (12.1 MB), `unkernel-memory64.wasm` (21.0 MB) and `unkernel-smp.wasm.gz` (4.2 MB) from `build/` (built by `scripts/build-kernel.sh`), and the federation chunks (4.8 MB). Installing the six tarballs installed 12 packages, 65.6 MiB in `node_modules`: the six, four `@module-federation` runtime packages, `playwright` and `playwright-core`.
 
 Reasons:
 

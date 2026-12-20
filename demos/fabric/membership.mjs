@@ -14,6 +14,7 @@ import { PeerJobClient } from "@fabric/client/peer-jobs";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { mainModule as cli } from "../../packages/cli/src/build-dir.ts";
+import { executeCli, recordFd, settledJob } from "../../packages/cli/src/sdk-process.ts";
 import { localControl } from "../../packages/cli/src/enrollment.ts";
 
 const run = promisify(execFile);
@@ -61,9 +62,9 @@ async function local(name) {
   return localControl(home(name), "GET", "/", membershipWire.local);
 }
 
-function checkList(output, expected) {
-  assert.deepEqual(output.trim().split("\n").slice(1).map(line => line.split("  ").slice(0, 2)).sort(),
-    expected.map(name => [name, "ready"]).sort());
+async function checkList(name, expected) {
+  const { machines } = JSON.parse(await call(name, "status", "--json"));
+  assert.deepEqual(machines.map(({ name, state }) => [name, state]).sort(), expected.map(name => [name, "ready"]).sort());
 }
 
 /** Submit one job on a peer session holding `key`: status 200 with its outcome, or the refusal's status. */
@@ -89,12 +90,11 @@ const workspaceJob = (target, grant, key) => submitJob(target, key, grant, { iso
 async function localReceipts(id) {
   const receipts = [];
   for (const preset of ["local", "portable", "portable", "local"]) {
-    const result = await run(process.execPath, [cli, "run", "--preset", preset, "--", "printf", "fabric-local"], {
-      env: env("alpha"), timeout: 60_000,
-    });
-    assert.equal(result.stdout, "fabric-local");
-    const id = /^fabric: job ([0-9a-f-]{36}) /m.exec(result.stderr)[1];
-    const inspected = await run(process.execPath, [cli, "inspect", id, "--json"], { env: env("alpha") });
+    const result = settledJob(await executeCli(["run", "--preset", preset, "--no-project", "--record-fd", String(recordFd),
+      "--", "printf", "fabric-local"], home("alpha"), { signal: AbortSignal.timeout(60_000) }));
+    assert.equal(result.exitCode, 0, result.stderr.toString());
+    assert.equal(result.stdout.toString(), "fabric-local");
+    const inspected = await run(process.execPath, [cli, "inspect", result.id, "--json"], { env: env("alpha") });
     const parsed = parseReceipt(JSON.parse(inspected.stdout).receipt);
     assert.ok(parsed.ok);
     assert.equal(parsed.value.provider.id, id);
@@ -114,11 +114,11 @@ try {
     return file;
   }
   const beta = await start("beta", "join", "--invite-file", await invite("beta"));
-  checkList(await call("beta", "ls"), ["alpha", "beta"]);
+  await checkList("beta", ["alpha", "beta"]);
   const announced = await browseProviders("127.0.0.1");
   assert.ok(announced.some(candidate => candidate.id === alpha.id && candidate.url === alpha.url));
   assert.ok(announced.some(candidate => candidate.id === beta.id && candidate.url === beta.url));
-  console.log("up/join/ls: two ready providers from one one-use invite; loopback announcement found both");
+  console.log("up/join/status: two ready providers from one one-use invite; loopback announcement found both");
 
   const { enrollment } = await local("alpha");
   const registry = new ProviderRegistry({ client: membershipClient(enrollment, async seed =>
@@ -136,7 +136,7 @@ try {
   const restarted = await start("beta", "join");
   assert.equal(restarted.id, beta.id);
   assert.equal(restarted.url, beta.url);
-  checkList(await call("alpha", "ls"), ["alpha", "beta", "gamma"]);
+  await checkList("alpha", ["alpha", "beta", "gamma"]);
   const betaBefore = membershipWire.enrollment(await readFile(join(home("beta"), "membership.json")));
   const betaClient = membershipClient(betaBefore, async seed => seed);
   const oldGrant = await betaClient.grant(gamma.id, "guest-jobs");
@@ -155,7 +155,7 @@ try {
   assert.ok(betaBefore.access.credential !== betaAfter.access.credential, "re-enrollment issues a new credential");
   await call("alpha", "revoke", beta.id);
   await assert.rejects(membershipClient(betaAfter, async seed => seed).grant(gamma.id, "guest-jobs"), { status: 401 });
-  checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
+  await checkList("gamma", ["alpha", "gamma"]);
   console.log(`compute: real ${guestBackend} guest ran on the late member; rotation and revocation preserved other members`);
 
   const alphaKey = await providerIdentity(home("alpha"));
@@ -178,7 +178,7 @@ try {
   const alphaAgain = await start("alpha", "up");
   assert.equal(alphaAgain.id, alpha.id);
   assert.equal(alphaAgain.url, alpha.url);
-  checkList(await call("gamma", "ls"), ["alpha", "gamma"]);
+  await checkList("gamma", ["alpha", "gamma"]);
   console.log("restart: seed and member recovered at their saved ports with unchanged TLS identities");
   await localReceipts(alpha.id);
 } finally {

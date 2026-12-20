@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile, copyFile, cp } from 'node:fs/p
 import { join } from 'node:path';
 import { hostProbe } from './host-probe.mjs';
 import { stagingDirectory } from '../../../packages/cli/src/staging.ts';
+import { jobReceipt } from '../../job-receipt.mjs';
 import { peerCleanedUp, peerJoinCommand } from '../../peer-staging.mjs';
 
 const parse = argv => { const o={}; for(let i=0;i<argv.length;i++){if(!argv[i].startsWith('--'))continue;const k=argv[i].slice(2),v=argv[i+1]; if(v===undefined||v.startsWith('--'))o[k]=true; else {o[k]=v;i++;}} return o; };
@@ -59,14 +60,15 @@ function start(command, argv, options, { label, pattern, timeout } = {}) {
   if (interrupted) throw new Error('Interrupted');
   const child = spawn(command, argv, options);
   child.stdin?.on('error', () => {});
-  let stdout = '', stderr = '', reports = '';
+  let stdout = '', stderr = '';
+  const chunks = [];
   const ready = Promise.withResolvers();
   if (pattern) ready.promise.catch(() => {});
   const done = new Promise((resolve, reject) => {
     child.on('error', error => { if (pattern) ready.reject(error); reject(error); });
     child.once('close', (code, signal) => {
       if (pattern) ready.reject(new Error(`${label} exit ${code ?? signal} ${stderr}${stdout}`));
-      resolve({ code, signal, stdout, stderr, reports });
+      resolve({ code, signal, stdout, stderr, jobRecords: Buffer.concat(chunks) });
     });
   });
   done.catch(() => {});
@@ -75,7 +77,7 @@ function start(command, argv, options, { label, pattern, timeout } = {}) {
     if (pattern?.test(stdout)) ready.resolve();
   });
   child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
-  child.stdio[3]?.setEncoding('utf8').on('data', data => { reports += data; });
+  child.stdio[3]?.on('data', data => chunks.push(data));
   const waitReady = () => {
     const timer = setTimeout(() => ready.reject(new Error(`${label} timeout ${stderr}${stdout}`)), timeout);
     return ready.promise.finally(() => clearTimeout(timer));
@@ -131,9 +133,9 @@ wait $peer_pid || fail=1
 exit $fail
 `;
 const t0=performance.now();
-const result=await fabric(['span','--report-fd','3','--provider',originName,'--provider',peerName,'--origin',originName,'--backend','native-vm','--cpus','20','--memory-mib','4096','--deadline','300s','--mount',`${fabricName}:/work`,'--record',recordPath,'--','/bin/sh','-ec',script],undefined,['ignore','pipe','pipe','pipe']).done;
+const result=await fabric(['span','--record-fd','3','--provider',originName,'--provider',peerName,'--origin',originName,'--backend','native-vm','--cpus','20','--memory-mib','4096','--deadline','300s','--mount',`${fabricName}:/work`,'--record',recordPath,'--','/bin/sh','-ec',script],undefined,['ignore','pipe','pipe','pipe']).done;
 const wallMs=performance.now()-t0;
-const receiptLine=result.reports.split('\n').find(x=>x.startsWith('fabric: receipt ')); let receipt=null; try{receipt=JSON.parse(receiptLine?.slice(16)??'null')}catch{}
+const receipt = result.code === 0 ? jobReceipt(cli, env, result.jobRecords) : null;
 const records=await readFile(recordPath,'utf8').then(t=>t.trim().split('\n').filter(Boolean).map(JSON.parse)).catch(()=>[]);
 // The runner removes its scratch directory only after reading files. Keep this
 // process alive long enough by reading immediately from the share path.

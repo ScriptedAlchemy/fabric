@@ -71,3 +71,85 @@ test("a shared view renews current members and immediately revokes missing membe
     manager.close();
   }
 });
+
+test("a slow membership read cannot block the next refresh or undo a revocation", async () => {
+  let now = 0n;
+  const delayed = Promise.withResolvers<ReadonlySet<typeof a>>();
+  let members: Promise<ReadonlySet<typeof a>> | ReadonlySet<typeof a> = Promise.resolve(new Set([a, b]));
+  const manager = new MembershipLeases(() => members, () => now);
+  const signal = new AbortController().signal;
+  const updates: bigint[] = [];
+  try {
+    const kept = await manager.bind(a, signal, deadline => updates.push(deadline));
+    const revoked = await manager.bind(b, signal, () => {});
+    now = second / 4n;
+    members = delayed.promise;
+    const slow = manager.refresh();
+    now = second / 2n;
+    members = Promise.resolve(new Set([a]));
+    const fresh = manager.refresh();
+    assert.notEqual(fresh, slow);
+    await fresh;
+    assert.throws(() => revoked.check(), /revoked/);
+    now = second + 1n;
+    delayed.resolve(new Set([a, b]));
+    await slow;
+    kept.check();
+    assert.throws(() => revoked.check(), /revoked/);
+    assert.deepEqual(updates, [second, second + second / 2n]);
+    now = kept.deadline;
+    assert.throws(() => kept.check(), /expired/);
+  } finally {
+    manager.close();
+  }
+});
+
+test("an older missing view cannot revoke a lease renewed by a newer view", async () => {
+  let now = 0n;
+  const oldView = Promise.withResolvers<ReadonlySet<typeof a>>();
+  let members: Promise<ReadonlySet<typeof a>> | ReadonlySet<typeof a> = new Set([a]);
+  const manager = new MembershipLeases(() => members, () => now);
+  const updates: bigint[] = [];
+  try {
+    const lease = await manager.bind(a, new AbortController().signal, deadline => updates.push(deadline));
+    now = second / 4n;
+    members = oldView.promise;
+    const older = manager.refresh();
+    now = second / 2n;
+    members = new Set([a]);
+    const newer = manager.refresh();
+    await newer;
+    assert.equal(lease.deadline, second + second / 2n);
+    oldView.resolve(new Set());
+    await older;
+    lease.check();
+    assert.deepEqual(updates, [second, second + second / 2n]);
+  } finally {
+    manager.close();
+  }
+});
+
+test("an older out-of-order view cannot revive a revocation or replace a newer expiry", async () => {
+  let now = 0n;
+  const oldView = Promise.withResolvers<ReadonlySet<typeof a>>();
+  let members: Promise<ReadonlySet<typeof a>> | ReadonlySet<typeof a> = new Set([a]);
+  const manager = new MembershipLeases(() => members, () => now);
+  const updates: bigint[] = [];
+  try {
+    const lease = await manager.bind(a, new AbortController().signal, deadline => updates.push(deadline));
+    now = second / 4n;
+    members = oldView.promise;
+    const older = manager.refresh();
+    now = second / 2n;
+    members = new Set();
+    const newer = manager.refresh();
+    await newer;
+    assert.throws(() => lease.check(), /revoked/);
+    oldView.resolve(new Set([a]));
+    await older;
+    assert.throws(() => lease.check(), /revoked/);
+    assert.deepEqual(updates, [second, 0n]);
+  } finally {
+    manager.close();
+  }
+});

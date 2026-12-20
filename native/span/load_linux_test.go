@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os/exec"
 	"reflect"
 	"syscall"
@@ -302,12 +303,28 @@ func TestAProcessThatExecsAgainCountsOnce(t *testing.T) {
 func TestStartCostEntryReadsTheEnvironmentAProcessStartedWith(t *testing.T) {
 	start := func(env ...string) int {
 		t.Helper()
-		cmd := exec.Command("sleep", "3600")
+		cmd := exec.Command("sh", "-c", "printf R; read -r stop")
 		cmd.Env = env
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		t.Cleanup(func() {
+			_ = input.Close()
+			_ = output.Close()
+			_ = cmd.Wait()
+		})
+		var ready [1]byte
+		if _, err := io.ReadFull(output, ready[:]); err != nil {
+			t.Fatal(err)
+		}
 		return cmd.Process.Pid
 	}
 	job := start("PATH=/usr/bin:/bin", "FABRIC_SPAN_COST=cpu:10m", "HOME=/root")

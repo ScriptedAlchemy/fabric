@@ -25,7 +25,25 @@ export async function peerStagingFixture(t, label, callerCli) {
   await Promise.all(["provider", "cli"].map(name => symlink(join(repo, "packages", name, "src"), join(peerBuild, "packages", name, "src"))));
   await symlink(process.execPath, join(peerHome, "fabric-hw/node/bin/node"));
   await symlink(join(peerHome, "fabric-hw/node/bin/node"), join(bin, "peer-node"));
-  await writeFile(join(build, cliPath), callerCli);
+  await writeFile(join(build, cliPath), `
+import { randomUUID as jobId } from "node:crypto";
+import { readFileSync as readJob, writeFileSync as writeJob } from "node:fs";
+import { join as jobPath } from "node:path";
+if (process.argv[2] === "inspect") {
+  if (process.argv[4] !== "--json") throw new Error("expected inspect JOB --json");
+  process.stdout.write(readJob(jobPath(process.env.FABRIC_HOME, process.argv[3])));
+  process.exit(0);
+}
+function settle(receipt) {
+  const id = jobId();
+  const fd = process.argv.indexOf("--record-fd");
+  if (fd < 0) throw new Error("expected a record descriptor");
+  const result = { id, state: "succeeded", exitCode: 0 };
+  writeJob(jobPath(process.env.FABRIC_HOME, id), JSON.stringify({ ...result, receipt }));
+  const lines = [{ type: "registered", id }, { type: "settled", ...result, clipped: { stdout: false, stderr: false } }];
+  writeJob(Number(process.argv[fd + 1]), lines.map(line => JSON.stringify(line)).join("\\n") + "\\n");
+}
+` + callerCli);
   await writeFile(join(peerBuild, cliPath), `
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

@@ -171,10 +171,20 @@ const results = await test.map([["--", "src/a.test.ts"], ["--", "src/b.test.ts"]
 
 ```ts
 const plan = await fabric.plan("npm", ["test"], { placement: "fleet", cpus: 2 });
-console.log(plan.mode, plan.placement, plan.filesystem, plan.files);
+console.log(plan.mode, plan.placement, plan.access, plan.files);
+const live = await fabric.plan("uname", ["-sm"], { placement: "fleet", project: false, cpus: 4, checkProviders: true });
+console.table(live.eligibility);
 ```
 
-`fabric.plan(file, args, options)` and `task.plan(args)` pass the CLI the flags the matching run would use, with `fabric run --dry-run --json`, and return its plan: program name, mode, placement, Span members when chosen, reason, filesystem, mounted files, network, requested size and working directory. Planning starts no guest, pulls no image, executes no project code and records no job. The plan omits the command's arguments and environment values. Admission, images and file access are checked only when the job runs. The SDK rejects a plan whose JSON has a missing, unknown or invalid field, and a CLI usage error rejects with the CLI's message.
+Both `fabric.plan(file, args, options)` and `task.plan(args)` return the CLI's JSON plan. It includes the program, placement, project access, mounts, network, requested resources and any explicit platform or time limits. Arguments and environment values stay private. Planning starts no guest, pulls no image, executes no project code and records no job.
+
+Pass `checkProviders: true` for a fleet or Span plan to [sample current offers](project-commands.md#choose-where-to-run). Check `verification` before reading `eligibility`. A snapshot reserves nothing. The provider checks admission when the job runs. The SDK rejects invalid plan fields and reports CLI usage errors.
+
+## Read job records
+
+Pass `onRecord` to receive the job ID at registration and the outcome when the CLI settles the job. The result includes `settled` when present. A registered job can outlive a disconnected caller. Use its ID to check the outcome before submitting more work.
+
+For shell integrations, `fabric run --record-fd 3 --no-project uname -sm 3>job.jsonl` writes one `registered` line and one `settled` line for a completed submission. Each JSON line is at most 4,096 bytes including its newline. Use a separate descriptor for `--report-fd`. Guest stdout and stderr stay separate. Only a confirmed guest exit has an `exitCode`. The record's `clipped` flags describe lost output on each stream. The retention limit for `fabric logs` is independent.
 
 ## Submit and follow a job
 

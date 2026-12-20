@@ -1,12 +1,19 @@
 export const dashboardRefresh = String.raw`
 const token = location.hash.slice(1)
-async function request(path) {
-  const reply = await fetch("/"+path, {method:"POST", headers:{Authorization:"Bearer "+token}})
+async function request(path, init = {}) {
+  const reply = await fetch("/"+path, {...init, method:"POST", headers:{...(init.headers || {}), Authorization:"Bearer "+token}})
   if (reply.status === 401) {
     el("auto").checked = false
-    throw Error("Open the full private URL printed by fabric dashboard.")
+    const error = Error("Open the full private URL printed by fabric dashboard.")
+    error.status = 401
+    throw error
   }
-  if (!reply.ok) throw Error((await reply.json()).error || "Request failed ("+reply.status+").")
+  if (!reply.ok) {
+    const body = await reply.json().catch(() => ({}))
+    const error = Error(body.error || "Request failed ("+reply.status+").")
+    error.status = reply.status
+    throw error
+  }
   return reply
 }
 
@@ -34,6 +41,7 @@ async function refresh() {
     update("machines", showMachines, el("machine-error")),
     update("jobs", showJobs, el("job-error"))
   ])
+  void refreshPeerActivity()
   const failed = el("job-error").textContent || el("machine-error").textContent
   el("time").textContent = failed ? "Refresh incomplete" : "Updated "+clock(Date.now())
   el("refresh").disabled = false

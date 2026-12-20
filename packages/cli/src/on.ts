@@ -8,7 +8,7 @@ import { writeOutput } from "./output.ts";
 import { matchesRequirements, requirements } from "./requirements.ts";
 import { run } from "./run.ts";
 import { enrolledWorkspaces } from "./shell.ts";
-import { duration, reportDescriptor, UsageError } from "./usage.ts";
+import { duration, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
 
 const cudaProbe = `import ctypes as c
 cuda = c.CDLL("libcuda.so.1")
@@ -27,10 +27,11 @@ ${docker} --mount "type=bind,src=$PWD,dst=/workspace" -w /workspace --entrypoint
 
 async function workspaceCommand(terms: string[], flags: string[], argv: string[], signal: AbortSignal) {
   const { values } = parseArgs({ args: flags, options: {
-    "report-fd": { type: "string" }, workspace: { type: "string", multiple: true }, image: { type: "string" }, cpus: { type: "string" },
+    "report-fd": { type: "string" }, "record-fd": { type: "string" }, workspace: { type: "string", multiple: true }, image: { type: "string" }, cpus: { type: "string" },
     timeout: { type: "string" }, "dry-run": { type: "boolean" }, json: { type: "boolean" },
   } });
   const report = reportDescriptor(values["report-fd"]);
+  const recordFd = recordDescriptor(values["record-fd"], report);
   const names = values.workspace;
   if (!names?.length || !names.every(name => parseWorkspaceName(name).ok)) throw new UsageError("Give a registered --workspace NAME.");
   const needs = requirements(terms, true);
@@ -82,7 +83,7 @@ async function workspaceCommand(terms: string[], flags: string[], argv: string[]
       const result = await session.run(path, image ? "/bin/sh" : argv[0]!, image ? ["-ec", container, "fabric", image, ...argv] : argv.slice(1), {
         signal: job.signal, cpus, ...(timeoutMs !== undefined && { timeoutMs }),
         onEvent(event) {
-          if (event.type === "accepted") job.update({ state: "running" });
+          if (event.type === "accepted") job.update({ state: "running", providers: [view.capabilities.id] });
           if (event.type !== "output") return;
           job.output(event.data);
           return writeOutput(process[event.stream], event.data, job.signal);
@@ -101,7 +102,7 @@ async function workspaceCommand(terms: string[], flags: string[], argv: string[]
       return 1;
     }
     throw new Error(`No usable CUDA device. ${failures.join("; ")}. Check Python 3, the driver and any requested local image.`);
-  });
+  }, recordFd);
 }
 
 export async function onCommand(args: string[], signal: AbortSignal) {
