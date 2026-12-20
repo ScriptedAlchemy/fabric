@@ -1,0 +1,15 @@
+[Unit]
+Description=Fabric GitHub Actions scale set coordinator
+After=fabric.service
+
+[Service]
+Type=exec
+UMask=0077
+WorkingDirectory=%h/.local/share/fabric-ci
+EnvironmentFile=%h/.config/fabric-ci.env
+ExecStart=%h/.local/share/fabric-ci/fabric-ci-coordinator serve
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

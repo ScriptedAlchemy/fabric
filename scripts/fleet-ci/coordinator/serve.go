@@ -1,0 +1,478 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"maps"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/actions/scaleset/listener"
+)
+
+const heartbeat = time.Minute
+
+func unitName(slot string) string { return "fabric-jit@" + slot + ".service" }
+
+type unit struct {
+	active, failed bool
+	changed        time.Duration
+}
+
+func systemdUnit(ctx context.Context, slot string) (unit, error) {
+	data, err := output(ctx, "systemctl", "--user", "show", "--all", "--property=LoadState,ActiveState,Job,StateChangeTimestampMonotonic", "--", unitName(slot))
+	invalid := errors.New("worker unit state unavailable")
+	if err != nil {
+		return unit{}, invalid
+	}
+	fields := map[string]string{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return unit{}, invalid
+		}
+		fields[key] = value
+	}
+	job, present := fields["Job"]
+	if fields["LoadState"] != "loaded" || !present {
+		return unit{}, invalid
+	}
+	changed, err := strconv.ParseUint(fields["StateChangeTimestampMonotonic"], 10, 53)
+	if err != nil {
+		return unit{}, invalid
+	}
+	state := unit{changed: time.Duration(changed) * time.Microsecond}
+	switch fields["ActiveState"] {
+	case "inactive":
+	case "failed":
+		state.failed = true
+	case "activating", "active", "deactivating", "reloading", "refreshing", "maintenance":
+		state.active = true
+	default:
+		return unit{}, invalid
+	}
+	state.active = state.active || (job != "" && job != "0")
+	return state, nil
+}
+
+func activateUnit(ctx context.Context, slot string) error {
+	_, err := output(ctx, "systemctl", "--user", "start", "--no-block", "--", unitName(slot))
+	return err
+}
+
+type slotState struct {
+	name         string
+	occupied     bool
+	stillInOffer bool
+	retryAt      time.Time
+}
+
+type placement struct {
+	start     []string
+	max, free int
+}
+
+func planSlots(slots []slotState, free, assigned int, now time.Time) placement {
+	var available []string
+	occupied, stillInOffer := 0, 0
+	for _, slot := range slots {
+		if now.Before(slot.retryAt) {
+			free = 0
+		}
+		if slot.occupied {
+			occupied++
+			if slot.stillInOffer {
+				stillInOffer++
+			}
+		} else {
+			available = append(available, slot.name)
+		}
+	}
+	free = min(len(available), max(0, free-stillInOffer))
+	pending := max(0, assigned-occupied)
+	return placement{
+		start: available[:min(free, pending)], max: occupied + free,
+		free: max(0, free-pending),
+	}
+}
+
+type observation struct {
+	marker       marker
+	firstAbsent  time.Time
+	checked      bool
+	unitChange   time.Duration
+	failedUntil  time.Time
+	startPending time.Time
+}
+
+type poolRuntime struct {
+	now      func() time.Time
+	capacity func(context.Context, pool) (int, error)
+	unit     func(context.Context, string) (unit, error)
+	start    func(context.Context, string) error
+	inspect  func(context.Context, string) fabricJob
+}
+
+type readiness struct {
+	free int
+	at   time.Time
+}
+
+type scaler struct {
+	mu      sync.Mutex
+	pool    pool
+	dir     string
+	rt      poolRuntime
+	wake    func()
+	ready   atomic.Pointer[readiness]
+	seen    map[string]*observation
+	client  scaleSets
+	session listener.Client
+	max     func(int)
+}
+
+func (s *scaler) slots(ctx context.Context) ([]slotState, error) {
+	var slots []slotState
+	for i := 1; i <= s.pool.limit; i++ {
+		name := s.pool.slot(i)
+		u, err := s.rt.unit(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		now := s.rt.now()
+		m, err := readMarker(filepath.Join(s.dir, name+".json"), s.pool, now)
+		if err != nil {
+			return nil, err
+		}
+		seen := s.seen[name]
+		if seen == nil {
+			seen = &observation{}
+			s.seen[name] = seen
+		}
+		if m != seen.marker {
+			seen.marker, seen.firstAbsent, seen.checked = m, time.Time{}, false
+		}
+		if u.active {
+			seen.startPending, seen.firstAbsent = time.Time{}, time.Time{}
+		} else if u.failed && (seen.failedUntil.IsZero() || seen.unitChange != u.changed) {
+			seen.failedUntil, seen.unitChange = now.Add(retrySlotAfter), u.changed
+		}
+		slot := slotState{name: name, occupied: u.active || now.Before(seen.startPending), retryAt: seen.failedUntil}
+		if !slot.occupied && m.Phase == "dispatch" {
+			if seen.firstAbsent.IsZero() {
+				seen.firstAbsent = now
+			}
+			if !seen.checked && m.FabricID != "" {
+				seen.checked = s.rt.inspect(ctx, m.FabricID).settled()
+			}
+			slot.occupied = !seen.checked && now.Before(seen.firstAbsent.Add(guestHold))
+		}
+		slot.stillInOffer = slot.occupied
+		if u.active && m.Phase == "dispatch" && m.FabricID != "" {
+			slot.stillInOffer = !s.rt.inspect(ctx, m.FabricID).admitted()
+		}
+		if m.Phase == "mint" || m.Phase == "unused" {
+			slot.retryAt = later(slot.retryAt, m.At.Add(retrySlotAfter))
+		}
+		slots = append(slots, slot)
+	}
+	return slots, nil
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func (s *scaler) readReady() readiness {
+	if r := s.ready.Load(); r != nil {
+		return *r
+	}
+	return readiness{}
+}
+
+func (s *scaler) updateReady(free int, at time.Time) {
+	old := s.ready.Swap(&readiness{free, at})
+	if old == nil || old.free != free || old.at.IsZero() != at.IsZero() {
+		s.wake()
+	}
+}
+
+func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reconcile(ctx, msg); err != nil {
+		s.max(0)
+		s.updateReady(0, time.Time{})
+		return err
+	}
+	return nil
+}
+
+func (s *scaler) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	slots, err := s.slots(ctx)
+	if err != nil {
+		return errors.New("worker state unavailable")
+	}
+	free, err := s.rt.capacity(ctx, s.pool)
+	if err != nil {
+		log.Printf("%s capacity unavailable", s.pool.label)
+		free = 0
+	}
+	planAssigned := func() (placement, error) {
+		set, err := readSet(ctx, s.client, s.pool)
+		if err != nil || set.Statistics == nil || set.Statistics.TotalAssignedJobs < 0 {
+			return placement{}, errors.New("assigned job count unavailable")
+		}
+		assigned := min(set.Statistics.TotalAssignedJobs, s.pool.limit)
+		return planSlots(slots, free, assigned, s.rt.now()), nil
+	}
+	plan, err := planAssigned()
+	if err != nil {
+		return err
+	}
+	if msg != nil {
+		s.logJobs(msg)
+		ids := availableJobs(msg, plan.free)
+		if len(ids) != 0 {
+			acquireCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+			_, err := s.session.AcquireJobs(acquireCtx, ids)
+			cancel()
+			if err != nil {
+				return errors.New("GitHub job acquisition failed")
+			}
+			plan, err = planAssigned()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.max(plan.max)
+	for _, name := range plan.start {
+		s.seen[name].startPending = s.rt.now().Add(retrySlotAfter)
+		if err := s.rt.start(ctx, name); err != nil {
+			return errors.New("worker activation was not confirmed")
+		}
+		log.Printf("activated %s for %s", unitName(name), s.pool.label)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	s.updateReady(plan.free, s.rt.now())
+	return nil
+}
+
+func availableJobs(msg *scaleset.RunnerScaleSetMessage, budget int) []int64 {
+	var ids []int64
+	seen := map[int64]bool{}
+	for _, job := range msg.JobAvailableMessages {
+		if len(ids) == budget {
+			break
+		}
+		if job != nil && job.RunnerRequestID > 0 && !seen[job.RunnerRequestID] {
+			ids = append(ids, job.RunnerRequestID)
+			seen[job.RunnerRequestID] = true
+		}
+	}
+	return ids
+}
+
+func (s *scaler) logJobs(msg *scaleset.RunnerScaleSetMessage) {
+	for _, job := range msg.JobStartedMessages {
+		if job != nil && runnerNamed(s.pool, job.RunnerName) {
+			log.Printf("runner %s GitHub run %d request %d started", job.RunnerName, job.WorkflowRunID, job.RunnerRequestID)
+		}
+	}
+	for _, job := range msg.JobCompletedMessages {
+		if job != nil && runnerNamed(s.pool, job.RunnerName) {
+			log.Printf("runner %s GitHub run %d request %d completed", job.RunnerName, job.WorkflowRunID, job.RunnerRequestID)
+		}
+	}
+}
+
+func (s *scaler) listen(ctx context.Context, repo, owner string) error {
+	client, err := githubClient(ctx, repo, "listener", s.pool.setID)
+	if err != nil {
+		return err
+	}
+	if _, err := readSet(ctx, client, s.pool); err != nil {
+		return err
+	}
+	sessionCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	session, err := client.MessageSessionClient(sessionCtx, s.pool.setID, owner)
+	cancel()
+	if err != nil {
+		return errors.New("open GitHub scale set session failed")
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+		defer cancel()
+		if session.Close(closeCtx) != nil {
+			log.Printf("%s session close unconfirmed", s.pool.label)
+		}
+	}()
+	bounded := boundedSession{session}
+	l, err := listener.New(bounded, listener.Config{ScaleSetID: s.pool.setID})
+	if err != nil {
+		return errors.New("initialize GitHub listener failed")
+	}
+	s.client, s.session, s.max = client, bounded, l.SetMaxRunners
+	return s.runSession(ctx, l.Run)
+}
+
+func (s *scaler) runSession(ctx context.Context, run func(context.Context, listener.Scaler) error) error {
+	sessionCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	result := make(chan error, 1)
+	go func() {
+		err := run(sessionCtx, s)
+		stop()
+		s.updateReady(0, time.Time{})
+		result <- err
+	}()
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	var healthy error
+wait:
+	for {
+		select {
+		case <-ctx.Done():
+			break wait
+		case <-result:
+			result = nil
+			break wait
+		case <-ticker.C:
+			if healthy = s.Scale(sessionCtx, nil); healthy != nil {
+				break wait
+			}
+		}
+	}
+	stop()
+	s.mu.Lock()
+	s.updateReady(0, time.Time{})
+	s.mu.Unlock()
+	if result != nil {
+		<-result
+	}
+	if healthy != nil {
+		return healthy
+	}
+	return errors.New("GitHub scale set session ended")
+}
+
+func (s *scaler) follow(ctx context.Context, repo, owner string) {
+	backoff := 5 * time.Second
+	for ctx.Err() == nil {
+		started := s.rt.now()
+		err := s.listen(ctx, repo, owner)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("%s: %s", s.pool.label, err)
+		if s.rt.now().Sub(started) >= heartbeat {
+			backoff = 5 * time.Second
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff = min(heartbeat, backoff*2)
+	}
+}
+
+type capacitySnapshot struct {
+	At   int64          `json:"at"`
+	Free map[string]int `json:"free"`
+}
+
+func snapshotAt(pools []*scaler, now time.Time, stopping bool) capacitySnapshot {
+	value := capacitySnapshot{At: now.UnixMilli(), Free: map[string]int{}}
+	for _, s := range pools {
+		r := s.readReady()
+		age := now.Sub(r.at)
+		if stopping || age < 0 || age >= 2*heartbeat {
+			r.free = 0
+		}
+		if r.free > 0 {
+			value.At = min(value.At, r.at.UnixMilli())
+		}
+		value.Free[s.pool.label] = r.free
+	}
+	return value
+}
+
+func publish(ctx context.Context, repo string, snapshot capacitySnapshot) error {
+	body, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	_, err = output(ctx, "gh", "variable", "set", "FABRIC_RUNNER_CAPACITY", "--env", "fabric-ci-routing", "--repo", repo, "--body", string(body))
+	return err
+}
+
+func serve(ctx context.Context, c config, owner, dir string) {
+	wake := make(chan struct{}, 1)
+	var pools []*scaler
+	var workers sync.WaitGroup
+	for _, p := range c.pools() {
+		s := &scaler{pool: p, dir: dir, seen: map[string]*observation{},
+			rt: poolRuntime{now: time.Now, capacity: fabricCapacity, unit: systemdUnit, start: activateUnit, inspect: inspectFabric},
+			wake: func() {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			},
+		}
+		pools = append(pools, s)
+		workers.Go(func() { s.follow(ctx, c.Repository, owner) })
+	}
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	var last map[string]int
+	publishNow := func(force, stopping bool) {
+		value := snapshotAt(pools, time.Now(), stopping)
+		if force || !maps.Equal(value.Free, last) {
+			publishCtx := ctx
+			if stopping {
+				publishCtx = context.WithoutCancel(ctx)
+			}
+			if publish(publishCtx, c.Repository, value) != nil {
+				log.Print("publish Fabric runner capacity failed")
+			} else {
+				last = value.Free
+			}
+		}
+	}
+	publishNow(true, true)
+	for {
+		select {
+		case <-ctx.Done():
+			publishNow(true, true)
+			workers.Wait()
+			return
+		case <-ticker.C:
+			publishNow(true, false)
+		case <-wake:
+			publishNow(false, false)
+		}
+	}
+}

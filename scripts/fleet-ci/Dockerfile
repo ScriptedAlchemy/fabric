@@ -17,8 +17,8 @@ COPY --from=go /usr/local/go /usr/local/go
 COPY --from=actions --chown=1001:1001 /home/runner/bin /home/runner/bin
 COPY --from=actions --chown=1001:1001 /home/runner/externals /home/runner/externals
 COPY --chmod=0755 start.sh listen.sh job-started.sh /opt/fabric-ci/
-COPY hook.mjs /opt/fabric-ci/
+COPY --chmod=0644 hook.mjs /opt/fabric-ci/
 ENV HOME=/home/runner PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /home/runner
 USER 1001:1001
-RUN node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+RUN test -r /opt/fabric-ci/hook.mjs && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag

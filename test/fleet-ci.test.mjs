@@ -2,14 +2,13 @@ import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
-import { readyLabels } from "../scripts/fleet-ci/availability.mjs";
 import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -73,6 +72,9 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(fleet, /test -x \/opt\/fabric-ci\/listen\.sh/);
   const listener = readFileSync(new URL("../scripts/fleet-ci/listen.sh", import.meta.url), "utf8");
   const hook = readFileSync(new URL("../scripts/fleet-ci/job-started.sh", import.meta.url), "utf8");
+  assert.match(listener, /^tar -xf - \.runner \.credentials \.credentials_rsaparams$/m);
+  assert.match(listener, /^  sleep 5m$/m);
+  assert.doesNotMatch(listener, /JITCONFIG/);
   assert.match(listener, /^exec bin\/Runner\.Listener run --once$/m);
   assert.match(hook, /^rm -f \.credentials \.credentials_rsaparams$/m);
   assert.match(fleet, /NoNewPrivs/);
@@ -83,31 +85,38 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(workflow, /^  mac-helper:\n    runs-on: macos-\d+$/m);
 });
 
-test("only a recent idle registration qualifies an internal PR for its matching architecture", () => {
+const armLabel = "fabric-jit-arm64";
+const x64Label = "fabric-jit-x64";
+const snapshot = (at, arm, x64) => JSON.stringify({ at, free: { [armLabel]: arm, [x64Label]: x64 } });
+const hosted = { fleet: "ubuntu-24.04-arm", helpers: "ubuntu-26.04-arm", checks: "ubuntu-26.04", warmKernel: "ubuntu-26.04-arm" };
+
+test("each initial PR route consumes one slot from a fresh capacity snapshot", () => {
   const now = 1_000_000;
-  const runner = (name, status = "online", busy = false) => ({ status, busy, labels: [{ name }] });
-  const hosted = { checks: "ubuntu-26.04", helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
-  const snapshot = (at, ...runners) => JSON.stringify({ at, labels: readyLabels(runners) });
-  const x64 = runner("fabric-pr-x64");
-  const arm = runner("fabric-pr-arm64");
-  const all = [x64, arm, runner("fabric-fleet")];
-  assert.deepEqual(chooseRunners(snapshot(now, ...all), false, now), hosted);
-  for (const input of [undefined, "broken", "null", "{}", snapshot(now - 180_000, ...all), snapshot(now + 1, ...all),
-    ...[null, {}, "unknown", "fabric-pr-x64"].map(extra => JSON.stringify({ at: now, labels: ["fabric-pr-x64", extra] })),
-    snapshot(now, runner("unrelated"), runner("fabric-pr-x64", "offline"), runner("fabric-pr-arm64", "online", true))]) {
-    assert.deepEqual(chooseRunners(input, true, now), hosted);
+  const internal = { internal: true };
+  for (const input of [undefined, "broken", "null", "{}", snapshot(now - 180_000, 4, 2), snapshot(now + 1, 4, 2),
+    snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
+    JSON.stringify({ at: now, free: { [armLabel]: 1, unknown: 0 } }),
+    JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2, unknown: 0 } }),
+    JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2 }, extra: true })]) {
+    assert.deepEqual(chooseRunners(input, internal, now), hosted);
   }
-  assert.deepEqual(chooseRunners(snapshot(now, x64), true, now), { ...hosted, x64: "fabric-pr-x64", checks: "fabric-pr-x64" });
-  assert.deepEqual(chooseRunners(snapshot(now - 1, ...all), true, now), {
-    arm: "fabric-pr-arm64", x64: "fabric-pr-x64", checks: "fabric-pr-x64", helpers: "fabric-pr-arm64", fleet: "fabric-fleet",
+  assert.deepEqual(chooseRunners(snapshot(now, 1, 1), internal, now), { ...hosted, fleet: armLabel, checks: x64Label });
+  assert.deepEqual(chooseRunners(snapshot(now, 2, 2), internal, now), {
+    fleet: armLabel, helpers: armLabel, checks: x64Label, warmKernel: x64Label,
   });
+  assert.deepEqual(chooseRunners(snapshot(now, 3, 2), internal, now), {
+    fleet: armLabel, helpers: armLabel, checks: x64Label, warmKernel: armLabel,
+  });
+  assert.deepEqual(chooseRunners(snapshot(now, 4, 2), {}, now), hosted);
+  assert.deepEqual(chooseRunners(snapshot(now, 4, 2), { main: true }, now), { ...hosted, fleet: armLabel });
+  assert.deepEqual(chooseRunners(snapshot(now, 0, 2), { main: true }, now), hosted);
 });
 
 test("only a Docker build or an unavailable guest needs a hosted kernel job", () => {
   const warm = { wasm: true, arm: true, largePages: true, x64: true };
-  for (const labels of [[], ["fabric-pr-arm64"], ["fabric-pr-x64"], ["fabric-pr-arm64", "fabric-pr-x64"]]) {
-    const routes = chooseRunners(JSON.stringify({ at: 1, labels }), true, 1);
-    assert.equal(kernelRunner(routes, warm), labels[0] ?? "ubuntu-26.04-arm");
+  for (const [arm, x64, expected] of [[0, 0, "ubuntu-26.04-arm"], [3, 0, armLabel], [0, 2, x64Label], [3, 2, armLabel]]) {
+    const routes = chooseRunners(snapshot(1, arm, x64), { internal: true }, 1);
+    assert.equal(kernelRunner(routes, warm), expected);
     for (const key of Object.keys(warm)) {
       assert.equal(kernelRunner(routes, { ...warm, [key]: false }), key === "x64" ? "ubuntu-26.04" : "ubuntu-26.04-arm");
     }
@@ -115,53 +124,37 @@ test("only a Docker build or an unavailable guest needs a hosted kernel job", ()
   }
 });
 
-test("the publisher and router carry idle labels across pages and emit only hosted jobs for a fork", t => {
+test("the router emits fresh smoke outputs and keeps fork and main smoke jobs hosted", t => {
   const dir = mkdtempSync(join(tmpdir(), "fabric-routing-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const scripts = new URL("../scripts/fleet-ci/", import.meta.url);
-  const cli = (name, args, env) => {
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL(name, scripts)), ...args], {
-      cwd: dir, env: { PATH: dir + ":" + process.env.PATH, ...env }, encoding: "utf8",
+  const script = fileURLToPath(new URL("../scripts/fleet-ci/routing.mjs", import.meta.url));
+  const output = join(dir, "output");
+  function run(policy, capacity, ...args) {
+    rmSync(output, { force: true });
+    const result = spawnSync(process.execPath, [script, ...args], {
+      cwd: dir, env: {
+        ...policy, FABRIC_RUNNERS: capacity, GITHUB_OUTPUT: output,
+        WASM_READY: "true", ARM_READY: "true", LARGE_PAGES_READY: "true", X64_READY: "true",
+      }, encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-  };
-  writeFileSync(join(dir, "gh"), `#!/bin/sh
-case "$1" in
-  api)
-    echo '[{"status":"online","busy":true,"labels":[{"name":"fabric-pr-arm64"}]}]'
-    case " $* " in
-      *" --paginate "*) echo '[{"status":"online","busy":false,"labels":[{"name":"fabric-pr-x64"}]}]' ;;
-    esac ;;
-  variable)
-    test "$2" = set && test "$3" = FABRIC_IDLE_RUNNERS && test "$4" = --env && test "$5" = fabric-ci-routing || exit 1
-    while [ "$#" -gt 0 ] && [ "$1" != --body ]; do shift; done
-    printf '%s' "$2" > published ;;
-  *) exit 1 ;;
-esac
-`, { mode: 0o700 });
-  cli("availability.mjs", [repository], {});
-  const published = readFileSync(join(dir, "published"), "utf8");
-  const run = (internal, snapshot = published, ...args) => {
-    const output = join(dir, internal + args.join(""));
-    rmSync(output, { force: true });
-    cli("routing.mjs", args, {
-      INTERNAL_PR: internal, FABRIC_RUNNERS: snapshot, GITHUB_OUTPUT: output,
-      WASM_READY: "true", ARM_READY: "true", LARGE_PAGES_READY: "true", X64_READY: "true",
-    });
     return Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=")));
-  };
-  assert.deepEqual(run("true", published, "--smoke"), { arm: "ubuntu-24.04-arm", x64: "fabric-pr-x64" });
-  const hostedSmoke = { arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
-  assert.deepEqual(run("false", published, "--smoke"), hostedSmoke);
-  assert.deepEqual(run("true", JSON.stringify({ ...JSON.parse(published), at: 0 }), "--smoke"), hostedSmoke);
-  const fallback = { helpers: "ubuntu-26.04-arm", fleet: "ubuntu-24.04-arm", arm: "ubuntu-24.04-arm" };
-  assert.deepEqual(run("true"), { ...fallback, checks: "fabric-pr-x64", x64: "fabric-pr-x64", kernel: "fabric-pr-x64" });
-  assert.deepEqual(run("false"), { ...fallback, checks: "ubuntu-26.04", x64: "ubuntu-24.04", kernel: "ubuntu-26.04-arm" });
+  }
+  const internal = { INTERNAL_PR: "true" };
+  const main = { MAIN_FLEET: "true" };
+  const fresh = snapshot(Date.now(), 0, 1);
+  const smoke = { arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
+  assert.deepEqual(run(internal, fresh, "--smoke"), { ...smoke, x64: x64Label });
+  assert.deepEqual(run(internal, snapshot(Date.now(), 1, 0), "--smoke"), { ...smoke, arm: armLabel });
+  assert.deepEqual(run({}, fresh, "--smoke"), smoke);
+  assert.deepEqual(run(main, fresh, "--smoke"), smoke);
+  assert.deepEqual(run(internal, snapshot(0, 4, 2), "--smoke"), smoke);
+  assert.deepEqual(run(internal, fresh), { fleet: hosted.fleet, helpers: hosted.helpers, checks: x64Label, kernel: hosted.warmKernel });
 });
 
 test("PR checks keep independent failure results and recheck the smoke labels after the image builds", () => {
   assert.equal(workflow.match(/environment:\n +name: fabric-ci-routing\n +deployment: false/g)?.length, 2);
-  assert.equal(workflow.match(/FABRIC_RUNNERS: \$\{\{ vars\.FABRIC_IDLE_RUNNERS \}\}/g)?.length, 2);
+  assert.equal(workflow.match(/FABRIC_RUNNERS: \$\{\{ vars\.FABRIC_RUNNER_CAPACITY \}\}/g)?.length, 2);
   const kernel = workflow.split("\n  kernel:\n")[1].split("\n  smoke:\n")[0];
   assert.match(kernel, /wasm: \$\{\{ steps\.upload\.outcome \}\}/);
   assert.match(kernel, /- id: upload\n +uses: actions\/upload-artifact@[^\n]+\n +with:\n +name: subtree-kernel/);
@@ -172,66 +165,9 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(workflow, /needs\.mac-helper\.outputs\.kernel \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /needs\.mac-helper\.outputs\.checks \|\| 'ubuntu-26\.04'/);
   assert.match(workflow, /needs\.mac-helper\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
+  assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
+  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
   assert.match(fleet, /needs\.mac-helper\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
-});
-
-test("the runner submits only the registration to a native Linux guest", t => {
-  const root = mkdtempSync(join(tmpdir(), "fabric-ci-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const name of [".runner", ".credentials", ".credentials_rsaparams", ".env", "unrelated"]) {
-    writeFileSync(join(root, name), "fixture");
-  }
-  writeFileSync(join(root, "fabric"), '#!/bin/sh\nprintf "%s\\n" "$@" > args\ntar -tf -\n', { mode: 0o700 });
-  const submit = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
-  const result = spawnSync("bash", [submit, root, "sha256:" + "a".repeat(64)], {
-    cwd: root, env: { PATH: root + ":" + process.env.PATH }, encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.trim().split("\n"), [".runner", ".credentials", ".credentials_rsaparams"]);
-  const args = readFileSync(join(root, "args"), "utf8").trim().split("\n");
-  assert.equal(args[0], "run");
-  assert.equal(args[args.indexOf("--platform") + 1], "linux/arm64");
-  const submitFor = platform => spawnSync("bash", [submit, root, "sha256:" + "a".repeat(64), platform], {
-    cwd: root, env: { PATH: root + ":" + process.env.PATH }, encoding: "utf8",
-  });
-  assert.equal(submitFor("amd64").status, 0);
-  assert.match(readFileSync(join(root, "args"), "utf8"), /^linux\/amd64$/m);
-  assert.equal(submitFor("unsupported").status, 2);
-  assert.equal(args[args.indexOf("--requires") + 1], "native,host=linux");
-  assert.equal(args[args.indexOf("--image") + 1], "sha256:" + "a".repeat(64));
-  assert.equal(args[args.indexOf("--network") + 1], "direct");
-  assert.ok(args.includes("--no-project") && args.includes("--stdin"));
-  assert.equal(args[args.indexOf("--user") + 1], "0:0");
-  assert.deepEqual(args.slice(-2), ["--", "/opt/fabric-ci/start.sh"]);
-  assert.doesNotMatch(args.join(" "), /--mount|--workspace|--live|--project\b|--on\b/);
-});
-
-test("a lost listener holds its registration across restarts until the guest lifetime has elapsed", t => {
-  const root = mkdtempSync(join(tmpdir(), "fabric-hold-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const file of [".runner", ".credentials", ".credentials_rsaparams"]) writeFileSync(join(root, file), "fixture");
-  writeFileSync(join(root, "fabric"), `#!/bin/sh
-cat >/dev/null
-echo run >> calls
-echo "fabric: exit 0 · untrusted guest output" >&2
-echo "fabric: $OUTCOME · listener" >&3
-exit 1
-`, { mode: 0o700 });
-  const submit = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
-  const run = outcome => spawnSync("bash", [submit, root, "sha256:" + "b".repeat(64)], {
-    cwd: root, env: { PATH: root + ":" + process.env.PATH, OUTCOME: outcome }, encoding: "utf8",
-  });
-  const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").length;
-  for (const outcome of ["refused", "queued", "exit 1", "lost"]) assert.equal(run(outcome).status, 1);
-  assert.equal(calls(), 4);
-  assert.match(run("exit 1").stderr, /exit unconfirmed/);
-  assert.match(run("exit 1").stderr, /exit unconfirmed/);
-  assert.equal(calls(), 4);
-  utimesSync(join(root, ".fabric-hold"), 1, 1);
-  assert.equal(run("unknown").status, 1);
-  assert.equal(calls(), 5);
-  assert.match(run("exit 1").stderr, /exit unconfirmed/);
-  assert.equal(calls(), 5);
 });
 
 test("the PR image check accepts each production variant and rejects damaged or stale artifacts", t => {

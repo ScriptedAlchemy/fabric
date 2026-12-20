@@ -1,8 +1,0 @@
-[Unit]
-Description=Publish the idle Fabric runner labels for PR routing
-
-[Service]
-Type=oneshot
-WorkingDirectory=%h/.local/share/fabric-ci
-EnvironmentFile=%h/.config/fabric-ci.env
-ExecStart=/usr/bin/env node availability.mjs ScriptedAlchemy/fabric
