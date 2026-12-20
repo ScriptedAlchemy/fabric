@@ -18,6 +18,14 @@ const repository = "owner/fabric";
 const base = { GITHUB_REPOSITORY: repository, GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/unkernel.yml@refs/heads/main` };
 const pullRequest = head => ({ pull_request: { head: { repo: { full_name: head } } } });
 
+test("the ARM64 runner keeps the Linux helper's glibc baseline while x64 uses Ubuntu 26.04", () => {
+  const dockerfile = readFileSync(new URL("../scripts/fleet-ci/Dockerfile", import.meta.url), "utf8");
+  assert.match(dockerfile, /^FROM ubuntu:22\.04@sha256:[a-f0-9]{64} AS runner-arm64\nRUN test "\$\(getconf GNU_LIBC_VERSION\)" = "glibc 2\.35"$/m);
+  assert.match(dockerfile, /^FROM ubuntu:26\.04@sha256:[a-f0-9]{64} AS runner-amd64$/m);
+  assert.match(dockerfile, /^FROM runner-\$\{TARGETARCH\}$/m);
+  assert.match(workflow, /test "\$\(getconf GNU_LIBC_VERSION\)" = "glibc 2\.35"/);
+});
+
 test("the fleet runner hook admits main and same-repository pull requests only", t => {
   const dir = mkdtempSync(join(tmpdir(), "fabric-hook-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
