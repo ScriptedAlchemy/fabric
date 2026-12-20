@@ -7,6 +7,7 @@ import { projectExport } from "./project.ts";
 import type { ProjectGitDirectory } from "./project-git.ts";
 import { copiedCommand, copyArchiveAt, copyOutputsAt, gitTrust } from "./project-copy.ts";
 import type { ProjectCopy } from "./project-copy.ts";
+import type { StagedInputs } from "./job-inputs.ts";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import { detectRdma, probeTransports, startRootRdma } from "@fabric/guest/rdma";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { parseArgs } from "node:util";
-import { guestPlatform, parseFleetJobJson } from "@fabric/contract";
+import { guestPlatform, jobInputsAt, parseFleetJobJson } from "@fabric/contract";
 import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestNetwork, GuestRoot, JobEvent, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
@@ -412,18 +413,20 @@ export function spanMissingCommand(program: string) {
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, rootDeadline, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest, copy }: {
+  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, rootDeadline, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest, copy, inputs }: {
     home?: string; mounts: readonly Mount[]; deadlineMs: number; rootDeadline?: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
     stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
     /** The project copy being staged. The guest unpacks it onto its own disk instead of mounting the project. */
     copy?: Promise<ProjectCopy>;
+    /** Named inputs already staged. The guest reads them from a read-only export of the staging directory. */
+    inputs?: StagedInputs;
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
   const deadlineAt = rootDeadline ?? performance.now() + deadlineMs;
   await using fleet = await openFleet({ signal, roots, ...(home && { home }), rootDeadline: deadlineAt });
-  const span = target || distributed || project || network === "direct" || needs ? await import("./span.ts") : undefined;
+  const span = target || distributed || project || inputs || network === "direct" || needs ? await import("./span.ts") : undefined;
   let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture, signal);
   let allowedProviders: ReadonlySet<ProviderId> | undefined;
   if (needs) {
@@ -447,6 +450,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     assertMembersBoot(selected!, requested.size, spanBackend, network, roots);
   }
   if (copy && (distributed || vitest || workspaceOverlay || !project)) throw new Error("A project copy runs in one guest.");
+  if (inputs && (distributed || vitest)) throw new Error("Named inputs reach one guest.");
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
     selected = selected!.filter(runsNative);
@@ -475,7 +479,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     if (staged.gitDirectory) request.env = gitTrust(request.env);
   }
   await using publications = new AsyncDisposableStack();
-  const recipients = project ? selected!.map(view => view.capabilities.id) : [];
+  const recipients = project || inputs ? selected!.map(view => view.capabilities.id) : [];
   const exportName = "project-" + tracking.id;
   const share = async (directory: string, name: string, id: string | undefined, mode: Mount["mode"], at: Mount["at"]) =>
     publications.use(await projectExport(fleet.home, { directory, providers: recipients, name, publicationId: id, mode, at, signal })).mount;
@@ -488,7 +492,8 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   for (const [index, { host, guest }] of (publication ? projectGit : []).entries()) {
     published.push(await share(host, `${exportName}-git${index}`, undefined, "ro", guest));
   }
-  if (publication) {
+  if (inputs) published.push(await share(inputs.directory, inputs.export.name, inputs.export.publication, "ro", jobInputsAt));
+  if (published.length) {
     mounts = [...mounts, ...published];
     allowedProviders = new Set(recipients);
   }
@@ -527,7 +532,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
   const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineAt, onStdin,
-    ...(publication && { project: project!, localExports: new Set(published.map(mount => mount.export)) }),
+    ...(publication && { project: project! }), ...(published.length && { localExports: new Set(published.map(mount => mount.export)) }),
     ...(needs?.backend && { backend: needs.backend }), ...(needs?.architecture && { requiredArchitecture: needs.architecture }),
     ...(workspaceOverlay && { backend: "native-vm" }),
     ...(pinned && { provider: pinned }), ...(allowedProviders && { providers: allowedProviders }),
@@ -551,7 +556,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   tracking.update({
     ...(refusals.length && { refusals }),
     ...(job.provider && { placement: job.provider.name, providers: [job.provider.id] }),
-    ...(outcome.status !== "done" ? { state: outcome.status, problem } : publication && { state: "finishing" }),
+    ...(outcome.status !== "done" ? { state: outcome.status, problem } : published.length && { state: "finishing" }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {
     if (!streamed) {
@@ -559,9 +564,11 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
       await stderr(Buffer.from(outcome.stderr));
     }
     const { receipt } = outcome;
-    const detail = image && receipt.kind === "guest" && receipt.root
+    const rooted = image && receipt.kind === "guest" && receipt.root
       ? { ...receipt, root: { ...receipt.root, image } }
       : receipt;
+    // The submitter staged and hashed the inputs. The provider served them on demand without reading them whole.
+    const detail = inputs && rooted.kind === "guest" ? { ...rooted, inputs: inputs.inputs } : rooted;
     recordReceipt(tracking, detail);
     reportReceipt?.(detail);
     if (outcome.status === "done" && outcome.exitCode === 127 && detail.kind === "guest" && detail.commandNotFound) onMissingCommand?.();

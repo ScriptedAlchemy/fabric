@@ -7,6 +7,7 @@ import {
   parseCapabilityDescriptor,
   parseGuestPlatform,
   parseJob,
+  parseJobInputs,
   parseJobOutcome,
   parseMountGrant,
   parseOffer,
@@ -267,6 +268,24 @@ test("parseReceipt separates guest and process observations", () => {
   errorAt(parseReceipt({ ...rooted, root: { sha256: "9c1f", cache: "hit" } }), "$.root.sha256");
   errorAt(parseReceipt({ ...guestReceipt, root: rooted.root }), "$.root");
   errorAt(parseReceipt({ ...processReceipt, root: rooted.root }), "$.root");
+
+  const digest = guestReceipt.backend.wasmKernel;
+  const input = { name: "prompt.txt", bytes: 5 << 20, sha256: digest };
+  const fed = { ...guestReceipt, inputs: [input, { name: ".env_2-b", bytes: 0, sha256: digest }] };
+  assert.deepEqual(parseReceipt(fed), { ok: true, value: fed });
+  assert.deepEqual(parseJobInputs(fed.inputs), { ok: true, value: fed.inputs });
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [] }), "$.inputs");
+  errorAt(parseReceipt({ ...guestReceipt, inputs: Array.from({ length: 257 }, (_, index) => ({ ...input, name: `f${index}` })) }), "$.inputs");
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [input, { ...input, name: "PROMPT.TXT" }] }), "$.inputs[1].name");
+  for (const name of ["", ".", "..", "a/b", "a b", "\u00e9", "x".repeat(256)]) {
+    errorAt(parseReceipt({ ...guestReceipt, inputs: [{ ...input, name }] }), "$.inputs[0].name");
+  }
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [{ ...input, bytes: -1 }] }), "$.inputs[0].bytes");
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [{ ...input, bytes: 1.5 }] }), "$.inputs[0].bytes");
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [{ ...input, sha256: "9c1f" }] }), "$.inputs[0].sha256");
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [{ name: input.name, bytes: input.bytes }] }), "$.inputs[0].sha256");
+  errorAt(parseReceipt({ ...guestReceipt, inputs: [{ ...input, path: "/etc/passwd" }] }), "$.inputs[0].path");
+  errorAt(parseReceipt({ ...processReceipt, inputs: fed.inputs }), "$.inputs");
 
   const image = { reference: "app:latest", identity: `sha256:${"a".repeat(64)}`, platform: "linux/arm64" };
   const imaged = { ...rooted, root: { ...rooted.root, image } };

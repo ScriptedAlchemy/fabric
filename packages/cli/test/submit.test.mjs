@@ -65,13 +65,13 @@ test("oversized fleet arguments are usage errors and leave no recorded job", asy
       "--", "sh", "-c", "true", "p", "a", "b", "c", over]);
     assert.equal(result.status, 2);
     assert.equal(result.stdout, "");
-    assert.match(result.stderr, /Argument 7.*65537.*65536.*fabric run --stdin/);
+    assert.match(result.stderr, /Argument 7.*65537.*65536.*--input FILE and read \/fabric\/inputs\/NAME/);
     assert.doesNotMatch(result.stderr, /private-input/);
   }
   const executable = await call(state, ["run", ...fleet, "--", over]);
   assert.equal(executable.status, 2);
   assert.match(executable.stderr, /Executable path.*65537.*65536/);
-  assert.doesNotMatch(executable.stderr, /private-input|--stdin/);
+  assert.doesNotMatch(executable.stderr, /private-input|--stdin|--input/);
   assert.deepEqual(await jobs(state), []);
 
   for (const [flags, value] of [[fleet, limit], [["--no-project", "--local"], over], [["--no-project", "--distributed"], over]]) {

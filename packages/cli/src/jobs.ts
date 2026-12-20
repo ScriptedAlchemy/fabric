@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
-import { decodeJsonText, parseReceipt, type ProviderId } from "@fabric/contract";
+import { decodeJsonText, jobInputPath, parseReceipt, type ProviderId } from "@fabric/contract";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
 import { encodeJobRecord } from "./job-record.ts";
 import type { JobRecord, SettledRecord } from "./job-record.ts";
@@ -404,6 +404,10 @@ export async function jobCommand(command: string, args: string[], signal: AbortS
         if (check.frozen) console.log(`Frozen input SHA-256: ${check.frozen.digest}`);
         if (check.status === "verified" && check.artifacts) console.log(`Artifacts: ${check.artifacts.directory}`);
         for (const problem of check.problems) console.log(problem);
+      }
+      const receipt = job.receipt === undefined ? undefined : parseReceipt(job.receipt);
+      if (receipt?.ok && receipt.value.kind === "guest") {
+        for (const { name, bytes, sha256 } of receipt.value.inputs ?? []) console.log(`Input ${jobInputPath(name)} · ${bytes} bytes · SHA-256 ${sha256}`);
       }
       for (const line of jobHighlights(job)) console.log(line);
       for (const host of job.resources ?? []) {

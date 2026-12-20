@@ -55,9 +55,34 @@ fabric: The command exceeded its 2s timeout. Pass --timeout to allow longer.
 
 - `nproc` prints 2, the vCPU count of that guest.
 - `--stdin` streams your input, and the guest sees EOF when it ends. The guest shell prints no prompt.
+- `--input FILE` is the way to hand a command more than a command line holds. See [Pass files as named inputs](#pass-files-as-named-inputs).
 - The third command exits 1 after two seconds. A local native run defaults to one hour. For a longer build, use `fabric run --timeout 4h sh build.sh`.
 - `--cwd`, `--env KEY=VALUE` and `--user` set the working directory, the environment and the user.
 - Without `--cpus` a local run requests all CPUs available to the process. Without `--memory-mib` it requests 2048 MiB. The Wasm kernel and guest memory can limit the CPU count. A Wasm guest takes at most 2048 MiB.
+
+## Pass files as named inputs
+
+A command line is a small control record. A guest kernel with 4 KiB pages refuses a single argument of 128 KiB or more, the Wasm guest takes 64 KiB for all arguments and environment together, and a fleet job's whole record fits one 1 MiB message. Stdin has no such limit, but a program has one stdin, a submitted job has none, and nothing records what was read from it. A named input is a file with no size limit that the guest finds at a fixed path.
+
+```sh
+fabric run --no-project --input prompt.txt -- wc -c /fabric/inputs/prompt.txt
+fabric run --no-project --input data=./results/2026-12.json -- sh -c 'sha256sum /fabric/inputs/data'
+fabric submit --preset fleet --no-project --input model.bin -- sh -c 'wc -c < /fabric/inputs/model.bin'
+```
+
+```text
+fabric: input /fabric/inputs/prompt.txt · 5242880 bytes · sha256 a246f57a…c1905b
+5242880 /fabric/inputs/prompt.txt
+```
+
+- The guest path is `/fabric/inputs/NAME`. `NAME` is the file's own name unless you write `--input NAME=FILE`. A name holds letters, digits, dots, underscores and hyphens. A file whose own name holds anything else needs one, as in `--input notes="my notes.txt"`.
+- Repeat `--input` for up to 256 files. Each must be a regular file. For a directory, or data that many jobs read, publish it once with `fabric share --snapshot` and use `--mount`.
+- Fabric copies each file into `FABRIC_HOME/staging/inputs` and hashes the copy, so the digest describes the bytes the job reads even if you change the original afterwards. The copy is removed when the job ends.
+- The files are read-only in the guest and readable by any guest user.
+- The receipt lists each input under `inputs` with its `name`, `bytes` and `sha256`. `fabric explain JOB` prints the same. The digests are the submitter's. A provider serves the files on demand and does not hash them.
+- A local guest mounts the staging directory. A fleet guest reads it through an export that the submitting machine's provider grants to the selected providers for that job and withdraws afterwards, so the submitting machine must have a running provider and stay online. This is the path a project copy takes.
+- `fabric submit` accepts `--input`. It refuses `--stdin`, because a submitted job has no terminal.
+- `--distributed` and `--span` refuse `--input`. Mount an export on the members with `--mount`.
 
 ## Use the portable guest
 

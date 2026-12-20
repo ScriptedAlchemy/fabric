@@ -4,7 +4,7 @@ import { lstat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
-import { guestArchitecture, guestPlatform, MAX_STRING_LENGTH, parseGuestPlatform, parseReceipt } from "@fabric/contract";
+import { guestArchitecture, guestPlatform, jobInputPath, jobInputsAt, MAX_STRING_LENGTH, parseGuestPlatform, parseReceipt } from "@fabric/contract";
 import type { GuestArchitecture, ProviderView, Receipt } from "@fabric/contract";
 import { wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import { pipeJobInput } from "@fabric/contract/peer";
@@ -22,6 +22,8 @@ import type { Timing } from "./vitest-plan.ts";
 import type { GuestRequest } from "./local.ts";
 import type { ProjectCopy } from "./project-copy.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
+import { checkInputs, parseInputs } from "./job-inputs.ts";
+import type { StagedInputs } from "./job-inputs.ts";
 import { parseOutputs } from "./frozen-check.ts";
 import { projectDirectory } from "./project.ts";
 import { checkProjectGitPlacement, projectGitDirectories, projectGitEnv } from "./project-git.ts";
@@ -51,7 +53,7 @@ const runOptions = {
   requires: { type: "string", multiple: true },
   auto: { type: "boolean" }, "dry-run": { type: "boolean" }, json: { type: "boolean" }, network: { type: "string" }, project: { type: "string" }, "no-project": { type: "boolean" },
   "check-providers": { type: "boolean" },
-  live: { type: "boolean" }, output: { type: "string", multiple: true },
+  live: { type: "boolean" }, output: { type: "string", multiple: true }, input: { type: "string", multiple: true },
   "report-fd": { type: "string" }, "record-fd": { type: "string" }, user: { type: "string" }, timeout: { type: "string" },
   stdin: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } as const;
@@ -70,7 +72,8 @@ function splitRunArgs(args: string[]) {
 }
 
 type RunArguments = string[] | { flags: string[]; command: string[] };
-const automaticOptionRefusal = "Use explicit placement with --mount, --deadline or direct networking.";
+const automaticOptionRefusal = "Use explicit placement with --mount, --input, --deadline or direct networking.";
+const oneGuestInputs = "--input reaches one guest. Remove --distributed or --span, or mount an export on the members with --mount.";
 const spanControl = /^(FABRIC_|VITEST|NODE_OPTIONS$|CI$|TMPDIR$)/;
 
 export function parseRunArgs(args: RunArguments, automaticFleet = false) {
@@ -91,7 +94,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   }
   if (flags.placement !== undefined && flags.placement !== "project") throw new UsageError("Use --placement project to select providers from fabric.ts.");
   const useProjectPlacement = flags.placement === "project";
-  const automaticConflict = flags.mount !== undefined || flags.deadline !== undefined || flags.network === "direct";
+  const automaticConflict = flags.mount !== undefined || flags.input !== undefined || flags.deadline !== undefined || flags.network === "direct";
   if (flags.auto && automaticConflict) throw new UsageError(automaticOptionRefusal);
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
   if (flags.span) {
@@ -99,6 +102,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
       throw new UsageError("--span runs pnpm test or corepack pnpm test without arguments.");
     }
     if (flags.stdin || flags.mount) throw new UsageError("--span takes no --stdin or --mount.");
+    if (flags.input) throw new UsageError(oneGuestInputs);
     if (flags.env?.some(entry => spanControl.test(entry.split("=", 1)[0]!))) throw new UsageError("--span sets FABRIC_*, VITEST*, NODE_OPTIONS, CI and TMPDIR itself.");
     if (flags["no-project"] && flags.root === undefined && flags.image === undefined) {
       throw new UsageError("--span --no-project needs a prepared --root or --image holding the project.");
@@ -122,6 +126,12 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     throw new UsageError("Use --no-profile with a project directory and without --placement project.");
   }
   const parsed = parseGuestArguments(flags, preset, command, profile);
+  const inputs = parseInputs(flags.input ?? []);
+  if (inputs.length && flags.distributed) throw new UsageError(oneGuestInputs);
+  const overInputs = (at: string) => at === jobInputsAt || at.startsWith(jobInputsAt + "/") || jobInputsAt.startsWith(at + "/");
+  if (inputs.length && [...parsed.mounts.map(m => m.at), ...parsed.localMounts.map(m => m.guest)].some(overInputs)) {
+    throw new UsageError(`--input already occupies ${jobInputsAt}. Mount the export somewhere else.`);
+  }
   if (flags.network !== undefined) parsed.request.network = network;
   const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
   const recordFd = recordDescriptor(flags["record-fd"], reportFd);
@@ -138,7 +148,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   }
   return { help: false, dryRun: !!flags["dry-run"], checkProviders: !!flags["check-providers"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!(flags.distributed || flags.span), span: !!flags.span, target: flags.on,
     implicitPlacement: selected.length === 0, useProjectPlacement, automaticConflict, profile, needs,
-    defaultDeadline: flags.deadline === undefined, live: !!flags.live, outputs,
+    defaultDeadline: flags.deadline === undefined, live: !!flags.live, outputs, inputs,
     stdin: flags.stdin, reportFd, recordFd, ...parsed } as const;
 }
 
@@ -245,7 +255,7 @@ function checkFleetCommand(command: readonly string[], configured: boolean) {
     if (value.length <= MAX_STRING_LENGTH) continue;
     const item = (index === 0 ? "Executable path" : `Argument ${index}`) + (configured ? " of prepare in fabric.ts" : "");
     const hint = index === 0 ? "Use a shorter path." : configured ? "Move the value into a project file."
-      : "Use a file. If the command reads standard input, try fabric run --stdin.";
+      : `Pass the value as a file with --input FILE and read ${jobInputsAt}/NAME in the command.`;
     throw new UsageError(`${item} is ${value.length} UTF-16 code units long. The fleet limit is ${MAX_STRING_LENGTH}. ${hint}`);
   }
 }
@@ -303,6 +313,8 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
     if (profile?.image && options.defaultDeadline) options = { ...options, deadlineMs: guestAdmissionMs(true) };
     if (projectGit) options.request.env = projectGitEnv(projectGit, options.request.env);
   }
+  if (options.inputs.length && options.distributed) throw new UsageError(oneGuestInputs);
+  await checkInputs(options.inputs);
   const { needs } = options;
   if (needs?.architecture && options.architecture && needs.architecture !== options.architecture) {
     throw new UsageError("The requested architecture conflicts with --platform.");
@@ -330,10 +342,10 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
     options = { ...options, preset: "portable", localMounts: [] };
   }
   const { network: _network, ...work } = options.request;
-  const primaryOnly = !!options.project || options.mounts.length > 0 || options.network === "direct";
+  const primaryOnly = !!options.project || options.mounts.length > 0 || options.inputs.length > 0 || options.network === "direct";
   const isolatedFleet = options.preset === "fleet" && !options.distributed && !primaryOnly;
-  const inputs = { ...work, ...(options.live && { live: true }), ...(options.outputs.length && { outputs: options.outputs }), ...(projectCache && { projectCache }), ...((isolatedFleet || options.stdin) && { stdin: !!options.stdin }), ...(options.span && { span: true }) };
-  const workload = createHash("sha256").update(JSON.stringify([options.project, inputs,
+  const invocation = { ...work, ...(options.live && { live: true }), ...(options.outputs.length && { outputs: options.outputs }), ...(options.inputs.length && { inputs: options.inputs.map(input => input.name) }), ...(projectCache && { projectCache }), ...((isolatedFleet || options.stdin) && { stdin: !!options.stdin }), ...(options.span && { span: true }) };
+  const workload = createHash("sha256").update(JSON.stringify([options.project, invocation,
     options.image, options.architecture, options.network])).digest("hex");
   let reason = options.target ? "Pinned to the requested provider." : options.span ? "Vitest files and cases split across ready native members."
     : options.distributed ? "Distributed execution requested for eligible child processes."
@@ -411,6 +423,7 @@ async function previewRun({ options, spec, members, memberNames, gitMounts, acce
     if ((await lstat(git).catch(() => undefined))?.isDirectory()) files.push({ source: git, at: "/workspace/.git", mode: "ro" });
   }
   for (const { host, guest } of gitMounts) files.push({ source: host, at: guest, mode: "ro" });
+  for (const { name, path } of options.inputs) files.push({ source: resolve(path), at: jobInputPath(name), mode: "ro" });
   const platform = options.architecture ? guestPlatform(options.architecture)
     : mode === "portable" || options.span ? "linux/arm64"
     : mode === "local" && (image || request.root || hostArchitecture === "arm64") ? guestPlatform(hostArchitecture) : undefined;
@@ -621,6 +634,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
     },
   };
 
+  let staged: StagedInputs | undefined;
   try {
     const status = await guest();
     const network = isolatedNetworkFailure(options.network, status !== 0, tail.bytes);
@@ -628,9 +642,16 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
     return status;
   } finally {
     if (reading) process.stdin.destroy();
+    // A fleet guest read its inputs through an export, which must be gone before the staged files are.
+    const kept = await staged?.discard(preset === "fleet");
+    if (kept) report(`fabric: kept ${kept} because its export could not be confirmed withdrawn.`);
   }
 
   async function guest() { try {
+    const { fabricHome } = await import("@fabric/provider/provider-identity");
+    const home = selected?.home ?? fabricHome();
+    if (options.inputs.length) staged = await (await import("./job-inputs.ts")).stageInputs(home, job.id, options.inputs, signal);
+    for (const { name, bytes, sha256 } of staged?.inputs ?? []) report(`fabric: input ${jobInputPath(name)} · ${bytes} bytes · sha256 ${sha256}`);
     const { id } = preset === "fleet" ? { id: undefined } : await (await import("@fabric/provider/provider-identity")).providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
@@ -640,11 +661,11 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
       const fleet = (staging?: Promise<ProjectCopy>) => runFleet(requested, reference, architecture, io, {
         ...(selected && { home: selected.home }), mounts, deadlineMs, ...(rootDeadline !== undefined && { rootDeadline }), target: selected?.id ?? options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, projectGit: gitMounts, stdin: !!options.stdin, job,
-        ...(previous && { vitest: { previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }) });
+        ...(previous && { vitest: { previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }),
+        ...(staged && { inputs: staged }) });
       if (access !== "copy") return await fleet();
       const { runOnCopy } = await import("./project-copy.ts");
-      const { fabricHome } = await import("@fabric/provider/provider-identity");
-      return await runOnCopy(selected?.home ?? fabricHome(), options.project!, options.outputs, job, report, signal, fleet);
+      return await runOnCopy(home, options.project!, options.outputs, job, report, signal, fleet);
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);
@@ -653,11 +674,12 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
     const imageReceipt = image && { reference: image.reference, identity: image.identity, platform: image.platform };
     job.update({ placement: hostname() });
     const { localNative, localWasm } = await import("./local.ts");
+    const readOnly = [...gitMounts, ...(staged ? [{ host: staged.directory, guest: jobInputsAt }] : [])];
     let native: Awaited<ReturnType<typeof localNative>> | undefined;
     if (preset === "local") {
       try {
         native = await localNative(await requestFor(guestPlatform(hostArchitecture)), io,
-          [...localMounts, ...gitMounts.map(({ host, guest }) => ({ host, guest, readOnly: true }))], image);
+          [...localMounts, ...readOnly.map(({ host, guest }) => ({ host, guest, readOnly: true }))], image);
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof Error && "stage" in error &&
@@ -674,7 +696,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
         report(`fabric: native-vm unavailable. ${error.reason}. Falling back to wasm (emulated).`);
       }
     }
-    const result = native ?? await localWasm(await requestFor("linux/arm64"), io, options.project, gitMounts);
+    const result = native ?? await localWasm(await requestFor("linux/arm64"), io, options.project, readOnly);
     signal.throwIfAborted();
     const { observed, timings, backend } = result;
     const exitCode = result.exitCode ?? (result.signalNumber == null ? undefined : 128 + result.signalNumber);
@@ -693,6 +715,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
       transfers: [],
       decided: { provider: "pinned", backend: preset === "portable" ? "pinned" : "provider-rule" },
       ...(native && "root" in native && { root: { ...native.root, ...(imageReceipt && { image: imageReceipt }) } }),
+      ...(staged && { inputs: staged.inputs }),
     });
     if (!receipt.ok) throw new Error(`Invalid local guest receipt at ${receipt.error.path}. ${receipt.error.message}`);
     const detail = receipt.value;
