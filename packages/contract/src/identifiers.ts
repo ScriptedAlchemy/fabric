@@ -2,6 +2,7 @@ import { fail, jsonParser, ok, stringAt } from "./validation.ts";
 import type {
   ExportName,
   ExportSnapshotId,
+  JobInputName,
   GuestArchitecture,
   JobId,
   ParseResult,
@@ -71,6 +72,10 @@ export const workspaceNameAt = brandedString<WorkspaceName>(
 export const exportNameAt = brandedString<ExportName>(
   "a safe export name of at most 64 characters",
   (value) => safeName.test(value),
+);
+export const jobInputNameAt = brandedString<JobInputName>(
+  "a file name of at most 255 letters, digits, dots, underscores or hyphens",
+  (value) => /^[A-Za-z0-9._-]{1,255}$/.test(value) && value !== "." && value !== "..",
 );
 export const exportSnapshotAt = brandedString<ExportSnapshotId>(
   "a lowercase version 4 UUID",
@@ -163,6 +168,10 @@ export function parseWorkspacePath(value: unknown): ParseResult<WorkspacePath> {
 
 export function parseExportName(value: unknown): ParseResult<ExportName> {
   return exportNameAt(value, "$");
+}
+
+export function parseJobInputName(value: unknown): ParseResult<JobInputName> {
+  return jobInputNameAt(value, "$");
 }
 
 export function parseExportSnapshot(value: unknown): ParseResult<ExportSnapshotId> {

@@ -475,3 +475,32 @@ test("fabric run --root refuses to fall back to wasm when the native VM is unava
   assert.match(result.stderr, /^fabric: --root needs the native-vm guest, which is unavailable here\. \S/m);
   assert.doesNotMatch(result.stderr, /Falling back/);
 });
+
+test("fabric run --input refuses a Span, a mount over its directory, a bad name and a missing file before any job", () => {
+  const home = mkdtempSync(join(tmpdir(), "fabric-cli-input-"));
+  try {
+    const file = join(home, "prompt.txt");
+    writeFileSync(file, "hello");
+    const run = (...args: string[]) => spawnSync(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...isolated, FABRIC_HOME: join(home, "state") } });
+    for (const [args, message] of [
+      [["--distributed", "--no-project", "--input", file, "--", "true"], /--input reaches one guest\. Remove --distributed or --span/],
+      [["--span", "--input", file, "--", "pnpm", "test"], /--input reaches one guest/],
+      [["--auto", "--input", file, "true"], /Use explicit placement with --mount, --input, --deadline or direct networking/],
+      [["--preset", "fleet", "--no-project", "--mount", "data:/fabric/inputs/extra", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
+      [["--preset", "fleet", "--no-project", "--mount", "data:/fabric", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
+      [["--no-project", "--input", `bad name=${file}`, "--", "true"], /--input cannot name a guest file "bad name"/],
+      [["--no-project", "--input", file, "--input", `PROMPT.TXT=${file}`, "--", "true"], /--input names PROMPT\.TXT twice/],
+      [["--no-project", "--input", join(home, "absent"), "--", "true"], /--input found no file at /],
+      [["--no-project", "--input", home, "--", "true"], /--input needs a file and .* is not one/],
+      [["--no-project", "--dry-run", "--input", join(home, "absent"), "--", "true"], /--input found no file at /],
+    ] as const) {
+      const result = run(...args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, message);
+    }
+    assert.deepEqual(readdirSync(home).sort(), ["prompt.txt"], "a refused run stages nothing and records no job");
+    assert.match(call("help", "run").stdout, /--input FILE hands the command a file of any size\. The guest reads it read-only at \/fabric\/inputs\/NAME/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

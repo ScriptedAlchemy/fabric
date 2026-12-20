@@ -375,7 +375,7 @@ test("project configuration is inert until prepare, and CLI resources override t
       assert.equal(fleet.stdout, "");
       assert.match(fleet.stderr, command.length > 1
         ? /Argument 2 of prepare in fabric\.ts is 65537 .*limit is 65536/ : /Executable path of prepare in fabric\.ts is 65537 /);
-      assert.doesNotMatch(fleet.stderr, /--stdin/);
+      assert.doesNotMatch(fleet.stderr, /--stdin|--input/);
     }
     assert.equal(cli("prepare", "--local", "npm").status, 0);
   }

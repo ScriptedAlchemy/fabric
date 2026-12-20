@@ -80,7 +80,7 @@ const usage = {
   on: `  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]`,
   run: `  fabric run [--dry-run [--check-providers] [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
-  fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
+  fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--input [NAME=]FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
   prepare: "  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL",
   dev: `  fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
   fabric dev [NAME] [--setup | --prepare] [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--fleet | --span | --on PROVIDER | --placement project] [--requires LIST] [--provider NAME]... [--image REF] [--idle-timeout DURATION] [-- COMMAND [ARG ...]]`,
@@ -151,7 +151,7 @@ const guides: Record<Command, string> = {
   on: "Match all terms, separated by commas or spaces. Use arm, x64, linux, native, wasm, host=linux or host=macos. Guests receive no project by default. --project DIR sends a private copy. Add --live to edit the original or --output PATH to keep a file after success. Use fabric run --on NAME to pin a provider.\nFor native macOS tools or CUDA, pass an approved --workspace NAME. Host commands have the provider user's permissions. CUDA checks Python 3 and the driver. With --image, Docker uses the provider's cached image and NVIDIA device 0.\nExamples\n  fabric on arm host=linux --cpus 4 -- uname -m\n  fabric on macos arm --workspace app -- xcodebuild -version\n  fabric on cuda --workspace train --image train:local -- python3 train.py",
 
   dev: "Use the current directory read-write, including hidden files. Linked Git worktrees get a private import. --setup saves the settings and prints the workspace path without starting a guest. --prepare runs the declared or inferred install before the shell or command. Pass --span for at least two members or --fleet for one. Use --provider twice or more to restrict a Span. Omit NAME to reuse a name derived from this directory. Detach with Ctrl-] and run the same command to reattach. --forward auto discovers shell listeners and prints local URLs. --forward PORT reserves a loopback port even while detached. --from-task uses pinned task settings without executing the task. --allow-dispatch lets guest programs run private checks of this workspace across the enrolled fleet via fabric on TERMS -- COMMAND. CUDA also requires --allow-cuda and --cuda-image for an approved host workspace and pinned image. Use --placement project alone to select providers from the project export in fabric.ts. Use fabric env stop NAME to release capacity.",
-  submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. The submitting machine must remain online.",
+  submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. A submitted job has no stdin, so pass files with --input. The submitting machine must remain online.",
   wait: "Wait for a submitted job by ID and return its exit status. Interrupting wait leaves the job running.",
   quiet: "Temporarily decline new jobs on this provider. Existing jobs continue. Example: fabric quiet 30m.",
   image: "Build a root tar from any container image with a JavaScript recipe and Docker, with no Dockerfile. fabric image build RECIPE.mjs --out tools.tar imports RECIPE.mjs, which runs as you, and nothing else imports it. Its default export is { from, platform?, inputs?, setup(image) }. from is any reference Docker pulls, such as ghcr.io/actions/actions-runner:latest. A GitHub-hosted VM label such as ubuntu-latest is not one. setup runs as root in a container with Docker's network: image.install(\"git\") uses the base's package manager, and image.exec([\"program\", \"arg\"], { user, cwd, env, stdin }) runs one explicit argv and fails on a non-zero status. inputs maps a name to a directory whose Git-tracked files are copied to /fabric/inputs/NAME during setup, and /fabric is removed before the save. The tar is written atomically, so a failed or cancelled build leaves nothing at --out, and --replace overwrites an existing file. Use it with fabric run --root tools.tar. The tar holds files only, so pass the --user and --cwd it prints. --json prints the path, SHA-256, size and the base image's configuration.",
@@ -187,8 +187,14 @@ Add --check-providers to sample fleet offers and runtime caps without reserving 
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
 
 Command input
-A single fleet guest accepts up to 65,536 UTF-16 code units per argument. For larger inputs, use a file
-or pass --stdin to stream data. This example counts the bytes in a local file.
+--input FILE hands the command a file of any size. The guest reads it read-only at /fabric/inputs/NAME, where NAME is
+the file's own name or the one given as --input NAME=FILE. Repeat --input for several files, up to 256.
+Fabric copies each input into FABRIC_HOME/staging, reports its byte count and SHA-256, records both in the receipt and
+removes the copy when the job ends. A fleet guest reads the copy through an export granted to its provider for that job.
+--distributed and --span take no --input. For a directory, or data reused across jobs, use fabric share --snapshot and --mount.
+A single fleet guest accepts up to 65,536 UTF-16 code units per argument. Pass anything larger with --input.
+  fabric run --preset fleet --no-project --input data.bin -- wc -c /fabric/inputs/data.bin
+--stdin streams data to a command that reads standard input. fabric submit has none.
   fabric run --preset fleet --no-project --stdin -- wc -c < data.bin
 
 Network

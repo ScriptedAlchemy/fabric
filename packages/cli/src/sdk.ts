@@ -59,6 +59,11 @@ export interface GuestCommandOptions extends CommandIO {
   memoryMiB?: number;
   cwd?: string;
   env?: Record<string, string>;
+  /**
+   * Files the command reads at /fabric/inputs/NAME, by guest name. A relative path is resolved against the project.
+   * A file has no size limit, and the receipt records its byte count and SHA-256.
+   */
+  inputs?: Readonly<Record<string, string>>;
   /** The command's user. With a root, it is looked up in the root's /etc/passwd. */
   user?: string;
   timeout?: string;
@@ -166,6 +171,7 @@ function runFlags(options: GuestCommandOptions, project: string) {
   return [...where, ...workspace, ...flags({ requires: options.requires?.join(","), network: options.network, image: options.image, root: options.root, cpus: options.cpus,
     "memory-mib": options.memoryMiB, cwd: options.cwd, user: options.user, timeout: options.timeout, deadline: options.deadline, platform: options.platform }),
     ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
+    ...Object.entries(options.inputs ?? {}).flatMap(([name, path]) => ["--input", `${name}=${resolve(project, path)}`]),
     ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--record-fd", String(recordFd), "--"];
 }
 

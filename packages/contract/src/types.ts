@@ -23,6 +23,7 @@ export type JobId = Brand<string, "JobId">;
 export type WorkspaceName = Brand<string, "WorkspaceName">;
 export type WorkspacePath = Brand<`/workspace/${string}`, "WorkspacePath">;
 export type ExportName = Brand<string, "ExportName">;
+export type JobInputName = Brand<string, "JobInputName">;
 export type ExportSnapshotId = Brand<string, "ExportSnapshotId">;
 export type ReleaseName = Brand<`fabric_${string}`, "ReleaseName">;
 /** An instruction set as Linux container platforms name it, such as amd64 or arm64. */
@@ -164,6 +165,13 @@ interface ReceiptCommon {
   readonly undelivered?: { readonly stdout: number; readonly stderr: number };
 }
 
+/** One file a job reads at /fabric/inputs/NAME. Its bytes travel apart from the job record. */
+export interface JobInput {
+  readonly name: JobInputName;
+  readonly bytes: number;
+  readonly sha256: Sha256;
+}
+
 export interface GuestReceipt extends ReceiptCommon {
   readonly kind: "guest";
   readonly commandNotFound?: true;
@@ -176,6 +184,8 @@ export interface GuestReceipt extends ReceiptCommon {
     readonly memoryMiB: number;
   };
   readonly mounts?: readonly Mount[];
+  /** The job's named inputs as its submitter staged them. The provider serves them on demand and does not hash them. */
+  readonly inputs?: readonly JobInput[];
   /** Actual file payload bytes transferred through this job's Fabric exports. */
   readonly filesystem?: GuestFilesystemPayload;
   /** Present when the provider rule preferred native-vm and ran the job in Wasm instead. */
