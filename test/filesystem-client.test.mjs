@@ -216,7 +216,7 @@ test("a filesystem transfers at most 1 MiB of raw data per operation and refuses
   }
 });
 
-test("read-ahead versions change on same-size rewrites with preserved mtime", async t => {
+test("read-ahead versions detect a ctime change when a rewrite preserves size and mtime", async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-filesystem-versions-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, "payload");
@@ -235,8 +235,11 @@ test("read-ahead versions change on same-size rewrites with preserved mtime", as
     assert.equal((await fs.getattr("/payload")).version, before.version);
     await file.read(0, 5);
     assert.equal((await file.getattr()).version, before.version, "reading does not change the data version");
-    await writeFile(path, "after");
-    await utimes(path, mtime, mtime);
+    const ctime = (await lstat(path)).ctimeMs;
+    do {
+      await writeFile(path, "after");
+      await utimes(path, mtime, mtime);
+    } while ((await lstat(path)).ctimeMs === ctime);
     const after = await file.getattr();
     assert.equal(after.ino, before.ino);
     assert.equal(after.size, before.size);
