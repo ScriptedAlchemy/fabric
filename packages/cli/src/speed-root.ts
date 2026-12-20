@@ -17,7 +17,7 @@ import { field } from "@fabric/contract/wire";
 import { detectRdma, startRootRdma } from "@fabric/guest/rdma";
 import { inspectRootArchive } from "@fabric/guest/root-image";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
-import { nodeAssetBase, nativeImageDir } from "./build-dir.ts";
+import { nativeAssetBase, nativeImageDir } from "./build-dir.ts";
 import { requestControl } from "./control-socket.ts";
 import { discoverMembership } from "./enrollment.ts";
 
@@ -49,7 +49,7 @@ export async function speedRootTransfer(target: ProviderAddress, sizeMiB: number
     if (!request.ok) throw new Error(request.error.message);
     const [{ client }, key] = await Promise.all([discoverMembership(home), providerIdentity(home)]);
     const grant = await client.grant(target.id, "guest-jobs", signal);
-    const helper = link && (await detectRdma(nodeAssetBase, signal)).helper;
+    const helper = link && (await detectRdma(nativeAssetBase, signal)).helper;
     if (link && !helper) return { reason: "needs RDMA: local root sender is unavailable" };
     const rdma: RdmaRootSource | undefined = link && helper ? {
       request: { links: [link] },

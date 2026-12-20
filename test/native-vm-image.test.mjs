@@ -12,7 +12,6 @@ import { gunzipSync } from "node:zlib";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { isNativeSetupInput, readNativeImage } from "../scripts/native-image-check.mjs";
-import { stageNativeSetup } from "../scripts/pack.mjs";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
 const checkout = fileURLToPath(new URL("../", import.meta.url));
@@ -146,9 +145,7 @@ test("an image built from the checkout matches its packaged sources", async t =>
   const image = join(scratch, "image");
   await mkdir(image);
   await writeFile(join(image, "manifest.json"), JSON.stringify({ architecture: "arm64", pageSize: 4096, sources }));
-  stageNativeSetup(join(scratch, "stage"));
   assert.ok(readNativeImage(image, recipe, "arm64"));
-  assert.ok(readNativeImage(image, join(scratch, "stage/setup/native/vm-image"), "arm64"));
 });
 
 test("the image recipe records the agent sources the packer ships", async () => {

@@ -35,6 +35,8 @@ test("the workspace bin uses the CLI bundle and default help is concise onboardi
     assert.match(result.stdout, /fabric run --dry-run COMMAND/);
     assert.match(result.stdout, /fabric run COMMAND/);
     assert.match(result.stdout, /fabric run COMMAND\s+mount this directory read-write at \/workspace/);
+    assert.match(result.stdout, /fabric run --preset fleet COMMAND.*private copy/);
+    assert.match(result.stdout, /fabric up +start a provider in this terminal/);
     assert.match(result.stdout, /fabric doctor/);
     assert.match(result.stdout, /fabric init --name alpha/);
     assert.match(result.stdout, /fabric add beta --name beta/);
@@ -68,7 +70,7 @@ test("fabric help COMMAND matches COMMAND --help and help all keeps the full ref
   assert.match(all.stdout, /fabric logs JOB\|last/);
   assert.match(all.stdout, /fabric run COMMAND mounts this project/);
   assert.match(all.stdout, /Networking defaults to isolated/);
-  for (const args of [["help", "typo"], ["help", "all", "extra"], ["typo"]]) {
+  for (const args of [["help", "typo"], ["help", "all", "extra"], ["help", "__proto__"], ["constructor", "-h"], ["typo"]]) {
     const error = call(...args);
     assert.equal(error.status, 2);
     assert.match(error.stderr, /fabric help all/);
@@ -89,9 +91,14 @@ test("each subcommand's help prints only its own usage and notes", () => {
       /--root needs a native VM in the local or fleet preset/, /a local native VM run is\nstopped after one hour/,
       /^--platform linux\/ARCH selects the image's platform/m, /^--mount EXPORT@SNAPSHOT:/m]],
     [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
+    [["on", "--help"], [/--project DIR sends a private copy/, /--live to edit the original/, /--output PATH/]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
     [["groups", "--help"], [/plan command in its own native fleet guest/, /paths relative to \/out/, /--workspace DIR/, /--json emits one report/]],
-    [["doctor", "-h"], []],
+    [["doctor", "-h"], [/optional dependencies/, /--preset portable --no-project/]],
+    [["init", "--help"], [/signed release/, /FABRIC_HOME\/service/, /fabric up/]],
+    [["add", "--help"], [/trusted SSH alias/, /same release/, /fabric status/]],
+    [["update", "--help"], [/40-character commit SHA/, /signed preview/, /global npm CLI/]],
+    [["fleet", "--help"], [/--providers beta,gamma/, /one at a time/, /busy provider/, /rolls back/]],
     [["open", "-h"], [/^fabric open serves/m, /--no-browser/]],
     [["share", "--help"], [/^fabric share exports DIR/m, /^--mode is rw/m, /--snapshot publishes a read-only copy/,
       /Keep the source unchanged until the snapshot ID is printed/, /--ttl sets how long each job has to bind a mount/]],
@@ -146,8 +153,9 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   assert.ok(usage.stderr.includes(speed));
   assert.equal(call("bench", "speed", "--size-mib", "0").status, 2);
   assert.match(help.stdout, /fabric bench browser and fabric bench mount write a schema-2 record/);
-  assert.match(help.stdout, /An installed CLI runs portable, fleet, and the Wasm arm of local/);
-  assert.match(help.stdout, /The local native arm needs\s+a Linux image and, on macOS, a separately built helper/);
+  assert.match(help.stdout, /npm selects the matching platform package/);
+  assert.match(help.stdout, /Apple Silicon and Linux ARM64 and x64/);
+  assert.match(help.stdout, /Linux needs QEMU and KVM/);
   assert.match(help.stdout, /Browser and mount find the checkout build or installed remote automatically/);
   assert.match(help.stdout, /Use the checkout CLI for mount --across\. Workspace --local-providers needs checkout fixtures/);
   assert.match(help.stdout, /Workspace --workspace works from an installed CLI when each provider serves a checkout\s+with the benchmark fixtures and dependencies/);

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { nativeImageDirectory } from "@fabric/guest/native-image";
@@ -23,7 +24,7 @@ const base = installed ? process.cwd() : checkoutRoot;
 
 export const mainModule = join(packageRoot, "dist/cli/main.mjs");
 
-export const nativeImageArch = process.arch === "x64" ? "x86_64" : process.arch;
+export const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
 
 /** The remotes and browser page: a checkout's dist, or remote/ in an installed CLI. */
 export const buildDir = process.env.UNKERNEL_BUILD_DIR
@@ -33,6 +34,27 @@ export const buildDir = process.env.UNKERNEL_BUILD_DIR
 export const nodeBuildDir = join(buildDir, "node");
 export const nodeAssetBase = pathToFileURL(nodeBuildDir + sep);
 
+function installedPlatformDirectory() {
+  if (!installed || process.env.UNKERNEL_BUILD_DIR) return;
+  const name = `@fabric/native-${process.platform}-${process.arch}`;
+  let manifest: string;
+  try {
+    manifest = createRequire(import.meta.url).resolve(`${name}/package.json`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "MODULE_NOT_FOUND") return;
+    throw error;
+  }
+  const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+  if (pkg.name !== name || pkg.version !== version) {
+    throw new Error(`Expected ${name} version ${version}, found ${pkg.name} ${pkg.version}. Reinstall @fabric/cli with optional dependencies enabled.`);
+  }
+  return dirname(manifest);
+}
+
+export const nativePackageDir = installedPlatformDirectory();
+export const nativeAssetBase = pathToFileURL((nativePackageDir ?? nodeBuildDir) + sep);
+export const bazelDir = join(nativePackageDir ?? buildDir, "bazel");
+
 /** The Node Federation manifest for the checkout or installed CLI. */
 export function manifestUrl(): URL {
   return pathToFileURL(join(nodeBuildDir, "mf-manifest.json"));
@@ -41,16 +63,11 @@ export function manifestUrl(): URL {
 /** Where benchmark records go by default: the checkout's results, or the working directory of an installed CLI. */
 export const resultsDir = installed ? process.cwd() : resolve(base, "demos/cluster/results");
 
-const packagedImage = join(packageRoot, "setup/build/native-vm/arm64");
-export const bundledMac = installed && process.platform === "darwin" && process.arch === "arm64"
-  && existsSync(join(packagedImage, "manifest.json"));
-export const nativeImageDir = bundledMac && process.env.FABRIC_NATIVE_IMAGE_DIR === undefined
-  ? packagedImage : nativeImageDirectory(base);
-export const nativeOptions = { assetBase: nodeAssetBase, imageDir: nativeImageDir, checkoutHints: !installed };
+export const nativeImageDir = nativePackageDir && process.env.FABRIC_NATIVE_IMAGE_DIR === undefined
+  ? nativeImageDirectory(nativePackageDir, undefined, "native-vm") : nativeImageDirectory(base);
+export const nativeOptions = { assetBase: nativeAssetBase, imageDir: nativeImageDir, checkoutHints: !installed };
 
 /** What `fabric bench local|portable` runs and where it writes, for a checkout or an installed CLI. */
-export const benchLocations = { nodeDir: pathToFileURL(`${nodeBuildDir}/`), nativeImageDir, resultsDir };
-
-export const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
+export const benchLocations = { nodeDir: pathToFileURL(`${nodeBuildDir}/`), nativeAssetBase, nativeImageDir, resultsDir };
 
 export const location = `Fabric ${version} from the ${installed ? `installed package at ${packageRoot}` : `checkout at ${base}`}`;

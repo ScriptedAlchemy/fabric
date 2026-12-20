@@ -2,12 +2,14 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
-import { buildDir, mainModule, version } from "./build-dir.ts";
+import { bazelDir as directory, mainModule, version } from "./build-dir.ts";
 
 export async function serveBazel(args: string[], signal: AbortSignal): Promise<number> {
-  const directory = join(buildDir, "bazel");
   const key = process.platform + "-" + process.arch;
-  const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return "{}";
+  }));
   const binary = join(directory, key);
   if (!manifest[key]) throw new Error("No Bazel helper for " + key);
   if (createHash("sha256").update(await readFile(binary)).digest("hex") !== manifest[key]) {

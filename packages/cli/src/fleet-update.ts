@@ -11,9 +11,8 @@ import type { ProviderUpdateRequest, ProviderUpdateState } from "@fabric/contrac
 import { PeerSessions } from "@fabric/peer";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { discoverMembership } from "./enrollment.ts";
-import { duration, UsageError } from "./usage.ts";
+import { duration, fleetUpdateUsage, UsageError } from "./usage.ts";
 
-export const fleetUpdateUsage = "fabric fleet update COMMIT [--providers NAME,...] [--deadline DURATION]";
 /** How long a provider may take to swap, restart, verify and, if needed, roll back after it drains. */
 const settleMs = 10 * 60_000;
 const pollMs = 1_000;

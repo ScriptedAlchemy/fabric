@@ -30,7 +30,7 @@ Use Node.js 24.20 or newer. Follow [Build from source](../reference.md#build-fro
 export PATH="/path/to/checkout/node_modules/.bin:$PATH"
 ```
 
-With a [Fabric canary](../setup.md#install-a-pkgprnew-canary) installed globally, `fabric` is already on the `PATH`. Installed in one project, use `npx fabric`. Two machines also need [an enrollment](providers.md#enroll-a-second-machine), and every terminal on a machine exports that machine's `FABRIC_HOME`.
+With a global [Fabric install](../setup.md#install-a-pkgprnew-canary), use `fabric up` for a foreground provider. For a per-user service, run `fabric init` from a signed full preview. It creates a [managed installation](../setup.md#managed-installation) automatically. In one project, use `npx fabric`. Two machines also need [an enrollment](providers.md#enroll-a-second-machine), and every terminal on a machine exports that machine's `FABRIC_HOME`.
 
 | A host needs | For | Without it |
 | --- | --- | --- |
@@ -38,8 +38,8 @@ With a [Fabric canary](../setup.md#install-a-pkgprnew-canary) installed globally
 | util-linux `flock` and `/proc/self/fd`, on Linux | Locking provider startup in `FABRIC_HOME` | The provider stops with `The Fabric control listener needs flock from util-linux` |
 | QEMU, util-linux `setpriv` and read and write access to `/dev/kvm`, on Linux | Native guests | `fabric doctor` reports `native-vm` unavailable and names the reason |
 | `fallocate` and `mkfs.ext4`, on Linux | Each native guest's [work disk](../reference.md#work-disks) | Native jobs are refused, and the message names util-linux and e2fsprogs |
-| Apple Silicon, macOS 13 or later, Xcode Command Line Tools and Go 1.26 or later for `npm run build` or a [`--native` install](../setup.md#enable-native-project-images) | Native guests through Apple Virtualization | Guests run in Wasm |
-| Linux ARM64, the libibverbs and librdmacm development files, `npm run build` and an active RoCEv2 interface | RoCEv2 root staging and peer file frames | Fabric uses pinned TLS |
+| Apple Silicon, macOS 13 or later and the [signed helper and image](../setup.md#enable-native-project-images) | Native guests through Apple Virtualization | Guests run in Wasm |
+| Linux ARM64, the [RoCEv2 helper and peer addon](../../RELEASING.md#optional-rocev2-transport), their runtime libraries and an active RoCEv2 interface | RoCEv2 root staging and peer file frames | Fabric uses pinned TLS |
 
 Keep `FABRIC_HOME` on a local disk, readable by its owner only. The default is `~/.fabric`.
 

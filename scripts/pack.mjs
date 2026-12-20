@@ -3,13 +3,8 @@
 // The checkout runs every package from its TypeScript source, and Node strips
 // types only outside node_modules. So each tarball is staged from the compiled
 // dist/src of `npm run build`, with its exports rewritten to JavaScript.
-// @fabric/cli also carries its command bundle, the native setup tree in setup/,
-// the Node remote and its Wasm kernels from dist/node in remote/node, and the
-// browser page and web remote in remote/client and remote/web. The workspace
-// package.json files stay private, so `npm publish` from a workspace directory
-// refuses to run.
 //
-//   node scripts/pack.mjs [out directory] [--packages application,client]
+//   node scripts/pack.mjs [out directory] [--packages application,client | --preview]
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIPv6 } from "node:net";
@@ -20,9 +15,8 @@ import { gunzipSync } from "node:zlib";
 import AdmZip from "adm-zip";
 import { federationDirectory } from "./federation-inputs.mjs";
 
-import { stageMacAssets } from "./mac-assets.mjs";
-import { isNativeSetupInput } from "./native-image-check.mjs";
-import { root, published, selectedPackages } from "./package-scope.mjs";
+import { stageNativePackage } from "./native-assets.mjs";
+import { nativePackageName, nativePlatforms, root, published, selectedPackages } from "./package-scope.mjs";
 
 const source = /^\.\/src\/(.*)\.ts$/;
 
@@ -62,6 +56,11 @@ export function publishedManifest(manifest, extraFiles = [], options = {}) {
     if (rest.dependencies) {
       rest.dependencies = Object.fromEntries(Object.entries(rest.dependencies).map(([name, spec]) =>
         [name, name.startsWith("@fabric/") ? release.dependency(name) : spec]));
+    }
+    // npm reads each platform package's os and cpu and installs the one that matches the host.
+    if (rest.name === "@fabric/cli") {
+      rest.optionalDependencies = Object.fromEntries(Object.keys(nativePlatforms).map(nativePackageName)
+        .map(name => [name, release.dependency(name)]));
     }
   }
   return {
@@ -111,36 +110,6 @@ function requireFile(path, action) {
   if (!existsSync(path)) throw new Error(`Missing ${relative(root, path)}. ${action}`);
 }
 
-// The installed CLI builds native guests without a source checkout. Ship every
-// input the image recipe, its freshness check and the host helper build read.
-const nativeSetupScripts = [
-  "build-native-vm-image.sh",
-  "build-native-vm-images.mjs",
-  "build-native.mjs",
-  "native-image-check.mjs",
-  "build-span.mjs",
-  "federation-inputs.mjs",
-];
-const nativeSetupTrees = ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"];
-/** Stage the native build scripts and source trees under `stage/setup`. */
-export function stageNativeSetup(stage, sourceRoot = root) {
-  for (const script of nativeSetupScripts) {
-    const from = join(sourceRoot, "scripts", script);
-    requireFile(from, "The checkout is missing a native setup script.");
-    const to = join(stage, "setup/scripts", script);
-    mkdirSync(dirname(to), { recursive: true });
-    cpSync(from, to);
-  }
-  for (const tree of nativeSetupTrees) {
-    const from = join(sourceRoot, tree);
-    requireFile(from, "The checkout is missing a native setup tree.");
-    cpSync(from, join(stage, "setup", tree), {
-      recursive: true,
-      filter: path => isNativeSetupInput(relative(from, path).replaceAll("\\", "/")),
-    });
-  }
-}
-
 const guestAddresses = new Set([
   "10.0.2.0", "10.0.2.2", "10.0.2.3", "10.0.2.15",
   "100.64.0.0", "100.64.0.1", "100.100.100.100",
@@ -159,7 +128,7 @@ function decode(path, read) {
 function checkPayload(path, bytes, depth = 0, filename = path) {
   let text = filename + "\n" + bytes.toString("latin1");
   // Debian BusyBox embeds udhcpd's default lease range even when the applet is idle.
-  if (path === "setup/build/native-vm/arm64/initramfs.cpio.gz!payload") {
+  if (/^native-vm\/[\w-]+\/initramfs\.cpio\.gz!payload$/.test(path)) {
     text = text.replace("\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00", "\x00");
   }
   const guestDocs = path === "node_modules/unkernel/README.md";
@@ -212,7 +181,7 @@ export function checkPackagePaths(stage) {
  * Stage and pack every published package into `out`.
  * Returns one entry per tarball: name, path, packed size, and each file with its size.
  */
-export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview, macAssets } = {}) {
+export function packPackages(out, { buildDir = federationDirectory, packages: requested = published, preview, nativeAssets } = {}) {
   const packages = selectedPackages(requested);
   const plans = packages.map(name => {
     const directory = join(root, "packages", name);
@@ -226,8 +195,24 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
   }
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
+  const pack = (stage, manifest) => {
+    writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+    checkPackagePaths(stage);
+    const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", resolve(out)], {
+      // npm packs bundled dependencies only when it runs inside the package.
+      cwd: stage, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
+    }));
+    return {
+      name: result.name,
+      path: resolve(out, result.filename),
+      size: result.size,
+      unpackedSize: result.unpackedSize,
+      files: result.files.map(({ path, size }) => ({ path, size })),
+      manifest,
+    };
+  };
   try {
-    return plans.map(({ name, directory, manifest }) => {
+    const tarballs = plans.map(({ name, directory, manifest }) => {
       const compiledDir = join(directory, "dist/src");
       const stage = join(staging, name);
       copyCompiled(join(directory, "src"), compiledDir, join(stage, "dist/src"));
@@ -247,15 +232,10 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         cpSync(join(directory, cliBundle), join(stage, cliBundle));
         cpSync(join(directory, "install.sh"), join(stage, "install.sh"));
         manifest.files.push(cliBundle, "install.sh");
-        stageNativeSetup(stage);
-        manifest.files.push("setup");
-        // Never copy a local developer's native binaries.
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",
         });
-        if (macAssets) stageMacAssets(stage, macAssets);
-        cpSync(join(buildDir, "bazel"), join(stage, "remote/bazel"), { recursive: true });
         cpSync(join(buildDir, "span"), join(stage, "remote/span"), { recursive: true });
         // The kernels' licences and source pointer travel with them.
         for (const notice of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) {
@@ -280,21 +260,16 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         bundleUnkernel(stage);
         manifest.bundleDependencies = ["unkernel"];
       }
-      writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
-      checkPackagePaths(stage);
-      const [result] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", resolve(out)], {
-        // npm packs bundled dependencies only when it runs inside the package.
-        cwd: stage, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
-      }));
-      return {
-        name: result.name,
-        path: resolve(out, result.filename),
-        size: result.size,
-        unpackedSize: result.unpackedSize,
-        files: result.files.map(({ path, size }) => ({ path, size })),
-        manifest,
-      };
+      return pack(stage, manifest);
     });
+    if (!packages.includes("cli")) return tarballs;
+    const { version } = tarballs.at(-1).manifest;
+    const visibility = preview && distribution({ preview }).private ? { private: true } : { publishConfig: { access: "public" } };
+    return [...tarballs, ...Object.keys(nativePlatforms).map(key => {
+      const stage = join(staging, `native-${key}`);
+      mkdirSync(stage);
+      return pack(stage, { ...stageNativePackage(stage, key, { buildDir, assets: nativeAssets }), version, ...visibility });
+    })];
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
@@ -305,11 +280,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const out = resolve(args[0] && !args[0].startsWith("--") ? args.shift() : join(root, "release"));
   let packages;
   let preview;
+  const nativeAssets = process.env.FABRIC_NATIVE_ASSETS;
   if (args.length === 1 && args[0] === "--preview") {
+    if (!nativeAssets) throw new Error("A published preview needs FABRIC_NATIVE_ASSETS with every platform's helpers and guest images");
     preview = { repository: process.env.GITHUB_REPOSITORY, sha: process.env.GITHUB_SHA };
   } else if (args.length) {
     if (args.length !== 2 || args[0] !== "--packages" || !args[1]) throw new TypeError("Usage: node scripts/pack.mjs [out directory] [--packages application,client | --preview]");
     packages = args[1].split(",");
   }
-  for (const tarball of packPackages(out, { packages, preview, macAssets: process.env.FABRIC_MAC_ASSETS })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
+  for (const tarball of packPackages(out, { packages, preview, nativeAssets })) console.log(`${relative(process.cwd(), tarball.path)} ${tarball.size} bytes, ${tarball.files.length} files`);
 }

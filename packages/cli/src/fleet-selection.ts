@@ -1,10 +1,12 @@
 import { stat } from "node:fs/promises";
+import { providerIdentity } from "@fabric/client/discovery-registry";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import type { GuestArchitecture, ProviderView, ReadyProviderView } from "@fabric/contract";
-import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import { frameTimeMs } from "@fabric/contract/transports";
 import { discoverMembership } from "./enrollment.ts";
+import { fleetSources } from "./fleet-config.ts";
 import type { FleetSource } from "./fleet-config.ts";
+import { hasRootCapacity } from "./placement.ts";
 import { median } from "./job-summary.ts";
 import type { Job } from "./jobs.ts";
 import type { GuestSize } from "./local.ts";
@@ -21,13 +23,11 @@ export interface FleetMember {
   route?: { origin: string; responseMs: number; mbps: number | null };
 }
 
-const identity = (view: ProviderView) => view.state === "ready" ? view.capabilities : view;
-
 export function uniqueMembers(pools: readonly FleetMember[][]) {
   const selected = new Map<string, FleetMember>();
   for (const pool of pools) {
     for (const member of pool) {
-      const { id } = identity(member.view);
+      const { id } = providerIdentity(member.view);
       const seen = selected.get(id);
       if (!seen || (seen.view.state !== "ready" && member.view.state === "ready")) selected.set(id, member);
     }
@@ -51,7 +51,7 @@ export async function fleetMembers(sources: readonly FleetSource[], discover: (h
       const { registry, enrollment, refreshMs } = membership;
       const members: FleetMember[] = [];
       for (const view of registry.list()) {
-        const { id } = identity(view);
+        const { id } = providerIdentity(view);
         if (providers && !providers.has(id)) continue;
         const route = registry.route(id);
         members.push({ home, fabric: enrollment.fabricName, refreshMs, view, ...(route && { route }) });
@@ -64,6 +64,11 @@ export async function fleetMembers(sources: readonly FleetSource[], discover: (h
     }
   }));
   return { providers: uniqueMembers(pools), warnings, memberships };
+}
+
+export async function configuredFleet(home: string, discover?: (home: string) => Promise<Membership>) {
+  const sources = await fleetSources(home);
+  if (sources.length > 1) return fleetMembers(sources, discover);
 }
 
 interface Selection {
@@ -103,12 +108,8 @@ export function chooseFleet(members: readonly FleetMember[], primary: string, jo
     const { capabilities, offer } = view;
     if (job.needs && !matchesRequirements(job.needs, capabilities)) return [];
     const backend = job.native ? "native-vm" : job.needs?.backend;
-    const memory = job.size.memoryMiB ?? Math.min(capabilities.limits.maxGuestMemoryMiB, 2048);
-    if (job.native && (!offer.roots || memory < nativeVmMinimumMiB || (job.size.memoryMiB !== undefined && memory > offer.freeMemoryMiB))) return [];
-    if (capabilities.nativeAdmissionRefusal && backend !== "wasm" && memory >= nativeVmMinimumMiB &&
-        capabilities.backends.some(b => b.kind === "native-vm")) return [];
-    const fit = placeFleetJob({ isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],
-      ...job.size, ...(backend && { backend }), ...(job.architecture && { architecture: job.architecture }) }, [view]);
+    if (job.native && !hasRootCapacity(view, job.size)) return [];
+    const fit = placeFleetJob({ where: { kind: "any" }, ...job.size, backend, architecture: job.architecture }, [view]);
     if (!fit) return [];
     const busy = (offer.hostCpuPercent ?? 50) / 100;
     const minimumHostCores = Math.max(offer.freeCores, capabilities.limits.cores);

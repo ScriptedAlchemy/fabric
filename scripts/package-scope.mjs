@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { published } from "../packages/cli/src/release-packages.ts";
+export { nativePackageName, nativePlatforms, published, publishedNames } from "../packages/cli/src/release-packages.ts";
 
 export const root = fileURLToPath(new URL("../", import.meta.url));
-// Dependency order: each package depends only on packages before it.
-export const published = ["contract", "guest", "peer", "client", "application", "provider", "bench", "cli"];
 
 /** Include the selected workspaces and their transitive workspace dependencies. */
 export function selectedPackages(requested = published) {

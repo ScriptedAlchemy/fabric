@@ -37,28 +37,18 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.ok(paths.has(bin));
   for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
     "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md",
-    "remote/bazel/manifest.json", "remote/bazel/darwin-arm64", "remote/bazel/darwin-x64", "remote/bazel/linux-arm64", "remote/bazel/linux-x64",
     "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json"]) {
     assert.ok(paths.has(file), file);
   }
-  assert.ok(![...paths].some(path => path.startsWith("remote/node/native/")), "local packs exclude the build host helper");
-  for (const file of [
-    "scripts/build-native-vm-image.sh", "scripts/build-native.mjs", "scripts/native-image-check.mjs",
-    "native/vz/unkernel-vz.swift", "native/vz/unkernel-vz.entitlements", "native/vm-image/Dockerfile",
-    "native/vz/network/go.mod", "native/vz/network/go.sum", "native/vz/network/main.go",
-    "native/vz/network/network.go", "native/vz/network/dns.go", "native/vz/network/udp_dns.go", "native/vz/network/relay.go",
-    "native/vm-image/archive.go", "native/vm-image/agent/main.go", "native/vm-image/agent/network.go",
-    "native/vm-image/agent/port_linux.go", "native/vm-image/agent/workspace_changes.go",
-    "native/vm-image/agent/go.mod", "native/vm-image/agent/go.sum",
-    "native/vm-image/kernel.config", "native/vm-image/kernel.arm64.config",
-    "native/vm-image/kernel.arm64-64k.config", "native/vm-image/kernel.amd64.config",
-    "native/vm-image/patches/9p-keep-direct-append-separate-from-writeback.patch",
-  ]) assert.ok(paths.has(`setup/${file}`), `Missing native setup input: ${file}`);
-  const setupPaths = [...paths].filter(path => path.startsWith("setup/"));
-  assert.deepEqual(setupPaths.filter(path => path.endsWith("_test.go")), [], "native setup ships no Go tests");
-  assert.deepEqual(setupPaths.filter(path => /(?:^|\/)build\//.test(path.slice("setup/".length))), [], "native setup ships no build output");
-  assert.deepEqual(setupPaths.filter(path => /\/test(?:data)?\//.test(path) || /\.(?:a|bin|o|node)$/.test(path)), [], "native setup ships no test or build artifacts");
-  assert.ok(![...paths].some(path => path.startsWith("setup/build/")));
+  assert.deepEqual([...paths].filter(path => /^(?:setup|remote\/bazel|remote\/node\/native)\//.test(path)), []);
+  assert.equal(cli.manifest.optionalDependencies, undefined, "a local tarball set has no registry to resolve other platforms from");
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];
+  assert.deepEqual(tarballs.map(tarball => tarball.name).filter(name => name.startsWith("@fabric/native-")), platforms.map(key => "@fabric/native-" + key));
+  for (const key of platforms) {
+    const { manifest, files } = tarballs.find(tarball => tarball.name === "@fabric/native-" + key);
+    assert.deepEqual([manifest.os, manifest.cpu, manifest.version], [[key.split("-")[0]], [key.split("-")[1]], cli.manifest.version]);
+    assert.deepEqual(files.map(file => file.path).sort(), [`bazel/${key}`, "bazel/manifest.json", "package.json"], key);
+  }
   for (const file of ["remote/client/index.html", "remote/client/disk-worker.js", "remote/web/mf-manifest.json", "remote/web/remoteEntry.js"]) {
     assert.ok(paths.has(file), file);
   }
@@ -166,10 +156,17 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(doctor.status, 0, doctor.stderr + doctor.stdout);
   assert.match(doctor.stdout, /from the installed package at .*node_modules\/@fabric\/cli\n/);
   assert.match(doctor.stdout, /wasm \(emulated\) ready\. Kernel SHA-256 [0-9a-f]{64}\n/);
-  assert.match(doctor.stdout, /native-vm needs .*a Linux image, which this package does not ship\./);
+  assert.match(doctor.stdout, new RegExp(`@fabric/native-${process.platform}-${process.arch} has no guest image, so native-vm is unavailable\\.`));
   assert.doesNotMatch(doctor.stdout, /^native-vm \(native\) unavailable\..*scripts\/build-(?:native\.mjs|native-vm-image\.sh)/m);
 
-  // The installed CLI finds its remote beside the package, so a guest runs from an empty working directory.
+  const nativeManifest = join(modules, `@fabric/native-${process.platform}-${process.arch}/package.json`);
+  const originalManifest = readFileSync(nativeManifest, "utf8");
+  writeFileSync(nativeManifest, JSON.stringify({ ...JSON.parse(originalManifest), version: "0.0.0-stale" }));
+  const stale = call("doctor");
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stderr, /Expected @fabric\/native-.* version .*found .*0\.0\.0-stale/);
+  writeFileSync(nativeManifest, originalManifest);
+
   const empty = join(directory, "empty");
   mkdirSync(empty);
   const portable = spawnSync(process.execPath, [main, "run", "--preset", "portable", "--no-project", "--", "uname", "-sm"], {

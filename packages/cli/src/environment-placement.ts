@@ -1,17 +1,15 @@
 import { placeFleetJob } from "@fabric/client/provider-pool";
-import type { GuestJob, GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
+import type { GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { EnvironmentConfig } from "./environment-store.ts";
 import { matchesRequirements, requirements } from "./requirements.ts";
+import { runsNativeSpan } from "./placement.ts";
 import { namedReadyProvider } from "./provider-names.ts";
 
 export function placeEnvironment(record: EnvironmentConfig & { name: string }, views: readonly ProviderView[], root?: GuestRoot) {
   const backend = record.image ? "native-vm" : record.backend;
   const needs = record.requires && requirements(record.requires);
-  const job: GuestJob = { isolation: "guest", where: { kind: "any" }, command: "/bin/sh", args: [],
-    ...(backend && { backend }), ...(record.cpus !== undefined && { cpus: record.cpus }),
-    ...(record.memoryMiB !== undefined && { memoryMiB: record.memoryMiB }),
-    ...(record.network && { network: record.network }), ...(root && { root }) };
+  const job = { where: { kind: "any" as const }, backend, cpus: record.cpus, memoryMiB: record.memoryMiB, network: record.network, root };
   const ready = views.filter(view => view.state === "ready");
   const span = record.placement === "span";
   const names = span ? record.members ?? [] : [];
@@ -22,17 +20,17 @@ export function placeEnvironment(record: EnvironmentConfig & { name: string }, v
 
   const sharedMemory = (members: readonly ReadyProviderView[]) =>
     record.memoryMiB ?? members.reduce((memory, view) => Math.min(memory, view.capabilities.limits.maxGuestMemoryMiB), 2048);
-  const eligible = (job: GuestJob, view: ReadyProviderView) => {
+  const eligible = (request: typeof job, view: ReadyProviderView) => {
     const { capabilities, offer } = view;
     if (needs && !matchesRequirements(needs, capabilities)) return;
-    const native = capabilities.architecture === "arm64" && capabilities.backends.some(backend => backend.kind === "native-vm");
-    const memoryMiB = job.memoryMiB ?? Math.min(2048, capabilities.limits.maxGuestMemoryMiB);
+    const native = runsNativeSpan(capabilities);
+    const memoryMiB = request.memoryMiB ?? Math.min(2048, capabilities.limits.maxGuestMemoryMiB);
     if (backend === "native-vm" && (!native || memoryMiB < nativeVmMinimumMiB || (record.image && !offer.roots))) return;
     if (backend !== "wasm" && native && memoryMiB >= nativeVmMinimumMiB && capabilities.nativeAdmissionRefusal) return;
     // Span uses Wasm on hosts where its ARM64 native agent cannot run.
     const candidate = native ? view : { ...view, capabilities: { ...capabilities,
       backends: capabilities.backends.filter(backend => backend.kind !== "native-vm") } };
-    return placeFleetJob(job, [candidate])?.view;
+    return placeFleetJob(request, [candidate])?.view;
   };
 
   const initial = names.length ? { ...job, memoryMiB: sharedMemory(requested) } : job;

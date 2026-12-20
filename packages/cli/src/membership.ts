@@ -29,7 +29,7 @@ import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesI
 import type { LinkInterface, MeasuredTransport } from "@fabric/contract/transports";
 import { announceProvider } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
-import { ProviderRegistry } from "@fabric/client/discovery-registry";
+import { ProviderRegistry, providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFilesystemPayloadAccumulator, filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
@@ -48,7 +48,7 @@ import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdm
 import { DiskBackingError } from "@fabric/guest/disk-backing";
 import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
-import { nativeOptions, nodeAssetBase, nodeBuildDir, version } from "./build-dir.ts";
+import { nativeOptions, nativeAssetBase, nodeBuildDir, version } from "./build-dir.ts";
 import { listenControl } from "./control-socket.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
@@ -309,7 +309,7 @@ async function launch({ command, args, home }: Launch) {
       prepareWasm(),
       readFile(join(nodeBuildDir, "mf-manifest.json")),
       checkNative(),
-      detectRdma(nodeAssetBase, stop.signal),
+      detectRdma(nativeAssetBase, stop.signal),
       nativePeer(stop.signal),
     ]);
     const workDisks = !native.available ? undefined : await openWorkDisks(join(home, "work-disks"), {
@@ -570,13 +570,12 @@ async function launch({ command, args, home }: Launch) {
 
 /** The rows fabric ls prints. */
 export function providerRows(registry: ProviderRegistry) {
-  return listingRows(registry.list());
+  return registry.list().map(providerRow);
 }
 
-function listingRows(views: readonly ProviderView[]) {
-  return views.map(view => view.state === "ready"
-    ? { name: view.capabilities.name, state: "ready", id: view.capabilities.id, backends: view.capabilities.backends.map(backend => backend.kind) }
-    : { name: view.name, state: "unreachable", id: view.id, backends: [] });
+function providerRow(view: ProviderView) {
+  const backends = view.state === "ready" ? view.capabilities.backends.map(backend => backend.kind) : [];
+  return { ...providerNameAndId(view), state: view.state, backends };
 }
 
 export function describeTransportLink(address: string, { mbps, roce }: Pick<LinkInterface, "mbps" | "roce">) {
@@ -607,7 +606,7 @@ export function describeRoute(route: MeasuredTransport, routes: readonly Measure
  * fabric status lists, each once.
  */
 export async function providerListing(home: string, discover: (home: string) => Promise<Membership>) {
-  const { configuredFleet } = await import("./status.ts");
+  const { configuredFleet } = await import("./fleet-selection.ts");
   const fleet = await configuredFleet(home, discover);
   if (!fleet) {
     const membership = await discover(home);
@@ -656,11 +655,11 @@ export async function membershipCommand(command: string, args: string[]) {
   } else if (command === "ls" || command === "route") {
     if (command === "ls" && args.length) throw new Error("fabric ls takes no arguments");
     if (command === "route" && args.length !== 1) throw new Error("Use fabric route PROVIDER");
-    const { helper } = await detectRdma(nodeAssetBase);
+    const { helper } = await detectRdma(nativeAssetBase);
     const probe = probeTransports(helper, defaultMemoryFloorMiB());
     const { entries, warnings } = await providerListing(home, from => discoverMembership(from, probe));
     for (const warning of warnings) process.stderr.write(`fabric: ${warning}\n`);
-    const rows = entries.map(entry => ({ ...listingRows([entry.view])[0]!, ...entry }));
+    const rows = entries.map(entry => ({ ...providerRow(entry.view), ...entry }));
     if (command === "route") {
       const matches = rows.filter(row => row.id === args[0] || row.name === args[0]);
       if (matches.length !== 1 || !matches[0]?.id) throw new Error("Use a unique enrolled provider name or ID from fabric ls");

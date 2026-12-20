@@ -2,7 +2,7 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
@@ -10,7 +10,6 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { MemberStore } from "@fabric/provider/membership-store";
-import { nativeSourceDigest } from "../../../scripts/native-image-check.mjs";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { availableForPairing, browseNearby, nearbyHost, pairingProof, verifyPairing } from "../src/setup-discovery.ts";
 import { addHost, receivePairing, releaseArchives, setupCommand, setupProvider } from "../src/setup.ts";
@@ -196,27 +195,9 @@ if (args[0] === "install-service") {
     run: async (_, [action]) => ({ code: action === "print" ? 113 : 0, stdout: "", stderr: "" }),
   });
 }
-console.log(JSON.stringify(args));
-if (args[0] === "doctor" && process.env.FABRIC_NATIVE_IMAGE_DIR) console.log("native-vm (native) ready via fixture");`);
-      if (options.setup) {
-        const setup = join(directory, "setup");
-        await mkdir(join(setup, "scripts"), { recursive: true });
-        await writeFile(join(setup, "scripts", "build-native-vm-image.sh"), options.setupFails
-          ? `#!/bin/sh\necho "docker: command not found" >&2\nexit 4\n`
-          : `#!/bin/sh
-set -eu
-if [ -n "\${FABRIC_NATIVE_TEST_LOG:-}" ]; then printf '%s\\n' "$0" >> "$FABRIC_NATIVE_TEST_LOG"; fi
-mkdir -p "$NATIVE_VM_IMAGE_DIR"
-printf '{"variant":"%s"}\\n' "$1" > "$NATIVE_VM_IMAGE_DIR/manifest.json"
-`, { mode: 0o755 });
-        await writeFile(join(setup, "scripts", "native-image-check.mjs"), "process.exit(0);\n");
-        await writeFile(join(setup, "scripts", "build-native.mjs"), `import { appendFileSync } from "node:fs";
-if (process.env.FABRIC_NATIVE_TEST_LOG) appendFileSync(process.env.FABRIC_NATIVE_TEST_LOG, process.argv[1] + "\\n");
-`, { mode: 0o755 });
-      }
+console.log(JSON.stringify(args));`);
     }
     execFileSync("tar", ["-czf", join(release, `fabric-${name}-${version}.tgz`), "-C", root, "package"]);
-    if (name === "cli" && options.setup) await rm(join(directory, "setup"), { recursive: true, force: true });
   }
   return release;
 }
@@ -443,139 +424,18 @@ esac
   await assert.rejects(stat(received), { code: "ENOENT" });
 });
 
-test("native installation verifies the image, builds the host helper and preserves packaged Span", { skip: process.platform === "darwin" && process.arch !== "arm64" }, async t => {
-  const root = await fixture(t), release = await localRelease(root), prefix = join(root, "native tools"), checkout = join(root, "source");
-  await mkdir(join(checkout, "scripts"), { recursive: true });
-  for (const file of ["build-native.mjs", "native-image-check.mjs"]) {
-    await copyFile(new URL("../../../scripts/" + file, import.meta.url), join(checkout, "scripts", file));
+test("a release installs this host's platform package beside the CLI and leaves the other platforms out", async t => {
+  const root = await fixture(t), release = await localRelease(root), prefix = join(root, "native tools");
+  const host = `${process.platform}-${process.arch}`, other = host === "linux-x64" ? "darwin-arm64" : "linux-x64";
+  for (const platform of [host, other]) {
+    const [os, cpu] = platform.split("-");
+    await writeFile(join(root, "package/package.json"), JSON.stringify({ name: "@fabric/native-" + platform, version: "0.0.0", os: [os], cpu: [cpu] }));
+    execFileSync("tar", ["-czf", join(release, `fabric-native-${platform}-0.0.0.tgz`), "-C", root, "package/package.json"]);
   }
-  await writeFile(join(checkout, "scripts/build-span.mjs"), 'throw new Error("must use the published Span assets");');
-  await writeFile(join(checkout, "scripts/build-native-vm-image.sh"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
-  let variant = process.arch === "x64" ? "x86_64" : "arm64";
-  if (process.platform === "linux" && process.arch === "arm64" && execFileSync("getconf", ["PAGESIZE"], { encoding: "utf8" }).trim() === "65536") variant = "arm64-64k";
-  const image = join(checkout, "build", "native-vm", variant);
-  await mkdir(image, { recursive: true });
-  const recipe = join(checkout, "native/vm-image");
-  const architecture = variant === "x86_64" ? "amd64" : "arm64";
-  const sources = {};
-  const patch = "patches/file.patch";
-  const inputs = ["Dockerfile", "agent/main.go", "agent/go.mod", "archive.go", "kernel.config", "kernel." + architecture + ".config", patch];
-  if (variant === "arm64-64k") inputs.push("kernel.arm64-64k.config");
-  for (const file of inputs) {
-    const path = join(recipe, file);
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, file);
-    sources[file] = createHash("sha256").update(file).digest("hex");
-  }
-  await writeFile(join(image, "manifest.json"), JSON.stringify({ architecture, pageSize: variant === "arm64-64k" ? 65536 : 4096, sources }));
-  const tools = join(root, "tools");
-  await mkdir(tools);
-  await mkdir(join(checkout, "native/vz/network"), { recursive: true });
-  await writeFile(join(checkout, "native/vz/network/go.mod"), "module fixture\n");
-  await writeFile(join(tools, "go"), `#!/bin/sh
-set -eu
-test "$CGO_ENABLED:$GOOS:$GOARCH" = 1:darwin:arm64
-test "$GOPROXY" = off
-grep -qx "module fixture" go.mod
-for flag in build -buildmode=c-archive -mod=readonly -trimpath; do
-  case " $* " in *" $flag "*) ;; *) exit 2 ;; esac
-done
-while [ "$1" != -o ]; do shift; done
-echo archive > "$2"
-echo header > "\${2%.a}.h"
-`, { mode: 0o700 });
-  await writeFile(join(tools, "xcrun"), `#!/bin/sh
-set -eu
-test "$1" = swiftc
-while [ "$1" != -import-objc-header ]; do shift; done
-grep -qx header "$2"
-grep -qx archive "$3"
-test "$4" = -o
-echo compiled > "$5"
-`, { mode: 0o700 });
-  await writeFile(join(tools, "codesign"), "#!/bin/sh\nset -eu\ncase \"$1\" in\n--force) echo signed >> \"$6\" ;;\n--verify) grep -qx signed \"$3\" ;;\n*) exit 2 ;;\nesac\n", { mode: 0o700 });
-  const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix, PATH: tools + ":" + process.env.PATH,
-    GO: join(tools, "go") };
-  delete env.FABRIC_NATIVE_IMAGE_DIR;
-  const install = spawnSync("sh", [installer, "--native-from", checkout, "--release", release], { encoding: "utf8", env });
-  assert.equal(install.status, 0, install.stderr);
-  assert.match(execFileSync(join(prefix, "bin/fabric"), ["doctor"], { env, encoding: "utf8" }), /native-vm \(native\) ready via fixture/);
-  assert.equal(await readlink(join(prefix, "lib/fabric-cli/native-vm")), image);
-  const remote = join(prefix, "lib/fabric-cli/app/node_modules/@fabric/cli/remote");
-  const spanManifest = await readFile(join(remote, "span/manifest.json"));
-  assert.deepEqual(spanManifest, await readFile(join(root, "package/remote/span/manifest.json")));
-  const assets = JSON.parse(spanManifest)["linux-arm64"];
-  for (const name of spanAssets) {
-    const { file, sha256 } = assets[name];
-    assert.equal(createHash("sha256").update(await readFile(join(remote, "span", file))).digest("hex"), sha256);
-  }
-  if (process.platform === "darwin") {
-    const manifest = JSON.parse(await readFile(join(remote, "node/native/manifest.json"), "utf8"));
-    const helper = await readFile(join(remote, "node/native/darwin-arm64/unkernel-vz"), "utf8");
-    assert.equal(helper, "compiled\nsigned\n");
-    assert.deepEqual(manifest, { "darwin-arm64": { "unkernel-vz": {
-      file: "unkernel-vz", sha256: createHash("sha256").update(helper).digest("hex"), source: nativeSourceDigest(join(checkout, "native/vz")),
-    } } });
-    const scratch = join(root, "native scratch");
-    await mkdir(scratch);
-    await writeFile(join(tools, "xcrun"), "#!/bin/sh\nexit 3\n");
-    const failed = spawnSync(process.execPath, [join(checkout, "scripts/build-native.mjs"), "--vz-only", remote],
-      { encoding: "utf8", env: { ...env, TMPDIR: scratch } });
-    assert.notEqual(failed.status, 0);
-    assert.match(failed.stderr, /xcrun swiftc/);
-    assert.deepEqual(await readdir(scratch), []);
-    assert.deepEqual(JSON.parse(await readFile(join(remote, "node/native/manifest.json"), "utf8")), manifest);
-  }
-
-  await writeFile(join(recipe, patch), "changed patch");
-  const stalePrefix = join(root, "stale tools");
-  const stale = spawnSync("sh", [installer, "--native-from", checkout, "--release", release], {
-    encoding: "utf8", env: { ...env, FABRIC_INSTALL_PREFIX: stalePrefix },
-  });
-  assert.equal(stale.status, 1, stale.stderr);
-  assert.match(stale.stderr, /Stale native VM image.*patches\/file\.patch changed/);
-  await assert.rejects(stat(join(stalePrefix, "bin/fabric")), { code: "ENOENT" });
-  await assert.rejects(stat(join(stalePrefix, "lib/fabric-cli")), { code: "ENOENT" });
-  assert.equal(await readFile(join(recipe, patch), "utf8"), "changed patch");
-});
-
-test("native installation builds from the installed package setup tree without a source checkout", async t => {
-  const root = await fixture(t), release = await localRelease(root, { setup: true }), prefix = join(root, "native package tools");
-  const log = join(root, "native.log");
-  const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix, FABRIC_NATIVE_TEST_LOG: log };
-  delete env.FABRIC_NATIVE_IMAGE_DIR;
-  const install = spawnSync("sh", [installer, "--native", "--release", release], { encoding: "utf8", env });
-  assert.equal(install.status, 0, install.stderr);
-  assert.match(install.stdout, /native-vm \(native\) ready via fixture/);
-  let variant = process.arch === "x64" ? "x86_64" : "arm64";
-  if (process.platform === "linux" && process.arch === "arm64" && execFileSync("getconf", ["PAGESIZE"], { encoding: "utf8" }).trim() === "65536") variant = "arm64-64k";
-  const installDir = join(prefix, "lib/fabric-cli");
-  assert.equal(JSON.parse(await readFile(join(installDir, "native-vm", "manifest.json"), "utf8")).variant, variant);
-  const setup = join(installDir, "app/node_modules/@fabric/cli/setup");
-  const calls = await readFile(log, "utf8");
-  assert.ok(calls.includes(join(setup, "scripts", "build-native-vm-image.sh")), calls);
-  if (process.platform === "darwin") assert.ok(calls.includes(join(setup, "scripts", "build-native.mjs")), calls);
-  assert.match(execFileSync(join(prefix, "bin/fabric"), ["doctor"], { env, encoding: "utf8" }), /native-vm \(native\) ready via fixture/);
-});
-
-test("explicit native installation fails clearly without a setup tree or host prerequisites", async t => {
-  const root = await fixture(t), release = await localRelease(root), prefix = join(root, "missing tools");
   const env = { ...process.env, npm_config_offline: "true", FABRIC_INSTALL_PREFIX: prefix };
-  delete env.FABRIC_NATIVE_IMAGE_DIR;
-  const missing = spawnSync("sh", [installer, "--native", "--release", release], { encoding: "utf8", env });
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /no native setup tree/);
-  await assert.rejects(stat(join(prefix, "bin/fabric")), { code: "ENOENT" });
-  await assert.rejects(stat(join(prefix, "lib/fabric-cli")), { code: "ENOENT" });
-
-  const root2 = await fixture(t), failingRelease = await localRelease(root2, { setup: true, setupFails: true }), failingPrefix = join(root2, "failing tools");
-  const failing = spawnSync("sh", [installer, "--native", "--release", failingRelease], {
-    encoding: "utf8", env: { ...env, FABRIC_INSTALL_PREFIX: failingPrefix },
-  });
-  assert.equal(failing.status, 1);
-  assert.match(failing.stderr, /native VM image could not be built[\s\S]*host prerequisites/);
-  await assert.rejects(stat(join(failingPrefix, "bin/fabric")), { code: "ENOENT" });
-  await assert.rejects(stat(join(failingPrefix, "lib/fabric-cli")), { code: "ENOENT" });
+  const install = spawnSync("sh", [installer, "--release", release], { encoding: "utf8", env });
+  assert.equal(install.status, 0, install.stderr);
+  assert.deepEqual((await readdir(join(prefix, "lib/fabric-cli/app/node_modules/@fabric"))).filter(name => name.startsWith("native-")), ["native-" + host]);
 });
 
 test("a fresh installation refuses a loaded service and preserves a service file created concurrently", async t => {

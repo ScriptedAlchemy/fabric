@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 export const nativeJobProtocol = 11;
 
-const variant = "build/native-vm/arm64-64k";
+const checkoutImages = "build/native-vm";
 
 interface NativeImageHost {
   platform: NodeJS.Platform;
@@ -12,12 +12,13 @@ interface NativeImageHost {
   pageSize: number | undefined;
   hasVariant: boolean;
   override?: string;
+  images?: string;
 }
 
-export function selectNativeImageDir(base: string, { platform, arch, pageSize, hasVariant, override }: NativeImageHost): string {
+export function selectNativeImageDir(base: string, { platform, arch, pageSize, hasVariant, override, images = checkoutImages }: NativeImageHost): string {
   if (override !== undefined) return resolve(base, override);
-  if (platform === "linux" && arch === "arm64" && pageSize === 65536 && hasVariant) return resolve(base, variant);
-  return resolve(base, "build/native-vm", arch === "x64" ? "x86_64" : arch);
+  if (platform === "linux" && arch === "arm64" && pageSize === 65536 && hasVariant) return resolve(base, images, "arm64-64k");
+  return resolve(base, images, arch === "x64" ? "x86_64" : arch);
 }
 
 let pageSize: number | null | undefined;
@@ -35,12 +36,14 @@ export function hostPageSize(): number | undefined {
   return pageSize ?? undefined;
 }
 
-export function nativeImageDirectory(base: string, override = process.env.FABRIC_NATIVE_IMAGE_DIR): string {
+/** The image for this host under `base/images`, or `override` relative to `base`. An ARM64 host with 64 KiB pages takes that variant when it is there. */
+export function nativeImageDirectory(base: string, override = process.env.FABRIC_NATIVE_IMAGE_DIR, images = checkoutImages): string {
   return selectNativeImageDir(base, {
     platform: process.platform,
     arch: process.arch,
     pageSize: override === undefined ? hostPageSize() : undefined,
-    hasVariant: override === undefined && existsSync(resolve(base, variant, "manifest.json")),
+    hasVariant: override === undefined && existsSync(resolve(base, images, "arm64-64k", "manifest.json")),
+    images,
     ...(override === undefined ? {} : { override }),
   });
 }

@@ -280,7 +280,7 @@ const distributedRun = await (async () => {
   const record = globalThis.fabricDirectSelection = { published: [], dispatched: [] };
   const stub = source => "data:text/javascript," + encodeURIComponent(source);
   const span = new URL("../src/span.ts", import.meta.url).href;
-  const project = stub(`export async function projectExport(home, directory, providers, name, id, mode = "rw") {
+  const project = stub(`export async function projectExport(home, { providers, name, mode = "rw" }) {
     globalThis.fabricDirectSelection.published.push([...providers]);
     return { mount: { export: name, at: "/workspace", mode }, async [Symbol.asyncDispose]() {} };
   }`);

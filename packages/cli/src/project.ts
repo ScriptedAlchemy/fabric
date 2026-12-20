@@ -36,12 +36,15 @@ export async function projectDirectory(path: string, home = fabricHome()) {
   return directory;
 }
 
-export async function projectExport(home: string, directory: string, providers: readonly string[],
-  exportName: string, publicationId: string = randomUUID(), mode: Mount["mode"] = "rw", at: Mount["at"] = "/workspace") {
+export async function projectExport(home: string, { directory, providers, name: exportName, publicationId = randomUUID(),
+  mode = "rw", at = "/workspace", signal }: {
+  directory: string; providers: readonly string[]; name: string; publicationId?: string | undefined;
+  mode?: Mount["mode"]; at?: Mount["at"]; signal?: AbortSignal;
+}) {
   const name = parseExportName(exportName);
   if (!name.ok) throw new Error(name.error.message);
   const mount: Mount = { export: name.value, at, mode };
-  const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3_600_000 }, publicationId);
+  const { response } = await publishExport(home, { directory, name: name.value, allow: providers, mode: mount.mode, ttlMs: 3_600_000 }, publicationId, signal);
   const closed = new Promise<void>(resolve => {
     if (response.destroyed) resolve();
     else response.once("close", resolve);

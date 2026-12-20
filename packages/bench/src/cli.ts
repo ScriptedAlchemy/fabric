@@ -7,6 +7,7 @@ import { localBenchmark, portableBenchmark } from "./local.ts";
 
 interface BenchLocations {
   nodeDir: URL;
+  nativeAssetBase: URL;
   nativeImageDir: string;
   resultsDir: string;
 }

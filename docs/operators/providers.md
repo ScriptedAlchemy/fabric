@@ -6,7 +6,7 @@ The enrollment below ran on two GX10s on December 14, 2026, at Fabric `cd324051`
 
 ## Enroll a second machine
 
-Both machines need the same Fabric commit, from a [canary](../setup.md#install-a-pkgprnew-canary) or a [build](../reference.md#build-from-source), with `fabric` on the `PATH`, the host tools in [Before you start](README.md#before-you-start) and a network path to each other. Each also needs the native VM image, which a [`--native` install](../setup.md#enable-native-project-images) or `scripts/build-native-vm-image.sh arm64` builds. Check that `fabric doctor` reports `native-vm` ready on both.
+Use the same [full preview](../setup.md#install-a-pkgprnew-canary) or [source build](../reference.md#build-from-source) on both machines. Put `fabric` on the `PATH`, check the [host requirements](README.md#before-you-start) and make sure the machines can reach each other. For this native walkthrough, the full preview includes the [guest image and platform tools](../setup.md#enable-native-project-images). From source, build the ARM64 image with `scripts/build-native-vm-image.sh arm64`. Check that `fabric doctor` reports `native-vm` ready on each host.
 
 Choose a new private `FABRIC_HOME` on each machine. An existing home keeps its enrollment, and a span uses all ready providers by default. Export it in every terminal you open on that machine, including the terminals for `fabric share` and for the jobs you submit. A command with another `FABRIC_HOME` does not reach this provider. On alpha, make the home and start the seed. Leave it running.
 

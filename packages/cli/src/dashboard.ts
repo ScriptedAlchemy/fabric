@@ -7,7 +7,8 @@ import type { Control } from "./exposes/control.ts";
 import { manifestUrl } from "./build-dir.ts";
 import { dashboardPage, dashboardScript, dashboardStyle } from "./dashboard-page.ts";
 import { jobHighlights } from "./job-summary.ts";
-import { configuredFleet, machineHosts, machineStatus } from "./status.ts";
+import { configuredFleet } from "./fleet-selection.ts";
+import { machineHosts, machineStatus } from "./status.ts";
 
 const hash = (body: string) => "'sha256-" + createHash("sha256").update(body).digest("base64") + "'";
 const policy = `default-src 'none'; script-src ${hash(dashboardScript)}; style-src ${hash(dashboardStyle)}; ` +

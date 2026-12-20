@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -42,7 +43,9 @@ function firstLine(response: IncomingMessage) {
     };
     response.on("data", onData);
     response.once("error", reject);
-    response.once("aborted", () => reject(new Error("The provider closed the export before describing it")));
+    const incomplete = () => reject(new Error("The provider closed the export before describing it"));
+    response.once("end", incomplete);
+    response.once("aborted", incomplete);
   });
 }
 
@@ -66,11 +69,12 @@ function describedExport(value: unknown) {
     ...(snapshot && { snapshot: snapshot.value }) };
 }
 
-async function control(home: string, method: string, path: string, body?: unknown, publicationId?: string, signal?: AbortSignal) {
+async function control(home: string, method: string, path: string, { signal, publicationId, body }: {
+  signal: AbortSignal; publicationId?: string | undefined; body?: unknown;
+}) {
   try {
     return await requestControl(home, {
-      method, path,
-      ...(signal && { signal }),
+      method, path, signal,
       headers: {
         ...(body !== undefined && { "content-type": "application/json" }),
         ...(publicationId !== undefined && { [publicationIdHeader]: publicationId }),
@@ -86,9 +90,9 @@ async function control(home: string, method: string, path: string, body?: unknow
   }
 }
 
-async function controlDocument<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
-  const response = await control(home, method, path, body);
-  return membershipReply(response, decode, membershipBodyLimit);
+function controlDeadline(signal?: AbortSignal) {
+  const deadline = AbortSignal.timeout(30_000);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
 function parseShareCommand(args: readonly string[]) {
@@ -122,8 +126,13 @@ function parseShareCommand(args: readonly string[]) {
 
 export async function publishExport(home: string, options: {
   name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number; snapshot?: true;
-}, publicationId?: string) {
-  const response = await control(home, "POST", "/exports", options, publicationId);
+}, publicationId?: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const opening = new AbortController();
+  using cancellation = signal && addAbortListener(signal, () => opening.abort(signal.reason));
+  using deadline = options.snapshot ? undefined : addAbortListener(AbortSignal.timeout(30_000), () =>
+    opening.abort(new Error(`Timed out publishing ${options.name} on the local provider.`)));
+  const response = await control(home, "POST", "/exports", { body: options, publicationId, signal: opening.signal });
   if (response.statusCode !== 200) {
     const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
     const message = body !== null && typeof body === "object" && "error" in body ? String(body.error) : `The provider refused the export (HTTP ${response.statusCode}).`;
@@ -139,8 +148,8 @@ export async function publishExport(home: string, options: {
   }
 }
 
-export async function shareCommand(args: readonly string[], log = console.log, signal?: AbortSignal) {
-  signal?.throwIfAborted();
+export async function shareCommand(args: readonly string[], signal: AbortSignal, log = console.log) {
+  signal.throwIfAborted();
   const { root, name, mode, snapshot, ttlMs, recipients, everyone } = parseShareCommand(args);
   const info = await stat(root).catch(error => {
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
@@ -148,33 +157,26 @@ export async function shareCommand(args: readonly string[], log = console.log, s
   });
   if (!info.isDirectory()) throw new UsageError(`${root} is not a directory.`);
   const home = fabricHome();
-  const { enrollment } = await controlDocument(home, "GET", "/", membershipWire.local);
+  const infoResponse = await control(home, "GET", "/", { signal: controlDeadline(signal) });
+  const { enrollment } = await membershipReply(infoResponse, membershipWire.local, membershipBodyLimit);
   const allow = everyone ? "enrolled" : recipients?.length ? recipients : [enrollment.access.id];
-  const { response, published } = await publishExport(home, { name, directory: root, mode, allow, ttlMs, ...(snapshot && { snapshot: true }) });
+  const { response, published } = await publishExport(home, { name, directory: root, mode, allow, ttlMs, ...(snapshot && { snapshot: true }) }, undefined, signal);
   log(`Exporting ${published.directory} as ${JSON.stringify(published.name)} from ${published.exporter}, ${published.mode === "rw" ? "read-write" : "read-only"}.`);
   if (published.snapshot) log(`Mount this snapshot with --mount ${published.name}@${published.snapshot}:/guest/path.`);
   log(`Mount grants are issued to ${audienceText(published.allow)}. Each job gets its own grant, valid for that job only.`);
-  await new Promise<void>(resolve => {
-    if (response.destroyed) { resolve(); return; }
-    const stop = () => { response.destroy(); };
-    signal?.addEventListener("abort", stop, { once: true });
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-    response.once("close", () => {
-      signal?.removeEventListener("abort", stop);
-      process.removeListener("SIGINT", stop);
-      process.removeListener("SIGTERM", stop);
-      resolve();
+  using cancellation = addAbortListener(signal, () => { response.destroy(); });
+  if (!response.destroyed) {
+    await new Promise<void>(resolve => {
+      response.once("close", resolve);
+      response.resume();
     });
-    if (signal?.aborted) stop();
-    else response.resume();
-  });
+  }
   return 0;
 }
 
 /** Withdraw a local export, optionally only the identified publication. Returns false when none matches. */
 export async function withdrawExport(home: string, name: string, publicationId?: string, signal?: AbortSignal) {
-  const response = await control(home, "DELETE", `/exports/${encodeURIComponent(name)}`, undefined, publicationId, signal);
+  const response = await control(home, "DELETE", `/exports/${encodeURIComponent(name)}`, { publicationId, signal: controlDeadline(signal) });
   const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
   const removed = body !== null && typeof body === "object" && "removed" in body ? body.removed : undefined;
   if (response.statusCode === 404 && (removed === false || publicationId === undefined)) return false;
@@ -194,12 +196,12 @@ export async function withdrawalConfirmed(home: string, name: string, publicatio
   }
 }
 
-export async function unshareCommand(args: readonly string[]) {
+export async function unshareCommand(args: readonly string[], signal: AbortSignal) {
   const { positionals } = parseArgs({ args: [...args], allowPositionals: true, options: {} });
   if (positionals.length !== 1 || !positionals[0]) throw new UsageError("Usage: fabric unshare NAME");
   const name = parseExportName(positionals[0]);
   if (!name.ok) throw new UsageError(name.error.message);
-  if (!await withdrawExport(fabricHome(), name.value)) throw new UsageError(`No export ${JSON.stringify(name.value)} on this provider.`);
+  if (!await withdrawExport(fabricHome(), name.value, undefined, signal)) throw new UsageError(`No export ${JSON.stringify(name.value)} on this provider.`);
   console.log(`Stopped exporting ${JSON.stringify(name.value)}.`);
   return 0;
 }

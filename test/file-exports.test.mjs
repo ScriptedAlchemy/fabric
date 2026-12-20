@@ -33,7 +33,7 @@ import { guestArchitecture } from "@fabric/contract";
 import { hostLinks, sharesIpv4Subnet } from "@fabric/contract/transports";
 import { detectRdma } from "@fabric/guest/rdma";
 import { hostMemorySampler, readHostAvailableMemoryMiB } from "../packages/provider/src/host-memory.ts";
-import { mainModule, nodeAssetBase } from "../packages/cli/src/build-dir.ts";
+import { mainModule, nativeAssetBase } from "../packages/cli/src/build-dir.ts";
 import { localControl } from "../packages/cli/src/enrollment.ts";
 import { publishExport } from "../packages/cli/src/share.ts";
 import { prepareWasm } from "../packages/cli/src/local.ts";
@@ -163,7 +163,7 @@ async function localMount(fabric, grant, signal) {
 }
 
 async function localRdma(t) {
-  const [{ helper }, engine] = await Promise.all([detectRdma(nodeAssetBase, t.signal), nativePeer(t.signal)]);
+  const [{ helper }, engine] = await Promise.all([detectRdma(nativeAssetBase, t.signal), nativePeer(t.signal)]);
   if (!helper || !engine) return t.skip("needs RDMA");
   const [{ address, roce: device }] = helper.interfaces;
   const requester = hostLinks().find(link => link.address !== address && !link.address.startsWith("127.") && sharesIpv4Subnet(link, address, 1));
@@ -784,7 +784,7 @@ for (const table of ["TypeScript", "native"]) {
 test("an enrolled provider shares locks across TLS exports and uses the native table when available", {
   skip: unixSocketUnavailable || needsFederationBuild,
 }, async t => {
-  const { path: addon, reason } = await resolveNative("fabric-peer-link", { base: nodeAssetBase, signal: t.signal });
+  const { path: addon, reason } = await resolveNative("fabric-peer-link", { base: nativeAssetBase, signal: t.signal });
   let engine;
   if (addon) {
     try {

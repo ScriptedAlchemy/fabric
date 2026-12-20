@@ -5,9 +5,10 @@ import type { ProviderCapabilities, ProviderView } from "@fabric/contract";
 import { MembershipHttpError } from "@fabric/contract/membership-tls";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
-import { fleetConfig } from "./fleet-config.ts";
-import { fleetMembers } from "./fleet-selection.ts";
+import { fleetSources } from "./fleet-config.ts";
+import { configuredFleet, fleetMembers } from "./fleet-selection.ts";
 import { discoverMembership } from "./enrollment.ts";
+import type { FleetMember } from "./fleet-selection.ts";
 import type { ServiceLayout } from "./service.ts";
 
 export function machineStatus(view: ProviderView) {
@@ -37,16 +38,13 @@ type MachineRow = ReturnType<typeof machineStatus>;
  * its largest one, from the provider listed first. An unreachable provider reports no host and counts on its own.
  */
 export function machineHosts(machines: readonly MachineRow[]) {
-  const hosts = new Map<string, MachineRow[]>();
-  for (const machine of machines) {
-    const key = machine.state === "ready" ? machine.host : machine.id;
-    hosts.set(key, [...hosts.get(key) ?? [], machine]);
-  }
-  const rank = (m: MachineRow) => m.state !== "ready" ? [0, 0, 0] : [m.backends.length ? 1 : 0, m.freeCores, m.freeMemoryMiB];
+  const hosts = Map.groupBy(machines, machine => machine.state === "ready" ? machine.host : machine.id);
   const before = (a: MachineRow, b: MachineRow) => {
-    const [x, y] = [rank(a), rank(b)];
-    const i = x.findIndex((value, index) => value !== y[index]);
-    return i < 0 ? a.name.localeCompare(b.name) : y[i]! - x[i]!;
+    const left = a.state === "ready" ? a : undefined;
+    const right = b.state === "ready" ? b : undefined;
+    return Number(!!right?.backends.length) - Number(!!left?.backends.length) ||
+      (right?.freeCores ?? 0) - (left?.freeCores ?? 0) ||
+      (right?.freeMemoryMiB ?? 0) - (left?.freeMemoryMiB ?? 0) || a.name.localeCompare(b.name);
   };
   return [...hosts].map(([host, rows]) => ({ host, providers: rows.sort(before).map(m => m.id) }));
 }
@@ -103,13 +101,8 @@ export function publishedCapabilitySummary(machine: Pick<ProviderCapabilities, "
   return [...contracts].sort().join(", ");
 }
 
-export async function configuredFleet(home: string, discover?: Parameters<typeof fleetMembers>[1]) {
-  const sources = process.env.FABRIC_HOME ? [] : (await fleetConfig(home)).sources;
-  if (sources.length >= 2) return fleetMembers(sources, discover);
-}
-
 /** The machines fabric status lists for a fleet of several homes. */
-export function fleetMachines({ providers }: Pick<NonNullable<Awaited<ReturnType<typeof configuredFleet>>>, "providers">) {
+export function fleetMachines({ providers }: { providers: readonly FleetMember[] }) {
   return providers.map(({ view, fabric, route }) => ({ ...machineStatus(view), fabric, ...(route && { route }) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -161,11 +154,11 @@ export async function statusCommand(args: string[], activeJobs = false) {
 
 export async function discoverCommand(args: string[], browse?: typeof import("@fabric/client/discovery-announcement").browseProviders) {
   const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
+  const sources = browse ? undefined : await fleetSources(fabricHome());
   const nearby = browse ?? (await import("./setup-discovery.ts")).browseAvailable;
-  const sources = browse || process.env.FABRIC_HOME ? [{ home: fabricHome() }] : (await fleetConfig(fabricHome())).sources;
   const [announcements, enrolled] = await Promise.all([
     nearby().then(addresses => ({ addresses, error: undefined }), error => ({ addresses: [], error })),
-    browse ? undefined : fleetMembers(sources),
+    sources && fleetMembers(sources),
   ]);
   const known = new Map<string, { id: string; origin: string; name: string; fabric: string }>();
   for (const { view, route, fabric } of enrolled?.providers ?? []) {

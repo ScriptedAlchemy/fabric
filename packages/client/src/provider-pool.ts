@@ -197,7 +197,8 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   return { cpus, memoryMiB, headroomMiB: workingSet };
 }
 
-export function placeFleetJob(job: GuestJob, providers: readonly ReadyProviderView[],
+/** Planning needs only the placement fields. Execution can pass the complete job. */
+export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where">), providers: readonly ReadyProviderView[],
   reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot" | "headroomMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const ranked = providers.flatMap(view => {

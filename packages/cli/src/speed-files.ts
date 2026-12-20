@@ -11,7 +11,7 @@ import { detectRdma, probeTransports } from "@fabric/guest/rdma";
 import { PeerSessions } from "@fabric/peer";
 import { hostMemorySampler } from "@fabric/provider/host-memory";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
-import { nodeAssetBase } from "./build-dir.ts";
+import { nativeAssetBase } from "./build-dir.ts";
 import { nativePeer } from "./peer.ts";
 import { shareCommand } from "./share.ts";
 
@@ -38,9 +38,9 @@ export async function publishSpeedFiles(sizeMiB: number, peer: string, name: str
         await file.writeFile(block);
       }
     } finally { await file.close(); }
-    await shareCommand([directory, "--as", name, "--allow", peer, "--ttl", "10m"], message => {
+    await shareCommand([directory, "--as", name, "--allow", peer, "--ttl", "10m"], signal, message => {
       if (message.startsWith("Exporting ")) ready();
-    }, signal);
+    });
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
@@ -50,7 +50,7 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
   if (!exportName.ok) throw new Error(exportName.error.message);
   const nameValue = exportName.value;
 
-  const helper = rdma ? (await detectRdma(nodeAssetBase, signal)).helper : undefined;
+  const helper = rdma ? (await detectRdma(nativeAssetBase, signal)).helper : undefined;
   const engine = helper ? await nativePeer(signal) : undefined;
   const bound = helper?.interfaces.filter(link => link.address === local);
   if (rdma && (!bound?.length || !engine)) return { reason: "needs RDMA: Fabric peer engine or active RoCEv2 interface unavailable" };

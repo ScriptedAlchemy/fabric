@@ -62,6 +62,7 @@ export type ServiceDeps = {
   execPath?: string;
   cwd?: string;
   fresh?: boolean;
+  managed?: ManagedInstall;
   /** Names of groups this user has that the running service lacks. */
   missingGroups?: () => Promise<string[]>;
   /** Why the recorded command could not start from this build. Defaults to `startProblem` on the recorded home. */
@@ -425,24 +426,18 @@ function installedMessage(layout: ServiceLayout, record: ServiceRecord, linger: 
 type ServiceProgram = Pick<ServiceRecord, "execPath" | "cli" | "buildDir" | "nativeImageDir">;
 
 /** What a service runs from a managed installation: paths inside it that `fabric update` swaps in place. */
-export function managedProgram(install: Pick<ManagedInstall, "installDir" | "native">): ServiceProgram {
+export function managedProgram(install: Pick<ManagedInstall, "installDir">): ServiceProgram {
   return {
     execPath: join(install.installDir, "runtime/bin/node"),
     cli: join(install.installDir, "app/node_modules/@fabric/cli/dist/cli/main.mjs"),
-    ...(install.native && { nativeImageDir: join(install.installDir, "native-vm") }),
   };
 }
 
-/**
- * An installed CLI's service runs the installation made by install.sh, so that `fabric update` replaces what it runs.
- * A checkout's service runs the checkout, for development.
- */
 async function serviceProgram(deps: ServiceDeps): Promise<ServiceProgram> {
-  const install = await managedInstall(mainModule).catch(error => error instanceof Error ? error : new Error(String(error)));
-  if (!(install instanceof Error)) return managedProgram(install);
+  const install = deps.managed ?? await managedInstall(mainModule);
+  if (install) return managedProgram(install);
   if (installed) {
-    throw new Error(`A Fabric service runs an installation made by install.sh, which fabric update replaces in place. ${install.message} ` +
-      "Install one with sh install.sh --preview COMMIT and run its fabric service install.");
+    throw new Error("Direct service install needs an installation made by install.sh. From a signed npm preview, use fabric init or fabric add --invite-file FILE.");
   }
   return {
     execPath: deps.execPath ?? process.execPath,
@@ -654,7 +649,7 @@ export async function saveService(layout: ServiceLayout, record: ServiceRecord, 
  * Returns undefined when no service is installed, and the replaced record when the service ran something else.
  * A provider keeps running its previous code until the service restarts.
  */
-export async function adoptManagedInstall(install: Pick<ManagedInstall, "installDir" | "native">, deps: ServiceDeps = {}) {
+export async function adoptManagedInstall(install: Pick<ManagedInstall, "installDir">, deps: ServiceDeps = {}) {
   const layout = layoutOf(deps);
   const files = await serviceFiles(layout);
   if (!files?.complete) return undefined;

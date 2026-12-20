@@ -50,6 +50,10 @@ export async function fleetConfig(home: string) {
   return parseFleetConfig(home, parsed.value);
 }
 
+export async function fleetSources(home: string): Promise<FleetSource[]> {
+  return process.env.FABRIC_HOME ? [{ home }] : (await fleetConfig(home)).sources;
+}
+
 function tailAddress(ips: unknown) {
   return Array.isArray(ips) ? ips.find((ip): ip is string => typeof ip === "string" &&
     isIPv4(ip) && /^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(ip)) : undefined;

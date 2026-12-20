@@ -2,18 +2,18 @@ import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
-import { stageMacAssets } from "../scripts/mac-assets.mjs";
-import { nativeSourceDigest } from "../scripts/native-image-check.mjs";
+import { stageNativePackage } from "../scripts/native-assets.mjs";
+import { helperSourceDigest } from "../scripts/native-image-check.mjs";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 import AdmZip from "adm-zip";
 import { bundle } from "../third_party/unkernel/kernel/tools/bundle.mjs";
-import { checkPackagePaths, copyCompiled, publishedManifest, stageNativeSetup } from "../scripts/pack.mjs";
-import { published, root, selectedPackages } from "../scripts/package-scope.mjs";
+import { checkPackagePaths, copyCompiled, publishedManifest } from "../scripts/pack.mjs";
+import { nativePlatforms, published, publishedNames, root, selectedPackages } from "../scripts/package-scope.mjs";
 import { buildArguments } from "../scripts/build-packages.mjs";
 test("application packages include their workspace dependencies without a guest or kernel build", () => {
   assert.deepEqual(selectedPackages(["application"]), ["contract", "peer", "client", "application"]);
@@ -79,6 +79,19 @@ test("local and hosted preview dependencies all resolve at their own origin and 
   }
 });
 
+test("a preview CLI names every platform package at its own revision and a local pack names none", () => {
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];
+  assert.deepEqual(Object.keys(nativePlatforms), platforms);
+  assert.equal(publishedNames.length, 12);
+  const preview = { repository: "local/fabric", sha };
+  assert.deepEqual(publishedManifest(workspace("cli"), [], { preview }).optionalDependencies, Object.fromEntries(platforms.map(key =>
+    [`@fabric/native-${key}`, `https://pkg.pr.new/local/fabric/@fabric/native-${key}@${sha}`])));
+  assert.equal(publishedManifest(workspace("cli")).optionalDependencies, undefined);
+  for (const name of published.filter(name => name !== "cli")) {
+    assert.equal(publishedManifest(workspace(name), [], { preview }).optionalDependencies, undefined, name);
+  }
+});
+
 test("packing rejects invalid preview locations", () => {
   const source = workspace("cli");
   const preview = { repository: "local/fabric", sha };
@@ -88,45 +101,6 @@ test("packing rejects invalid preview locations", () => {
   for (const origin of ["https://example.com", "http://0.0.0.0:8080", "http://127.0.0.1:65536", "http://127.0.0.1:80/path"]) {
     assert.throws(() => pack({ preview: { ...preview, origin } }), /loopback/);
   }
-});
-
-test("native setup stages its scripts and source trees without tests or build outputs", t => {
-  const { directory } = fixture(t);
-  const source = join(directory, "source");
-  const stage = join(directory, "stage");
-  const write = (path, text = "input\n", options) => {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text, options);
-  };
-  const scripts = ["build-native-vm-image.sh", "build-native-vm-images.mjs", "build-native.mjs",
-    "native-image-check.mjs", "build-span.mjs", "federation-inputs.mjs"];
-  for (const script of scripts) write(join(source, "scripts", script), "input\n", script.endsWith(".sh") ? { mode: 0o755 } : undefined);
-  for (const tree of ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"]) {
-    write(join(source, tree, "input.txt"));
-  }
-  write(join(source, "native/vm-image/agent/agent_test.go"));
-  write(join(source, "native/vm-image/build/output"));
-  write(join(source, "native/vz/network/network.a"));
-  write(join(source, "native/span/test/proof.sh"));
-  write(join(source, "native/span/testdata/frames.json"));
-  write(join(source, "native/span/shim/stub.bin"));
-  write(join(source, "native/rdma/engine.o"));
-  write(join(source, "native/peer-link/addon.node"));
-  stageNativeSetup(stage, source);
-  const files = readdirSync(stage, { recursive: true }).map(path => path.replaceAll("\\", "/"));
-  for (const script of scripts) assert.ok(files.includes(`setup/scripts/${script}`), script);
-  for (const tree of ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "native/span"]) {
-    assert.ok(files.includes(`setup/${tree}/input.txt`), tree);
-  }
-  assert.ok(statSync(join(stage, "setup/scripts/build-native-vm-image.sh")).mode & 0o100, "scripts keep executable mode");
-  for (const file of ["setup/native/vm-image/agent/agent_test.go", "setup/native/vm-image/build/output",
-    "setup/native/vz/network/network.a",
-    "setup/native/span/test/proof.sh", "setup/native/span/testdata/frames.json",
-    "setup/native/span/shim/stub.bin", "setup/native/rdma/engine.o", "setup/native/peer-link/addon.node"]) {
-    assert.ok(!files.includes(file), file);
-  }
-  assert.ok(!files.some(file => file.endsWith("_test.go")));
-  assert.ok(!files.some(file => /(?:^|\/)build\//.test(file)));
 });
 
 test("packing a warm build excludes deleted modules, declarations and stale subdirectories", { timeout: 15_000 }, t => {
@@ -235,61 +209,133 @@ test("packing checks boot files embedded in raw and gzipped Wasm kernels", t => 
   assert.throws(() => checkPackagePaths(stage), /Machine-specific .*kernel!payload!unkernel.datadisk/);
 });
 
-test("Mac previews require the matching guest sources, intact binaries and production manifest", t => {
-  const { directory, stage } = fixture(t);
-  const assets = join(directory, "assets");
-  const image = join(assets, "arm64");
-  const native = join(assets, "node/native");
-  const helper = "darwin-arm64/unkernel-vz";
+test("platform packages require helpers and images built from the packed sources, intact and for production", t => {
+  const { directory } = fixture(t);
   const hash = bytes => createHash("sha256").update(bytes).digest("hex");
-  mkdirSync(image, { recursive: true });
-  mkdirSync(dirname(join(native, helper)), { recursive: true });
-  writeFileSync(join(native, helper), "signed");
-  const saveHelper = source => writeFileSync(join(native, "manifest.json"), JSON.stringify({
-    "darwin-arm64": { "unkernel-vz": { file: "unkernel-vz", sha256: hash("signed"), source } },
-  }));
-  writeFileSync(join(assets, "NOTICES.txt"), "notices");
-  stageNativeSetup(stage);
-  saveHelper(nativeSourceDigest(join(stage, "setup/native/vz")));
-  const source = join(stage, "setup/native/vm-image");
-  const sources = {};
-  for (const file of readdirSync(source, { recursive: true })) {
-    if (statSync(join(source, file)).isFile()) sources[file] = hash(readFileSync(join(source, file)));
+  const sourceRoot = join(directory, "checkout"), assets = join(directory, "assets"), buildDir = join(directory, "dist");
+  for (const tree of ["native/vm-image", "native/vz", "native/rdma", "native/peer-link", "packages/contract/native"]) {
+    cpSync(join(root, tree), join(sourceRoot, tree), { recursive: true });
   }
-  const files = {};
+  mkdirSync(join(sourceRoot, "third_party/unkernel"), { recursive: true });
+  writeFileSync(join(sourceRoot, "third_party/unkernel/LICENSE"), "GPL-2.0");
+  writeFileSync(join(sourceRoot, "native/vm-image/agent/extra_test.go"), "package main");
+  mkdirSync(join(sourceRoot, "native/vm-image/build"));
+  writeFileSync(join(sourceRoot, "native/vm-image/build/output"), "output");
+  mkdirSync(join(buildDir, "bazel"), { recursive: true });
+  const bazel = {};
+  for (const key of Object.keys(nativePlatforms)) {
+    writeFileSync(join(buildDir, "bazel", key), "bazel " + key);
+    bazel[key] = hash("bazel " + key);
+  }
+  writeFileSync(join(buildDir, "bazel/manifest.json"), JSON.stringify(bazel));
+  let count = 0;
+  const stage = (key, options = { assets }) => {
+    const out = join(directory, `stage-${count++}`);
+    mkdirSync(out);
+    return { out, manifest: stageNativePackage(out, key, { buildDir, sourceRoot, ...options }) };
+  };
+  const listed = out => readdirSync(out, { recursive: true }).map(path => path.replaceAll("\\", "/"));
+
+  const local = stage("linux-arm64", {});
+  assert.deepEqual(local.manifest, { name: "@fabric/native-linux-arm64", description: local.manifest.description,
+    os: ["linux"], cpu: ["arm64"], files: ["bazel"] });
+  assert.deepEqual(listed(local.out).sort(), ["bazel", "bazel/linux-arm64", "bazel/manifest.json"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(local.out, "bazel/manifest.json"), "utf8")), { "linux-arm64": bazel["linux-arm64"] });
+  writeFileSync(join(buildDir, "bazel/darwin-x64"), "changed");
+  assert.throws(() => stage("darwin-x64", {}), /Invalid Bazel helper for darwin-x64/);
+  writeFileSync(join(buildDir, "bazel/darwin-x64"), "bazel darwin-x64");
+  assert.throws(() => stage("linux-riscv64", {}), /Unknown native platform/);
+
+  const helpers = { "unkernel-vz": "unkernel-vz", "fabric-rdma": "fabric-rdma", "fabric-peer-link": "fabric-peer-link.node" };
+  const saveHelpers = (key, change = {}) => {
+    const native = join(assets, key, "node/native");
+    mkdirSync(join(native, key), { recursive: true });
+    const records = {};
+    for (const name of nativePlatforms[key].helpers) {
+      writeFileSync(join(native, key, helpers[name]), "built " + name);
+      records[name] = { file: helpers[name], sha256: hash("built " + name), source: helperSourceDigest(sourceRoot, name), ...change[name] };
+    }
+    writeFileSync(join(native, "manifest.json"), JSON.stringify({ [key]: records }));
+  };
+  const recipe = join(sourceRoot, "native/vm-image");
+  const recorded = {};
+  for (const file of readdirSync(recipe, { recursive: true })) {
+    if (statSync(join(recipe, file)).isFile() && !file.startsWith("build")) recorded[file] = hash(readFileSync(join(recipe, file)));
+  }
   const defaults = "\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00";
-  for (const [name, data] of [["Image", "kernel"], ["initramfs.cpio.gz", gzipSync(defaults)]]) {
-    writeFileSync(join(image, name), data);
-    files[name] = { bytes: data.length, sha256: hash(data) };
+  const shapes = { arm64: ["arm64", 4096, "Image"], "arm64-64k": ["arm64", 65536, "Image"], x86_64: ["amd64", 4096, "bzImage"] };
+  const saveImage = (variant, extra = {}) => {
+    const image = join(assets, "images", variant), [architecture, pageSize, kernel] = shapes[variant];
+    mkdirSync(image, { recursive: true });
+    const files = {};
+    for (const [name, data] of [[kernel, "kernel " + variant], ["initramfs.cpio.gz", gzipSync(defaults)]]) {
+      writeFileSync(join(image, name), data);
+      files[name] = { bytes: data.length, sha256: hash(data) };
+    }
+    writeFileSync(join(image, "manifest.json"), JSON.stringify({ format: 1, architecture, pageSize, agentProtocol: nativeJobProtocol,
+      kernel, initramfs: "initramfs.cpio.gz", files, sources: recorded, ...extra }));
+  };
+  for (const key of ["darwin-arm64", "linux-arm64"]) saveHelpers(key);
+  for (const variant of Object.keys(shapes)) saveImage(variant);
+  assert.throws(() => stage("darwin-x64"), /no NOTICES\.txt/);
+  writeFileSync(join(assets, "NOTICES.txt"), "notices");
+
+  const expected = {
+    "darwin-arm64": ["LICENSE-GPL-2.0.txt", "NOTICES.txt", "bazel/darwin-arm64", "native-vm/arm64/Image", "native/darwin-arm64/unkernel-vz"],
+    "darwin-x64": ["NOTICES.txt", "bazel/darwin-x64"],
+    "linux-arm64": ["LICENSE-GPL-2.0.txt", "NOTICES.txt", "bazel/linux-arm64", "native-vm/arm64-64k/Image", "native-vm/arm64/Image",
+      "native/linux-arm64/fabric-peer-link.node", "native/linux-arm64/fabric-rdma"],
+    "linux-x64": ["LICENSE-GPL-2.0.txt", "NOTICES.txt", "bazel/linux-x64", "native-vm/x86_64/bzImage"],
+  };
+  const artifact = /^(?:LICENSE|NOTICES)|^bazel\/[a-z]|^native\/[\w-]+\/|\/(?:Image|bzImage)$/;
+  for (const [key, files] of Object.entries(expected)) {
+    const { out, manifest } = stage(key);
+    const [os, cpu] = key.split("-");
+    assert.deepEqual([manifest.name, manifest.os, manifest.cpu], [`@fabric/native-${key}`, [os], [cpu]]);
+    const all = listed(out);
+    assert.deepEqual(all.filter(file => artifact.test(file) && !file.endsWith("manifest.json")).sort(), files, key);
+    for (const file of all.filter(file => file.startsWith("native/") && file.split("/").length === 3)) {
+      assert.ok(statSync(join(out, file)).mode & 0o100, file);
+    }
+    assert.equal(all.includes("source/vm-image/Dockerfile"), nativePlatforms[key].images.length > 0, key);
+    assert.ok(!all.some(file => file.endsWith("_test.go") || /(?:^|\/)build\//.test(file)), key);
+    // Every top-level entry is in `files`, or npm would leave it out of the tarball.
+    assert.deepEqual(readdirSync(out).sort(), [...manifest.files].sort(), key);
+    checkPackagePaths(out);
+    if (nativePlatforms[key].images.length) {
+      writeFileSync(join(out, "native-vm", nativePlatforms[key].images[0], "initramfs.cpio.gz"), gzipSync(defaults + "192.168.0.20"));
+      assert.throws(() => checkPackagePaths(out), /Machine-specific/);
+    }
   }
-  const manifest = { format: 1, architecture: "arm64", pageSize: 4096, agentProtocol: nativeJobProtocol,
-    kernel: "Image", initramfs: "initramfs.cpio.gz", files, sources };
-  const save = extra => writeFileSync(join(image, "manifest.json"), JSON.stringify({ ...manifest, ...extra }));
-  for (const invalid of [{ localTestOnly: true }, { format: undefined }, { pageSize: 0 }, { agentProtocol: nativeJobProtocol - 1 }]) {
-    save(invalid);
-    assert.throws(() => stageMacAssets(stage, assets), /production ARM64/);
+
+  for (const invalid of [{ localTestOnly: true }, { format: undefined }, { pageSize: 16384 }, { agentProtocol: nativeJobProtocol - 1 }]) {
+    saveImage("arm64", invalid);
+    assert.throws(() => stage("darwin-arm64"), /production arm64/);
   }
-  save({ sources: { ...sources, "agent/main.go": hash("old") } });
-  assert.throws(() => stageMacAssets(stage, assets), /agent\/main.go changed/);
-  save({});
-  stageMacAssets(stage, assets);
-  assert.ok(statSync(join(stage, "remote/node/native", helper)).mode & 0o100);
-  // The helper's test files are not build inputs and never reach the package.
-  writeFileSync(join(stage, "setup/native/vz/network/extra_test.go"), "package main");
-  stageMacAssets(stage, assets);
-  const swift = join(stage, "setup/native/vz/unkernel-vz.swift");
-  const original = readFileSync(swift);
-  writeFileSync(swift, "// changed launcher");
-  assert.throws(() => stageMacAssets(stage, assets), /built from other sources than native\/vz/);
-  writeFileSync(swift, original);
-  saveHelper(undefined);
-  assert.throws(() => stageMacAssets(stage, assets), /built from other sources than native\/vz/);
-  saveHelper(nativeSourceDigest(join(stage, "setup/native/vz")));
-  checkPackagePaths(stage);
-  writeFileSync(join(stage, "setup/build/native-vm/arm64/initramfs.cpio.gz"), gzipSync(defaults + "192.168.0.20"));
-  assert.throws(() => checkPackagePaths(stage), /Machine-specific/);
-  writeFileSync(join(native, helper), "changed");
-  assert.throws(() => stageMacAssets(stage, assets), /Invalid macOS helper/);
-  writeFileSync(join(image, "Image"), "changed");
-  assert.throws(() => stageMacAssets(stage, assets), /Invalid guest artifact Image/);
+  saveImage("arm64", { sources: { ...recorded, "agent/main.go": hash("old") } });
+  assert.throws(() => stage("darwin-arm64"), /agent\/main.go changed/);
+  saveImage("arm64");
+  saveImage("arm64-64k", { pageSize: 4096 });
+  assert.throws(() => stage("linux-arm64"), /describes arm64, expected arm64-64k/);
+  saveImage("arm64-64k");
+  writeFileSync(join(assets, "images/x86_64/bzImage"), "changed");
+  assert.throws(() => stage("linux-x64"), /Invalid guest artifact x86_64\/bzImage/);
+  rmSync(join(assets, "images/x86_64"), { recursive: true });
+  assert.throws(() => stage("linux-x64"), /production x86_64/);
+
+  for (const [key, name] of [["darwin-arm64", "unkernel-vz"], ["linux-arm64", "fabric-rdma"], ["linux-arm64", "fabric-peer-link"]]) {
+    saveHelpers(key, { [name]: { source: undefined } });
+    assert.throws(() => stage(key), new RegExp(`${name} was built from other sources than native/`));
+    saveHelpers(key, { [name]: { sha256: hash("other") } });
+    assert.throws(() => stage(key), new RegExp(`Invalid ${name} for ${key}`));
+    saveHelpers(key);
+  }
+  writeFileSync(join(sourceRoot, "native/vz/network/extra_test.go"), "package main");
+  stage("darwin-arm64");
+  writeFileSync(join(sourceRoot, "native/vz/unkernel-vz.swift"), "// changed launcher");
+  assert.throws(() => stage("darwin-arm64"), /built from other sources than native\/vz/);
+  writeFileSync(join(sourceRoot, "packages/contract/native/peer-frame.h"), "// changed layout");
+  assert.throws(() => stage("linux-arm64"), /fabric-peer-link was built from other sources than native\/peer-link, native\/rdma, packages\/contract\/native/);
+  writeFileSync(join(assets, "linux-arm64/node/native/manifest.json"), JSON.stringify({ "linux-arm64": {} }));
+  assert.throws(() => stage("linux-arm64"), /Missing fabric-rdma for linux-arm64/);
 });
