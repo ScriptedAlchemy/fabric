@@ -295,7 +295,8 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
   const destination = join(parent, basename(out));
   if (workspace && inside(workspace, destination)) throw new UsageError("Choose --out outside the source workspace.");
   signal.throwIfAborted();
-  await using fleet = await openFleet({ roots: true, signal });
+  const deadlineAt = started + deadlineMs;
+  await using fleet = await openFleet({ roots: true, signal, rootDeadline: deadlineAt });
   if (workspace && inside(workspace, await realpath(fleet.home))) throw new UsageError("Keep FABRIC_HOME outside the source workspace.");
   const { named, eligible, native } = await resolveProviders(fleet, plan, signal);
   const attached = await attachImage(fleet, { size: {}, command: plan.groups[0]!.command }, image, undefined, signal, eligible, workspace, incremental);
@@ -365,7 +366,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
         ...(workspace && { cwd: "/workspace", workspaceChanges: group.changes ?? [] }),
         ...(provider && { provider }), mounts: [{ export: name.value, at: "/out", mode: "rw" }] as const });
     }
-    const jobs = await fleet.scheduleMany(requests, { signal, deadlineMs, backend: "native-vm", providers: new Set(audience), onSettled });
+    const jobs = await fleet.scheduleMany(requests, { signal, deadlineAt, backend: "native-vm", providers: new Set(audience), onSettled });
     for (const job of jobs) onSettled(job);
     for (const [index, group] of plan.groups.entries()) {
       const check = checks.get(index);

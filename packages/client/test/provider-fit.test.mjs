@@ -1,7 +1,7 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EnrolledProviderPool, placeFleetJob } from "../src/provider-pool.ts";
+import { EnrolledProviderPool, evaluateGuest, placeFleetJob } from "../src/provider-pool.ts";
 import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
 
 const refusal = "Work disks need ext4 or XFS on a block device; this home is on tmpfs.";
@@ -37,6 +37,44 @@ const wasm = {
   "wasm backend": { backend: "wasm" },
   "default backend at 64 MiB": { memoryMiB: 64 },
 };
+
+const pause = "New admissions resume after maintenance.";
+function quiet(kinds, unavailable = []) {
+  const view = provider("a", { backends: [], unavailable: [...unavailable, ...kinds.map(kind => ({ kind, why: pause }))] });
+  return { ...view, offer: { ...view.offer, freeSlots: 0, freeCores: 0 } };
+}
+
+test("quiet plans still reject permanent guest incompatibilities", () => {
+  const both = quiet(["wasm", "native-vm"]);
+  const portable = quiet(["wasm", "process"], providerCapabilities.unavailable);
+  const noStorage = { ...both, offer: { ...both.offer, roots: undefined } };
+  for (const [view, fields, reason] of [
+    [both, { backend: "wasm", memoryMiB: 4096 }, /at most 2048 MiB/],
+    [both, { memoryMiB: 64, cpus: 4 }, /CPU state/],
+    [both, { backend: "native-vm", memoryMiB: 64 }, /at least 128 MiB/],
+    [noStorage, { needsRoot: true }, /No enrolled root storage/],
+    [noStorage, { root }, /No enrolled root storage/],
+    [portable, { backend: "native-vm" }, /No native-vm backend/],
+    [portable, { memoryMiB: 4096 }, /at most 2048 MiB/],
+    [quiet(["native-vm"]), { backend: "wasm" }, /No wasm backend/],
+    [quiet(["process"]), {}, /No guest backend/],
+  ]) {
+    const result = evaluateGuest(job(fields), view, true);
+    assert.equal(result.verdict, "incompatible", JSON.stringify(fields));
+    assert.match(result.why, reason);
+  }
+});
+
+test("a quiet provider never receives work even when its advertised backends could run it", () => {
+  const view = quiet(["wasm", "native-vm"]);
+  view.capabilities.directNetworking = true;
+  for (const fields of [{ memoryMiB: 128 }, { backend: "wasm", memoryMiB: 2048 }, { network: "direct", memoryMiB: 4096 }]) {
+    const request = job(fields);
+    assert.deepEqual(evaluateGuest(request, view, true), { verdict: "waiting", why: pause, availableJobs: 0 });
+    assert.equal(placeFleetJob(request, [view]), undefined);
+  }
+  assert.deepEqual(evaluateGuest(job({ root }), view, true), { verdict: "waiting", why: pause });
+});
 
 test("a healthy control places every kind of job on the tie winner", () => {
   const first = provider("a"), second = healthy();

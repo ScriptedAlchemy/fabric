@@ -2,7 +2,8 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import type { NetworkInterfaceInfo } from "node:os";
 import test from "node:test";
-import { listenAddress, providerNetwork, refreshProviderAddress } from "../src/membership.ts";
+import { membershipProviderId } from "@fabric/contract/membership";
+import { listenAddress, providerAnnouncements, providerNetwork, refreshProviderAddress } from "../src/membership.ts";
 
 function ipv4(address: string, internal = false): NetworkInterfaceInfo {
   return { address, family: "IPv4", internal, netmask: "255.255.255.0", cidr: `${address}/24`, mac: "00:00:00:00:00:00" };
@@ -126,4 +127,76 @@ test("a provider registers only changed addresses, retries failure and stops on 
   current = next;
   await refresh();
   assert.deepEqual(published, [next.advertise, next.advertise, initial.advertise]);
+});
+
+const id = membershipProviderId("SHA256:" + "a".repeat(64));
+
+test("a failed announcement retries on a stable network without publishing the address again", async () => {
+  const stop = new AbortController();
+  const initial = await listenAddress("0.0.0.0:0", { eth0: interfaces.eth0 });
+  const next = await listenAddress("0.0.0.0:0", { eth1: interfaces.eth1 });
+  let current = initial;
+  const published: string[] = [], attempts: string[] = [], closed: string[] = [];
+  const announcements = providerAnnouncements(stop.signal, async ({ url }) => {
+    attempts.push(url);
+    if (attempts.length % 2 === 1) throw new Error("address in use");
+    return { multicast: true, close() { closed.push(url); } };
+  });
+  const announce = (ip: string) => announcements.announce({ id, url: `https://${ip}` }, ip);
+  await announce(initial.advertise);
+  const refresh = refreshProviderAddress(initial, async () => current, async route => {
+    await announce(route.advertise);
+    published.push(route.advertise);
+  }, stop.signal, announce);
+  assert.equal(announcements.pending, true);
+  await refresh();
+  assert.equal(announcements.pending, false, "startup recovery");
+  await refresh();
+  current = next;
+  await refresh();
+  assert.deepEqual(closed, [`https://${initial.advertise}`]);
+  assert.equal(announcements.pending, true);
+  await Promise.all([refresh(), refresh()]);
+  assert.equal(announcements.pending, false, "recovery after successful registration");
+  await refresh();
+  stop.abort();
+  assert.deepEqual(closed, [`https://${initial.advertise}`, `https://${next.advertise}`]);
+  assert.deepEqual(attempts, [closed[0], closed[0], closed[1], closed[1]]);
+  assert.deepEqual(published, [next.advertise]);
+});
+
+test("an explicit bind retains direct discovery until multicast recovers without rereading interfaces", async () => {
+  const stop = new AbortController();
+  const initial = await listenAddress("192.168.4.10:123", interfaces);
+  const closed: number[] = [];
+  let opens = 0;
+  const announcements = providerAnnouncements(stop.signal, async () => {
+    const attempt = ++opens;
+    return { multicast: attempt === 3, close() { closed.push(attempt); } };
+  });
+  const announce = (ip: string) => announcements.announce({ id, url: `https://${ip}:123` }, ip);
+  await announce(initial.advertise);
+  const refresh = refreshProviderAddress(initial, async () => assert.fail("read interfaces"),
+    async () => assert.fail("registered again"), stop.signal, announce);
+  await refresh();
+  assert.deepEqual(closed, [2]);
+  await refresh();
+  assert.deepEqual(closed, [2, 1]);
+  assert.equal(announcements.pending, false);
+  await refresh();
+  stop.abort();
+  assert.deepEqual(closed, [2, 1, 3]);
+  assert.equal(opens, 3);
+});
+
+test("shutdown closes an announcement that finishes opening after cancellation", async () => {
+  const stop = new AbortController();
+  const opening = Promise.withResolvers<{ multicast: boolean; close(): void }>();
+  const announcements = providerAnnouncements(stop.signal, () => opening.promise);
+  const pending = announcements.announce({ id, url: "https://192.0.2.1" }, "192.0.2.1");
+  stop.abort();
+  let closed = 0;
+  opening.resolve({ multicast: true, close() { closed++; } });
+  await pending;
+  assert.equal(closed, 1);
 });

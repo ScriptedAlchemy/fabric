@@ -124,6 +124,8 @@ export class MembershipLeases {
   async bind(recipient: ProviderId, signal: AbortSignal, updateEngine: (deadline: bigint) => void) {
     const { view, deadline } = await this.#request(signal);
     if (!view.has(recipient)) throw new Error("Mount member revoked");
+    this.#lifetime.signal.throwIfAborted();
+    signal.throwIfAborted();
     const lease = new MembershipLease(recipient, deadline, this.#now, () => {
       this.#active.delete(lease);
       updateEngine(0n);

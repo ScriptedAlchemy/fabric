@@ -1,9 +1,10 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { Writable } from "node:stream";
 import test from "node:test";
-import { writeOutput } from "../src/output.ts";
+import { readerClosed, writeOutput } from "../src/output.ts";
 
 function blocked() {
   const writes: (() => void)[] = [];
@@ -14,6 +15,34 @@ function blocked() {
 function noListeners(stream: Writable) {
   for (const event of ["drain", "error", "close"]) assert.equal(stream.listenerCount(event), 0, event);
 }
+
+test("a disconnected local output reader can report ENOTCONN during a write", () => {
+  // The child can destroy its own stdout and stderr without closing the test runner's pipes.
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { quietBrokenPipes, readerClosed, writeOutput } from "${new URL("../src/output.ts", import.meta.url).href}";
+    quietBrokenPipes();
+    for (const stream of [process.stdout, process.stderr]) {
+      const signal = new AbortController().signal;
+      stream.cork();
+      const writing = writeOutput(stream, Buffer.alloc(stream.writableHighWaterMark), signal);
+      stream.destroy(Object.assign(new Error("write ENOTCONN"), { code: "ENOTCONN", syscall: "write" }));
+      await writing;
+      if (!readerClosed(stream)) process.exitCode = 1;
+      await writeOutput(stream, Buffer.of(1), signal);
+    }
+  `], { encoding: "utf8" });
+  assert.equal(child.status, 0, child.stderr);
+});
+
+test("a disconnected session stream still reports ENOTCONN to its caller", async t => {
+  const { stream } = blocked();
+  const writing = writeOutput(stream, Buffer.of(1), t.signal);
+  const error = Object.assign(new Error("write ENOTCONN"), { code: "ENOTCONN", syscall: "write" });
+  stream.destroy(error);
+  await assert.rejects(writing, cause => cause === error);
+  assert.equal(readerClosed(stream), false);
+  noListeners(stream);
+});
 
 test("concurrent output consumers retain credit until their shared stream drains", async () => {
   const { stream, writes } = blocked();
