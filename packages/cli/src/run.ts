@@ -291,10 +291,13 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   }
   if (needs?.backend === "wasm" && (options.image || options.request.root)) throw new UsageError("A guest image needs native execution.");
   if (needs?.architecture) options = { ...options, architecture: needs.architecture };
+  let rootBytes: number | undefined;
+  let rootDeadline: number | undefined;
   if (options.request.root !== undefined) {
-    // A root's programs run only on their own instruction set, so the root itself chooses the platform.
-    const { rootArchiveArchitecture } = await import("./root-architecture.ts");
-    const built = await rootArchiveArchitecture(resolve(options.request.root), cancelled).catch(() => undefined);
+    const { readLocalRoot } = await import("./root-architecture.ts");
+    rootDeadline = performance.now() + options.deadlineMs;
+    const { architecture: built, bytes } = await readLocalRoot(options.request.root, rootDeadline, cancelled);
+    rootBytes = bytes;
     if (built && options.architecture && built !== options.architecture) {
       throw new UsageError(`${options.request.root} holds ${guestPlatform(built)} programs, which cannot run as ${guestPlatform(options.architecture)}.`);
     }
@@ -357,7 +360,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   if (options.outputs.length && access !== "copy") throw new UsageError("--output needs a project copy, which only a single fleet guest uses.");
   if (access === "copy") reason += " The guest runs on a copy of the project on its own disk and its writes are discarded.";
   const spec = { program, placement, reason, workload, mode, network: options.network, requested: options.request.size } as const;
-  return { options, spec, members, memberNames, gitMounts, access, projectCache, primaryOnly } as const;
+  return { options, spec, members, memberNames, gitMounts, access, projectCache, primaryOnly, rootBytes, rootDeadline } as const;
 }
 
 type PlannedRun = Awaited<ReturnType<typeof planRun>>;
@@ -413,7 +416,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.list(), workload);
     selected = await selectSubmission(sources, {
       size: options.request.size, target: options.target, architecture: options.architecture, needs: options.needs,
-      native: !!(options.image || options.request.root), root: options.request.root, stdin: !!options.stdin,
+      native: !!(options.image || options.request.root), rootBytes: plan.rootBytes, stdin: !!options.stdin,
       primaryOnly, execMs,
     }, cancelled);
   }
@@ -505,7 +508,7 @@ export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt,
   }
 }
 
-async function execute({ options, access, members, gitMounts }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
+async function execute({ options, access, members, gitMounts, rootDeadline }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
   { selected, cacheEnv, previous }: {
     selected: Submission;
     cacheEnv: CacheEnvironment | undefined;
@@ -582,7 +585,7 @@ async function execute({ options, access, members, gitMounts }: PlannedRun, job:
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
       const fleet = (staging?: Promise<ProjectCopy>) => runFleet(requested, reference, architecture, io, {
-        ...(selected && { home: selected.home }), mounts, deadlineMs, target: selected?.id ?? options.target, distributed: options.distributed,
+        ...(selected && { home: selected.home }), mounts, deadlineMs, ...(rootDeadline !== undefined && { rootDeadline }), target: selected?.id ?? options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, projectGit: gitMounts, stdin: !!options.stdin, job,
         ...(previous && { vitest: { previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }) });
       if (access !== "copy") return await fleet();

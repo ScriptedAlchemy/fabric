@@ -28,6 +28,7 @@ request = pinnedRequest) {
 export function membershipClient(enrollment: Enrollment, locate: (seed: ProviderAddress) => Promise<ProviderAddress>, key?: IdentityKey, localLinks?: readonly LinkInterface[],
   route: <T extends ProviderAddress>(address: T) => T = address => address) {
   let seed = route(enrollment.seed);
+  let search: Promise<ProviderAddress> | undefined;
   const credential = enrollment.access.credential;
   type SeedConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
   let reads: { target: ProviderAddress; opening: Promise<SeedConnection>; connection?: SeedConnection } | undefined;
@@ -58,26 +59,37 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
     }
   };
 
+  async function rediscover(target: ProviderAddress) {
+    if (target.url !== seed.url) return seed;
+    search ??= locate(target).finally(() => { search = undefined; });
+    return route(await search);
+  }
+
   async function send<T>(path: string, decode: (data: Uint8Array) => T, body?: unknown, signal?: AbortSignal) {
     // Retries only change the address. The TLS pin remains the enrollment's.
     const options = { credential, body, signal, localLinks, ...(key && { key }) };
     // Keep the pin and socket, but read current membership on every request.
     const request = path === "check" || path === "providers" ? readRequest : pinnedRequest;
-    try { return await call(seed, path, decode, options, request); }
+    const target = seed;
+    try { return await call(target, path, decode, options, request); }
     catch (error) {
       signal?.throwIfAborted();
       if (error instanceof MembershipHttpError || error instanceof PinnedRequestDispatched) throw error;
-      const next = route(await locate(seed));
+      const next = await rediscover(target);
       signal?.throwIfAborted();
-      if (next.id !== seed.id || next.url === seed.url) throw error;
+      if (next.id !== target.id || next.url === target.url) throw error;
       const result = await call(next, path, decode, options, request);
-      seed = next;
+      if (seed === target) seed = next;
       return result;
     }
   }
 
   return {
     seedAddress() { return seed; },
+    updateRoutes(routes: { links: readonly LinkInterface[]; route: typeof route }) {
+      localLinks = routes.links;
+      route = routes.route;
+    },
     /** Every enrolled provider, the seed first, each with the name it enrolled under. */
     async providers(signal?: AbortSignal): Promise<EnrolledProvider[]> {
       const snapshot = await send("providers", membershipWire.snapshot, undefined, signal);
@@ -94,8 +106,8 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
     check(token: string, scope: GrantScope) {
       return send("check", membershipWire.principal, { token, scope });
     },
-    register(url: string, links?: ProviderAddress["links"]) {
-      return send("register", membershipWire.principal, { url, ...(links && { links }) });
+    register(url: string, links?: ProviderAddress["links"], signal?: AbortSignal) {
+      return send("register", membershipWire.principal, { url, ...(links && { links }) }, signal);
     },
   };
 }

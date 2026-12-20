@@ -2,7 +2,7 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import type { NetworkInterfaceInfo } from "node:os";
 import test from "node:test";
-import { listenAddress } from "../src/membership.ts";
+import { listenAddress, providerNetwork, refreshProviderAddress } from "../src/membership.ts";
 
 function ipv4(address: string, internal = false): NetworkInterfaceInfo {
   return { address, family: "IPv4", internal, netmask: "255.255.255.0", cidr: `${address}/24`, mac: "00:00:00:00:00:00" };
@@ -90,3 +90,40 @@ test("a second interface on the main address's subnet is not declared as another
   assert.deepEqual(viaWifi.links.map(link => link.address), ["192.168.231.26", "10.203.12.2"]);
 });
 
+test("a wildcard listener shares its own verified Tailscale route without a host map", async () => {
+  const ip = "100.90.4.1";
+  let tunnel = [ipv4(ip)];
+  const interfaces = () => ({ en0: [ipv4("192.168.1.10")], utun4: tunnel });
+  const inventory = async () => ({ self: ip, addresses: new Map() });
+  const read = providerNetwork("0.0.0.0:0", interfaces, inventory);
+  const lan = { address: "192.168.1.10", prefix: 24, mbps: null };
+  assert.deepEqual((await read()).links, [lan, { address: ip, prefix: 10, mbps: null }]);
+  assert.deepEqual((await providerNetwork("192.168.1.10:0", interfaces, inventory)()).links, [lan]);
+  tunnel = [ipv4("100.90.4.2")];
+  assert.deepEqual((await read()).links, [lan], "an unrelated VPN also uses shared address space");
+  tunnel = [];
+  assert.deepEqual((await read()).links, [lan]);
+});
+
+test("a provider registers only changed addresses, retries failure and stops on shutdown", async () => {
+  const stop = new AbortController();
+  const initial = await listenAddress("0.0.0.0:0", { eth0: interfaces.eth0 });
+  const next = await listenAddress("0.0.0.0:0", { eth1: interfaces.eth1 });
+  let current = initial;
+  const published: string[] = [];
+  const refresh = refreshProviderAddress(initial, async () => current, async route => {
+    published.push(route.advertise);
+    if (published.length === 1) throw new Error("seed offline");
+  }, stop.signal);
+  await refresh();
+  current = next;
+  await assert.rejects(refresh(), /seed offline/);
+  await Promise.all([refresh(), refresh()]);
+  await refresh();
+  current = initial;
+  await refresh();
+  stop.abort();
+  current = next;
+  await refresh();
+  assert.deepEqual(published, [next.advertise, next.advertise, initial.advertise]);
+});

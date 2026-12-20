@@ -6,6 +6,7 @@ import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { providerFixture } from "../../../test/provider-fixture.mjs";
 import { nativeBackend, offer, providerCapabilities, providerId, publisherId } from "../../contract/test/fixtures.ts";
 import { chooseFleet, typicalExecMs } from "../src/fleet-selection.ts";
+import { locateSeed } from "../src/enrollment.ts";
 import { routeLinks, tailInventory } from "../src/fleet-config.ts";
 
 test("a faster endpoint with a different key receives no request and the enrolled route still works", async t => {
@@ -27,6 +28,25 @@ test("a faster endpoint with a different key receives no request and the enrolle
   assert.equal(registry.route(expected.key.id).origin, expected.url);
   assert.equal(connections, 1);
   assert.equal(wrongRequests, 0);
+});
+
+test("recovery asks known addresses for the new port and ignores other enrollments", async () => {
+  const seed = { id: providerId, url: "https://192.168.1.2:4096", links: [
+    { url: "https://192.168.1.2:4096", prefix: 24, mbps: null },
+    { url: "https://100.90.4.2:4096", prefix: 10, mbps: null },
+  ] };
+  const moved = { id: providerId, url: "https://100.90.4.2:5000" };
+  const stranger = { id: publisherId, url: moved.url };
+  const local = "192.168.1.1";
+  const found = await locateSeed(seed, local, async (_network, peers) => {
+    if (!peers) return [stranger];
+    assert.deepEqual([...peers], ["192.168.1.2", "100.90.4.2"]);
+    return [stranger, moved];
+  });
+  assert.deepEqual(found, moved);
+  assert.equal(await locateSeed(seed, local, async () => [stranger]), seed);
+  assert.equal(await locateSeed(seed, local, async () => { throw new Error("Offline"); }), seed);
+  assert.deepEqual(await locateSeed(seed, local, async network => network === local ? [moved] : []), moved);
 });
 
 test("tailnet peer addresses compete with the original LAN path using frame cost", async () => {

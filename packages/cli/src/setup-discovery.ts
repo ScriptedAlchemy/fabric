@@ -110,16 +110,17 @@ export async function availableForPairing(signal: AbortSignal, deps = {
   if (!lanAddress(ip)) throw new UsageError("No IPv4 LAN interface is available for pairing.");
   const { id } = await providerIdentity(home);
   signal.throwIfAborted();
-  const stop = await deps.announce({ id, url: `https://${ip}` }, ip).catch(error => {
+  const { close, multicast } = await deps.announce({ id, url: `https://${ip}` }, ip).catch(error => {
     throw new Error(`Cannot advertise on ${ip}. Check multicast access or use fabric add HOST on the seed.`, { cause: error });
   });
   try {
     signal.throwIfAborted();
-    deps.print(`Available at ${ip}\n${id}\nOn the seed run\n  fabric add --nearby ${id}\nPress Ctrl-C to stop advertising.`);
+    const command = multicast ? `fabric add --nearby ${id}` : `fabric add ${ip}`;
+    deps.print(`Available at ${ip}\n${id}\nOn the seed run\n  ${command}\nPress Ctrl-C to stop advertising.`);
     while (!(await exists(paths[0]!)) && !(await exists(paths[1]!))) {
       await delay(250, undefined, { signal });
     }
-  } finally { stop(); }
+  } finally { close(); }
 }
 
 function challenge() { return randomBytes(32).toString("hex"); }

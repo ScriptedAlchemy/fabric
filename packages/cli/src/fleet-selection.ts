@@ -1,4 +1,3 @@
-import { stat } from "node:fs/promises";
 import { providerIdentity } from "@fabric/client/discovery-registry";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import type { GuestArchitecture, ProviderView, ReadyProviderView } from "@fabric/contract";
@@ -124,12 +123,12 @@ export function chooseFleet(members: readonly FleetMember[], primary: string, jo
 }
 
 export async function selectSubmission(sources: readonly FleetSource[], request: Omit<Selection, "transferBytes"> & {
-  root: string | undefined; stdin: boolean;
+  rootBytes: number | undefined; stdin: boolean;
 }, signal: AbortSignal) {
   if (request.primaryOnly && !request.target) return;
   const { providers, warnings } = await fleetMembers(sources);
   signal.throwIfAborted();
-  const bytes = request.root ? (await stat(request.root)).size : request.native || request.stdin ? 1 << 20 : 0;
+  const bytes = request.rootBytes ?? (request.native || request.stdin ? 1 << 20 : 0);
   const winner = chooseFleet(providers, sources[0]!.home, { ...request, transferBytes: bytes });
   if (!winner && !providers.length) throw new UsageError(warnings.join(" ") || "No running Fabric provider.");
   if (!winner) return;

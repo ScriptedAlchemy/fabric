@@ -1,5 +1,6 @@
 // How a program on this machine submits with its running provider's enrollment. Kept apart from the provider's own
 // server code, so a bundle that only submits work does not carry it.
+import { isIPv4 } from "node:net";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { membershipReply } from "@fabric/contract/membership-tls";
@@ -13,11 +14,19 @@ import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity
 import { enrollmentRoutes } from "./fleet-config.ts";
 import { requestControl } from "./control-socket.ts";
 
-export function locator(network?: string) {
-  return async (seed: ProviderAddress) => {
-    const candidates = await browseProviders(network);
-    return candidates.find(candidate => candidate.id === seed.id && candidate.url !== seed.url) ?? seed;
-  };
+export async function locateSeed(seed: ProviderAddress, network: string, browse = browseProviders) {
+  const peers = new Set([seed.url, ...(seed.links ?? []).map(link => link.url)]
+    .map(url => new URL(url).hostname).filter(isIPv4));
+  const replies = await Promise.allSettled([
+    ...(peers.size ? [browse(undefined, peers)] : []),
+    browse(network),
+  ]);
+  for (const reply of replies) {
+    if (reply.status === "rejected") continue;
+    const found = reply.value.find(candidate => candidate.id === seed.id && candidate.url !== seed.url);
+    if (found) return { id: seed.id, url: found.url };
+  }
+  return seed;
 }
 
 export function localControl<T>(home: string, method: string, path: string, decode: (bytes: Uint8Array) => T, body?: unknown) {
@@ -32,7 +41,7 @@ async function runningMembership(home: string) {
     throw error;
   });
   const { links: local, route } = await enrollmentRoutes(home, declaredLinks(self));
-  return { enrollment, self, local, client: membershipClient(enrollment, locator(new URL(origin).hostname), undefined, local, route) };
+  return { enrollment, self, local, client: membershipClient(enrollment, seed => locateSeed(seed, new URL(origin).hostname), undefined, local, route) };
 }
 
 export async function enrolledPool(home = fabricHome(), probe?: TransportProbe) {
