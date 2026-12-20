@@ -138,6 +138,7 @@ fabric: exit 0 · my-mac native-vm · 0.4 s · fabric explain caea9fbc
 
 - `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`.
 - `--report-fd 3` writes the report lines, the receipt and the exit line to descriptor 3 and leaves stderr to the command. Each line keeps its `fabric: ` prefix, so the output is text lines and not bare JSON. `fabric inspect JOB --json` returns the same receipt later.
+- If a fleet job loses its result, `fabric explain last` shows the provider and the last confirmed stage. A provider failure and an interrupted peer stream have different messages. A boot confirms that the guest started. Only a receipt confirms the outcome. Check for side effects before retrying.
 - `--stdin` streams input into the command.
 - The [hello demo](../demos/hello/README.md) explains each receipt field, and the [local guests walkthrough](operators/local-guests.md) covers sizing, input and limits.
 

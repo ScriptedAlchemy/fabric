@@ -168,7 +168,7 @@ const guides: Record<Command, string> = {
   logs: "Read the first 1 MiB of combined stdout and stderr. Use last for the most recent job. Use --follow or -f to stream new bytes until the job ends or its log fills. With --json, encoding is utf8 or base64.",
   cancel: "Request cancellation from the submitting process. For a persistent shell, use Ctrl-] to detach or fabric env stop NAME to stop the guest. Use fabric inspect JOB to confirm the outcome. Writes may already have occurred.",
   inspect: "Show the complete retained job, including placement, exit status, resources and any receipt.",
-  explain: "Show where a job ran, why it ran there, what it used and why it failed. Use last for the most recent job.",
+  explain: "Show where a job ran, why it ran there, what it used and why it failed. Use last for the most recent job. A lost fleet job shows the last confirmed stage. Check for side effects before retrying.",
   storage: "Count disk blocks used in this Fabric home. Run fabric clean --dry-run to review eligible cache entries.",
   clean: "Remove expired and over-budget idle images, abandoned image builds and abandoned Span scratch. Use --dry-run first. A zero budget selects every eligible image. Leased images, environments and projects are protected.",
   run: `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.

@@ -83,6 +83,10 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
       if (command === "/bin/sh") assert.deepEqual(args, ["-c", "echo fixture"]);
       runs.push(command);
       starts.emit("guest", command);
+      if (args[0] === "abort-after-boot") {
+        onEvent({ type: "booted" });
+        throw new DOMException("The operation was aborted", "AbortError");
+      }
       if (command === "wait") {
         onEvent({ type: "booted" });
         await delay(5_000, undefined, { signal });
@@ -913,6 +917,7 @@ for (const accepted of [false, true]) {
     assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, accepted ? "lost" : "unknown"], [1, "done"], [2, "done"]]);
     assert.deepEqual(notifications.sort((a, b) => a.index - b.index), results);
     assert.equal(results[0].outcome.provider, target);
+    assert.match(results[0].outcome.reason, accepted ? /Peer stream \(admitted, guest boot unconfirmed\)/ : /Peer stream \(admission unconfirmed\)/);
     assert.equal(attempts, 1);
     assert.deepEqual(seed.runs, ["fixture", "fixture"]);
     assert.deepEqual(beta.peer.runs, accepted ? ["hold"] : []);
@@ -1287,6 +1292,20 @@ test("installed fabric status counts a machine enrolled twice once and names bot
   const stopped = JSON.parse((await call("status", "--json")).stdout);
   assert.deepEqual(stopped.machines.find(machine => machine.id === submit.key.id).name, "mac-submit");
   assert.equal(stopped.hosts.length, 3);
+});
+
+test("a provider abort after boot identifies the stage and machine in the CLI and job history", { skip: unixSocketUnavailable }, async t => {
+  const { dir, seed, authority } = await enrollment(t);
+  const call = await installedFabric(t, dir, seed.address.url, { seed: seed.address, self: authority.self }, () => {});
+  const run = await call("run", "--on", "seed", "--no-project", "--", "fixture", "abort-after-boot");
+  assert.equal(run.code, 1, run.stderr);
+  const expected = /Provider reported failure \(guest booted\): The operation was aborted · seed\. Check for side effects/;
+  assert.match(run.stderr, expected);
+  const [job] = JSON.parse((await call("ps", "--json")).stdout);
+  assert.equal(job.state, "lost");
+  assert.match(job.problem, expected);
+  assert.equal(job.exitCode, undefined);
+  assert.deepEqual(seed.runs, ["fixture"]);
 });
 
 test("job history records the selected provider's name for a job no provider admitted", { skip: unixSocketUnavailable, timeout: 20_000 }, async t => {
