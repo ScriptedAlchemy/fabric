@@ -221,7 +221,7 @@ function describeArchitectures(byArchitecture: Map<GuestArchitecture, readonly R
  * once. assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given.
  */
 export async function openFleet({ home, signal, assetBase, roots: withRoots }: { home?: string; signal: AbortSignal; assetBase?: URL; roots: boolean }) {
-  const helper = withRoots ? (await detectRdma(assetBase ?? (await import("./build-dir.ts")).nodeAssetBase, signal)).helper : undefined;
+  const helper = withRoots ? (await detectRdma(assetBase ?? (await import("./build-dir.ts")).nativeAssetBase, signal)).helper : undefined;
   const probe = probeTransports(helper, defaultMemoryFloorMiB());
   const pool = await enrolledPool(home, helper && probe);
   const fleetHome = home ?? fabricHome();
@@ -467,7 +467,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const recipients = project ? selected!.map(view => view.capabilities.id) : [];
   const exportName = "project-" + tracking.id;
   const share = async (directory: string, name: string, id: string | undefined, mode: Mount["mode"], at: Mount["at"]) =>
-    publications.use(await projectExport(fleet.home, directory, recipients, name, id, mode, at)).mount;
+    publications.use(await projectExport(fleet.home, { directory, providers: recipients, name, publicationId: id, mode, at, signal })).mount;
   const publication = project ? await share(staged?.archiveDirectory ?? project, exportName, staged?.publications.archive ?? publicationId,
     staged || workspaceOverlay || vitest ? "ro" : "rw", staged ? copyArchiveAt : "/workspace") : undefined;
   const published = publication ? [publication] : [];

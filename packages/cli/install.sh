@@ -3,45 +3,16 @@ set -eu
 umask 077
 
 fail() { echo "fabric install: $*" >&2; exit 1; }
-usage='sh packages/cli/install.sh [--release DIR | --preview COMMIT] [--native | --native-from CHECKOUT]'
+usage='sh packages/cli/install.sh [--release DIR | --preview COMMIT]'
 repository=ScriptedAlchemy/fabric
 packages='application bench cli client contract guest peer provider'
-native=0
-native_source=
 release_dir=
 release_selected=0
 preview_commit=
 preview_selected=0
 release_version=
-native_commit_check() {
-  native_label=$1
-  native_expected=$2
-  native_head=$(git -C "$native_source" rev-parse --verify HEAD 2>/dev/null) || fail "The native checkout is not a Git checkout. Its commit must match the $native_label commit $native_expected."
-  case "$native_head" in
-    "$native_expected"*) ;;
-    *) fail "The native checkout must match the $native_label commit $native_expected (found $native_head)." ;;
-  esac
-}
-check_release_native_commit() {
-  case "$release_version" in
-    *.g[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
-      [ -z "$native_source" ] || native_commit_check release "${release_version##*.g}" ;;
-  esac
-}
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --native)
-      [ -z "$native_source" ] || fail "--native and --native-from are mutually exclusive."
-      native=1
-      shift ;;
-    --native-from)
-      [ "$native" = 0 ] || fail "--native and --native-from are mutually exclusive."
-      [ "$#" -ge 2 ] || fail "$usage"
-      [ -n "$2" ] || fail "--native-from needs a non-empty checkout path."
-      native_source=$(CDPATH='' cd -- "$2" && pwd) || fail "Cannot open the native source checkout."
-      [ -f "$native_source/scripts/build-native-vm-image.sh" ] || fail "The checkout has no native VM image recipe."
-      native=1
-      shift 2 ;;
     --release)
       [ "$#" -ge 2 ] || fail "$usage"
       [ -n "$2" ] || fail "--release needs a non-empty directory."
@@ -72,6 +43,13 @@ if [ "$mode_count" -eq 0 ]; then
   fi
 fi
 
+case "$(uname -s):$(uname -m)" in
+  Darwin:arm64) platform=darwin-arm64 ;;
+  Darwin:x86_64) platform=darwin-x64 ;;
+  Linux:aarch64|Linux:arm64) platform=linux-arm64 ;;
+  Linux:x86_64|Linux:amd64) platform=linux-x64 ;;
+  *) platform= ;;
+esac
 release=
 set --
 if [ -n "$release_dir" ]; then
@@ -89,18 +67,22 @@ if [ -n "$release_dir" ]; then
     version=${suffix%.tgz}
     case "$version" in ''|*[!a-zA-Z0-9.+-]*) fail "Invalid release tarball name for @fabric/$package." ;; esac
     release_version=${release_version:-"$version"}
-    [ "$version" = "$release_version" ] || fail "Use eight tarballs from the same release. Check $found."
+    [ "$version" = "$release_version" ] || fail "Use tarballs from the same release. Check $found."
     set -- "$@" "$found"
   done
-  check_release_native_commit
+  # Pin every available platform tarball. npm resolves optional dependencies even for other hosts.
+  for key in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+    found="$release/fabric-native-$key-$release_version.tgz"
+    if [ -f "$found" ] && [ ! -L "$found" ]; then
+      set -- "$@" "$found"
+    elif [ "${release_version#0.0.0-preview.}" != "$release_version" ]; then
+      fail "Missing signed tarball for @fabric/native-$key."
+    fi
+  done
 elif [ -n "$preview_commit" ]; then
   case "$preview_commit" in *[!0-9a-f]*|'') fail "Use the full preview commit SHA." ;; esac
   [ "${#preview_commit}" = 40 ] || fail "Use the full preview commit SHA."
-  if [ -n "$native_source" ]; then
-    native_commit_check preview "$preview_commit"
-  fi
   set -- "https://pkg.pr.new/$repository/@fabric/cli@$preview_commit"
-
 fi
 
 prefix=${FABRIC_INSTALL_PREFIX:-"$HOME/.local"}
@@ -186,11 +168,15 @@ if [ -n "$release" ]; then
   # Overrides keep npm on these files for the packages' own @fabric dependencies,
   # which would otherwise download a preview's from pkg.pr.new.
   "$runtime" -e '
-    const [app, ...files] = process.argv.slice(1)
-    const names = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"]
-    const pinned = Object.fromEntries(names.map((name, index) => ["@fabric/" + name, "file:" + files[index]]))
-    require("node:fs").writeFileSync(app + "/package.json", JSON.stringify({ private: true, dependencies: pinned, overrides: pinned }))
-  ' "$install_dir/app" "$@"
+    const [app, version, platform, ...files] = process.argv.slice(1)
+    const pinned = Object.fromEntries(files.map(file => {
+      const name = require("node:path").basename(file, "-" + version + ".tgz").slice("fabric-".length)
+      return ["@fabric/" + name, "file:" + file]
+    }))
+    const dependencies = Object.fromEntries(Object.entries(pinned).filter(([name]) =>
+      !name.startsWith("@fabric/native-") || name === "@fabric/native-" + platform))
+    require("node:fs").writeFileSync(app + "/package.json", JSON.stringify({ private: true, dependencies, overrides: pinned }))
+  ' "$install_dir/app" "$release_version" "$platform" "$@"
   set --
 fi
 npm_config_cache="$scratch/npm-cache" npm install --prefix "$install_dir/app" --ignore-scripts --no-audit --no-fund --no-save --package-lock=false -- "$@"
@@ -213,42 +199,25 @@ npm_config_cache="$scratch/npm-cache" npm install --prefix "$install_dir/app" --
       process.exit(1)
     }
   }
-' "$install_dir/app/node_modules" "$expected_version"
+  // A preview publishes every platform package. npm skips an optional dependency it cannot fetch, so check it arrived.
+  const native = "native-" + process.argv[3]
+  const fs = require("node:fs")
+  const nested = root + "/@fabric/cli/node_modules/@fabric/" + native
+  const found = [root + "/@fabric/" + native, nested].find(directory => fs.existsSync(directory + "/package.json"))
+  if (found) {
+    const manifest = require(found + "/package.json")
+    if (manifest.name !== "@fabric/" + native || manifest.version !== expected) {
+      console.error("fabric install: Expected @fabric/" + native + " version " + expected + ", found " + manifest.name + " " + manifest.version + ".")
+      process.exit(1)
+    }
+  } else if (expected.startsWith("0.0.0-preview.") && process.argv[3]) {
+    console.error("fabric install: The preview did not install @fabric/" + native + ", which holds the helpers and guest image for this machine. Check the network and retry.")
+    process.exit(1)
+  }
+' "$install_dir/app/node_modules" "$expected_version" "$platform"
 ln -s runtime/bin/node "$install_dir/node"
 if [ -n "${release:-}" ] && [ "$release" != "$install_dir/release" ] && [ "${FABRIC_TRANSIENT_RELEASE:-}" != 1 ]; then
   ln -s "$release" "$install_dir/release"
-fi
-if [ "$native" = 1 ]; then
-  if [ -n "$native_source" ]; then
-    native_root=$native_source
-  else
-    native_root="$install_dir/app/node_modules/@fabric/cli/setup"
-    [ -d "$native_root" ] && [ ! -L "$native_root" ] || fail "The installed @fabric/cli package has no native setup tree at $native_root. Install from a release that includes setup/ or pass --native-from CHECKOUT."
-    [ -f "$native_root/scripts/build-native-vm-image.sh" ] || fail "The native setup tree has no VM image recipe at $native_root/scripts/build-native-vm-image.sh."
-  fi
-  os=$(uname -s)
-  case "$os:$(uname -m)" in
-    Darwin:arm64) variant=arm64 ;;
-    Linux:aarch64|Linux:arm64)
-      variant=arm64
-      if [ "$(getconf PAGESIZE)" = 65536 ]; then variant=arm64-64k; fi ;;
-    Linux:x86_64) variant=x86_64 ;;
-    *) fail "Native guests need ARM64 macOS or Linux on ARM64 or x86-64." ;;
-  esac
-  image="$native_root/build/native-vm/$variant"
-  if [ -e "$image/manifest.json" ] || [ -L "$image/manifest.json" ]; then
-    [ -f "$native_root/scripts/native-image-check.mjs" ] || fail "The native setup tree is missing scripts/native-image-check.mjs."
-    "$runtime" "$native_root/scripts/native-image-check.mjs" "$image" "$variant" || fail "The native VM image at $image is stale or invalid."
-    ln -s "$image" "$install_dir/native-vm"
-  else
-    NATIVE_VM_IMAGE_DIR="$install_dir/native-vm" "$native_root/scripts/build-native-vm-image.sh" "$variant" || fail "The native VM image could not be built. Check the host prerequisites, such as Docker, or pass --native-from CHECKOUT with a prebuilt image."
-  fi
-  if [ "$os" = Darwin ]; then
-    [ -f "$native_root/scripts/build-native.mjs" ] || fail "The native setup tree is missing scripts/build-native.mjs."
-    "$runtime" "$native_root/scripts/build-native.mjs" --vz-only "$install_dir/app/node_modules/@fabric/cli/remote" || fail "The macOS virtualization helper could not be built. Install the Xcode command line tools and Go 1.26 or newer. Offline builds need the Go dependencies cached."
-  fi
-  FABRIC_NATIVE_IMAGE_DIR="$install_dir/native-vm"
-  export FABRIC_NATIVE_IMAGE_DIR
 fi
 cat > "$install_dir/fabric" <<'LAUNCH'
 #!/bin/sh
@@ -270,9 +239,6 @@ if ! (unset UNKERNEL_BUILD_DIR; "$runtime" "$install_dir/app/node_modules/@fabri
   fail "The installed runtime did not pass fabric doctor."
 fi
 cat "$scratch/doctor"
-if [ "$native" = 1 ]; then
-  grep -q '^native-vm (native) ready' "$scratch/doctor" || fail "The native guest runtime is unavailable on this machine."
-fi
 "$runtime" -e 'require("node:fs").linkSync(process.argv[1], process.argv[2])' "$install_dir/fabric" "$bin"
 echo "Installed $bin."
 if [ "${FABRIC_TRANSIENT_RELEASE:-}" != 1 ]; then

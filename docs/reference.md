@@ -74,18 +74,17 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 
 ### Install Fabric
 
-Install a commit canary from pkg.pr.new by its full SHA. In a Node project, run
+Install the verified portable preview in a Node project with Node.js 24.20 or newer.
 
 ```sh
-COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
-npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
 npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```
 
-The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The package includes the Wasm kernels, the ARM64 Span guest programs and the Bazel helpers. Native VM images and host helpers are built on each host. [Setup](setup.md#install-a-pkgprnew-canary) · [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
+The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The pinned preview predates the unpublished platform packages. In a full preview, npm installs eight JavaScript packages and selects one of four optional platform packages. Keep optional dependencies enabled. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
 
-For a host without access to pkg.pr.new, [build the eight release tarballs](../RELEASING.md#make-the-tarballs) and run `npm install /path/to/release/*.tgz` in the project.
+Without access to pkg.pr.new, use the [tarball installer](setup.md#offline-installation-from-tarballs) to select the correct platform.
 
 ### The library
 
@@ -396,7 +395,9 @@ node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 
 ### Stay joined
 
-`fabric up` and `fabric join` run in the foreground. `fabric service install` records that command and the current `FABRIC_HOME`, then installs a per-user service that runs it and restarts it after a failure. An installed CLI must come from `install.sh`. Its service runs that installation's Node runtime and CLI, which `fabric update` replaces in place. A checkout's service runs the checkout. `fabric service restart` loads the current installation and stops any active jobs, so run it when the provider is idle.
+`fabric up` and `fabric join` run in the foreground. For a service, start with [`fabric init` and `fabric add`](setup.md#enroll-a-second-machine). From a signed full npm preview, setup installs the private service runtime automatically.
+
+Use `fabric service install` from a managed installation or a checkout for custom provider options. It records the command and `FABRIC_HOME` and restarts the provider after a failure. A managed service runs its own Node runtime and CLI. A checkout's service runs the checkout. `fabric service restart` stops active jobs. Run it only when the provider is idle or use [a rolling update](setup.md#update-every-provider).
 
 A provider runs guests concurrently while their CPUs and RAM fit. `--max-jobs`, `--memory-budget-mib` and `--memory-floor-mib` set the limits. Each native guest also needs room for its [work disk](#work-disks), which `--work-disk-mib` sizes. [Providers walkthrough](operators/providers.md#limit-what-a-provider-admits) · [Guest memory admission](../demos/fabric/MEMBERSHIP.md#guest-memory-admission)
 
@@ -540,7 +541,9 @@ Omit `changes` to discard all private edits.
 
 ### Native Linux images and jobs
 
-On Apple Silicon, `npm run build` builds and signs the Virtualization.framework helper. On Linux ARM64 or x86-64, install the matching QEMU system emulator and util-linux `setpriv`, and make `/dev/kvm` accessible. Build the reference image once:
+For a full preview, check the [host requirements](setup.md#enable-native-project-images). The platform package supplies the image.
+
+In a source checkout, `npm run build` builds and signs the Virtualization.framework helper on Apple Silicon. Build the image for the host architecture with Docker. Use `arm64` on Apple Silicon and Linux ARM64, or substitute `x86_64` on Linux x86-64.
 
 ```sh
 scripts/build-native-vm-image.sh arm64

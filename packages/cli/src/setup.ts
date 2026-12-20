@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
-import { constants, createReadStream } from "node:fs";
-import { mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, mkdtemp, mkdtempDisposable, open, readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Readable, addAbortSignal } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { decodeJsonText } from "@fabric/contract";
+import { isRecord } from "@fabric/contract/wire";
 import { membershipBodyLimit, membershipName, membershipProviderId, membershipWire } from "@fabric/contract/membership";
 import type { Invite, ProviderAddress } from "@fabric/contract/membership";
 import { MembershipHttpError } from "@fabric/contract/membership-tls";
@@ -14,6 +16,8 @@ import { savedState } from "@fabric/provider/saved-state";
 import { buildDir, checkoutRoot, installed, mainModule, nativeImageDir, version } from "./build-dir.ts";
 import { localControl } from "./enrollment.ts";
 import { requireLock } from "./environment-store.ts";
+import { managedInstall, managedInstallAt } from "./managed-install.ts";
+import { platformPackages, published } from "./release-packages.ts";
 import { jspiUnavailable } from "./local.ts";
 import { checkFreshService, existingService, installService, parseServiceInstall, serviceLayout, serviceRecovery, startProblem } from "./service.ts";
 import { availableForPairing, browseAvailable, checkRemoteIdentity, exists, exited, lanAddress, nearbyHost, pairingProof, pairViaSsh, remotePath, sshOptions } from "./setup-discovery.ts";
@@ -21,6 +25,7 @@ import { UsageError } from "./usage.ts";
 
 const packageRoot = resolve(dirname(mainModule), "../..");
 const installer = join(packageRoot, "install.sh");
+const previewCommit = /^0\.0\.0-preview\.([a-f0-9]{40})$/.exec(version)?.[1];
 
 async function running(home: string) {
   try { return await localControl(home, "GET", "/", membershipWire.local); }
@@ -104,6 +109,27 @@ async function checkServicePaths(layout: ReturnType<typeof serviceLayout>) {
   if (record) throw new Error(`A Fabric service already exists for ${record.home}. ${serviceRecovery(layout)}`);
 }
 
+async function serviceInstallation(home: string, signal: AbortSignal) {
+  const current = await managedInstall(mainModule);
+  if (current) return current;
+  if (!previewCommit) throw new UsageError("Use a signed npm preview for a service, or run fabric up in the foreground.");
+  const prefix = join(home, "service");
+  const launcher = join(prefix, "bin", "fabric");
+  if (await exists(launcher)) {
+    const saved = await managedInstallAt(launcher);
+    const manifest = decodeJsonText(await readFile(join(saved.installDir, "app/node_modules/@fabric/cli/package.json"), "utf8"));
+    if (!manifest.ok || !isRecord(manifest.value)) throw new Error(`Invalid service package in ${prefix}.`);
+    const pkg = manifest.value;
+    if (pkg.name !== "@fabric/cli" || pkg.version !== version) {
+      throw new Error(`The service installation in ${prefix} uses ${pkg.name} ${pkg.version}. Run ${launcher} update --preview ${previewCommit} before retrying.`);
+    }
+    return saved;
+  }
+  await using staging = await mkdtempDisposable(join(home, ".service-setup-"));
+  const { installSignedPreview } = await import("./update.ts");
+  return await installSignedPreview(installer, prefix, staging.path, previewCommit, signal, ["ignore", "ignore", "pipe"]);
+}
+
 export async function setupProvider(command: "up" | "join", args: string[], invite: Invite | undefined, signal: AbortSignal, deps = {
   home: fabricHome(), layout: serviceLayout(), running, ready, enroll, startProblem, installService, checkFreshService,
 }) {
@@ -128,14 +154,16 @@ export async function setupProvider(command: "up" | "join", args: string[], invi
   if (invite && hasJoined && !sameFabric(invite, membershipWire.enrollment(await privateRead(joined)))) {
     throw new Error("This Fabric home already joined another fabric.");
   }
+  if (installed || (invite && !hasJoined)) await deps.checkFreshService?.(layout);
+  signal.throwIfAborted();
+  const managed = installed ? await serviceInstallation(home, signal) : undefined;
   const startup = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
   if (invite && !hasJoined) {
-    await deps.checkFreshService?.(layout);
     startup.throwIfAborted();
     await deps.enroll(home, args, invite, startup);
   }
   startup.throwIfAborted();
-  const message = await deps.installService([command, ...args], { cwd: home, fabricHome: home, paths: layout, fresh: true });
+  const message = await deps.installService([command, ...args], { cwd: home, fabricHome: home, paths: layout, fresh: true, ...(managed && { managed }) });
   const provider = await deps.ready(home, startup).catch(error => {
     if (signal.aborted) throw signal.reason;
     throw new Error(`The service was installed and readiness could not be confirmed. ${serviceRecovery(layout)}`, { cause: error });
@@ -160,36 +188,40 @@ function ssh(host: string, command: string, signal: AbortSignal, input?: Readabl
 export async function releaseArchives(directory: string) {
   const files = await readdir(directory, { withFileTypes: true });
   let releaseVersion: string | undefined;
-  return ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"].map(name => {
+  const core = published.map(name => {
     const matches = files.filter(entry => entry.isFile() && new RegExp(`^fabric-${name}-[a-zA-Z0-9.+-]+\\.tgz$`).test(entry.name));
     if (matches.length !== 1) throw new UsageError(`Expected one release tarball for @fabric/${name} in ${directory}.`);
     const file = matches[0]!.name;
     const suffix = file.slice(`fabric-${name}-`.length);
     releaseVersion ??= suffix;
-    if (suffix !== releaseVersion) throw new UsageError(`Use eight tarballs from the same release. ${file} differs from fabric-application-${releaseVersion}.`);
+    if (suffix !== releaseVersion) throw new UsageError(`Use tarballs from the same release. ${file} differs from fabric-${published[0]}-${releaseVersion}.`);
     return file;
   });
+  const platforms = platformPackages.map(name => `fabric-${name}-${releaseVersion}`)
+    .filter(file => files.some(entry => entry.isFile() && entry.name === file));
+  return [...core, ...platforms];
 }
 
 async function bootstrap(host: string, directory: string | undefined, signal: AbortSignal) {
   directory ??= process.env.FABRIC_RELEASE_DIR;
   if (!directory && !installed && await exists(join(checkoutRoot, "release"))) directory = join(checkoutRoot, "release");
-  if (directory) {
-    const release = resolve(directory);
-    const files = await releaseArchives(release);
-    const pack = spawn("tar", ["-cf", "-", "-C", packageRoot, "install.sh", "-C", release, ...files], { signal, stdio: ["ignore", "pipe", "inherit"] });
-    const packed = exited(pack);
-    const command = 'set -eu; umask 077; d=$(mktemp -d); trap \'rm -rf -- "$d"\' EXIT; trap \'exit 1\' HUP INT TERM; ' +
-      'tar -xf - -C "$d"; FABRIC_TRANSIENT_RELEASE=1 sh "$d/install.sh" --release "$d"';
-    const installed = ssh(host, command, signal, pack.stdout).finally(() => { pack.kill(); });
-    const [sent, done] = await Promise.all([packed, installed]);
-    if (sent !== 0 || done !== 0) throw new Error(`Fabric installation on ${host} failed. Check the installer output.`);
-  } else {
-    const revision = /^0\.0\.0-preview\.([a-f0-9]{40})$/.exec(version)?.[1];
-    if (!revision) throw new UsageError(`Fabric is missing on ${host}. Use fabric add ${host} --release DIR with the packed tarballs.`);
-    const code = await ssh(host, `sh -s -- --preview ${revision}`, signal, createReadStream(installer));
-    if (code !== 0) throw new Error(`Fabric installation on ${host} failed (exit ${code}).`);
-  }
+  if (directory) return sendRelease(host, resolve(directory), signal);
+  if (!previewCommit) throw new UsageError(`Fabric is missing on ${host}. Use fabric add ${host} --release DIR with the packed tarballs.`);
+  await using staging = await mkdtempDisposable(join(fabricHome(), ".peer-setup-"));
+  const { downloadSignedPreview } = await import("./preview-release.ts");
+  const release = await downloadSignedPreview(previewCommit, staging.path, signal);
+  await sendRelease(host, release, signal);
+}
+
+async function sendRelease(host: string, release: string, signal: AbortSignal) {
+  const files = await releaseArchives(release);
+  const pack = spawn("tar", ["-cf", "-", "-C", packageRoot, "install.sh", "-C", release, ...files], { signal, stdio: ["ignore", "pipe", "inherit"] });
+  const packed = exited(pack);
+  const command = 'set -eu; umask 077; d=$(mktemp -d); trap \'rm -rf -- "$d"\' EXIT; trap \'exit 1\' HUP INT TERM; ' +
+    'tar -xf - -C "$d"; FABRIC_TRANSIENT_RELEASE=1 sh "$d/install.sh" --release "$d"';
+  const installed = ssh(host, command, signal, pack.stdout).finally(() => { pack.kill(); });
+  const [sent, done] = await Promise.all([packed, installed]);
+  if (sent !== 0 || done !== 0) throw new Error(`Fabric installation on ${host} failed. Check the installer output.`);
 }
 
 export async function addHost(host: string, name: string | undefined, release: string | undefined, signal: AbortSignal, expected: string | undefined, deps = {

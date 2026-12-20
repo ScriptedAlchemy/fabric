@@ -12,7 +12,9 @@ import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RunPlan } from "./sdk-task-plan.ts";
+import { fleetSources } from "./fleet-config.ts";
 import type { FleetSource } from "./fleet-config.ts";
+import type { selectSubmission } from "./fleet-selection.ts";
 import type { Job, JobContext } from "./jobs.ts";
 import { vitestCommand } from "./vitest-guest.ts";
 import type { Timing } from "./vitest-plan.ts";
@@ -52,13 +54,14 @@ const runOptions = {
   stdin: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } as const;
 
+const valueFlags = new Set(Object.entries(runOptions).filter(([, option]) => option.type === "string").map(([name]) => "--" + name));
+
 function splitRunArgs(args: string[]) {
   let at = 0;
   for (; at < args.length; at++) {
     const token = args[at]!;
     if (token === "--" || !token.startsWith("-")) break;
-    const option = Object.entries(runOptions).find(([name]) => token === `--${name}`);
-    if (option?.[1].type === "string") at++;
+    if (valueFlags.has(token)) at++;
   }
   const separator = args[at] === "--";
   return { flags: args.slice(0, at), command: args.slice(at + Number(separator)), separator };
@@ -77,8 +80,10 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     throw new UsageError(error instanceof Error ? error.message : String(error));
   }
   if (flags.help) return { help: true } as const;
-  const placements = [flags.auto, flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, flags.preset === "fleet" || flags.distributed ? undefined : flags.requires].filter(v => v !== undefined);
-  if (placements.length > 1) {
+  const placementRequirement = flags.preset === "fleet" || flags.distributed ? undefined : flags.requires;
+  const selected = [flags.auto, flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, placementRequirement]
+    .filter(value => value !== undefined);
+  if (selected.length > 1) {
     throw new UsageError("Choose one of --auto, --local, --distributed, --span, --on NAME, --preset, --requires or --placement project.");
   }
   if (flags.placement !== undefined && flags.placement !== "project") throw new UsageError("Use --placement project to select providers from fabric.ts.");
@@ -98,13 +103,14 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   }
   const network = parseNetworkOption(flags.network);
   const needs = flags.requires && requirements(flags.requires);
-  const standalone = automaticFleet && !placements.length && flags["no-project"] && !flags.mount && network !== "direct";
+  const standalone = automaticFleet && !selected.length && flags["no-project"] && !flags.mount && network !== "direct";
   const preset = flags.preset ?? (standalone || flags.on || flags.distributed || flags.span || useProjectPlacement || needs ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
   const implicitProject = Array.isArray(args) && !flags.project && command.length > 0 && !flags["no-project"] && !flags.mount && preset !== "portable";
-  const project = flags.project ?? (implicitProject && (!separator || flags.span) ? "." : undefined);
+  const needsAccess = implicitProject && separator && !flags.span;
+  const project = flags.project ?? (implicitProject && !needsAccess ? "." : undefined);
   const profile = !!project && preset !== "portable" && !flags["no-profile"];
   if (flags.live && !project) throw new UsageError("--live needs a project directory.");
   if (flags.output && flags.live) throw new UsageError("--output reads files from a project copy. Remove --live.");
@@ -115,8 +121,8 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const parsed = parseGuestArguments(flags, preset, command, profile);
   if (flags.network !== undefined) parsed.request.network = network;
   const reportFd = reportDescriptor(flags["report-fd"]) ?? 2;
-  if (implicitProject && separator && !flags.span) {
-    throw new UsageError("Before --, pass --project . to share this directory read-write or --no-project to run without it.");
+  if (needsAccess) {
+    throw new UsageError("Before --, pass --project . to include this directory or --no-project to run without it.");
   }
   if (useProjectPlacement && !project) throw new UsageError("--placement project needs a project directory. Pass --project DIR.");
   if (project) {
@@ -127,7 +133,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
   }
   return { help: false, dryRun: !!flags["dry-run"], json: !!flags.json, preset, project, auto: !!flags.auto, network, distributed: !!(flags.distributed || flags.span), span: !!flags.span, target: flags.on,
-    implicitPlacement: placements.length === 0, useProjectPlacement, automaticConflict, profile, needs,
+    implicitPlacement: selected.length === 0, useProjectPlacement, automaticConflict, profile, needs,
     defaultDeadline: flags.deadline === undefined, live: !!flags.live, outputs,
     stdin: flags.stdin, reportFd, ...parsed } as const;
 }
@@ -227,14 +233,11 @@ export async function resolveGuestRequest(requested: RequestedGuest, source: { r
   return { request, image, container };
 }
 
-export async function run(args: RunArguments, cancelled: AbortSignal, help: () => void, action: "run" | "prepare" = "run") {
+type Submission = Awaited<ReturnType<typeof selectSubmission>>;
+type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
+
+async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled: AbortSignal) {
   const { fabricHome } = await import("@fabric/provider/provider-identity");
-  const sources = process.env.FABRIC_HOME ? [] : (await (await import("./fleet-config.ts")).fleetConfig(fabricHome())).sources;
-  let options = parseRunArgs(args, sources.length > 1);
-  if (options.help) {
-    help();
-    return 0;
-  }
   const original = options.request.command;
   if (action === "prepare" && (!options.profile || !options.project || original?.length !== 1 || options.distributed || options.auto || options.preset === "portable")) {
     throw new UsageError("Use fabric prepare [--project DIR] [--on NAME] TOOL with a single project tool, such as npm.");
@@ -304,7 +307,6 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
       options.localMounts.length === (options.project ? 1 : 0)) {
     options = { ...options, preset: "portable", localMounts: [] };
   }
-  const { history, readHistory } = await import("./jobs.ts");
   const { network: _network, ...work } = options.request;
   const primaryOnly = !!options.project || options.mounts.length > 0 || options.network === "direct";
   const isolatedFleet = options.preset === "fleet" && !options.distributed && !primaryOnly;
@@ -316,35 +318,28 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
   if (options.auto || projectAuto) {
     const { automaticPlacement, automaticProjectPlacement } = await import("./placement.ts");
+    const { readHistory } = await import("./jobs.ts");
     using previous = await readHistory(fabricHome());
     const jobs = previous?.list() ?? [];
     const native = !!(options.image || options.request.root);
-    if (projectAuto) {
-      const choice = await automaticProjectPlacement(jobs, workload, options.request.size,
-        { native, architecture: options.architecture, allowSpan: action === "run" });
-      cancelled.throwIfAborted();
-      reason = choice.reason;
-      if (choice.mode === "local") {
-        if (options.architecture && options.architecture !== hostArchitecture) {
-          throw new UsageError(`${reason} A local native VM runs ${guestPlatform(hostArchitecture)} guests. Select a ready provider for ${guestPlatform(options.architecture)}.`);
-        }
-        reason += " Running locally.";
-        options = { ...options, preset: "local", localMounts: [{ host: options.project!, guest: "/workspace", readOnly: false }] };
-      } else if (choice.mode === "fleet") {
-        options = { ...options, architecture: choice.architecture };
-      } else {
-        members = choice.members.map(member => member.id);
-        memberNames = choice.members.map(member => member.name);
-        options = { ...options, distributed: true };
+    const choice = projectAuto
+      ? await automaticProjectPlacement(jobs, workload, options.request.size,
+        { native, architecture: options.architecture, allowSpan: action === "run" })
+      : await automaticPlacement(jobs, workload, options.request.size, native, options.architecture);
+    if (projectAuto) cancelled.throwIfAborted();
+    reason = choice.reason;
+    if (choice.mode === "span") {
+      members = choice.members.map(member => member.id);
+      memberNames = choice.members.map(member => member.name);
+      options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
+    } else if (choice.mode === "fleet") {
+      options = { ...options, architecture: choice.architecture };
+    } else if (projectAuto) {
+      if (options.architecture && options.architecture !== hostArchitecture) {
+        throw new UsageError(`${reason} A local native VM runs ${guestPlatform(hostArchitecture)} guests. Select a ready provider for ${guestPlatform(options.architecture)}.`);
       }
-    } else {
-      const choice = await automaticPlacement(jobs, workload, options.request.size, native, options.architecture);
-      reason = choice.reason;
-      if ("members" in choice) {
-        members = choice.members.map(member => member.id);
-        memberNames = choice.members.map(member => member.name);
-        options = { ...options, preset: "fleet", distributed: true, localMounts: [] };
-      }
+      reason += " Running locally.";
+      options = { ...options, preset: "local", localMounts: [{ host: options.project!, guest: "/workspace", readOnly: false }] };
     }
   }
   if (options.useProjectPlacement) reason += " Using placement from fabric.ts.";
@@ -357,51 +352,70 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
     checkProjectGitPlacement(options.project, gitMounts,
       [...options.localMounts.map(mount => mount.guest), ...options.mounts.map(mount => mount.at)], options.distributed);
   }
-  // One remote guest reads a copy of the project from its own disk. Reading many small files over the live mount is
-  // several times slower. Local runs, Spans and preparation keep the live directory, where writes are expected.
-  const copy = !!options.project && mode === "fleet" && !options.live && action === "run";
-  if (options.outputs.length && !copy) throw new UsageError("--output needs a project copy, which only a single fleet guest uses.");
-  if (copy) reason += " The guest runs on a copy of the project on its own disk and its writes are discarded.";
-  if (options.dryRun) {
-    const named = [...options.target === undefined ? [] : [options.target], ...members ?? []];
-    if (named.length && (mode === "fleet" || mode === "span")) await checkProviderNames(named, sources);
-    const { request, network, project, image, localMounts, mounts } = options;
-    const filesystem = image ?? request.root ?? "stock Linux";
-    const { cpus, memoryMiB } = request.size;
-    const files: RunPlan["files"] = [];
-    for (const m of localMounts) files.push({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" });
-    for (const m of mounts) files.push({ source: m.export, at: m.at, mode: m.mode });
-    if (project && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: copy ? "copy" : options.span ? "ro" : "rw" });
-    for (const { host, guest } of gitMounts) files.push({ source: host, at: guest, mode: "ro" });
-    if (options.json) console.log(JSON.stringify({ program, mode, placement, ...(members && { members }), reason, filesystem, files,
-      network, requested: request.size, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true } satisfies RunPlan));
-    else {
-      const providers = options.target ?? (memberNames ?? members)?.join(", ");
-      console.log(`${program} · ${mode} guest${providers ? " on " + providers : ""} · ${filesystem}`);
-      console.log(reason);
-      console.log(`${cpus ?? (options.preset === "fleet" ? 1 : "available")} CPUs · ${memoryMiB ?? "up to 2048"} MiB per guest · ${network} network`);
-      for (const file of files) console.log(`${file.source} → ${file.at} (${file.mode === "copy" ? "private copy" : file.mode === "ro" ? "read-only" : "read-write"})`);
-      if (!files.length) console.log("No project files mounted.");
-      console.log("Plan only. Admission, image and file access are checked at launch.");
-    }
+  const access = !options.project ? undefined : options.span ? "ro"
+    : mode === "fleet" && !options.live && action === "run" ? "copy" : "rw";
+  if (options.outputs.length && access !== "copy") throw new UsageError("--output needs a project copy, which only a single fleet guest uses.");
+  if (access === "copy") reason += " The guest runs on a copy of the project on its own disk and its writes are discarded.";
+  const spec = { program, placement, reason, workload, mode, network: options.network, requested: options.request.size } as const;
+  return { options, spec, members, memberNames, gitMounts, access, projectCache, primaryOnly } as const;
+}
+
+type PlannedRun = Awaited<ReturnType<typeof planRun>>;
+
+async function previewRun({ options, spec, members, memberNames, gitMounts, access }: PlannedRun, sources: readonly FleetSource[]) {
+  const { request, network, project, image, localMounts, mounts, target } = options;
+  const { program, mode, placement, reason, requested } = spec;
+  const named = target ? [target] : members;
+  if (named?.length && (mode === "fleet" || mode === "span")) await checkProviderNames(named, sources);
+
+  const filesystem = image ?? request.root ?? "stock Linux";
+  const files: RunPlan["files"] = [];
+  for (const m of localMounts) files.push({ source: m.host, at: m.guest, mode: m.readOnly ? "ro" : "rw" });
+  for (const m of mounts) files.push({ source: m.export, at: m.at, mode: m.mode });
+  if (project && access && options.preset !== "local") files.push({ source: project, at: "/workspace", mode: access });
+  for (const { host, guest } of gitMounts) files.push({ source: host, at: guest, mode: "ro" });
+
+  if (options.json) {
+    const publicPlan: RunPlan = { program, mode, placement, ...(members && { members }), reason, filesystem, files,
+      network, requested, ...(request.cwd !== undefined && { cwd: request.cwd }), tracked: true };
+    console.log(JSON.stringify(publicPlan));
+  } else {
+    const providers = target ?? (memberNames ?? members)?.join(", ");
+    console.log(`${program} · ${mode} guest${providers ? " on " + providers : ""} · ${filesystem}`);
+    console.log(reason);
+    console.log(`${requested.cpus ?? (options.preset === "fleet" ? 1 : "available")} CPUs · ${requested.memoryMiB ?? "up to 2048"} MiB per guest · ${network} network`);
+    for (const file of files) console.log(`${file.source} → ${file.at} (${file.mode === "copy" ? "private copy" : file.mode === "ro" ? "read-only" : "read-write"})`);
+    if (!files.length) console.log("No project files mounted.");
+    console.log("Plan only. Admission, image and file access are checked at launch.");
+  }
+  return 0;
+}
+
+export async function run(args: RunArguments, cancelled: AbortSignal, help: () => void, action: "run" | "prepare" = "run") {
+  const { fabricHome } = await import("@fabric/provider/provider-identity");
+  const sources = await fleetSources(fabricHome());
+  const parsed = parseRunArgs(args, sources.length > 1);
+  if (parsed.help) {
+    help();
     return 0;
   }
+  const plan = await planRun(parsed, action, cancelled);
+  if (plan.options.dryRun) return previewRun(plan, sources);
+
+  const { options, spec, primaryOnly, projectCache } = plan;
+  const { workload, mode } = spec;
+  const { history } = await import("./jobs.ts");
   using store = await history();
-  const vitest = options.span ? { previous: vitestHistory(store.list(), workload) } : undefined;
-  let selectedHome: string | undefined;
+  const previous = options.span ? vitestHistory(store.list(), workload) : undefined;
+  let selected: Submission;
   if (sources.length > 1 && mode === "fleet") {
     const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
     const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.list(), workload);
-    const selected = await selectSubmission(sources, {
+    selected = await selectSubmission(sources, {
       size: options.request.size, target: options.target, architecture: options.architecture, needs: options.needs,
       native: !!(options.image || options.request.root), root: options.request.root, stdin: !!options.stdin,
       primaryOnly, execMs,
     }, cancelled);
-    if (selected) {
-      selectedHome = selected.home;
-      options = { ...options, target: selected.id };
-      reason += " " + selected.reason;
-    }
   }
   let cacheEnv: CacheEnvironment | undefined;
   if (projectCache && options.project) {
@@ -415,8 +429,9 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const policy = cache?.cachePolicy();
   const reports = runReporter(options.reportFd);
   try {
-    return await reports.finish(store, cancelled, store.track({ program, placement, reason, workload, mode, network: options.network, requested: options.request.size },
-      cancelled, job => execute(options, reports.started(job), reports, members, cacheEnv, selectedHome, vitest, gitMounts, copy)));
+    const jobSpec = selected ? { ...spec, reason: spec.reason + " " + selected.reason } : spec;
+    return await reports.finish(store, cancelled, store.track(jobSpec, cancelled, job =>
+      execute(plan, reports.started(job), reports, { selected, cacheEnv, previous })));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => reports.report(`fabric: cache cleanup failed ${error.message}`));
@@ -490,10 +505,12 @@ export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt,
   }
 }
 
-type ParsedRun = Extract<ReturnType<typeof parseRunArgs>, { help: false }>;
-
-async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<typeof runReporter>, members?: string[],
-  cacheEnv?: CacheEnvironment, home?: string, vitest?: { previous: readonly Timing[] }, gitMounts: readonly ProjectGitDirectory[] = [], copy = false) {
+async function execute({ options, access, members, gitMounts }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
+  { selected, cacheEnv, previous }: {
+    selected: Submission;
+    cacheEnv: CacheEnvironment | undefined;
+    previous: readonly Timing[] | undefined;
+  }) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
   const signal = AbortSignal.any([job.signal, stdioError.signal]);
@@ -534,8 +551,9 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
       report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
     }
   };
-  const access = copy ? " copied to /workspace on the guest's disk; writes stay in the guest" : options.span ? " mounted read-only at /workspace" : " mounted read-write at /workspace";
-  report(`fabric: job ${job.id} · guest · ${options.project ? resolve(options.project) + access : "no automatic project mount"}`);
+  const project = access === "copy" ? `${options.project} copied to /workspace on the guest's disk; writes stay in the guest`
+    : access ? `${options.project} mounted ${access === "ro" ? "read-only" : "read-write"} at /workspace` : "no automatic project mount";
+  report(`fabric: job ${job.id} · guest · ${project}`);
   for (const { host, guest } of gitMounts) report(`fabric: Git directory ${host} mounted read-only at ${guest}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can initiate outbound connections through their hosts.");
   let dispatched = false;
@@ -563,13 +581,14 @@ async function execute(options: ParsedRun, job: JobContext, reports: ReturnType<
     signal.throwIfAborted();
     if (preset === "fleet") {
       const { runFleet } = await import("./fleet.ts");
-      const fleet = (staging?: Promise<ProjectCopy>) => runFleet(requested, reference, architecture, io, { ...(home && { home }), mounts, deadlineMs, target: options.target, distributed: options.distributed,
+      const fleet = (staging?: Promise<ProjectCopy>) => runFleet(requested, reference, architecture, io, {
+        ...(selected && { home: selected.home }), mounts, deadlineMs, target: selected?.id ?? options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, projectGit: gitMounts, stdin: !!options.stdin, job,
-        ...(vitest && { vitest: { previous: vitest.previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }) });
-      if (!copy) return await fleet();
+        ...(previous && { vitest: { previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }) });
+      if (access !== "copy") return await fleet();
       const { runOnCopy } = await import("./project-copy.ts");
       const { fabricHome } = await import("@fabric/provider/provider-identity");
-      return await runOnCopy(home ?? fabricHome(), options.project!, options.outputs, job, report, signal, fleet);
+      return await runOnCopy(selected?.home ?? fabricHome(), options.project!, options.outputs, job, report, signal, fleet);
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);

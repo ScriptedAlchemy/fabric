@@ -26,7 +26,7 @@ interface MachineRuntime {
     Promise<RuntimeResult & { backend: string; imageDigest: string; stdoutTruncated: boolean }>;
 }
 
-export async function localAdapter({ nodeDir: nodeDist, nativeImageDir }: { nodeDir: URL; nativeImageDir: string }):
+export async function localAdapter({ nodeDir: nodeDist, nativeAssetBase, nativeImageDir }: { nodeDir: URL; nativeAssetBase: URL; nativeImageDir: string }):
   Promise<{ adapter: Fabric; nativeUnavailable?: string }> {
   const [remote, kernel, machineIdentity] = await Promise.all([
     loadNodeRemote(new URL("mf-manifest.json", nodeDist), "machine"),
@@ -35,7 +35,7 @@ export async function localAdapter({ nodeDir: nodeDist, nativeImageDir }: { node
   ]);
   const machine = remote as MachineRuntime;
   const wasmSha256 = hash(kernel);
-  const native = { assetBase: nodeDist, imageDir: nativeImageDir };
+  const native = { assetBase: nativeAssetBase, imageDir: nativeImageDir };
   const probe = await machine.probeNativeJob(native);
   const backends = probe.available ? ["wasm", "native-vm"] : ["wasm"];
   const adapter: Fabric = {

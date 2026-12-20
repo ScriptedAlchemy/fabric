@@ -2,27 +2,27 @@
 
 Fabric publishes commit canaries through [pkg.pr.new](https://pkg.pr.new).
 Use the [installation instructions](docs/setup.md#install-a-pkgprnew-canary)
-with a verified SHA from the workflow summary. Local tarballs remain for offline
-installs and for the tests below.
+with a verified SHA from the workflow summary. The twelve-package format
+described here is unpublished. The portable example uses an earlier canary.
 
 ## Temporary install URL
 
-After `npm run build`, run `npm run test:preview` to serve the eight packages on an ephemeral loopback port. It checks that `npm exec` fetched every Fabric package from that origin, ran the expected CLI version and booted Linux. npm still needs registry access for third-party dependencies.
+After `npm run build`, run `npm run test:preview` to serve eight JavaScript packages and four platform packages on an ephemeral loopback port. It checks that `npm exec` fetched every Fabric package from that origin, ran the expected CLI version and booted Linux. npm still needs registry access for third-party dependencies.
 
 To try other commands, run `npm run test:preview -- --serve`. Copy the printed `npm exec` command into an empty directory in another terminal on the same machine. Replace the final `doctor` with `run --preset portable --no-project -- uname -sm` to try a guest. Ctrl-C in the first terminal stops the server and removes its staging directory. Each invocation generates new URLs. Keep local tarballs for offline installation.
 
 ## Commit previews
 
-On pushes to `main` or manual dispatch on `main` with `publish_preview=true`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all eight compiled packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
+On pushes to `main` or manual dispatch on `main` with `publish_preview=true`, the [GitHub Actions workflow](.github/workflows/unkernel.yml) publishes all twelve packages to pkg.pr.new. Install the CLI with the command in the preview job summary. Its Fabric dependencies resolve to the same commit. Anyone with a URL can download the package.
 
 The canary job checks a local installation and guest boot before publication.
 It runs alongside the full test jobs, including the [fleet job](docs/operators/fleet-ci.md) that runs Linux tests in a fresh native guest. Hardware checks require a separate trusted run. CI restores the compressed Wasm pair in
 `.github/kernel` only when the source input digest matches. It verifies both
 uncompressed files against `SHA256SUMS`. Changed inputs use the source build.
 
-Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves `SHA256SUMS` and the Sigstore bundle as the `preview-checksums` workflow artifact. It downloads all eight published tarballs, checks them against `SHA256SUMS`, installs the CLI globally in an empty prefix and boots a portable Linux guest before reporting the link. Then it attaches both files to the prerelease `preview-COMMIT`, where `fabric update` and `fabric fleet update` read them without GitHub credentials.
+Install the [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) on this repository before the first run. Run `gh workflow run unkernel.yml --ref main -f publish_preview=true` to request a preview. The preview job signs the tarball checksums with GitHub Actions OIDC and saves `SHA256SUMS` and the Sigstore bundle as the `preview-checksums` workflow artifact. It downloads all twelve published tarballs, checks them against `SHA256SUMS`, installs the CLI globally in an empty prefix and boots a portable Linux guest before reporting the link. Then it attaches both files to the prerelease `preview-COMMIT`, where `fabric update` and `fabric fleet update` read them without GitHub credentials.
 
-To check a canary yourself, download the checksums and bundle from its release into an empty directory, verify the signature and fetch the tarballs under the names that `SHA256SUMS` lists.
+To verify a full preview, set `COMMIT` to its full 40-character SHA. In an empty directory, verify the signed checksums before you check the twelve tarballs.
 
 ```sh
 for file in SHA256SUMS SHA256SUMS.sigstore.json; do
@@ -31,7 +31,8 @@ done
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/ScriptedAlchemy/fabric/.github/workflows/unkernel.yml@refs/heads/main" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
-for name in application bench cli client contract guest peer provider; do
+for name in application bench cli client contract guest peer provider \
+  native-darwin-arm64 native-darwin-x64 native-linux-arm64 native-linux-x64; do
   curl -fsSL -o "fabric-$name-0.0.0-preview.$COMMIT.tgz" "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/$name@$COMMIT"
 done
 sha256sum --check SHA256SUMS
@@ -41,7 +42,7 @@ On macOS use `shasum -a 256 --check SHA256SUMS`.
 
 ## What a release contains
 
-The pack script produces a tarball for each of the eight Fabric packages below. The demo projects and root workspace stay private. The ordinary pack keeps the workspace version `0.0.0`. Prereleases and previews set their versions only in the staged manifests.
+The pack script produces the eight JavaScript packages below and [four platform packages](#what-runs-from-an-installed-package). The demo projects and root workspace stay private. The ordinary pack keeps the workspace version `0.0.0`. Prereleases and previews set their versions only in the staged manifests.
 
 | Package | Packed | Contents | Packed / unpacked |
 | --- | --- | --- | --- |
@@ -73,28 +74,27 @@ Module Federation tree-shakes a shared dependency when the installed package set
 
 The preview job verifies a global installation, runs `fabric doctor` and boots a portable Linux guest.
 
-`@fabric/cli` ships these prebuilt binaries. Fabric checks the Span and Bazel binaries against their SHA-256 manifests before it runs them.
+`@fabric/cli` ships the Wasm kernels and Span programs. Fabric checks the Span and Bazel binaries against their SHA-256 manifests before it runs them.
 
 - **Wasm kernels** `unkernel.wasm`, `unkernel-memory64.wasm` and `unkernel-smp.wasm.gz` in `remote/node`. They run the portable guest on any macOS or Linux host with Node.js 24.20 or newer.
 - **Span guest programs** `fabric-span`, `span-stub`, `span-start` and `mix-work` in `remote/span/linux-arm64`. They run inside ARM64 Linux guests. The host can be any platform that boots such a guest.
-- **The Bazel helper** in `remote/bazel` for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`. `fabric bazel` runs the one for its host.
 
-- **Apple Silicon native guests in published previews.** The macOS job builds
-  and signs `unkernel-vz` with the virtualization entitlement. The ARM64 Linux
-  job builds the guest image from the same sources that ship under `setup/`.
-  The preview job checks the image and helper digests, and that both were built
-  from the sources under `setup/`, before packing them into `@fabric/cli`. The package includes the native notices in
-  `remote/node/native/NOTICES.txt`. On macOS 13 or later a global npm install
-  can run native guests without developer tools or Docker.
+In a full preview, `@fabric/cli` declares four optional dependencies pinned to the same commit. npm can fetch all four to read their `os` and `cpu` fields. It installs only the matching package. Each includes its host's Bazel helper.
 
-### Native components built on the host
+| Platform package | Additional contents in a full preview |
+| --- | --- |
+| `@fabric/native-darwin-arm64` | Signed `unkernel-vz` helper and ARM64 Linux guest image |
+| `@fabric/native-darwin-x64` | No native guest. Use Wasm on Intel Macs. |
+| `@fabric/native-linux-arm64` | ARM64 Linux guest images for 4 KiB and 64 KiB pages, `fabric-rdma` and `fabric-peer-link.node` |
+| `@fabric/native-linux-x64` | x86-64 Linux guest image |
 
-A local pack excludes host binaries. Without the preview artifacts, `--native`
-builds the image with Docker and the Mac helper with the Xcode Command Line
-Tools and Go 1.26 or later. The [setup guide](docs/setup.md#enable-native-project-images)
-covers the matching checkout option. On Linux, native guests require QEMU and KVM.
+CI supplies the prebuilt helpers and images through `FABRIC_NATIVE_ASSETS`. The packer checks their digests and source revisions. Packages with an image include its build sources and license. A local pack without those artifacts includes only the Bazel helper in each platform package.
 
-- **The RoCEv2 root helper (`fabric-rdma`) and peer addon (`fabric-peer-link.node`), Linux ARM64, optional.** Only `npm run build` in a checkout produces them, when `pkg-config` finds the libibverbs and librdmacm development files. The addon also needs Node's `node_api.h`. OpenSSL needs only its runtime library, `libcrypto.so.3`. `fabric doctor` says whether the transfer is ready and on which addresses. RoCEv2 needs an active RoCEv2 interface, a `FABRIC_HOME` on a disk filesystem and a locked-memory limit of at least 132 MiB for each link. The helper refuses to receive into a memory filesystem.
+A full preview needs no local compilation. Check the [native guest requirements](docs/setup.md#enable-native-project-images) for Apple Virtualization or QEMU and KVM.
+
+### Optional RoCEv2 transport
+
+On Linux ARM64, the packaged helper and peer addon use libibverbs and librdmacm. The helper also needs `libcrypto.so.3`. `fabric doctor` reports the available addresses. RoCEv2 needs an active interface, a `FABRIC_HOME` on a disk filesystem and a locked-memory limit of at least 132 MiB for each link. The helper refuses to receive into a memory filesystem.
 
 Without these Linux binaries Fabric uses pinned TLS. Root staging sends a TLS archive, and peer sessions carry file frames over TLS with JavaScript file locks. A provider that finds the addon but lacks `libibverbs.so.1` or `librdmacm.so.1` also falls back to TLS. Any other addon load error stops the provider.
 
@@ -105,6 +105,8 @@ To use an installed CLI with a built checkout at the same commit, set `UNKERNEL_
 `fabric bench mount --across` and `fabric bench workspace --local-providers` need a checkout. The installed CLI can run `fabric bench fleet` and `fabric bench workspace --workspace` on enrolled providers. Each workspace owner needs the checkout's benchmark fixtures and dependencies.
 
 ## Make the tarballs
+
+For a local release, use the [tarball installer](docs/setup.md#offline-installation-from-tarballs) with the entire release directory. It selects the platform package for the target machine.
 
 ```sh
 npm ci --ignore-scripts
@@ -136,9 +138,9 @@ node scripts/pack.mjs release/application --packages application
 This produces four tarballs: contract, peer, client and application. Install them together in a consuming project:
 
 ```sh
-npm install /path/to/release/application/*.tgz
+npm install --ignore-scripts /path/to/release/application/*.tgz
 ```
 
 All exports point to compiled JavaScript, including the worker bootstrap entry. The application demo builds and loads real Federation releases with `kernels: []`; these releases retain the same artifact pinning and byte verification as guest releases. [Application usage](packages/application/README.md)
 
-`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The package builder and packer use the same transitive workspace dependency closure. The builder includes the guest vendor bundle or CLI command bundle when its selected packages need them. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Omitting the option packs all eight packages.
+`--packages` accepts comma-separated workspace names, including `@fabric/` prefixes. The package builder and packer use the same transitive workspace dependency closure. The builder includes the guest vendor bundle or CLI command bundle when its selected packages need them. The packer automatically includes transitive workspace dependencies and requires the complete remote build only when the CLI is selected. Packing the CLI also produces all four platform packages. Omitting the option packs all twelve packages.

@@ -160,17 +160,18 @@ jobs:
         with:
           go-version-file: native/vz/network/go.mod
           cache: false
-      - run: node scripts/build-mac-helper.mjs mac
+      - run: node scripts/build-mac-helper.mjs native-assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: mac-helper
-          path: mac
+          name: native-darwin-arm64
+          path: native-assets
           if-no-files-found: error
           retention-days: 1
 
-  arm-image:
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 45
+  linux-helpers:
+    # The oldest ARM64 runner, so the RoCEv2 helper and peer addon load against its glibc 2.35 and newer ones.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -179,23 +180,53 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - name: Build from the same sources a packaged installation checks
-        run: |
-          npm ci
-          node --input-type=module -e 'import { stageNativeSetup } from "./scripts/pack.mjs"; stageNativeSetup("mac")'
-          NATIVE_VM_IMAGE_DIR="$PWD/mac/arm64" bash mac/setup/scripts/build-native-vm-image.sh arm64
+      - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libibverbs-dev librdmacm-dev
+      - run: node scripts/build-native.mjs --helpers-only native-assets/linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: arm-image
-          path: mac/arm64
+          name: native-linux-arm64
+          path: native-assets
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: arm64
+            runner: ubuntu-26.04-arm
+          - variant: arm64-64k
+            runner: ubuntu-26.04-arm
+          - variant: x86_64
+            runner: ubuntu-26.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: image-cache
+        with:
+          key: native-image-${{ matrix.variant }}-${{ hashFiles('native/vm-image/**', 'scripts/build-native-vm-image.sh') }}
+          path: native-assets/images/${{ matrix.variant }}
+      - if: steps.image-cache.outputs.cache-hit != 'true'
+        run: NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-image-${{ matrix.variant }}
+          path: native-assets
           if-no-files-found: error
           retention-days: 1
 
   preview:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview)
-    needs: [kernel, mac-helper, arm-image]
+    needs: [kernel, mac-helper, linux-helpers, image]
     env:
-      FABRIC_MAC_ASSETS: mac
+      FABRIC_NATIVE_ASSETS: native-assets
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -216,14 +247,12 @@ jobs:
           name: subtree-kernel
           path: build
       - run: npm run build
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: Collect every platform's helpers and guest images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: arm-image
-          path: mac/arm64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: mac-helper
-          path: mac
+          pattern: native-*
+          path: native-assets
+          merge-multiple: true
       - run: npm run test:preview
       - run: node scripts/pack.mjs preview --preview
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -248,7 +277,8 @@ jobs:
           done < <(jq -r '.packages[] | [.name, .url] | @tsv' preview.json)
           (cd "$downloads" && sha256sum --check "$GITHUB_WORKSPACE/preview/SHA256SUMS")
           cd "$(mktemp -d)"
-          npm install --global --prefix "$PWD" --ignore-scripts --no-audit --no-fund "$cli"
+          npm install --global --ignore-scripts --prefix "$PWD" --no-audit --no-fund "$cli"
+          test -f lib/node_modules/@fabric/cli/node_modules/@fabric/native-linux-x64/native-vm/x86_64/bzImage
           ./bin/fabric doctor
           ./bin/fabric run --preset portable -- uname -sm | grep -Ex 'Linux [[:alnum:]_]+'
           printf 'Verified install: npm install -g --ignore-scripts %s\n' "$cli" >> "$GITHUB_STEP_SUMMARY"

@@ -167,7 +167,7 @@ export async function guestSession(home: string, path: string, record: Environme
     const owner = join(path, "owner");
     const session = { id: record.id, publicationId: randomUUID(), providers: chosen.map(view => view.capabilities.name) };
     await privateWrite(owner, JSON.stringify(session), true);
-    const publication = await projectExport(home, workspace, providers, name, session.publicationId).catch(error => {
+    const publication = await projectExport(home, { directory: workspace, providers, name, publicationId: session.publicationId, signal }).catch(error => {
       throw new Error(`Could not publish the workspace for ${record.name}. ${errText(error)} Run fabric env stop ${record.name} before retrying.`, { cause: error });
     });
     resources.defer(() => withdrawWorkspace(home, path, record, () => publication[Symbol.asyncDispose]()));

@@ -346,7 +346,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
       await chmod(directory, guestWritable);
       const publicationId = randomUUID();
       const { response } = await publishExport(fleet.home, { name: name.value, directory, mode: "rw",
-        allow: provider ? [provider] : audience, ttlMs: maxGrantTtlMs }, publicationId);
+        allow: provider ? [provider] : audience, ttlMs: maxGrantTtlMs }, publicationId, signal);
       exports.set(index, { name: name.value, publicationId, response });
       requests.push({ ...attached.request, command: group.command, size: { cpus: group.cpus, memoryMiB: group.memoryMiB },
         ...(attached.snapshot?.edits && { workspaceEdits: attached.snapshot.edits }),

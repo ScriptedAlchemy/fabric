@@ -5,9 +5,9 @@ import { bundleFromJSON } from "@sigstore/bundle";
 import { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { toSignedEntity, toTrustMaterial, Verifier } from "@sigstore/verify";
+import { releasePackages as packages } from "./release-packages.ts";
 
 const repository = "ScriptedAlchemy/fabric";
-const packages = ["application", "bench", "cli", "client", "contract", "guest", "peer", "provider"];
 /** CI signs SHA256SUMS with GitHub Actions OIDC from this workflow on main. */
 const previewSigner = {
   identity: `https://github.com/${repository}/.github/workflows/unkernel.yml@refs/heads/main`,
@@ -39,11 +39,6 @@ function localSource(origin: string): PreviewSource {
   };
 }
 
-/**
- * Downloads the eight preview packages for `commit` into `staging/release` after checking that CI's Sigstore bundle
- * signs SHA256SUMS and that every package matches its signed checksum. Returns that directory for
- * `install.sh --release`.
- */
 export async function downloadSignedPreview(commit: string, staging: string, signal: AbortSignal,
   source = process.env.FABRIC_PREVIEW_ORIGIN ? localSource(process.env.FABRIC_PREVIEW_ORIGIN) : published) {
   const sumsURL = source.checksumsURL("SHA256SUMS", commit);
@@ -80,7 +75,6 @@ export async function downloadSignedPreview(commit: string, staging: string, sig
   return directory;
 }
 
-/** Reads `sha256sum ./*.tgz` output naming exactly the eight packages of `commit`. */
 function parseChecksums(text: string, commit: string) {
   const expected = new Map<string, string>();
   const names = new Set(packages.map(name => `fabric-${name}-0.0.0-preview.${commit}.tgz`));
@@ -92,7 +86,7 @@ function parseChecksums(text: string, commit: string) {
     expected.set(file, digest);
   }
   if (expected.size !== names.size || !text.endsWith("\n")) {
-    throw new Error(`The signed checksums for ${commit} must list all eight packages.`);
+    throw new Error(`The signed checksums for ${commit} must list all ${packages.length} packages.`);
   }
   return expected;
 }

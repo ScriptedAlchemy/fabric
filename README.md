@@ -6,18 +6,24 @@
 
 ## First run
 
-Use Node.js 24.20 or newer. This installs a verified [pkg.pr.new canary](docs/setup.md#install-a-pkgprnew-canary) by its full commit SHA. Use a newer SHA from a successful preview job when one exists.
+On macOS or Linux with Node.js 24.20 or newer, install the verified portable preview in one command.
 
 ```sh
-COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
-npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
+```
+
+Check the installation and run Linux without sharing any files.
+
+```sh
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
 fabric logs last
 fabric explain last
 ```
 
-`doctor` lists the guests this machine can boot. The run boots the Wasm guest and prints `Linux aarch64` without sharing any files or enrolling a machine. `logs` and `explain` show the saved output and where the job ran. The canary ships the Wasm kernels, so this works on any macOS or Linux host with that Node. Docker images and custom roots need [native VM support](docs/setup.md#enable-native-project-images).
+The Wasm guest prints `Linux aarch64`. No enrollment is required. `logs` and `explain` show the saved output and where the job ran.
+
+The pinned preview predates this checkout's [four optional platform packages](RELEASING.md#what-runs-from-an-installed-package). That change is unpublished. A full preview installs the matching package automatically, with no compilation. Docker images and custom roots require [native VM support](docs/setup.md#enable-native-project-images).
 
 To work with files, preview the guest's access first. The second command gives the guest write access to the current directory at `/workspace`.
 
@@ -30,16 +36,20 @@ After [enrollment](docs/setup.md), run [`fabric dev`](docs/environments.md#a-day
 
 ## Add a second machine
 
-Name this machine `alpha`. Use an SSH alias for `beta` that connects without a prompt.
+Choose how to start the first provider on `alpha`.
+
+- Run `fabric up --name alpha` to use this terminal as the provider. Leave it open.
+- With a signed full preview, run `fabric init --name alpha` for a per-user service. Fabric [sets up the service runtime](docs/setup.md#managed-installation) automatically. The pinned portable example above supports the foreground path.
+
+In another terminal on alpha, use an SSH alias for `beta` that connects without a prompt.
 
 ```sh
-fabric init --name alpha
 fabric add beta --name beta
 fabric status
 fabric run --on beta --no-project uname -sm
 ```
 
-`init` starts a provider on alpha as a user service. `add` uses alpha's verified release to install Fabric on beta, enroll it and start its service. `status` lists both machines and their CPUs. The last command prints `Linux` and the guest architecture on beta.
+If beta needs Fabric, `add` installs alpha's release. It enrolls beta and starts its service. `status` lists both machines and their CPUs. The last command prints `Linux` and the guest architecture on beta.
 
 Docker project images need [native VM support](docs/setup.md#enable-native-project-images) on each host. The [setup guide](docs/setup.md) covers LAN discovery, invite files and resuming an interrupted setup.
 
@@ -61,7 +71,9 @@ flowchart LR
 
 ## Run a project
 
-After adding beta, use `--dry-run` to preview access. Both the remote run and the distributed run mount your project **read-write** at `/workspace`.
+Use `--dry-run` to check access before sharing files. **With the pinned portable preview, `fabric run --on beta` mounts your checkout read-write.**
+
+In this checkout, a single fleet guest gets a [private copy](docs/project-commands.md#copied-and-live-project-files) at `/workspace`. Its changes disappear at exit. Use `--output PATH` to save a file after success or `--live` to edit your checkout. With `--distributed`, both guests can write to the live checkout.
 
 ```sh
 fabric run --dry-run --on beta ls -a
@@ -90,7 +102,7 @@ Pick the row that matches the task. Each command runs from your project director
 | Check that a test read the inputs you meant | `fabric env check NAME --base origin/main --expect package-lock.json=SHA256 -- npm test` | A throwaway layer. A changed input fails the check as stale. |
 | Build from a copy taken before the command starts and keep its result | `fabric env check NAME --frozen --output dist/index.html -- npm run build` | A private copy. Declared outputs go to `artifacts/JOB` in your Fabric home. |
 | Open a guest dev server in your browser | `fabric dev --forward auto`, then open the printed URL | The environment workspace |
-| Start a long job and close the terminal | `id=$(fabric submit --preset fleet sh check.sh)`, then `fabric wait "$id"` | Your checkout |
+| Start a long job and close the terminal | `id=$(fabric submit --preset fleet sh check.sh)`, then `fabric wait "$id"` | A private copy that disappears at exit |
 | Run in an ARM64 guest on a Linux host | `fabric on arm host=linux -- uname -sm` | This command mounts no project files |
 | Use macOS tools | `fabric on macos --workspace app -- xcodebuild -version` | The provider's approved worktree |
 | Use a Linux provider's GPU | `fabric on cuda --workspace train --image train:local -- python3 train.py` | The provider's approved worktree, mounted in its local Docker image |
@@ -285,11 +297,10 @@ Span demo passed on native-vm guests.
 
 ## Install
 
-The [setup guide](docs/setup.md) covers global and managed installs, updates and native VM support. To use Fabric from one Node project, install the same canary without `-g`:
+The [setup guide](docs/setup.md) covers global and managed installs, updates and native VM support. To use the portable preview in one Node project, omit `-g`.
 
 ```sh
-COMMIT=1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa
-npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@$COMMIT"
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
 npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```

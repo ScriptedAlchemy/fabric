@@ -1,10 +1,10 @@
 import { field } from "@fabric/contract/wire";
 import { resolveNative } from "@fabric/guest/native";
 import { loadPeerEngine } from "@fabric/peer/native";
-import { nodeAssetBase } from "./build-dir.ts";
+import { nativeAssetBase } from "./build-dir.ts";
 
 export async function nativePeer(signal: AbortSignal) {
-  const addon = await resolveNative("fabric-peer-link", { base: nodeAssetBase, signal });
+  const addon = await resolveNative("fabric-peer-link", { base: nativeAssetBase, signal });
   if (!addon.path) return;
   try {
     return loadPeerEngine(addon.path);

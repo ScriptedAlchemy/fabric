@@ -54,10 +54,16 @@ test("Linux checks run the VZ network tests with the race detector", () => {
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];
-  assert.match(workflow, /mac-helper:\n    runs-on: macos-[\s\S]*build-mac-helper\.mjs mac/);
-  assert.match(workflow, /arm-image:\n    runs-on: ubuntu-[^\n]+-arm[\s\S]*build-native-vm-image\.sh arm64/);
-  assert.match(preview, /needs: \[kernel, mac-helper, arm-image\]/);
-  assert.match(preview, /FABRIC_MAC_ASSETS: mac[\s\S]*name: arm-image[\s\S]*name: mac-helper[\s\S]*npm run test:preview/);
+  assert.match(workflow, /mac-helper:\n    runs-on: macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
+  assert.match(workflow, /linux-helpers:\n(?:    #.*\n)*    runs-on: ubuntu-[^\n]+-arm\n[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
+  const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
+  assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
+    [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
+  assert.match(image, /NATIVE_VM_IMAGE_DIR="\$PWD\/native-assets\/images\/\$VARIANT" scripts\/build-native-vm-image\.sh "\$VARIANT"/);
+  assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
+  assert.match(preview, /needs: \[kernel, mac-helper, linux-helpers, image\]/);
+  assert.match(preview, /FABRIC_NATIVE_ASSETS: native-assets[\s\S]*pattern: native-\*\n\s+path: native-assets\n\s+merge-multiple: true[\s\S]*npm run test:preview/);
+  assert.match(preview, /npm install --global --ignore-scripts --prefix "\$PWD" --no-audit --no-fund "\$cli"\n\s+test -f \S*@fabric\/native-linux-x64\/native-vm\/x86_64\/bzImage/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);
   assert.match(preview, /sha256sum --check[\s\S]*npm install --global[\s\S]*fabric doctor[\s\S]*fabric run --preset portable/);
   // fabric update reads the signed checksums from the preview's release only after the canary passes.

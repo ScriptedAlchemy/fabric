@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { offer, providerCapabilities, providerId } from "../../contract/test/fixtures.ts";
-import { fleetConfig, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
+import { fleetConfig, fleetSources, parseFleetConfig, routeLinks, tailInventory } from "../src/fleet-config.ts";
 import { chooseFleet, fleetMembers, uniqueMembers } from "../src/fleet-selection.ts";
 import { providerListing } from "../src/membership.ts";
 import { unknownProviderMessage } from "../src/provider-names.ts";
@@ -22,6 +22,8 @@ test("extra fleets require a private, strict configuration and explicit provider
   assert.deepEqual((await fleetConfig(home)).sources, [{ home }]);
   await writeFile(path, '{"homes":[],"homes":[]}', { mode: 0o600 });
   await assert.rejects(fleetConfig(home), /Invalid fleets.json/);
+  assert.ok(process.env.FABRIC_HOME);
+  assert.deepEqual(await fleetSources(home), [{ home }], "an explicit home bypasses the multi-home configuration");
   const extra = { home: "/extra", providers: [providerId] };
   await writeFile(path, JSON.stringify({ homes: [extra] }));
   assert.deepEqual((await fleetConfig(home)).sources, [{ home }, { home: "/extra", providers: new Set([providerId]) }]);

@@ -9,17 +9,7 @@ export function parseNetworkOption(value: unknown): GuestNetwork {
   throw new UsageError("--network needs isolated or direct.");
 }
 
-export const membershipCommands = ["up", "invite", "join", "ls", "route", "approve", "revoke"] as const;
-
-const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network]";
-
-export const membershipUsage = `  fabric up [--fabric-name NAME] ${providerUsage}
-  fabric invite --out FILE [--workspace-commands]
-  fabric join [--invite-file FILE] ${providerUsage}
-  fabric ls
-  fabric route PROVIDER
-  fabric approve PROVIDER_ID --workspace-commands
-  fabric revoke PROVIDER_ID [--workspace-commands]`;
+export const fleetUpdateUsage = "fabric fleet update COMMIT [--providers NAME,...] [--deadline DURATION]";
 
 export const serviceUsage = `  fabric service install up|join [OPTIONS]
   fabric service restart
@@ -28,7 +18,9 @@ export const serviceUsage = `  fabric service install up|join [OPTIONS]
   fabric service uninstall`;
 
 export const serviceNotes = `fabric service install records the up or join command and its FABRIC_HOME, and installs a per-user service that runs that command and restarts it on failure.
-An installed CLI must come from install.sh: the service runs that installation's Node and CLI, which fabric update replaces in place. A checkout's service runs the checkout. Options are the ones up and join accept, including --name, --listen, --max-jobs, --max-runtime, --memory-floor-mib, --work-disk-mib and --fabric-name.
+Use fabric init or fabric add for automatic setup from a signed npm preview. Direct service install needs a managed installation or a checkout.
+The service runs its own Node and CLI in a managed installation. A checkout's service runs the checkout.
+Options match up and join, including --name, --listen, --max-jobs, --max-runtime, --memory-floor-mib, --work-disk-mib and --fabric-name.
 On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
 fabric update --preview points an existing service at the updated installation. fabric service restart loads it and stops any active jobs, so run it when the provider is idle.
 A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
@@ -36,9 +28,7 @@ A join drops --invite-file after membership is saved and reuses that FABRIC_HOME
 export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION]";
 
 export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N] [--report-fd FD]";
-export const bindgenUsage = "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
-export const speedBenchUsage = "fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]";
 
 const durationUnits = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 
