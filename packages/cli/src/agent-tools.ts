@@ -7,7 +7,7 @@ import { decodeJsonText, parseWorkspaceName } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { writeOutput } from "./output.ts";
 import { taskArguments, validateTask } from "./remote-task.ts";
-import { executeCli } from "./sdk-process.ts";
+import { executeCli, recordFd, settledJob } from "./sdk-process.ts";
 import { createFabric } from "./sdk.ts";
 import type { FabricClient } from "./sdk.ts";
 import { describeTask, parseTaskPin } from "./task-command.ts";
@@ -100,7 +100,7 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
       const inputSchema = inputs
         ? schema(Object.fromEntries(Object.entries(inputs).map(([key, type]) => [key, { type }])), Object.keys(inputs))
         : schema({ args: list }, []);
-      commands.set(name, { prefix: ["call", name, "--pin", pinned.pin, "--report-fd", "3", ...grant, "--"], inputs });
+      commands.set(name, { prefix: ["call", name, "--pin", pinned.pin, "--report-fd", "3", "--record-fd", String(recordFd), ...grant, "--"], inputs });
       tools.push({ name, description: describeTask(ad), inputSchema });
     }
   }
@@ -132,7 +132,9 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
       let result;
       if (command && pinned) {
         // Task JavaScript can write to stdout. Only MCP messages belong on the agent's stdout.
-        result = await executeCli([...command.prefix, ...argv], pinned.home, { signal }, id => owned.add(id));
+        result = settledJob(await executeCli([...command.prefix, ...argv], pinned.home, { signal,
+          onRecord(record) { if (record.type === "registered") owned.add(record.id); },
+        }));
       } else {
         const file = stringArg(args.command, "command");
         const job = env && name === check.name ? env.submitCheck(file, argv, { signal }) :

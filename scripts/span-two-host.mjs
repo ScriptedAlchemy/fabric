@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { stagingDirectory } from "../packages/cli/src/staging.ts";
+import { jobReceipt } from "./job-receipt.mjs";
 import { peerCleanedUp, peerJoinCommand } from "./peer-staging.mjs";
 import { shellQuote } from "./shell-quote.mjs";
 
@@ -65,7 +66,8 @@ function start(command, argv, { ready: pattern, label = argv[0], ...options }) {
   const child = spawn(command, argv, options);
   children.push(child);
   child.stdin?.on("error", () => {});
-  let stdout = "", stderr = "", reports = "";
+  let stdout = "", stderr = "";
+  const chunks = [];
   const ready = Promise.withResolvers();
   ready.promise.catch(() => {});
   child.stdout.setEncoding("utf8").on("data", data => {
@@ -73,12 +75,12 @@ function start(command, argv, { ready: pattern, label = argv[0], ...options }) {
     if (pattern?.test(stdout)) ready.resolve();
   });
   child.stderr.setEncoding("utf8").on("data", data => { stderr += data; });
-  child.stdio[3]?.setEncoding("utf8").on("data", data => { reports += data; });
+  child.stdio[3]?.on("data", data => chunks.push(data));
   const done = new Promise((resolve, reject) => {
     child.once("error", error => { ready.reject(error); reject(error); });
     child.once("close", (code, signal) => {
       ready.reject(new Error(`${label} stopped before readiness: ${stderr.trim()}`));
-      resolve({ code, signal, stdout, stderr, reports });
+      resolve({ code, signal, stdout, stderr, jobRecords: Buffer.concat(chunks) });
     });
   });
   done.catch(() => {});
@@ -111,9 +113,8 @@ async function run(arm, file) {
   const dest = join(out, `${basename(file, ".sh")}.${arm}`);
   const common = ["--cpus", "5", "--memory-mib", "4096", "--deadline", "60s", "--mount", `${share}:/work`];
   const command = ["--", "/bin/sh", `/work/${file}`];
-  // Descriptor 3 takes the run's reports, including its JSON receipt.
-  const argv = arm === "plain" ? ["run", "--preset", "fleet", "--report-fd", "3", ...common, ...command] :
-    ["span", "--provider", origin, "--provider", peer, "--origin", origin, "--backend", "native-vm", "--report-fd", "3",
+  const argv = arm === "plain" ? ["run", "--preset", "fleet", "--record-fd", "3", ...common, ...command] :
+    ["span", "--provider", origin, "--provider", peer, "--origin", origin, "--backend", "native-vm", "--record-fd", "3",
       "--record", `${dest}.processes.jsonl`, ...common, "--env", `FABRIC_SPAN=${arm === "auto" ? "" : "local"}`,
       "--env", `SPAN_CASE=${arm}`, ...command];
   const invocation = fabric(argv, undefined, ["ignore", "pipe", "pipe", "pipe"]);
@@ -122,10 +123,8 @@ async function run(arm, file) {
   const result = await invocation.done.finally(() => clearTimeout(watchdog));
   await writeFile(`${dest}.out`, result.stdout);
   await writeFile(`${dest}.err`, result.stderr);
-  await writeFile(`${dest}.reports`, result.reports);
-  const line = result.reports.split("\n").find(line => line.startsWith("fabric: receipt "));
-  assert.ok(line, `Missing ${arm} receipt: ${result.reports}${result.stderr}`);
-  const receipt = JSON.parse(line.slice("fabric: receipt ".length));
+  await writeFile(`${dest}.jobs.jsonl`, result.jobRecords);
+  const receipt = jobReceipt(cli, env, result.jobRecords);
   if (arm === "plain") assert.equal(receipt.provider.name, origin);
   else {
     assert.ok(hasNames(receipt.members.map(member => member.provider.name), origin, peer));

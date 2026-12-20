@@ -118,14 +118,16 @@ function holdsRoot(job: FleetFit, offer: Offer) {
   return job.root !== undefined && offer.roots?.cached.includes(job.root.sha256) === true;
 }
 
+type GuestFit = FleetFit & { needsRoot?: boolean; timeoutMs?: number | undefined };
+
 /**
  * The backend the provider will run this job on, as its admission decides before the job starts.
  * Root and architecture jobs need native-vm. An unpinned job runs on Wasm when native-vm is absent, too small
  * for it, or refuses its direct networking. Otherwise the provider picks native-vm, and a published native admission
  * refusal means it would refuse the job rather than fall back.
  */
-function effectiveBackend(job: FleetFit, capabilities: ReadyProviderView["capabilities"], memoryMiB: number) {
-  const pinned = job.root || job.architecture ? "native-vm" : job.backend;
+function effectiveBackend(job: GuestFit, capabilities: ReadyProviderView["capabilities"], memoryMiB: number) {
+  const pinned = job.root || job.needsRoot || job.architecture ? "native-vm" : job.backend;
   if (pinned) return { backend: pinned, pinned: true };
   const native = capabilities.backends.some(backend => backend.kind === "native-vm");
   const networkRefused = job.network === "direct" && !!capabilities.nativeNetworkRefusal;
@@ -137,55 +139,61 @@ function wasmRefusal(cpus: number, memoryMiB: number) {
   return wasmCpuStateRefusal(cpus, memoryMiB);
 }
 
-function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
+const incompatible = (why: string) => ({ verdict: "incompatible" as const, why });
+
+function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const { capabilities } = view;
+  const rooted = !!(job.root || job.needsRoot);
   if (job.network === "direct" && capabilities.directNetworking !== true) {
-    return { why: "Direct guest networking is disabled on this provider. Start it with --allow-guest-network to enable it" };
+    return incompatible("Direct guest networking is disabled on this provider. Start it with --allow-guest-network to enable it");
   }
   const cpus = job.cpus ?? 1;
   const memoryMiB = job.memoryMiB ?? defaultMemory(capabilities.limits.maxGuestMemoryMiB);
+  if (job.architecture && job.architecture !== capabilities.architecture) {
+    return incompatible(`Runs ${guestPlatform(capabilities.architecture)} guests and the job needs ${guestPlatform(job.architecture)}`);
+  }
+  if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return incompatible(`Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest`);
+  if (cpus > capabilities.limits.cores) return incompatible(`Admits up to ${capabilities.limits.cores} vCPUs per guest`);
+  if (!capabilities.backends.length && !offer.freeSlots && !offer.freeCores && capabilities.unavailable.length) {
+    return { verdict: "waiting" as const, why: capabilities.unavailable.at(-1)!.why };
+  }
   const backends = capabilities.backends.filter(backend => backend.kind !== "process");
   const { backend, pinned } = effectiveBackend(job, capabilities, memoryMiB);
-  if (!backends.length) return { why: "No guest backend" };
-  if (!backends.some(candidate => candidate.kind === backend)) return { why: `No ${backend} backend` };
-  if (job.architecture && job.architecture !== capabilities.architecture) {
-    return { why: `Runs ${guestPlatform(capabilities.architecture)} guests and the job needs ${guestPlatform(job.architecture)}` };
-  }
+  const waiting = (why: string) => ({ verdict: "waiting" as const, backend, why });
+  if (!backends.length) return incompatible("No guest backend");
+  if (!backends.some(candidate => candidate.kind === backend)) return incompatible(`No ${backend} backend`);
   if (backend === "native-vm") {
-    if (job.network === "direct" && capabilities.nativeNetworkRefusal) return { why: capabilities.nativeNetworkRefusal };
+    if (job.network === "direct" && capabilities.nativeNetworkRefusal) return incompatible(capabilities.nativeNetworkRefusal);
     if (memoryMiB < nativeVmMinimumMiB) {
-      return { why: job.root ? `A root guest needs at least ${nativeVmMinimumMiB} MiB`
-        : `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${memoryMiB} MiB` };
+      return incompatible(rooted ? `A root guest needs at least ${nativeVmMinimumMiB} MiB`
+        : `A native-vm guest needs at least ${nativeVmMinimumMiB} MiB and this job asked for ${memoryMiB} MiB`);
     }
     const refusal = capabilities.nativeAdmissionRefusal;
     if (refusal) {
       const wasm = !pinned && backends.some(candidate => candidate.kind === "wasm") && !wasmRefusal(cpus, memoryMiB);
-      return { why: `Native guests are blocked on this provider. ${refusal}${wasm ? " Request the wasm backend to run this job here." : ""}` };
+      return incompatible(`Native guests are blocked on this provider. ${refusal}${wasm ? " Request the wasm backend to run this job here." : ""}`);
     }
   }
-  if (job.root) {
-    if (!offer.roots) return { why: "No enrolled root storage" };
-    if (!holdsRoot(job, offer)) {
-      const reuseImage = offer.roots.rdma && imageOnly?.(offer.roots.rdma, capabilities.id);
-      const bytes = job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
-      if (bytes > offer.roots.stagingBytes) {
-        return { why: `Root staging needs ${bytes} bytes of disk space, with ${offer.roots.stagingBytes} available for staging` };
-      }
-      if (offer.freeCores < guestRootBuilder.cpus || offer.freeGuestBudgetMiB < guestRootBuilder.memoryMiB ||
-          offer.freeMemoryMiB < guestWorkingSetMiB(guestRootBuilder.memoryMiB)) {
-        return { why: "The root image builder needs two free vCPUs and 2048 MiB of guest RAM" };
-      }
+  const roots = offer.roots;
+  if (rooted && !roots) return incompatible("No enrolled root storage");
+  if (job.root && roots && !holdsRoot(job, offer)) {
+    const reuseImage = roots.rdma && imageOnly?.(roots.rdma, capabilities.id);
+    const bytes = job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
+    if (bytes > roots.stagingBytes) {
+      return waiting(`Root staging needs ${bytes} bytes of disk space, with ${roots.stagingBytes} available for staging`);
+    }
+    if (offer.freeCores < guestRootBuilder.cpus || offer.freeGuestBudgetMiB < guestRootBuilder.memoryMiB ||
+        offer.freeMemoryMiB < guestWorkingSetMiB(guestRootBuilder.memoryMiB)) {
+      return waiting("The root image builder needs two free vCPUs and 2048 MiB of guest RAM");
     }
   }
-  if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return { why: `Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest` };
   if (backend === "wasm") {
     const refused = wasmRefusal(cpus, memoryMiB);
-    if (refused) return { why: refused };
+    if (refused) return incompatible(refused);
   }
-  if (cpus > capabilities.limits.cores) return { why: `Admits up to ${capabilities.limits.cores} vCPUs per guest` };
-  const workingSet = guestWorkingSetMiB(memoryMiB, !!job.root && job.memoryMiB !== undefined);
+  const workingSet = guestWorkingSetMiB(memoryMiB, rooted && job.memoryMiB !== undefined);
   if (memoryMiB > offer.freeGuestBudgetMiB) {
-    return { why: `${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget` };
+    return waiting(`${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget`);
   }
   const short = [
     offer.freeSlots < 1 && "0 free slots",
@@ -193,8 +201,29 @@ function fit(job: FleetFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
     workingSet > offer.freeMemoryMiB &&
       `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${workingSet} MiB`,
   ].filter(reason => typeof reason === "string");
-  if (short.length) return { why: short.join(", ") };
-  return { cpus, memoryMiB, headroomMiB: workingSet };
+  if (short.length) return waiting(short.join(", "));
+  return { verdict: "available" as const, backend, cpus, memoryMiB, headroomMiB: workingSet, why: undefined };
+}
+
+export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs: boolean) {
+  const { capabilities, offer } = view;
+  const result = fit(job, view, offer);
+  if (result.verdict === "incompatible") return result;
+  if (!("backend" in result)) {
+    return { ...result, ...(countJobs && !job.root && !job.needsRoot && { availableJobs: 0 }) };
+  }
+  const { backend, verdict, why } = result;
+  const availableJobs = countJobs && !job.root && !job.needsRoot
+    ? verdict === "waiting" ? 0 : Math.floor(Math.min(offer.freeSlots, offer.freeCores / result.cpus,
+      offer.freeGuestBudgetMiB / result.memoryMiB, offer.freeMemoryMiB / result.headroomMiB))
+    : undefined;
+  return {
+    verdict, ...(why !== undefined && { why }),
+    backend, platform: backend === "wasm" ? "linux/arm64" as const : guestPlatform(capabilities.architecture),
+    effectiveTimeoutMs: Math.min(job.timeoutMs ?? Infinity, capabilities.limits.maxSeconds * 1000),
+    ...(availableJobs !== undefined && { availableJobs }),
+    ...(job.needsRoot && !job.root && { rootSizePending: true as const }),
+  };
 }
 
 /** Planning needs only the placement fields. Execution can pass the complete job. */
@@ -214,7 +243,9 @@ export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where"
       };
     }, view.offer);
     const resources = fit(job, view, offer, imageOnly);
-    return resources.why === undefined ? [{ view, offer, ...resources }] : [];
+    if (resources.verdict !== "available") return [];
+    const { cpus, memoryMiB, headroomMiB } = resources;
+    return [{ view, offer, cpus, memoryMiB, headroomMiB }];
   }).sort((a, b) => Number(holdsRoot(job, b.offer)) - Number(holdsRoot(job, a.offer)) ||
     b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
     b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id));

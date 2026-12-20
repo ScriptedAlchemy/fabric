@@ -1,0 +1,5 @@
+{
+  "maxLineBytes": 4096,
+  "registered": {"type":"registered","id":"e038c780-83c8-4324-bdde-d715a3aea5c1"},
+  "settled": {"type":"settled","id":"e038c780-83c8-4324-bdde-d715a3aea5c1","state":"succeeded","exitCode":0,"clipped":{"stdout":false,"stderr":false}}
+}

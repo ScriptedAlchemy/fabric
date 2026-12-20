@@ -14,8 +14,8 @@ const usage = "Use fabric submit [run options] COMMAND [ARG ...] or fabric submi
 async function childArguments(args: string[]) {
   if (args[0] === "--check") {
     const { parseCheck } = await import("./environment-check.ts");
-    const { name, reportFd } = parseCheck(args.slice(1));
-    if (reportFd !== 2) throw new UsageError("Drop --report-fd and use fabric logs for a submitted check.");
+    const { name, reportFd, recordFd } = parseCheck(args.slice(1));
+    if (reportFd !== 2 || recordFd !== undefined) throw new UsageError("Drop --report-fd and --record-fd, and use fabric logs for a submitted check.");
     await readRecord(entryPath(await registry(fabricHome()), name));
     return ["env", "check", ...args.slice(1)];
   }
@@ -29,8 +29,8 @@ async function childArguments(args: string[]) {
   if (parsed.help) throw new UsageError(`${usage} fabric help run lists the run options.`);
   const flags = args.slice(0, args.length - (parsed.request.command?.length ?? 0));
   if (parsed.dryRun || parsed.json) throw new UsageError("Use fabric run --dry-run to preview a submission.");
-  if (parsed.stdin || flags.some(flag => flag === "--report-fd" || flag.startsWith("--report-fd="))) {
-    throw new UsageError("A submitted job has no terminal. Drop --stdin and --report-fd, and read its output with fabric logs.");
+  if (parsed.stdin || flags.some(flag => ["--report-fd", "--record-fd"].some(name => flag === name || flag.startsWith(name + "=")))) {
+    throw new UsageError("A submitted job has no terminal. Drop --stdin, --report-fd and --record-fd, and read its output with fabric logs.");
   }
   return ["run", ...args];
 }

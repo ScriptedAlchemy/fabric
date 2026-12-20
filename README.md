@@ -2,7 +2,7 @@
 
 **Run Linux builds and tests on your own machines from one terminal.** Fabric runs a project command locally by default. Choose a machine by name or use a Span to spread eligible child processes across several machines. Each machine runs its own Linux guest.
 
-[First run](#first-run) · [Add a second machine](#add-a-second-machine) · [Run a project](#run-a-project) · [Everyday development](#everyday-development) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Module Federation](docs/module-federation.md) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
+[First run](#first-run) · [Add a second machine](#add-a-second-machine) · [Files, placement and network](#files-placement-and-network) · [Run a project](#run-a-project) · [Everyday development](#everyday-development) · [A shell on two machines](#a-shell-on-two-machines) · [A day with Fabric](docs/day-to-day.md) · [Module Federation](docs/module-federation.md) · [How it works](#how-it-works) · [Numbers](#numbers) · [Install](#install) · [All docs](docs/README.md)
 
 ## First run
 
@@ -17,7 +17,6 @@ Check the installation and run Linux without sharing any files.
 ```sh
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
-fabric logs last
 fabric explain last
 ```
 
@@ -25,18 +24,25 @@ The Wasm guest prints `Linux aarch64`. No enrollment is required. `logs` and `ex
 
 The pinned preview predates this checkout's [four optional platform packages](RELEASING.md#what-runs-from-an-installed-package). That change is unpublished. A full preview installs the matching package automatically, with no compilation. Docker images and custom roots require [native VM support](docs/setup.md#enable-native-project-images).
 
-To work with files, preview the guest's access first. The second command gives the guest write access to the current directory at `/workspace`.
+In a project directory, preview the guest's access, then run a command. The second command gives the guest write access to the current directory at `/workspace`.
 
 ```sh
 fabric run --dry-run ls -a
 fabric run ls -a
 ```
 
-After [enrollment](docs/setup.md), run [`fabric dev`](docs/environments.md#a-day-in-one-repository) to open a Linux shell in this checkout. In a linked worktree it creates a [private Git workspace](docs/environments.md#work-in-a-checkout). Run [independent checks](docs/environments.md#run-checks-while-a-shell-is-open) without copying the whole tree for every test.
+With a signed full preview, start a provider and open a Linux shell in the same directory.
+
+```sh
+fabric init --name alpha
+fabric dev
+```
+
+`init` makes this machine the first member of your fabric and starts its provider as a user service. [`fabric dev`](docs/environments.md#a-day-in-one-repository) opens a shell that sees and writes the same files. Press `Ctrl-]` to detach and run `fabric dev` again to reattach. In a linked worktree, `fabric dev` works in a [private Git import](docs/environments.md#work-in-a-checkout) instead. A project with one recognized lockfile, such as `package-lock.json`, gets a [matching image](docs/environments.md#choose-a-development-image), which needs Docker and a native VM. Run [checks beside the open shell](docs/environments.md#run-checks-while-a-shell-is-open) from a second terminal.
 
 ## Add a second machine
 
-Choose how to start the first provider on `alpha`.
+If alpha is already running, continue in another terminal. Otherwise choose how to start it.
 
 - Run `fabric up --name alpha` to use this terminal as the provider. Leave it open.
 - With a signed full preview, run `fabric init --name alpha` for a per-user service. Fabric [sets up the service runtime](docs/setup.md#managed-installation) automatically. The pinned portable example above supports the foreground path.
@@ -50,6 +56,8 @@ fabric run --on beta --no-project uname -sm
 ```
 
 If beta needs Fabric, `add` installs alpha's release. It enrolls beta and starts its service. `status` lists both machines and their CPUs. The last command prints `Linux` and the guest architecture on beta.
+
+Keep one fabric for all your machines. Run `fabric add` from alpha for each new machine instead of starting another seed. Every checkout, worktree and terminal on a machine uses the same Fabric home, `~/.fabric`, so leave `FABRIC_HOME` unset. A [second home](docs/operators/fleet-jobs.md#use-providers-from-another-enrollment) adds only the provider IDs you list for it.
 
 Docker project images need [native VM support](docs/setup.md#enable-native-project-images) on each host. The [setup guide](docs/setup.md) covers LAN discovery, invite files and resuming an interrupted setup.
 
@@ -68,6 +76,26 @@ flowchart LR
   src --- a
   src --- b
 ```
+
+## Files, placement and network
+
+Fabric keeps work on this machine, isolated from the network, until you ask for more.
+
+- **Placement is opt-in.** `fabric run` and `fabric dev` use this machine. A command goes elsewhere only with `--on NAME`, `--requires TERMS`, `--preset fleet`, `--distributed`, `--span` or `--auto`. `fabric dev` takes `--fleet`, `--span` or `--on`. The `placement` setting in `fabric.ts` applies only with `--placement project`. [Choose a machine](docs/placement.md)
+- **A guest sees one directory.** It gets the project directory at `/workspace`, and a linked worktree's Git directories read-only. It sees no other host path unless you add `--mount`. `--dry-run` lists every mount. A host command in a provider's own worktree, with `fabric shell` or `fabric on ... --workspace NAME`, needs that provider to [approve you](docs/operators/workspace-shell.md#approve-the-caller).
+- **Native or portable.** `fabric doctor` reports `native-vm` when this machine can boot a KVM or Apple Virtualization guest. The default `local` preset uses it and falls back to the Wasm guest for stock commands. `--preset portable` always uses Wasm. Docker images, `--root` archives and guests above 2,048 MiB need a native VM.
+- **Networking is explicit.** Guests see only loopback. `--network direct` requests outbound access, and the provider must opt in with `--allow-guest-network` on `fabric up`, `fabric join` or `fabric service install`. `fabric status` then prints `direct network approved`. `--auto` cannot use direct networking. [Choose a toolchain and network](docs/project-commands.md#choose-a-toolchain-and-network)
+- **ARM64 and x86-64 machines can share a fabric.** Each provider advertises its native guest architecture. Send a one-shot job to either with `fabric on arm -- COMMAND` or `fabric on x64 -- COMMAND`. `--platform` picks an image's platform, and a `--root` archive picks its own from its programs. `fabric dev`, other environments and native Span members need ARM64 providers today. On an x86-64 provider, an environment without an image runs in the Wasm guest.
+
+Pick how the guest gets your project files by where you want its writes.
+
+| Files | Used by | Writes |
+| --- | --- | --- |
+| The live directory | `fabric run` on this machine, `fabric dev`, `--distributed` and `--live` | Land in your checkout |
+| A private copy of what Git shows | One fleet guest, from `--on`, `--requires`, `--preset fleet` or an automatic fleet choice | Disappear at exit. `--output PATH` keeps named files under `artifacts/JOB` in your Fabric home. |
+| None | `--no-project`, and `fabric on` without `--project` | Disappear at exit |
+
+[Copied and live project files](docs/project-commands.md#copied-and-live-project-files)
 
 ## Run a project
 

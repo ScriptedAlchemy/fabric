@@ -1,7 +1,9 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -9,11 +11,22 @@ import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
 import { history, readHistory } from "../src/jobs.ts";
+import { jobRecordReader } from "../src/job-record.ts";
 import { jobHighlights } from "../src/job-summary.ts";
 import { parseRunArgs } from "../src/run.ts";
 import { projectDirectory } from "../src/project.ts";
 
 const spec = { program: "echo", placement: "local", reason: "pinned", workload: "abc" };
+
+function readJobRecords(bytes: Uint8Array) {
+  const reader = jobRecordReader();
+  const records = reader.push(bytes);
+  reader.end();
+  return {
+    registered: records.find(record => record.type === "registered"),
+    settled: records.find(record => record.type === "settled"),
+  };
+}
 
 test("project commands forward program flags and require explicit access before a leading separator", () => {
   const run = parseRunArgs(["--on", "peer", "npm", "test", "--", "--local", "-h"]);
@@ -248,10 +261,14 @@ test("a missing provider refuses the run without recording a guest exit", async 
   const cli = (...args: string[]) => spawnSync(process.execPath, [mainModule, ...args], {
     encoding: "utf8", env: { ...process.env, FABRIC_HOME: home },
   });
-  const run = cli("run", "--on", "missing", "--no-project", "true");
+  const run = spawnSync(process.execPath, [mainModule, "run", "--record-fd", "3", "--on", "missing", "--no-project", "true"], {
+    encoding: "utf8", env: { ...process.env, FABRIC_HOME: home }, stdio: ["ignore", "pipe", "pipe", "pipe"],
+  });
   assert.equal(run.status, 1, run.stderr);
-  const id = /fabric: job ([0-9a-f-]{36}) /.exec(run.stderr)?.[1];
+  const { registered, settled } = readJobRecords(Buffer.from(run.output[3]!));
+  const id = registered?.id;
   assert.ok(id, run.stderr);
+  assert.deepEqual(settled, { type: "settled", id, state: "refused", clipped: { stdout: false, stderr: false } });
   const inspect = cli("inspect", id);
   assert.equal(inspect.status, 0, inspect.stderr);
   const job = JSON.parse(inspect.stdout);
@@ -334,7 +351,6 @@ test("a follower can finish at exactly 1 MiB while the job is still running", { 
     return 0;
   });
 });
-
 
 test("human explain reports per-host successful process counts when recorded and preserves JSON", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-explain-processes-"));
@@ -450,4 +466,72 @@ test("follow emits each binary chunk once and stops when the job finishes", asyn
   });
   await follower.promise;
   assert.deepEqual(Buffer.concat(seen), Buffer.concat([first, last]));
+});
+
+test("a tracked job registers before it runs and settles with its confirmed exit and output loss", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-records-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  const receipt = (undelivered?: { stdout: number; stderr: number }) => ({
+    kind: "guest", job: "job-123", provider: { id: `SHA256:${"b".repeat(64)}`, name: "peer" },
+    backend: { kind: "wasm", cost: "emulated", wasmKernel: "a".repeat(64), jit: true }, placement: { onlineCpus: 2, cpuList: "0-1", memoryMiB: 2048 },
+    timings: { queuedMs: 2, bootMs: 10, execMs: 50, stopMs: 1 }, transfers: [], decided: { provider: "first-fit", backend: "provider-rule" },
+    ...(undelivered && { undelivered }),
+  });
+  async function records(execute: (job: Parameters<Parameters<typeof store.track>[2]>[0], file: string) => Promise<number>) {
+    const file = join(home, randomUUID());
+    const fd = openSync(file, "w+");
+    try {
+      await store.track(spec, t.signal, job => execute(job, file), fd).catch(() => {});
+      return readJobRecords(readFileSync(file));
+    } finally { closeSync(fd); }
+  }
+  const settled = async (execute: Parameters<typeof records>[0]) => (await records(execute)).settled;
+
+  const seen = await records(async (job, file) => {
+    assert.deepEqual(readJobRecords(readFileSync(file)).registered, { type: "registered", id: job.id });
+    job.output(Buffer.alloc(1024 * 1024 + 1));
+    job.update({ receipt: receipt() });
+    job.exited(3);
+    return 3;
+  });
+  assert.deepEqual(seen.settled, { type: "settled", id: seen.registered!.id, state: "failed", provider: "peer", backend: "wasm",
+    clipped: { stdout: false, stderr: false }, exitCode: 3 });
+  assert.equal((await readHistory(home))!.find(seen.registered!.id).clipped, true);
+
+  assert.deepEqual((await settled(async job => {
+    job.update({ receipt: receipt({ stdout: 0, stderr: 9 }), truncated: { stdout: true, stderr: false } });
+    job.exited(0);
+    return 0;
+  }))?.clipped, { stdout: true, stderr: true });
+
+  const refused = await settled(async () => { throw new Error("no provider"); });
+  assert.equal(refused?.state, "refused");
+  assert.equal(refused && "exitCode" in refused, false);
+
+  const lost = await settled(async job => {
+    job.update({ state: "running" });
+    return 1;
+  });
+  assert.equal(lost?.state, "unknown");
+  assert.equal(lost && "exitCode" in lost, false);
+});
+
+test("--record-fd needs its own open writable descriptor", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-record-fd-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const run = (args: string[], stdio: ("ignore" | "pipe")[] = ["ignore", "pipe", "pipe"]) =>
+    spawnSync(process.execPath, [mainModule, ...args, "--no-project", "true"], { encoding: "utf8", env: { ...process.env, FABRIC_HOME: home }, stdio });
+  for (const [args, stdio, message] of [
+    [["run", "--record-fd", "2"], undefined, /--record-fd needs an open descriptor of 3 or higher/],
+    [["run", "--record-fd", "3x"], undefined, /--record-fd needs an open descriptor of 3 or higher/],
+    [["run", "--record-fd", "900"], undefined, /Record descriptor 900 is not open/],
+    [["run", "--report-fd", "3", "--record-fd", "3"], ["ignore", "pipe", "pipe", "pipe"], /--record-fd needs a descriptor other than the report/],
+    [["submit", "--record-fd", "3"], ["ignore", "pipe", "pipe", "pipe"], /no terminal/],
+  ] as const) {
+    const result = run([...args], stdio && [...stdio]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, message);
+  }
+  assert.equal((await readHistory(home))?.list().length ?? 0, 0);
 });

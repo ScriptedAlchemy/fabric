@@ -493,11 +493,17 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const binaries = await span.prepareSpanMembers(selected, backend);
     const guest = spanGuest(request, selected, !!fleet.root);
     tracking.update({ placement: providers.map(provider => provider.name).join(", ") });
+    let started = false;
     const missing = requested.root && !vitest && onMissingCommand ? spanMissingCommand(request.command[0]) : undefined;
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, guest,
       { home: fleet.home, mounts, deadlineMs, backend, ...(vitest && { vitest }) }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
-        processLabel: () => { onDispatch?.(); return undefined; },
+        onDispatch: () => {
+          if (started) return;
+          tracking.update({ providers: providers.map(provider => provider.id) });
+          started = true;
+          onDispatch?.();
+        },
         output: (fd, bytes) => {
           if (fd === 1) return stdout(bytes);
           missing?.observe(bytes);
@@ -524,7 +530,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onEvent: event => {
     if (event.type === "accepted") {
-      tracking.update({ placement: providerName(fleet.pool.registry.list(), event.provider), state: "admitted" });
+      tracking.update({ placement: providerName(fleet.pool.registry.list(), event.provider), providers: [event.provider], state: "admitted" });
     }
     if (event.type === "booted") tracking.update({ state: "running" });
     if (event.type !== "output") return;
@@ -538,7 +544,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking.update({
     ...(refusals.length && { refusals }),
-    ...(job.provider && { placement: job.provider.name }),
+    ...(job.provider && { placement: job.provider.name, providers: [job.provider.id] }),
     ...(outcome.status !== "done" ? { state: outcome.status, problem } : publication && { state: "finishing" }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {
@@ -553,7 +559,10 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     recordReceipt(tracking, detail);
     reportReceipt?.(detail);
     if (outcome.status === "done" && outcome.exitCode === 127 && detail.kind === "guest" && detail.commandNotFound) onMissingCommand?.();
-    if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) report("fabric: The provider truncated the captured output.");
+    if (!streamed && (outcome.truncated.stdout || outcome.truncated.stderr)) {
+      tracking.update({ truncated: outcome.truncated });
+      report("fabric: The provider truncated the captured output.");
+    }
   }
   if (outcome.status !== "done") report(`fabric: ${problem}`);
   if (outcome.status === "queued") report(`fabric: No provider admitted the job within the ${deadlineMs / 1000} s queue deadline. Pass --deadline to wait longer.`);

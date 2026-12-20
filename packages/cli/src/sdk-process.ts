@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { addAbortListener } from "node:events";
 import type { Readable } from "node:stream";
 import { mainModule } from "./build-dir.ts";
+import { jobRecordReader } from "./job-record.ts";
+import type { JobRecord, SettledRecord } from "./job-record.ts";
 
 export type OutputSink = (bytes: Uint8Array) => void | Promise<void>;
 
@@ -10,12 +12,16 @@ export interface CommandIO {
   onStdout?: OutputSink;
   onStderr?: OutputSink;
   onReport?: (bytes: Uint8Array) => void;
+  /** Receives the job's registration and settlement as the CLI writes them on its record descriptor. */
+  onRecord?: (record: JobRecord) => void;
   signal?: AbortSignal;
 }
 
 export interface CommandResult {
   /** Unset when the CLI failed before it created a job. */
   id?: string;
+  /** Unset when the CLI ended without settling a job. */
+  settled?: SettledRecord;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   stdout: Buffer;
@@ -46,7 +52,9 @@ async function consume(stream: Readable, sink: OutputSink | undefined, signal?: 
   return { bytes: Buffer.concat(chunks, size), clipped };
 }
 
-export async function executeCli(args: readonly string[], home: string, io: CommandIO = {}, onId?: (id: string) => void): Promise<CommandResult> {
+export const recordFd = 4;
+
+export async function executeCli(args: readonly string[], home: string, io: CommandIO = {}): Promise<CommandResult> {
   io.signal?.throwIfAborted();
   if (args.some(arg => typeof arg !== "string")) throw new TypeError("Expected string arguments for the Fabric CLI.");
   // The child can take input long after the caller has reused its buffer.
@@ -55,7 +63,7 @@ export async function executeCli(args: readonly string[], home: string, io: Comm
   const stop = new AbortController();
   const signal = io.signal ? AbortSignal.any([io.signal, stop.signal]) : stop.signal;
   const child = spawn(process.execPath, [mainModule, ...args], {
-    env: { ...process.env, FABRIC_HOME: home }, stdio: ["pipe", "pipe", "pipe", "pipe"],
+    env: { ...process.env, FABRIC_HOME: home }, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
   });
   const closed = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
     child.once("error", reject);
@@ -66,33 +74,43 @@ export async function executeCli(args: readonly string[], home: string, io: Comm
     if (error.code !== "EPIPE" && error.code !== "ECONNRESET") stop.abort(error);
   });
   child.stdin.end(input);
-  let firstLine = "";
   let id: string | undefined;
-  const identify = (bytes: Uint8Array) => {
-    if (!id && firstLine.length < 256) {
-      firstLine += Buffer.from(bytes.subarray(0, 256 - firstLine.length)).toString("utf8");
-      id = /^fabric: job ([0-9a-f-]{36}) /.exec(firstLine)?.[1];
-      if (id) onId?.(id);
+  let settled: SettledRecord | undefined;
+  const records = jobRecordReader();
+  const accept = (bytes: Uint8Array) => {
+    for (const record of records.push(bytes)) {
+      if (record.type === "registered") id = record.id;
+      else settled = record;
+      io.onRecord?.(record);
     }
-    io.onReport?.(bytes);
   };
-  const reports = child.stdio[3] as Readable;
+  async function readRecords() {
+    for await (const chunk of child.stdio[recordFd] as Readable) accept(chunk);
+    records.end();
+  }
   const streams = [
     consume(child.stdout, io.onStdout, signal),
     consume(child.stderr, io.onStderr, signal),
-    // Drain job IDs through child exit even when a caller cancels its output sinks.
-    consume(reports, identify),
+    consume(child.stdio[3] as Readable, io.onReport),
   ] as const;
+  const recorded = readRecords();
   try {
-    const [exit, out, err, details] = await Promise.all([closed, ...streams]);
+    const [exit, out, err, details] = await Promise.all([closed, ...streams, recorded]);
     signal.throwIfAborted();
-    return { ...exit, ...(id && { id }), stdout: out.bytes, stderr: err.bytes, diagnostics: details.bytes.toString(),
+    return { ...exit, ...(id && { id }), ...(settled && { settled }), stdout: out.bytes, stderr: err.bytes, diagnostics: details.bytes.toString(),
       clipped: { stdout: out.clipped, stderr: err.clipped, diagnostics: details.clipped } };
   } catch (error) {
     stop.abort(error);
-    await Promise.allSettled([closed, ...streams]);
+    await Promise.allSettled([closed, ...streams, recorded]);
     throw signal.reason;
   }
+}
+
+export function settledJob(result: CommandResult) {
+  if (result.exitCode === 0 && !result.settled) {
+    throw new Error(result.id ? `The Fabric CLI exited 0 without settling job ${result.id}.` : "The Fabric CLI exited 0 without registering a job.");
+  }
+  return result;
 }
 
 export function successful(result: CommandResult) {

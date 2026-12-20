@@ -32,13 +32,18 @@ export async function serveDashboard(control: Control) {
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) { res.writeHead(401).end(); return; }
     if (req.method !== "POST" || req.headers.origin !== origin) { res.writeHead(403).end(); return; }
     res.setHeader("content-type", "application/json");
+    const activityAbort = new AbortController();
+    res.on("close", () => {
+      if (!res.writableFinished) activityAbort.abort();
+    });
+    const path = req.url ?? "";
     try {
-      const path = req.url ?? "";
       const id = /^\/logs\/([a-f0-9-]{36})$/.exec(path)?.[1];
       if (path === "/jobs") {
         const jobs = await control.jobs();
         res.end(JSON.stringify(jobs.map(job => ({ ...job, highlights: jobHighlights(job) }))));
       } else if (path === "/machines") res.end(JSON.stringify(await control.status()));
+      else if (path === "/activity") res.end(JSON.stringify(await control.activity(activityAbort.signal)));
       else if (path === "/storage") res.end(JSON.stringify(await control.storage()));
       else if (id) {
         const output = await control.logs(id);
@@ -46,6 +51,10 @@ export async function serveDashboard(control: Control) {
         res.end(output);
       } else res.writeHead(404).end();
     } catch (error) {
+      if (path === "/activity") {
+        res.writeHead(502).end(JSON.stringify({ error: "Peer activity is unavailable." }));
+        return;
+      }
       res.writeHead(502).end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
     }
   });

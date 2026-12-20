@@ -11,8 +11,12 @@ function bearer(request: IncomingMessage) {
   return /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1] ?? "";
 }
 
+function peer(request: IncomingMessage) {
+  return request.socket instanceof TLSSocket ? tlsPeerId(request.socket) : undefined;
+}
+
 function identity(request: IncomingMessage) {
-  const id = request.socket instanceof TLSSocket && tlsPeerId(request.socket);
+  const id = peer(request);
   if (!id) throw new MembershipError(401, "A member TLS certificate is required");
   return id;
 }
@@ -27,6 +31,11 @@ export function membershipResponse(response: ServerResponse, status: number, bod
   response.end(JSON.stringify(body));
 }
 
+export interface ActivityAccess {
+  readonly viewers: ReadonlySet<ProviderId>;
+  readonly read: () => Promise<unknown>;
+}
+
 interface MembershipOptions {
   readonly id: ProviderId;
   readonly address: () => ProviderAddress;
@@ -36,10 +45,11 @@ interface MembershipOptions {
   readonly hostSample?: () => Promise<ReturnType<typeof membershipWire.hostSample>>;
   readonly authority: MemberStore | undefined;
   readonly localScopes?: LocalMemberScopes;
+  readonly activity?: ActivityAccess;
   readonly verify: (token: string, scope: GrantScope) => ProviderId | Promise<ProviderId>;
 }
 
-export function computeMembership({ id, address, capabilities, offer, admissionRefusal, hostSample, authority, localScopes, verify }: MembershipOptions): JobMembership {
+export function computeMembership({ id, address, capabilities, offer, admissionRefusal, hostSample, authority, localScopes, activity, verify }: MembershipOptions): JobMembership {
   return {
     ...(admissionRefusal && { admissionRefusal }),
     async authorize(peer, token, scope) {
@@ -58,6 +68,7 @@ export function computeMembership({ id, address, capabilities, offer, admissionR
 
     async route(request, response, path) {
       const method = request.method;
+      const viewer = method === "GET" && path === "/v1/membership/activity" ? peer(request) : undefined;
       let result: unknown;
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
@@ -72,6 +83,12 @@ export function computeMembership({ id, address, capabilities, offer, admissionR
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();
+      } else if (viewer && activity?.viewers.has(viewer)) {
+        const token = bearer(request);
+        if (!token) throw new MembershipError(401, "A grant is required");
+        if (await verify(token, "guest-jobs") !== viewer) throw new MembershipError(403, "Activity requires the viewer's TLS key");
+        try { result = await activity.read(); }
+        catch { throw new MembershipError(503, "Activity is unavailable"); }
       } else if (!authority || !path.startsWith("/v1/membership/")) {
         return false;
       } else if (method === "POST" && path === "/v1/membership/join") {

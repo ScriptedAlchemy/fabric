@@ -1,4 +1,6 @@
 import { isAbsolute } from "node:path";
+import { fleetActivity } from "../activity.ts";
+import type { SourceActivity } from "../activity.ts";
 import { readHistory } from "../jobs.ts";
 import type { Job } from "../jobs.ts";
 import { status } from "../status.ts";
@@ -9,6 +11,8 @@ export type { Job } from "../jobs.ts";
 export interface Control {
   /** Current enrollment names, IDs and availability. A provider's identity is independent of a release pin. */
   status(): ReturnType<typeof status>;
+  /** Authorized live summaries from other enrolled submitting homes. */
+  activity(signal?: AbortSignal): Promise<SourceActivity[]>;
   jobs(): Promise<Job[]>;
   inspect(id: string): Promise<Job>;
   /** Combined output retained by the submitter. Check the job's clipped flag before parsing it. */
@@ -24,6 +28,7 @@ export function openControl(options: { home: string }): Control {
   }
   return {
     status: () => status(home),
+    activity: signal => fleetActivity(home, signal ? { signal } : {}),
     storage: () => storageOverview(home),
     async jobs() {
       using store = await readHistory(home);

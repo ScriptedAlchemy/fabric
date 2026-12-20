@@ -18,8 +18,8 @@ import { worktreeIdentity } from "./git-workspace.ts";
 import { developmentProfile, projectConfig } from "./project-profile.ts";
 import { projectDirectory } from "./project.ts";
 import { history } from "./jobs.ts";
-import { claimActorDispatch, environmentExecEnded, environmentExecPreflight } from "./sdk-actor.ts";
-import { duration, environmentUsage, reportDescriptor, UsageError } from "./usage.ts";
+import { claimActorDispatch, refuseActorDispatch } from "./sdk-actor.ts";
+import { duration, environmentUsage, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
 
 function count(args: string[], n: number) {
   if (args.length !== n) throw new UsageError(environmentUsage);
@@ -311,7 +311,7 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
     await manage(action, rest, directory, signal);
     return 0;
   }
-  let command: string[], stdin: boolean, reportFd = 2, ticket: string | undefined;
+  let command: string[], stdin: boolean, reportFd = 2, recordFd: number | undefined, ticket: string | undefined;
   const name = rest[0] ?? "";
   const path = entryPath(directory, name);
   if (action === "shell") {
@@ -323,15 +323,16 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
     const opts = at >= 0 ? rest.slice(1, at) : [];
     if (at < 1 || !rest[at + 1]) throw new UsageError(environmentUsage);
     const { values } = parseArgs({ args: opts, options: {
-      stdin: { type: "boolean" }, "report-fd": { type: "string" }, "actor-dispatch": { type: "string" },
+      stdin: { type: "boolean" }, "report-fd": { type: "string" }, "record-fd": { type: "string" }, "actor-dispatch": { type: "string" },
     } });
     reportFd = reportDescriptor(values["report-fd"]) ?? 2;
+    recordFd = recordDescriptor(values["record-fd"], reportFd);
     ticket = values["actor-dispatch"];
     command = rest.slice(at + 1);
     stdin = !!values.stdin;
   }
-  function notDispatched(error: unknown): never {
-    if (ticket !== undefined) writeSync(reportFd, environmentExecPreflight + "\n");
+  async function notDispatched(error: unknown): Promise<never> {
+    if (ticket !== undefined) await refuseActorDispatch(fabricHome(), ticket);
     throw error;
   }
   if (ticket !== undefined) await claimActorDispatch(fabricHome(), ticket);
@@ -352,23 +353,21 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
       using held = await operationLock(directory, path, job.signal);
       if ((await readRecord(path)).id !== record.id) throw new Error("This environment has been replaced.");
       await startSession(path, record, job.signal);
-    } catch (error) { notDispatched(error); }
+    } catch (error) { return notDispatched(error); }
     using terminal = interactive
       ? shellTerminal(process.stdin, process.stdout, process.env.TERM || "xterm") : undefined;
     try {
       const verified = record.source?.kind === "git" && action === "exec"
         ? (await import("./environment-check.ts")).workspaceCommand(record, [command[0]!, ...command.slice(1)]) : command;
       const requestSignal = terminal ? AbortSignal.any([job.signal, terminal.signal]) : job.signal;
-      const code = await requestEnvironment(path, record.id, terminal ? "shell" : "exec", requestSignal, terminal?.argv ?? verified,
+      return await requestEnvironment(path, record.id, terminal ? "shell" : "exec", requestSignal, terminal?.argv ?? verified,
         terminal?.bytes ?? (stdin ? process.stdin : undefined), process.stdout, process.stderr, job);
-      if (ticket !== undefined) writeSync(reportFd, environmentExecEnded + "\n");
-      return code;
     } catch (error) {
-      if (error instanceof EnvironmentRefused) notDispatched(error);
+      if (error instanceof EnvironmentRefused) return notDispatched(error);
       if (!(error instanceof EnvironmentOutcomeUnknown)) throw error;
       job.update({ state: "unknown", problem: error.message });
       writeSync(reportFd, `fabric: ${error.message}\n`);
       return 1;
     }
-  });
+  }, recordFd);
 }

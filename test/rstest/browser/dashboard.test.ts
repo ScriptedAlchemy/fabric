@@ -27,10 +27,12 @@ async function dashboard({ onTestFinished }: TestContext, replies: Record<string
   onTestFinished(() => frame.remove());
   const requests: string[] = [];
   Object.assign(frame, {
-    async request(path: string) {
+    async request(path: string, init?: { signal?: AbortSignal }) {
       requests.push(path);
       const value = await replies[path];
+      if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       if (value instanceof Error) return Response.json({ error: value.message }, { status: 502 });
+      if (value && typeof value === "object" && typeof (value as { json?: unknown }).json === "function") return value as Response;
       if (path.startsWith("/logs/") && (typeof value === "string" || value instanceof Uint8Array)) {
         return new Response(typeof value === "string" ? value : Uint8Array.from(value), {
           headers: { "content-type": "application/octet-stream" },
@@ -41,24 +43,33 @@ async function dashboard({ onTestFinished }: TestContext, replies: Record<string
   });
   frame.srcdoc = dashboardPage.replace("<script>", `<script>
     document.getElementById("auto").checked = false
-    window.fetch = path => frameElement.request(path)
+    window.fetch = (path, init) => frameElement.request(path, init)
   </script><script>`);
   const loaded = new Promise<void>(resolve => frame.addEventListener("load", () => resolve(), { once: true }));
   document.body.append(frame);
   await loaded;
   await expect.element(page.getByTitle("Fabric dashboard")).toBeVisible();
   const find = (id: string) => frame.contentDocument!.getElementById(id)!;
-  const ready = () => expect.poll(() => (find("refresh") as HTMLButtonElement | null)?.disabled).toBe(false);
+  const ready = () => expect.poll(() => {
+    const refresh = find("refresh") as HTMLButtonElement | null;
+    const state = find("time")?.textContent ?? "";
+    return refresh?.disabled === false && state !== "Connecting…" && state !== "Refreshing…";
+  }).toBe(true);
   await ready();
   async function refresh() {
     find("refresh").click();
     await ready();
   }
+  async function togglePeer() {
+    const checkbox = find("peer-enabled") as HTMLInputElement;
+    checkbox.click();
+    await expect.poll(() => requests.filter(path => path === "/activity").length).toBeGreaterThan(0);
+  }
   function filter(query: string) {
     (find("filter") as HTMLInputElement).value = query;
     find("filter").dispatchEvent(new Event("input"));
   }
-  return { find, frame, requests, refresh, filter };
+  return { find, frame, requests, refresh, filter, togglePeer };
 }
 
 browser("the dashboard guides a new home through a private guest run and distinguishes reservations from offers", skipReason(reason), async t => {
@@ -383,4 +394,81 @@ browser("storage distinguishes partial rows at 360px and withdraws figures when 
   await calculate();
   expect(find("disk-error").innerText).toBe("");
   expect(panel.innerText).toContain("0 B in this home");
+});
+
+browser("peer activity stays opt-in, separates from local jobs and clears on failure or disconnect", skipReason(reason), async t => {
+  const lateJson = Promise.withResolvers<unknown>();
+  const lateResponse = { ok: true, status: 200, json: () => lateJson.promise };
+  const replies: Record<string, unknown> = {
+    "/machines": fleet,
+    "/jobs": [build],
+    "/activity": [
+      { source: "machine-b", state: "current", observedAt: 2, activity: {
+        at: 2, history: "present", active: 2,
+        jobs: [{ id: "12345678-1234-4123-8234-1234567890ab", state: "running", ageMs: 1234, providers: ["machine-a"] }],
+      } },
+      { source: "machine-a", state: "unavailable", why: "<img src=x onerror=window.__peerXss=true> Could not reach the provider" },
+      { source: "machine-c", state: "unshared" },
+    ],
+  };
+  const { find, frame, requests, refresh, togglePeer } = await dashboard(t, replies);
+  expect(requests).not.toContain("/activity");
+  expect(find("peer-activity").textContent).toContain("Peer activity is off");
+  expect(find("jobs").textContent).toContain("build");
+  expect(find("peer-activity").querySelectorAll("button")).toHaveLength(0);
+
+  await togglePeer();
+  await expect.poll(() => find("peer-activity").textContent).toContain("beta");
+  expect(find("peer-activity").textContent).toContain("alpha");
+  expect(find("peer-activity").textContent).toContain("12345678");
+  expect(find("peer-activity").textContent).toContain("Could not reach the provider");
+  expect(find("peer-activity").querySelector("img")).toBeNull();
+  expect((frame.contentWindow as Window & { __peerXss?: boolean }).__peerXss).toBeUndefined();
+  expect(find("peer-activity").textContent).toContain("Not sharing job summaries");
+  expect(find("jobs").textContent).toContain("build");
+  expect(requests.filter(path => path.startsWith("/logs/"))).toHaveLength(1);
+
+  replies["/activity"] = new Error("offline");
+  await refresh();
+  await expect.poll(() => find("peer-error").textContent).toContain("offline");
+  expect(find("peer-activity").textContent).not.toContain("12345678");
+  expect(find("peer-activity").textContent).toContain("No authorized peer activity");
+
+  replies["/activity"] = [];
+  await refresh();
+  await expect.poll(() => find("peer-error").textContent).toBe("");
+  expect(find("peer-activity").textContent).toContain("No authorized peer activity");
+  expect(find("peer-activity").textContent).not.toContain("12345678");
+
+  replies["/activity"] = Promise.resolve(lateResponse);
+  void refresh();
+  await expect.poll(() => requests.filter(path => path === "/activity").length).toBeGreaterThan(1);
+  replies["/activity"] = [{ source: "machine-b", state: "unavailable", why: "disconnected" }];
+  await refresh();
+  lateJson.resolve([{ source: "machine-b", state: "current", observedAt: 3, activity: {
+    at: 3, history: "present", active: 1,
+    jobs: [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "running", ageMs: 1, providers: [] }],
+  } }]);
+  await expect.poll(() => find("peer-activity").textContent).toContain("disconnected");
+  expect(find("peer-activity").textContent).not.toContain("aaaaaaaa");
+});
+
+browser("denied peer refresh turns the opt-in off and removes shared rows", skipReason(reason), async t => {
+  const replies: Record<string, unknown> = {
+    "/machines": fleet,
+    "/jobs": [],
+    "/activity": [{ source: "machine-b", state: "current", observedAt: 1, activity: {
+      at: 1, history: "present", active: 1,
+      jobs: [{ id: "12345678-1234-4123-8234-1234567890ab", state: "running", ageMs: 1, providers: [] }],
+    } }],
+  };
+  const { find, togglePeer } = await dashboard(t, replies);
+  await togglePeer();
+  await expect.poll(() => find("peer-activity").textContent).toContain("12345678");
+  replies["/activity"] = Response.json({ error: "Peer activity is unavailable." }, { status: 401 });
+  find("refresh").click();
+  await expect.poll(() => (find("refresh") as HTMLButtonElement).disabled).toBe(false);
+  await expect.poll(() => (find("peer-enabled") as HTMLInputElement).checked).toBe(false);
+  expect(find("peer-activity").textContent).toContain("Peer activity is off");
+  expect(find("peer-activity").textContent).not.toContain("12345678");
 });

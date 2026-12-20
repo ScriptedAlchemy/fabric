@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { ParseArgsOptionsConfig } from "node:util";
-import { membershipName } from "@fabric/contract/membership";
+import { membershipName, membershipProviderId } from "@fabric/contract/membership";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultWorkDiskMiB, parseWorkDiskMiB } from "@fabric/guest/work-disk";
 import { duration } from "./usage.ts";
@@ -25,6 +25,7 @@ export const providerFlagOptions = {
   "max-jobs": { type: "string" },
   "work-disk-mib": { type: "string" },
   "allow-guest-network": { type: "boolean" },
+  "activity-viewer": { type: "string", multiple: true },
 } satisfies ParseArgsOptionsConfig;
 
 /** Validate the endpoint without probing interfaces or opening a listener. */
@@ -68,5 +69,9 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
   });
   const workspaces: Record<string, string> = Object.fromEntries(pairs);
   if (Object.keys(workspaces).length !== pairs.length) throw new Error("Each workspace name may be configured once");
-  return { values, maxSeconds: runtimeMs / 1000, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces };
+  const activityViewers = new Set((values["activity-viewer"] ?? []).map(id => {
+    try { return membershipProviderId(id); }
+    catch { throw new Error("--activity-viewer requires a provider ID from fabric ls"); }
+  }));
+  return { values, maxSeconds: runtimeMs / 1000, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces, activityViewers };
 }

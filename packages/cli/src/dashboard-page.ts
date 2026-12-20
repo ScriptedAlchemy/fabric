@@ -103,6 +103,12 @@ meter::-moz-meter-bar { background: var(--blue) }
 meter::-webkit-meter-optimum-value { background: var(--blue) }
 #scope, #jobs-scope { font-size: 12px }
 #activity { color: var(--accent) }
+#peer-activity-panel { border-color: #3a3f55 }
+#peer-activity-panel .peer-source + .peer-source { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px }
+.peer-job { display: grid; grid-template-columns: minmax(8ch, auto) 1fr auto auto; gap: 10px; align-items: center; padding: 7px 0 }
+.peer-job code { color: var(--fg) }
+.peer-job .state { white-space: nowrap }
+.peer-opt-in { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
 #add { background: transparent; color: var(--muted) }
 #workspace { display: grid; grid-template-columns: 44% 56%; overflow: hidden }
 #jobs { overflow: auto; overscroll-behavior: contain }
@@ -249,6 +255,14 @@ const page = `<!doctype html>
     </div>
   </section>
   <section class="stack" aria-labelledby="jobs-heading">
+    <section class="panel pad stack" id="peer-activity-panel" aria-labelledby="peer-activity-heading">
+      <div class="row">
+        <div><h2 id="peer-activity-heading">Other submitters</h2><small>Authorized live work from enrolled peers. Logs and paths stay on their homes.</small></div>
+        <label class="peer-opt-in"><input id="peer-enabled" type="checkbox">Show peer jobs</label>
+      </div>
+      <div class="error" id="peer-error" role="alert"></div>
+      <div id="peer-activity" class="stack" aria-live="polite"><p class="muted">Peer activity is off. Enable it to ask enrolled peers for current job summaries.</p></div>
+    </section>
     <div class="row"><h2 id="jobs-heading">Jobs</h2><span class="muted" id="jobs-scope">Submitted from this Fabric home · Active jobs first</span></div>
     <div id="job-error" class="error" role="alert"></div>
     <div class="panel pad stack" id="first-run" hidden>

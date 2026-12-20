@@ -2,9 +2,17 @@
 
 Run `fabric dashboard` and open the printed URL to see machine capacity, jobs, logs and local storage. The CPU offer counts schedulable cores. Host CPU shows the share of busy CPU time across the whole machine between provider samples, including processes outside Fabric. Keep the URL private. It includes the token for this dashboard session. Stop the dashboard with Ctrl+C.
 
-The machine list follows `fabric status`, including providers selected in `fleets.json`. A machine enrolled in several homes shows once, with every enrollment name and its largest offer. Setting `FABRIC_HOME` limits the view to that home. Jobs, logs and storage always come from the home that started the dashboard. A reserved slot can belong to another submitter. Search for a mode such as `fleet` or `span` to narrow the job list. A Span job can finish on one provider. Its participation count shows how many providers ran processes. A job’s request sizes its guest. The guest reports the vCPUs and memory it can see after boot.
+The machine list follows `fabric status`, including providers selected in `fleets.json`. A machine enrolled in several homes shows once, with every enrollment name and its largest offer. Setting `FABRIC_HOME` limits the view to that home. Job history, logs and storage come from the home that started the dashboard. A reserved slot can belong to another submitter. Search for a mode such as `fleet` or `span` to narrow the job list. A Span job can finish on one provider. Its participation count shows how many providers ran processes. A job’s request sizes its guest. The guest reports the vCPUs and memory it can see after boot.
 
 The dashboard’s Node process loads the read-only Module Federation expose `./control`. The browser requests views from that process over loopback. The web remote omits `./control`. You can use the same expose in your own trusted Node host without starting a guest or the dashboard server.
+
+## See jobs submitted elsewhere
+
+On the machine that submits the jobs, add `--activity-viewer PROVIDER_ID` to its existing `fabric up` or `fabric join` options. Use the full ID of the machine running your dashboard from `fabric ls`. Repeat the flag for each viewer. For CI, enable this on the runner's submitting home. Keep the submitting provider’s enrollment files outside the CI guest.
+
+In the dashboard, select **Show peer jobs** under **Other submitters**. Each source checks the viewer's enrolled TLS identity and current guest-job grant. A viewer sees an active job's ID, state, age and up to eight provider IDs. The summary includes the newest 64 active jobs and the total count. A workspace job names its machine after the provider accepts it. Commands, credentials, logs and paths stay on the submitting machine.
+
+A disconnected source loses its live rows. Remove a viewer from the provider's startup options and restart the provider to stop sharing. Revoking the viewer's membership also ends access.
 
 ## Load the control module
 
@@ -43,12 +51,13 @@ if (latest) {
 | Method | Source and result |
 | --- | --- |
 | `status()` | Live backends, CPU, RAM, slots, workspaces and direct-networking approval (`directNetworking: true`, when the provider was started with `--allow-guest-network`) for each ready machine, or a reason for an unreachable machine. If the local provider is stopped, the result has `name: null`, an empty machine list and a message. |
+| `activity()` | Fresh, authorized summaries of work in progress on other submitting homes. A source can decline sharing or be unavailable. |
 | `jobs()` | The submitter’s local `jobs.sqlite`, newest first. A missing database yields an empty list. Jobs submitted from another home stay there, even if they ran on this provider. |
 | `inspect(id)` | The retained job, including placement, reason and any recorded receipt. Both job lookups accept a full ID or unique prefix and reject missing or ambiguous matches. |
 | `logs(id)` | A Node `Buffer` of combined stdout and stderr, capped at the first 1 MiB. Check `job.clipped` before treating the output as complete. |
 | `storage()` | Allocated bytes by entry in the local home, available filesystem space when known, cached images and the host process’s cache policy. |
 
-Only `status()` needs a provider. It reads the enrollment from the local provider’s `control.sock` in the chosen home. The CLI discovery client uses pinned TLS to ask the authority for members and discovery grants, then reads each provider’s offer. Capacity is a snapshot and can change before admission.
+Both `status()` and `activity()` need a running provider. Each reads the enrollment from the local provider’s `control.sock` in the chosen home. The CLI discovery client uses pinned TLS to ask the authority for members and discovery grants, then reads each provider’s offer. Capacity is a snapshot and can change before admission.
 
 History and storage work offline. Reads never create a job database, save a stale job diagnosis, cancel work or evict images. Use the [SDK](sdk.md) for submissions and cancellation.
 

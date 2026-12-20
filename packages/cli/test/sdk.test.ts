@@ -316,6 +316,16 @@ test("SDK actor recovery cannot race a disconnected guest command's last effect"
   }
 });
 
+test("diagnostic text alone cannot release or complete an actor dispatch", async t => {
+  const home = await scratch(t);
+  const actor = await openActor(home, "worker", { environment: "worker", command: ["worker"], initialState: 0 },
+    async () => ({ exitCode: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0),
+      diagnostics: "fabric: environment command not dispatched\n", clipped: { stdout: false, stderr: false, diagnostics: false } }));
+  await assert.rejects(actor.call(1, { id: "pending" }), ActorOutcomeUnknown);
+  assert.deepEqual(await actor.status(), { state: 0, pending: { id: "pending", status: "unknown" } });
+  await assert.rejects(actor.call(1, { id: "pending" }), /unresolved call/);
+});
+
 test("an active shell refuses an actor before dispatch and releases its reservation", { skip: unixSocketUnavailable }, async t => {
   const home = await scratch(t);
   await using fabric = createFabric({ home });
@@ -467,6 +477,7 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
   assert.deepEqual(planned, { program: "echo", mode: "fleet", placement: "fleet",
     reason: "The scheduler selects a ready provider with capacity. The guest runs on a copy of the project on its own disk and its writes are discarded.",
     filesystem: "stock Linux", files: [{ source: await realpath(project), at: "/workspace", mode: "copy" }], network: "direct",
+    access: "copy", verification: "unchecked", deadlineMs: 60_000,
     requested: { cpus: 2, memoryMiB: 256 }, cwd: "/workspace", tracked: true });
   assert.deepEqual((await fabric.plan("echo", [], { ...options, live: true })).files, [{ source: await realpath(project), at: "/workspace", mode: "rw" }]);
   assert.doesNotMatch(JSON.stringify(planned), /secret-argument|hunter2/);
@@ -477,7 +488,7 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
   assert.equal((await task.plan()).placement, "box");
   assert.deepEqual(await fabric.plan("echo", [], { project: false, placement: "portable" }), { program: "echo", mode: "portable",
     placement: "portable", reason: "Running on this machine in a Linux guest.", filesystem: "stock Linux", files: [], network: "isolated",
-    requested: {}, tracked: true });
+    access: "none", platform: "linux/arm64", verification: "unchecked", requested: {}, tracked: true });
   await assert.rejects(fabric.plan("echo", [], { placement: "portable", memoryMiB: 0 }), /--memory-mib needs a whole number/);
   assert.throws(() => fabric.plan("echo", ["a\0"]), TypeError);
   const reason = new Error("No plan");
@@ -488,7 +499,8 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
 
 test("a run plan from the CLI must have exactly the documented fields and values", () => {
   const valid = { program: "echo", mode: "span", placement: "span", members: ["a", "b"], reason: "Distributed.", filesystem: "stock Linux",
-    files: [{ source: "/p", at: "/workspace", mode: "rw" }], network: "isolated", requested: { cpus: 1 }, cwd: "/workspace", tracked: true };
+    files: [{ source: "/p", at: "/workspace", mode: "rw" }], access: "rw", network: "isolated", requested: { cpus: 1 },
+    deadlineMs: 60_000, verification: "unchecked", cwd: "/workspace", tracked: true };
   assert.deepEqual(parseRunPlan(JSON.stringify(valid)), valid);
   const invalid: [string, unknown][] = [
     ["extra field", { ...valid, argv: ["echo"] }],
@@ -502,6 +514,12 @@ test("a run plan from the CLI must have exactly the documented fields and values
     ["extra size", { ...valid, requested: { gpus: 1 } }],
     ["member type", { ...valid, members: [1] }],
     ["network", { ...valid, network: "open" }],
+    ["platform", { ...valid, platform: "macos/arm64" }],
+    ["duration", { ...valid, timeoutMs: 0 }],
+    ["unchecked rows", { ...valid, eligibility: [] }],
+    ["empty snapshot", { ...valid, verification: "snapshot", eligibility: [] }],
+    ["missing fit", { ...valid, verification: "snapshot", eligibility: [{ id: "a", name: "a", verdict: "available", sampledAt: 1 }] }],
+    ["unknown capacity", { ...valid, verification: "snapshot", eligibility: [{ id: "a", name: "a", verdict: "unknown", why: "Offline", availableJobs: 0 }] }],
     ["array", [valid]],
   ];
   for (const [name, plan] of invalid) assert.throws(() => parseRunPlan(JSON.stringify(plan)), /Invalid run plan/, name);

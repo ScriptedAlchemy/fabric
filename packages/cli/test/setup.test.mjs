@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import { MemberStore } from "@fabric/provider/membership-store";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { availableForPairing, browseNearby, nearbyHost, pairingProof, verifyPairing } from "../src/setup-discovery.ts";
-import { addHost, receivePairing, releaseArchives, setupCommand, setupProvider } from "../src/setup.ts";
+import { nativeBackend, offer, providerCapabilities, wasmBackend } from "../../contract/test/fixtures.ts";
+import { addHost, pairedCapacity, receivePairing, releaseArchives, setupCommand, setupProvider } from "../src/setup.ts";
 import { status } from "../src/status.ts";
 import { listenControl } from "../src/control-socket.ts";
 import { unixSocketUnavailable } from "./support/unix-socket.ts";
@@ -403,8 +404,9 @@ esac
   assert.deepEqual(requests, ["/"]);
   await assert.rejects(stat(join(prefix, "bin/fabric")), { code: "ENOENT" });
   requests.length = 0;
-  await call(chosen);
-  assert.deepEqual(requests, ["/", "/invite"]);
+  const added = await call(chosen);
+  assert.match(added.stdout, /Paired SHA256:.*\.\nCapacity unavailable/);
+  assert.deepEqual(requests, ["/", "/invite", "/"]);
   assert.deepEqual(JSON.parse(await readFile(received, "utf8")), issued);
   const commands = await readFile(trace, "utf8");
   assert.ok(!commands.includes(issued.code));
@@ -522,4 +524,17 @@ test("a fresh machine advertises its stable identity until enrollment or cancell
   assert.deepEqual(advertised, Array(2).fill({ id, url: "https://192.0.2.23" }));
   assert.equal(stopped, 2);
   await assert.rejects(availableForPairing(signal, deps), /already has Fabric enrollment/);
+});
+
+test("the paired peer reports its current offer and independent guest permissions", () => {
+  const capabilities = { ...providerCapabilities, backends: [wasmBackend, nativeBackend], directNetworking: false };
+  const view = { state: "ready", capabilities, offer: { ...offer, freeSlots: 2, freeMemoryMiB: 8192, at: Date.now() } };
+  const summary = pairedCapacity(view);
+  assert.match(summary, /provider-a .* 2\/4 slots free/);
+  assert.match(summary, /Portable · available/);
+  assert.match(summary, /Native · available/);
+  assert.match(summary, /Native with direct network · incompatible .*--allow-guest-network/);
+  assert.match(pairedCapacity({ ...view, offer: { ...view.offer, freeSlots: 0 } }), /Portable · waiting/);
+  assert.match(pairedCapacity({ ...view, capabilities: { ...capabilities, nativeAdmissionRefusal: "work disk full" } }), /work disk full/);
+  assert.match(pairedCapacity({ ...view, offer: { ...offer, at: 0 } }), /Capacity unavailable/);
 });

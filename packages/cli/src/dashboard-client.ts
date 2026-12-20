@@ -143,6 +143,82 @@ function showMachines(data) {
     if (focus === m.id) (copying && content.querySelector("button") || summary).focus({preventScroll:true})
   }
   list()
+  renderPeerActivity()
+}
+
+let peerRows = []
+let peerEnabled = false
+let peerVersion = 0
+let peerController
+function peerName(id) {
+  return machines.find(machine => machine.id === id)?.name ?? id
+}
+function peerProviderNames(job) {
+  return job.providers.map(peerName).join(", ") || (job.state === "starting" ? "Awaiting placement" : "Provider unavailable")
+}
+function peerStateLabel(state) {
+  return state === "active" ? "Active" : state.charAt(0).toUpperCase()+state.slice(1)
+}
+function renderPeerActivity() {
+  const panel = el("peer-activity")
+  panel.replaceChildren()
+  if (!peerEnabled) {
+    panel.append(text("p", "Peer activity is off. Enable it to ask enrolled peers for current job summaries.", "muted"))
+    return
+  }
+  if (!peerRows.length) panel.append(text("p", "No authorized peer activity shared right now.", "muted"))
+  for (const row of peerRows) {
+    const source = text("div", "", "peer-source")
+    if (row.state === "unshared") {
+      source.append(text("p", peerName(row.source)+" · Not sharing job summaries", "muted"))
+    } else if (row.state === "unavailable") {
+      source.append(text("p", peerName(row.source)+" · "+row.why, "note"))
+    } else {
+      const active = row.activity.history === "present" ? row.activity.active : 0
+      source.append(text("h3", peerName(row.source)+" · "+count(active, "active job")))
+      if (row.activity.history === "absent") {
+        source.append(text("p", "No job history recorded", "muted"))
+      } else {
+        for (const job of row.activity.jobs) {
+          const line = text("div", "", "peer-job")
+          line.append(text("code", job.id.slice(0, 8)),
+            text("span", peerProviderNames(job), "muted"),
+            text("span", peerStateLabel(job.state), "state live"),
+            text("small", duration(job.ageMs)))
+          source.append(line)
+        }
+        if (row.activity.active > row.activity.jobs.length) {
+          source.append(text("p", "Showing the newest "+row.activity.jobs.length, "muted"))
+        }
+      }
+    }
+    panel.append(source)
+  }
+}
+async function refreshPeerActivity() {
+  if (!peerEnabled) return
+  const version = ++peerVersion
+  peerController?.abort()
+  const controller = new AbortController()
+  peerController = controller
+  try {
+    const reply = await request("activity", { signal: controller.signal })
+    const rows = await reply.json()
+    if (version !== peerVersion || !peerEnabled) return
+    peerRows = Array.isArray(rows) ? rows : []
+    renderPeerActivity()
+    el("peer-error").textContent = ""
+  } catch (error) {
+    if (error?.name === "AbortError") return
+    if (version !== peerVersion || !peerEnabled) return
+    peerRows = []
+    if (error?.status === 401) {
+      peerEnabled = false
+      el("peer-enabled").checked = false
+    }
+    renderPeerActivity()
+    el("peer-error").textContent = "Could not refresh peer activity. "+error.message
+  }
 }
 
 const active = job => job.finished == null
@@ -391,5 +467,15 @@ el("reset").onclick = () => {
   el("filter").value = ""
   el("filter").focus()
   list()
+}
+el("peer-enabled").onchange = () => {
+  peerEnabled = el("peer-enabled").checked
+  peerVersion++
+  peerController?.abort()
+  peerController = undefined
+  peerRows = []
+  el("peer-error").textContent = ""
+  renderPeerActivity()
+  if (peerEnabled) refreshPeerActivity()
 }
 `;

@@ -17,6 +17,14 @@ In a linked worktree, `.git` is a file that names a Git directory outside the pr
 
 Try `fabric run --dry-run npm test` to preview the runtime, mount permissions, placement and network without starting a guest, recording a job or pulling an image. Add `--json` for a machine-readable plan. The plan makes no reservation. Admission, image availability and file access are checked at launch.
 
+To check a live fleet without submitting work, ask for a snapshot.
+
+```sh
+fabric run --dry-run --check-providers --preset fleet --no-project --cpus 4 --memory-mib 2048 -- uname -sm
+```
+
+Each provider reports `available`, `waiting`, `incompatible` or `unknown`. The plan shows the limiting resource and effective runtime when known. For a single guest using the stock filesystem, `availableJobs` estimates how many matching jobs fit the reported slots, CPUs, guest memory budget and host memory headroom. Native disk space, image staging and changes since the sample can still prevent a start. The queue deadline bounds the wait for admission. The timeout bounds the run.
+
 After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots, memory and reasons a machine is unavailable. A machine that runs a provider for two fabrics counts once, under both enrollment names. Each of the following examples submits one command.
 
 | Command | Placement |

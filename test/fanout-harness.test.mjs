@@ -81,6 +81,7 @@ if (verb === 'up' || verb === 'share') {
   writeFileSync(join(directory, 'measure-span', 'driver-origin-fixture-1.json'), JSON.stringify(origin));
   writeFileSync(join(directory, 'measure-span', 'driver-peer-fixture-1.json'), JSON.stringify(peer));
   if (trial === 'cli') process.exitCode = 2;
+  else settle({ members: ['origin', 'peer'].map(name => ({ provider: { name } })) });
 }
 `);
   const driver = join(build, "scripts/measure-span/fanout/dist/fanout-driver");
@@ -114,6 +115,7 @@ cat "$FIXTURE_PROBE"
     const payload = JSON.parse(await readFile(join(root, trial, "two-member-fixture-1.json"), "utf8"));
     assert.equal(summary.code, error ? 1 : 0);
     assert.equal(payload.code, summary.code);
+    if (!error) assert.deepEqual(summary.receiptHosts, ["origin", "peer"]);
     assert.deepEqual(payload.hostLoadBefore.peer, fields);
     assert.equal(dirname(payload.scratch), join(home, "staging", "measure-two-member"), "the share is staged under the caller's home");
     assert.equal((await lstat(dirname(payload.scratch))).mode & 0o777, 0o700);

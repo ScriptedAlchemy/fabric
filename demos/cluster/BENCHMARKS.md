@@ -152,7 +152,7 @@ has the commands.
 
 ## What a shared directory costs each file
 
-Counters at the 9P server, the guest agent bridge and the export owner recorded message types, bytes and outstanding requests for [issue 154](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/154). Each count comes from one guest running the whole job, with its export served locally or over RoCEv2. The [record](results/shared-file-cost-2026-12-14.json) holds every count, the method and a list of what is missing.
+Counters at the 9P server, the guest agent bridge and the export owner recorded message types, bytes and outstanding requests. Each count comes from one guest running the whole job, with its export served locally or over RoCEv2. The [record](results/shared-file-cost-2026-12-14.json) holds every count, the method and a list of what is missing.
 
 The job is the mix benchmark's package job: extract a tar of 2,048 files of about 90 bytes onto the shared directory, then verify them with `sha256sum`. The guest has 4 vCPUs and 4096 MiB. Each count is what one run sent.
 
@@ -204,7 +204,7 @@ The builds ran hours apart under different load. Their times show what a shared 
 
 The last row is two runs across GX10 `9cebe9226ac5` and GX10 `22fff1fabc70`. Each placed one declared job on each machine, and every process a placed job started ran on its own machine. All 1,576 tests passed in both, and cargo finished in 15 m 56 s and 10 m 57 s. The command logs and process durations indicate that the first kept the build on the origin and the second kept the tests there. The records identify the placed processes as `sh` and omit their arguments. Both runs predate disk-backed root transfer. The runs show that the script works on two machines, and which job each run placed where. They differ from the row above in commit, load and placement, so they do not compare one machine with two, and they differ from each other in commit, load and placement, so the pair is not a measurement of placement either.
 
-The historical WAL result at `4288c231` used two machines before mapping claims. With a SQLite database in WAL mode, a writer on one GX10 and a connection on the other that held a read transaction, the writer committed 3,000 to 4,355 rows and one row was left when the reader closed, in 6 of 6 runs on a span's `/tmp` and on a mounted directory. No query failed and the integrity check passed. A polling reader, a reader on the writer's own member and a rollback journal lost nothing. [Issue 180](https://github.com/ScriptedAlchemy/unkernel-runner-lab/issues/180) tracks it.
+The historical WAL result at `4288c231` used two machines before mapping claims. With a SQLite database in WAL mode, a writer on one GX10 and a connection on the other that held a read transaction, the writer committed 3,000 to 4,355 rows and one row was left when the reader closed, in 6 of 6 runs on a span's `/tmp` and on a mounted directory. No query failed and the integrity check passed. A polling reader, a reader on the writer's own member and a rollback journal lost nothing. The [Span limits record](results/span-limits-2026-12-13.json) keeps those runs.
 
 ## Direct Span output on two machines
 
@@ -347,12 +347,12 @@ success lacks that evidence. Failed attempts retain their diagnostics.
 
 At this revision the peer sometimes had only 9 to 16 GiB available.
 These runs did not establish a speedup at 20 vCPUs per guest.
-The [earlier base mix](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-mix-base-two-host-2026-12-12.json)
+The [earlier base mix](https://github.com/ScriptedAlchemy/fabric/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-mix-base-two-host-2026-12-12.json)
 also lacked five alternating pairs.
 
 ## Physical Span placement
 
-On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. In the two-host run, automatic placement put 40 workers on the GX10 and 40 on the GN100. A newer build added Mac Studio as a third member. There, automatic placement put 79 workers on the GX10, 1 on the GN100 and none on Mac Studio, and explicit placement put 27, 27 and 26 on the same three. Each configuration ran once. The runs establish placement and output correctness. They do not measure speedup or repeatability. [Physical Span placement record](https://github.com/ScriptedAlchemy/unkernel-runner-lab/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-physical-placement-2026-12-13.json)
+On December 13, 2026 UTC, native Fabric guests verified all 80 synthetic 1 GiB hashes in each of three runs. In the two-host run, automatic placement put 40 workers on the GX10 and 40 on the GN100. A newer build added Mac Studio as a third member. There, automatic placement put 79 workers on the GX10, 1 on the GN100 and none on Mac Studio, and explicit placement put 27, 27 and 26 on the same three. Each configuration ran once. The runs establish placement and output correctness. They do not measure speedup or repeatability. [Physical Span placement record](https://github.com/ScriptedAlchemy/fabric/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-physical-placement-2026-12-13.json)
 
 ## Native VM on the ARM fleet
 

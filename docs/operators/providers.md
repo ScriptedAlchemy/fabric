@@ -73,9 +73,13 @@ These flags on `fabric up` and `fabric join` set what a provider admits:
 
 - `--memory-budget-mib N` caps the declared RAM of active guests. Without it the provider leaves 10% of its effective memory limit for the host.
 - `--memory-floor-mib N` keeps that much live memory free for other work after a guest starts.
-- `--max-jobs N` caps concurrent guest and workspace jobs.
+- Fabric sets the slot limit from the CPUs available to the provider at startup. Use `--max-jobs N` only to lower that limit. For example, `--max-jobs 1` serializes all guest and workspace jobs, even on a 20-core host. Remove it from the service arguments and restart the idle provider to restore automatic sizing.
 - `--max-runtime 8h` lets a job run for up to eight hours. The default is one hour. Set a whole number of seconds on each provider. The runtime can exceed 24 hours. Mount grants limit when a job can bind a mount, independently of how long the job can run. A shorter job timeout still applies. Check `fabric status` for each provider's limit.
 - `--work-disk-mib N` sizes each native guest's [work disk](../reference.md#work-disks). The provider checks free space above its disk floor, subtracts pending root uploads and counts idle images it can reclaim. `fabric status` reports a shortfall. The scheduler skips that provider for native jobs until space returns. The provider checks again when it allocates the disk.
+
+A free slot can hold one job. Its CPU and memory needs still have to fit. For example, a 20-core provider can take at most five four-CPU jobs, even with 20 free slots. Fabric checks current reservations and host memory before admitting each job. It prefers machines with spare CPU when choosing where to run. A native guest also needs space for its work disk.
+
+Use [a checked plan](../project-commands.md#choose-where-to-run) to see how many jobs of a given size fit the advertised capacity. A GitHub Actions runner registration takes one workflow job at a time. That limit is independent of the provider's slots.
 
 Fabric reuses each host memory sample for 250 ms. On Linux it uses `MemAvailable`, capped by the provider's cgroup limit. On macOS it adds free, inactive and purgeable pages from `vm_stat`. macOS can reclaim some cached pages, so free pages alone understate available memory. Check Memory Pressure in Activity Monitor separately. A Mac under pressure can still report guest capacity. Raise the floor to reserve more for other work.
 

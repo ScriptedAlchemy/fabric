@@ -114,6 +114,7 @@ type Route = {
   stubDone?: true;
   sealed?: true;
   terminal?: true;
+  pendingExit?: Extract<SpanAgentFrame, { t: "exit"; status: number }>;
   killed?: true;
   wrote?: true;
   stats?: Extract<SpanAgentFrame, { t: "stats" }>;
@@ -123,6 +124,10 @@ type PendingSpawn = { spawn: SpanSpawn; size: number; frames: SpanAgentFrame[]; 
 
 function route(pair: Pair): Route {
   return { pair, window: [0, spanWindowBytes, spanWindowBytes], closed: [false, false, false] };
+}
+
+function hasUncreditedOutput(route: Route) {
+  return ([1, 2] as const).some(fd => !route.closed[fd] && route.window[fd] < spanWindowBytes);
 }
 
 function streamFrame(route: Route, frame: Extract<SpanAgentFrame, { t: "out" | "credit" | "closed" }>) {
@@ -448,7 +453,10 @@ class SpanStreams {
         if (frame.t === "exit" && "signal" in frame && frame.lost) {
           const pending = this.#takeSpawn(frame.id);
           if (!pending && !placed) throw new Error("Span loss names an unknown process");
-          if (placed) placed.killed = true;
+          if (placed) {
+            placed.killed = true;
+            delete placed.pendingExit;
+          }
           this.#guest.push(frame);
           if (placed?.sealed) this.#terminal(frame.id, placed);
           return;
@@ -457,6 +465,8 @@ class SpanStreams {
         if (!placed.stubDone) {
           if (frame.t === "exit" && "error" in frame && placed.killed) {
             this.#guest.push({ t: "exit", id: frame.id, signal: 9, lost: true });
+          } else if (frame.t === "exit" && "status" in frame && hasUncreditedOutput(placed)) {
+            placed.pendingExit = frame;
           } else this.#guest.push(frame);
         }
         if (frame.t === "exit") this.#terminal(frame.id, placed);
@@ -485,6 +495,10 @@ class SpanStreams {
     else if (frame.t !== "signal") throw new Error("Invalid Span stub frame");
     if (frame.t === "signal" && frame.signal === 9) placed.killed = true;
     placed.pair.send(frame);
+    if (placed.pendingExit && !hasUncreditedOutput(placed)) {
+      this.#guest.push(placed.pendingExit);
+      delete placed.pendingExit;
+    }
   }
 
   #fromAgent(frame: SpanFrame) {

@@ -19,7 +19,7 @@ import { taskCommand } from "./remote-task.ts";
 import type { TaskCallOptions, TaskArguments } from "./remote-task.ts";
 import { discoverCapabilities } from "./sdk-capabilities.ts";
 import type { CapabilityLoadOptions, FabricReleaseOptions } from "./sdk-capabilities.ts";
-import { executeCli, successful } from "./sdk-process.ts";
+import { executeCli, recordFd, settledJob, successful } from "./sdk-process.ts";
 import { parseRunPlan } from "./sdk-task-plan.ts";
 import { connectServices } from "./sdk-services.ts";
 import type { ServiceSession, ServiceSessionOptions } from "./sdk-services.ts";
@@ -34,7 +34,8 @@ export type { BuildImageOptions, BuiltImage, ExecOptions, ExecResult, ImageRecip
 export type { BindingClient, BindingOptions, BindingTaskMethods, BindingTaskOptions } from "./bindgen-types.ts";
 export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
-export type { RunPlan } from "./sdk-task-plan.ts";
+export type { ProviderPlan, RunPlan } from "./sdk-task-plan.ts";
+export type { JobRecord, RegisteredRecord, SettledRecord, SettledState } from "./job-record.ts";
 export type { OpenSpan } from "./exposes/span.ts";
 export type { CapabilityAdvertisement, CapabilityLoadOptions, CapabilityOrigin, FabricReleaseOptions, LoadedCapability } from "./sdk-capabilities.ts";
 export { connectServices } from "./sdk-services.ts";
@@ -53,6 +54,7 @@ export interface GuestCommandOptions extends CommandIO {
   live?: boolean;
   image?: string;
   root?: string;
+  platform?: `linux/${string}`;
   cpus?: number;
   memoryMiB?: number;
   cwd?: string;
@@ -65,8 +67,13 @@ export interface GuestCommandOptions extends CommandIO {
 
 type Cancellable = Pick<CommandIO, "signal">;
 
+interface PlanChecks extends Cancellable {
+  /** Sample fleet offers without reserving capacity or starting work. */
+  checkProviders?: boolean;
+}
+
 /** Placement and resource options of a run, without its input and output. */
-export type PlanOptions = Omit<GuestCommandOptions, Exclude<keyof CommandIO, "signal">>;
+export type PlanOptions = Omit<GuestCommandOptions, Exclude<keyof CommandIO, "signal">> & PlanChecks;
 
 export interface EnvironmentOptions extends Cancellable {
   requires?: readonly string[];
@@ -157,14 +164,14 @@ function runFlags(options: GuestCommandOptions, project: string) {
   const workspace = options.project === false || placement === "portable" && options.project === undefined ? ["--no-project"]
     : ["--project", resolve(project, options.project ?? "."), ...options.live ? ["--live"] : []];
   return [...where, ...workspace, ...flags({ requires: options.requires?.join(","), network: options.network, image: options.image, root: options.root, cpus: options.cpus,
-    "memory-mib": options.memoryMiB, cwd: options.cwd, user: options.user, timeout: options.timeout, deadline: options.deadline }),
+    "memory-mib": options.memoryMiB, cwd: options.cwd, user: options.user, timeout: options.timeout, deadline: options.deadline, platform: options.platform }),
     ...Object.entries(env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]),
-    ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--"];
+    ...(stdin !== undefined ? ["--stdin"] : []), "--report-fd", "3", "--record-fd", String(recordFd), "--"];
 }
 
 function taskFlags(resources: ArtifactTask, io: TaskCallOptions, project: string) {
   const { execution, requires, image, cpus, memoryMiB } = resources;
-  if (execution === "workspace") return ["on", ...requires!, ...flags({ workspace: io.workspace, image, cpus, "report-fd": 3 }), "--"];
+  if (execution === "workspace") return ["on", ...requires!, ...flags({ workspace: io.workspace, image, cpus, "report-fd": 3, "record-fd": recordFd }), "--"];
   // A task granted project files sees them live and read-write.
   return ["run", ...(io.project ? ["--no-profile"] : []), ...runFlags({
     project: io.project ?? false, ...(io.project && execution !== "span" && { live: true }), placement: execution === "span" ? "distributed" : "fleet",
@@ -190,16 +197,20 @@ export function createFabric(options: { home?: string; project?: string; manifes
   function clientSignal(signal?: AbortSignal) {
     return signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
   }
-  function cli(args: readonly string[], io: CommandIO = {}, onId?: (id: string) => void) {
+  function cli(args: readonly string[], io: CommandIO = {}) {
     const signal = clientSignal(io.signal);
-    return retain(executeCli(args, home, { ...io, signal }, onId));
+    return retain(executeCli(args, home, { ...io, signal }));
   }
+  const job = (...params: Parameters<typeof cli>) => cli(...params).then(settledJob);
   function submission(plan: string[], options: CommandIO): Submission {
     const stop = new AbortController();
     const signal = options.signal ? AbortSignal.any([stop.signal, options.signal]) : stop.signal;
     const id = Promise.withResolvers<string>();
     id.promise.catch(() => {});
-    const result = cli(plan, { ...options, signal }, id.resolve);
+    const result = job(plan, { ...options, signal, onRecord(record) {
+      if (record.type === "registered") id.resolve(record.id);
+      options.onRecord?.(record);
+    } });
     result.then(done => {
       if (!done.id) id.reject(new Error(done.stderr.toString() || done.diagnostics || "The run ended before creating a job."));
     }, id.reject);
@@ -223,10 +234,13 @@ export function createFabric(options: { home?: string; project?: string; manifes
       step?.(plannedStep(match.task, resources, io.project !== undefined, io.workspace));
       const output = { signal, ...(io.onReport && { onReport: io.onReport }),
         ...(io.onStdout && { onStdout: io.onStdout }), ...(io.onStderr && { onStderr: io.onStderr }) };
-      const result = await cli([...taskFlags(resources, io, project), ...argv], output, step && (job => {
-        dispatched = job;
-        step({ phase: "dispatched", job });
-      }));
+      const result = await job([...taskFlags(resources, io, project), ...argv], { ...output, onRecord(record) {
+        if (record.type === "registered") {
+          dispatched = record.id;
+          step?.({ phase: "dispatched", job: record.id });
+        }
+        io.onRecord?.(record);
+      } });
       if (step) step(await settledStep(home, result.id, result.exitCode));
       return { ...result, origin: match, resources };
     } catch (error) {
@@ -234,8 +248,8 @@ export function createFabric(options: { home?: string; project?: string; manifes
       throw error;
     }
   }
-  async function plan(flags: readonly string[], argv: readonly string[], { signal }: Cancellable = {}): Promise<RunPlan> {
-    const result = successful(await cli(["run", "--dry-run", "--json", ...flags, ...argv], signal ? { signal } : {}));
+  async function plan(flags: readonly string[], argv: readonly string[], { signal, checkProviders }: PlanChecks = {}): Promise<RunPlan> {
+    const result = successful(await cli(["run", "--dry-run", "--json", ...(checkProviders ? ["--check-providers"] : []), ...flags, ...argv], signal ? { signal } : {}));
     if (result.clipped.stdout) throw new Error("Run plan exceeds 1 MiB.");
     return parseRunPlan(result.stdout.toString());
   }
@@ -251,10 +265,10 @@ export function createFabric(options: { home?: string; project?: string; manifes
   function environment(name: string) {
     environmentName(name);
     const submit = (file: string, args: readonly string[] = [], io: CommandIO = {}) =>
-      submission(["env", "exec", name, "--report-fd", "3", ...(io.stdin !== undefined ? ["--stdin"] : []), "--", ...command(file, args)], io);
+      submission(["env", "exec", name, "--report-fd", "3", "--record-fd", String(recordFd), ...(io.stdin !== undefined ? ["--stdin"] : []), "--", ...command(file, args)], io);
     const submitCheck = (file: string, args: readonly string[] = [], io: EnvironmentCheckOptions = {}) =>
       submission(["env", "check", name, ...(io.frozen ? ["--frozen"] : []), ...flags({
-        "report-fd": 3, on: io.on, base: io.base, deadline: io.deadline, requires: io.requires?.join(","), expect: io.expect, output: io.output,
+        "report-fd": 3, "record-fd": recordFd, on: io.on, base: io.base, deadline: io.deadline, requires: io.requires?.join(","), expect: io.expect, output: io.output,
       }),
         "--", ...command(file, args)], io);
     async function read(path: string, io: Cancellable = {}) {
@@ -442,7 +456,7 @@ export function createFabric(options: { home?: string; project?: string; manifes
       return {
         submit: execute,
         run(args?: readonly string[], io?: Cancellable) { return execute(args, io).result; },
-        plan(args?: readonly string[], io?: Cancellable) { return plan(flags, argv(args), { signal: taskSignal(io?.signal) }); },
+        plan(args?: readonly string[], io?: PlanChecks) { return plan(flags, argv(args), { ...io, signal: taskSignal(io?.signal) }); },
         async map(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
           const outcomes = await retain(collect(inputs, options, false));
           return outcomes.map(outcome => {
@@ -458,8 +472,10 @@ export function createFabric(options: { home?: string; project?: string; manifes
     async actor(name: string, definition?: ActorDefinition) {
       lifetime.signal.throwIfAborted();
       const actor = await retain(openActor(home, name, definition, (env, argv, stdin, signal, onJob, ticket) =>
-        cli(["env", "exec", env, "--report-fd", "3", "--actor-dispatch", ticket, "--stdin", "--", ...argv],
-          { stdin, ...(signal && { signal }) }, onJob), lifetime.signal));
+        job(["env", "exec", env, "--report-fd", "3", "--record-fd", String(recordFd), "--actor-dispatch", ticket, "--stdin", "--", ...argv],
+          { stdin, ...(signal && { signal }), onRecord(record) {
+            if (record.type === "registered") onJob(record.id);
+          } }), lifetime.signal));
       return {
         ...actor,
         async call(message: Parameters<typeof actor.call>[0], options?: Parameters<typeof actor.call>[1]) {

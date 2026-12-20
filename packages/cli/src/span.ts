@@ -21,7 +21,7 @@ import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
-import { parseNetworkOption, reportDescriptor, UsageError } from "./usage.ts";
+import { parseNetworkOption, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
 import { namedReadyProvider } from "./provider-names.ts";
 
 type Backend = NonNullable<GuestJob["backend"]>;
@@ -252,7 +252,7 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
-      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, "report-fd": { type: "string" }, help: { type: "boolean", short: "h" },
+      stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, "report-fd": { type: "string" }, "record-fd": { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) { help(); return 0; }
@@ -266,7 +266,9 @@ export async function spanCommand(args: string[], help: () => void) {
     throw new UsageError("A span with --image or --root needs native-vm.");
   }
   const pinnedBackend = roots ? "native-vm" : backend;
-  const reports = runReporter(reportDescriptor(values["report-fd"]) ?? 2);
+  const reportFd = reportDescriptor(values["report-fd"]);
+  const recordFd = recordDescriptor(values["record-fd"], reportFd);
+  const reports = runReporter(reportFd ?? 2);
   const stop = new AbortController();
   const { signal } = stop;
   let send: ((number: number) => boolean) | undefined;
@@ -323,14 +325,11 @@ export async function spanCommand(args: string[], help: () => void) {
       placement: providers.map(provider => provider.name).join(", "), reason: `Span starts on ${origin.name} and places eligible child processes on its members.`,
     }, signal, async job => {
       reports.started(job);
-      let dispatched = false;
       const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest,
         { home: fleet.home, mounts: requested.mounts, deadlineMs: requested.deadlineMs, backend: pinnedBackend }, {
           signal: job.signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
-          processLabel() {
-            if (!dispatched) job.update({ state: "running" });
-            dispatched = true;
-            return undefined;
+          onDispatch() {
+            job.update({ state: "running", providers: providers.map(provider => provider.id) });
           },
           output(fd, bytes) {
             job.output(bytes);
@@ -346,7 +345,7 @@ export async function spanCommand(args: string[], help: () => void) {
       if ("error" in result.exit) reports.report(`fabric: ${result.exit.error}`);
       reports.receipt?.(receipt);
       return "error" in result.exit && exitingOn !== undefined ? 128 + exitingOn : status;
-    }));
+    }, recordFd));
   } catch (error) {
     if (signal.aborted && exitingOn !== undefined) return 128 + exitingOn;
     throw error;

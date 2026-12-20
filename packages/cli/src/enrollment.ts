@@ -35,7 +35,7 @@ export function localControl<T>(home: string, method: string, path: string, deco
     .then(response => membershipReply(response, decode, membershipBodyLimit));
 }
 
-async function runningMembership(home: string) {
+export async function runningMembership(home: string) {
   const { origin, enrollment, self } = await localControl(home, "GET", "/", membershipWire.local).catch(error => {
     if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) throw new Error(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     throw error;

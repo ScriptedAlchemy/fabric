@@ -190,7 +190,7 @@ Fabric tried thread migration on 2026-12-08 with one ARM64 KVM guest on each of 
 | Three workers that share one counter | 220 ms | 1,661 ms |
 | First touch of a page | 48 ns, local | 0.6 ms, remote |
 
-The program had to call the migration library, so an unmodified compiler or Node process did not migrate. Fabric archived the experiment and built Span. [Record](../demos/cluster/results/popcorn-arm64-kvm-2026-12-08.json) · [Archived lab](https://github.com/ScriptedAlchemy/unkernel-runner-lab/tree/5af1a2d6418c848e565f7f38fb354834a96ff0b2/lab/popcorn)
+The program had to call the migration library, so an unmodified compiler or Node process did not migrate. Fabric archived the experiment and built Span. [Record](../demos/cluster/results/popcorn-arm64-kvm-2026-12-08.json)
 
 ## Set up two machines
 

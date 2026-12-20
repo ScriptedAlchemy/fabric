@@ -45,23 +45,33 @@ export function duration(flag: string, value: string) {
   return ms;
 }
 
-export function reportDescriptor(value: string | undefined) {
+function writableDescriptor(flag: string, label: string, value: string | undefined) {
   if (value === undefined) return;
   const fd = Number(value);
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(fd) || fd < 3 || fd > 0x7fffffff) {
-    throw new UsageError("--report-fd needs an open descriptor of 3 or higher.");
+    throw new UsageError(`${flag} needs an open descriptor of 3 or higher.`);
   }
   try { fstatSync(fd); }
-  catch { throw new UsageError(`Report descriptor ${fd} is not open.`); }
+  catch { throw new UsageError(`${label} descriptor ${fd} is not open.`); }
   try { writeSync(fd, new Uint8Array(0)); }
-  catch { throw new UsageError(`Report descriptor ${fd} is not writable.`); }
+  catch { throw new UsageError(`${label} descriptor ${fd} is not writable.`); }
+  return fd;
+}
+
+export function reportDescriptor(value: string | undefined) {
+  return writableDescriptor("--report-fd", "Report", value);
+}
+
+export function recordDescriptor(value: string | undefined, reportFd: number | undefined) {
+  const fd = writableDescriptor("--record-fd", "Record", value);
+  if (fd !== undefined && fd === (reportFd ?? 2)) throw new UsageError("--record-fd needs a descriptor other than the report.");
   return fd;
 }
 
 export const environmentUsage = `  fabric env create NAME [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--from DIR | --live DIR | --git DIR ... [--base REF]] [--backend wasm|native-vm] [--image REF] [--on PROVIDER | --fleet | --span [--provider NAME]... | --placement project] [--requires LIST] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
   fabric env create NAME --from-task TASK --pin PUBLISHER@DIGEST [--live DIR | --from DIR | --git DIR ...] [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
-  fabric env exec NAME [--stdin] [--report-fd FD] -- COMMAND [ARG ...]
-  fabric env check NAME [--on PROVIDER | --requires LIST] [--base REF] [--expect PATH=SHA256]... [--frozen [--output PATH]...] [--deadline DURATION] -- COMMAND [ARG ...]
+  fabric env exec NAME [--stdin] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]
+  fabric env check NAME [--record-fd FD] [--on PROVIDER | --requires LIST] [--base REF] [--expect PATH=SHA256]... [--frozen [--output PATH]...] [--deadline DURATION] -- COMMAND [ARG ...]
   fabric env path NAME
   fabric env shell NAME
   fabric env list [--json]

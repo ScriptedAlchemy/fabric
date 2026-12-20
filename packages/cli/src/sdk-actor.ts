@@ -36,9 +36,6 @@ export class ActorOutcomeUnknown extends Error {
 type Execute = (environment: string, command: readonly string[], input: string,
   signal: AbortSignal | undefined, onJob: (id: string) => void, ticket: string) => Promise<CommandResult>;
 
-export const environmentExecPreflight = "fabric: environment command not dispatched";
-export const environmentExecEnded = "fabric: environment command ended";
-
 function decode(text: string) {
   const result = decodeJsonText(text, { maxBytes: 1 << 20, maxNodes: 1 << 20 });
   if (!result.ok) throw new TypeError(result.error.message);
@@ -94,6 +91,13 @@ export async function claimActorDispatch(home: string, ticket: string) {
   if (!db.prepare("UPDATE actor_dispatches SET owner=? WHERE ticket=? AND owner IS NULL").run(process.pid, ticket).changes) {
     throw new Error("The actor no longer owns this command.");
   }
+}
+
+export async function refuseActorDispatch(home: string, ticket: string) {
+  using db = await ledger(home);
+  db.prepare(`UPDATE actor_calls SET status='refused' WHERE status='running' AND (name,id) IN (
+    SELECT actors.name,actors.pending FROM actors JOIN actor_dispatches USING(name) WHERE ticket=? AND owner=?
+  )`).run(ticket, process.pid);
 }
 
 function actorName(name: string) {
@@ -165,21 +169,20 @@ export async function openActor(home: string, name: string, definition: ActorDef
       transaction(db, () => commit(db, id, state, reply));
       return response.reply;
     } catch (error) {
-      const preflight = environmentExecPreflight + "\n";
-      const jobLine = `fabric: job ${jobId} · environment ${environment}\n`;
-      if (result?.exitCode && (result.diagnostics === preflight || jobId && result.diagnostics === jobLine + preflight)) {
-        transaction(db, () => {
+      const refused = transaction(db, () => {
+        if (!db.prepare("SELECT 1 FROM actor_dispatches WHERE name=? AND ticket=?").get(name, ticket)) return false;
+        if (db.prepare("DELETE FROM actor_calls WHERE name=? AND id=? AND status='refused'").run(name, id).changes) {
           if (!db.prepare("UPDATE actors SET pending=NULL WHERE name=? AND generation=? AND pending=?").run(name, generation, id).changes) {
             throw new Error("The actor no longer owns this call.");
           }
-          db.prepare("DELETE FROM actor_calls WHERE name=? AND id=?").run(name, id);
-          db.prepare("DELETE FROM actor_dispatches WHERE name=?").run(name);
-        });
-        throw error;
-      }
-      // A nonzero exit or an invalid reply leaves the result uncertain even when the worker has ended.
-      const ended = jobId && result?.diagnostics === jobLine + environmentExecEnded + "\n";
-      db.prepare("UPDATE actor_calls SET status=? WHERE name=? AND id=? AND status='running'").run(ended ? "ended" : "unknown", name, id);
+          db.prepare("DELETE FROM actor_dispatches WHERE ticket=?").run(ticket);
+          return true;
+        }
+        const ended = result?.settled?.exitCode !== undefined;
+        db.prepare("UPDATE actor_calls SET status=? WHERE name=? AND id=? AND status='running'").run(ended ? "ended" : "unknown", name, id);
+        return false;
+      });
+      if (refused) throw error;
       throw new ActorOutcomeUnknown(name, id, jobId, error);
     }
   }

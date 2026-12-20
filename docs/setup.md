@@ -8,6 +8,7 @@ On macOS or Linux with Node.js 24.20 or newer, install this verified portable pr
 npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
+fabric explain last
 ```
 
 `fabric doctor` should report `wasm (emulated) ready`. The guest prints `Linux aarch64`.
@@ -51,7 +52,30 @@ sh packages/cli/install.sh
 
 For another release directory, pass `--release /path/to/release`. Keep exactly one tarball per package, all from the same release. With neither `--release` nor `--preview` and no `release/` directory, the installer tries the checkout's current commit as a preview. The workflow must have published it. npm still fetches third-party dependencies from its registry.
 
+## Run, develop and explain
+
+From a project directory, preview what a guest can see, run a command and check where it ran.
+
+```sh
+fabric run --dry-run ls -a
+fabric run ls -a
+fabric explain last
+```
+
+The dry run prints the runtime, mounts, placement and network without starting a guest. The run mounts the current directory read-write at `/workspace` in a guest on this machine. Nothing leaves this machine, and the guest has no outbound network.
+
+With a signed full preview, start this machine's provider and open a Linux shell in the same directory.
+
+```sh
+fabric init --name alpha
+fabric dev
+```
+
+Press `Ctrl-]` to detach and run `fabric dev` again to reattach. [Environments](environments.md) covers private Git imports, checks beside the shell and port forwarding. [Files, placement and network](../README.md#files-placement-and-network) lists what a guest can reach and how to allow more.
+
 ## Enroll a second machine
+
+After pairing over SSH, `fabric add` reports the new machine’s free slots and checks whether it can accept a portable guest, a native guest and a native guest with direct networking. It samples the offer without launching jobs. If the offer is unavailable, the enrollment still stands. Run `fabric status` to check again.
 
 Both machines need OpenSSL. On beta, and on alpha if you use `fabric init`,
 sign in with a systemd user session on Linux or a desktop session on macOS.
@@ -72,6 +96,8 @@ fabric run --on beta --no-project uname -sm
 
 The `--name beta` flag sets the provider name used by `--on beta`.
 
+Use one fabric for all your machines. Run `fabric add` on the seed for each new machine. Every checkout, worktree and terminal on a machine shares its Fabric home, `~/.fabric` by default. To use providers from a second home, list their IDs in [`fleets.json`](operators/fleet-jobs.md#use-providers-from-another-enrollment).
+
 `fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. A running provider checks for address changes every 15 seconds and registers changes with the seed. If the seed moves, Fabric looks it up on the LAN and at its known IPv4 addresses. Both hosts still need a working network route. When both machines run Tailscale, Fabric can use their Tailscale addresses automatically.
 
 Discovery uses UDP port 47691. Fabric checks the enrolled TLS key before it sends a credential. Another service on the same machine cannot take over the enrollment. Use `--no-announce` with `fabric up` or `fabric join` to disable discovery replies. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
@@ -80,7 +106,11 @@ If the SSH target needs Fabric, `add` verifies the signed preview for the seed�
 
 `add` checks a fresh signature from the peer’s Fabric key and sends a ten-minute, one-use guest invite over the same SSH connection. The peer saves its enrollment, removes its temporary invite and starts its service. Run `fabric status` on the seed to see the available CPUs and the separate limit for one guest. If a machine detects a native backend but cannot allocate work disks, the status also shows the reason. If the connection drops during enrollment, check that status and the peer's `fabric service logs` before trying again. A machine with another enrollment or installed service keeps its configuration. The provider guide covers manual starts, CPU and memory limits, scope approvals, logout behavior and revocation. [Manage providers](operators/providers.md).
 
+Guests have only loopback networking. A provider accepts a `--network direct` job only after it opts in with `--allow-guest-network` on `fabric up`, `fabric join` or `fabric service install`. `fabric status` prints `direct network approved` for that provider.
+
 ## Update an installed CLI
+
+**Moving from an eight-package preview?** Its updater rejects the twelve-package manifest, including during `fabric fleet update`. Use the [managed installer](#managed-installation) from a trusted full preview on each host with a fresh `FABRIC_INSTALL_PREFIX`. Put that prefix's `bin` first on `PATH` and keep the existing `FABRIC_HOME`. When the provider is idle, point its service at the new CLI with the same provider options and restart it. Verify the version and membership with `fabric status` before retiring the old installation.
 
 For a global CLI, repeat the npm command with the new commit SHA. To update the service it created, run [`fabric fleet update`](#update-every-provider) on the seed. Updating the global CLI alone leaves the service running its current version.
 For a managed installation, set `COMMIT` to the full SHA of the new preview and run
@@ -168,6 +198,13 @@ fabric run --preset local --no-project -- uname -sm
 Look for `native-vm (native) ready via vz` on Apple Silicon or `via kvm` on Linux.
 Check that the run's exit line says `native-vm`. The local preset can fall back to Wasm.
 For a source checkout, [build the image](reference.md#native-linux-images-and-jobs).
+
+One fabric can hold ARM64 and x86-64 providers. An x86-64 provider runs one-shot
+native jobs, such as `fabric on x64 -- uname -m`. `fabric dev`, other
+environments and native Span members need an ARM64 provider. On an x86-64
+provider, an environment without an image runs in the Wasm guest.
+[Requirement terms](placement.md#requirement-terms) select a provider by
+architecture.
 
 ## Existing installations
 

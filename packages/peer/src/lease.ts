@@ -78,6 +78,10 @@ export class MembershipLease {
 
   renew(view: View, deadline: bigint) {
     if (this.signal.aborted) return;
+    if (deadline < this.#deadline) {
+      this.closeIfExpired();
+      return;
+    }
     if (!view.has(this.recipient)) {
       this.close(new Error("Mount member revoked"));
       return;
@@ -100,7 +104,7 @@ export class MembershipLeases {
   readonly #active = new Map<MembershipLease, (deadline: bigint) => void>();
   readonly #lifetime = new AbortController();
   #timer: NodeJS.Timeout | undefined;
-  #renewing: Promise<void> | undefined;
+  #renewing: { started: bigint; done: Promise<void> } | undefined;
 
   constructor(load: LoadView, now = process.hrtime.bigint) {
     this.#load = load;
@@ -140,11 +144,14 @@ export class MembershipLeases {
 
   refresh() {
     for (const lease of this.#active.keys()) lease.closeIfExpired();
-    if (this.#renewing) return this.#renewing;
     if (!this.#active.size) return Promise.resolve();
+    const started = this.#now();
+    if (this.#renewing && started - this.#renewing.started < BigInt(refreshIntervalMs) * 1_000_000n) {
+      return this.#renewing.done;
+    }
     // A late view must not revoke or renew bindings admitted after the request began.
     const leases = [...this.#active];
-    this.#renewing = this.#request().then(({ view, deadline }) => {
+    const done = this.#request().then(({ view, deadline }) => {
       for (const [lease, updateEngine] of leases) {
         const previous = lease.deadline;
         lease.renew(view, deadline);
@@ -152,8 +159,11 @@ export class MembershipLeases {
       }
     }).catch(() => {
       for (const [lease] of leases) lease.closeIfExpired();
-    }).finally(() => { this.#renewing = undefined; });
-    return this.#renewing;
+    }).finally(() => {
+      if (this.#renewing?.done === done) this.#renewing = undefined;
+    });
+    this.#renewing = { started, done };
+    return done;
   }
 
   close() {

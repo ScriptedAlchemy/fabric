@@ -60,6 +60,14 @@ export async function providerIdentity(directory = fabricHome()) {
     catch (error) { if (field(error, "code") !== "EEXIST") throw error; }
     pem = (await privateRead(file)).toString("utf8");
   }
+  return parseIdentity(pem);
+}
+
+export async function readProviderIdentity(directory: string) {
+  return parseIdentity((await privateRead(join(directory, "identity.pem"))).toString("utf8"));
+}
+
+function parseIdentity(pem: string) {
   const key = /-----BEGIN (?:EC )?PRIVATE KEY-----[\s\S]+?-----END (?:EC )?PRIVATE KEY-----/.exec(pem)?.[0];
   const cert = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/.exec(pem)?.[0];
   if (!key || !cert) throw new Error("Fabric identity is missing its TLS key or certificate");

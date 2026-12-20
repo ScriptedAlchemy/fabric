@@ -17,7 +17,7 @@ import { freezeWorkspace, parseOutputs, publishOutputs } from "./frozen-check.ts
 import { writeOutput } from "./output.ts";
 import { runReporter } from "./run.ts";
 import { withdrawalConfirmed } from "./share.ts";
-import { duration, environmentUsage, guestAdmissionMs, reportDescriptor, UsageError } from "./usage.ts";
+import { duration, environmentUsage, guestAdmissionMs, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
 
 // The guest runs this before the command. A check passes each root's HEAD and base as the host read them, so the guest
 // refuses a workspace that moved between the host's read and its own. An empty expectation skips that comparison.
@@ -79,7 +79,7 @@ export function parseCheck(args: string[]) {
   const name = args[0], program = args[at + 1];
   if (!name || at < 1 || !program) throw new UsageError(environmentUsage);
   const { values } = parseArgs({ args: args.slice(1, at), options: {
-    "report-fd": { type: "string" }, on: { type: "string" }, base: { type: "string" }, deadline: { type: "string" },
+    "report-fd": { type: "string" }, "record-fd": { type: "string" }, on: { type: "string" }, base: { type: "string" }, deadline: { type: "string" },
     expect: { type: "string", multiple: true }, requires: { type: "string" },
     frozen: { type: "boolean" }, output: { type: "string", multiple: true },
   } });
@@ -91,11 +91,13 @@ export function parseCheck(args: string[]) {
   const expect = (values.expect ?? []).map(parseExpectation);
   const deadline = values.deadline === undefined ? undefined : duration("deadline", values.deadline);
   const outputs = parseOutputs(values.output ?? []);
-  return { name, values, needs, expect, outputs, frozen: values.frozen === true, deadline, reportFd: reportDescriptor(values["report-fd"]) ?? 2, program, argv: args.slice(at + 2) };
+  const reportFd = reportDescriptor(values["report-fd"]) ?? 2;
+  const recordFd = recordDescriptor(values["record-fd"], reportFd);
+  return { name, values, needs, expect, outputs, frozen: values.frozen === true, deadline, reportFd, recordFd, program, argv: args.slice(at + 2) };
 }
 
 export async function checkEnvironment(directory: string, args: string[], signal: AbortSignal) {
-  const { name, values, needs: requested, expect, outputs, frozen, deadline, reportFd, program, argv } = parseCheck(args);
+  const { name, values, needs: requested, expect, outputs, frozen, deadline, reportFd, recordFd, program, argv } = parseCheck(args);
   const { record, project, lease } = await openCheck(directory, entryPath(directory, name), signal);
   using held = lease;
   // --requires dispatches one guest by requirement alone, outside the environment's provider, placement and Span.
@@ -194,5 +196,5 @@ export async function checkEnvironment(directory: string, args: string[], signal
     job.update({ verification });
     if (verification.status !== "verified") throw new Error(verificationReport(name, verification));
     return status;
-  }));
+  }, recordFd));
 }

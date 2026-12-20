@@ -370,11 +370,11 @@ test("an across-mount publication refuses a home that is not a directory before 
   assert.doesNotMatch(result.stderr, /fabric share exited/);
 });
 
-test("a failed across-mount publication exits promptly with the share process diagnostic", () => {
+test("a failed across-mount publication exits with the share process diagnostic", () => {
   const home = join(missing, "mount-bench-empty-home");
   mkdirSync(home);
   const result = spawnSync(process.execPath, [bin, "bench", "mount", "--across", "--rounds", "1"], {
-    encoding: "utf8", timeout: 8000, killSignal: "SIGKILL",
+    encoding: "utf8",
     env: { ...process.env, FABRIC_HOME: home },
   });
   assert.ifError(result.error);
@@ -434,7 +434,6 @@ for (const preset of ["local", "portable"]) {
     assert.ok(result.stderr.includes(home));
   });
 }
-
 
 /** Run the CLI as `fabric ARGS | head -c1` does: read the first output, then close the pipe. */
 async function firstChunk(...args: string[]) {

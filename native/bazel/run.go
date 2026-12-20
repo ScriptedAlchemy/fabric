@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,13 +15,36 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	repb "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-var runJobID = regexp.MustCompile(`^fabric: job ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) · guest · `)
+var runJobID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+const recordLineLimit = 4096
+
+type fabricRecord struct {
+	Type     *string `json:"type"`
+	ID       *string `json:"id"`
+	State    *string `json:"state"`
+	Provider *string `json:"provider"`
+	Backend  *string `json:"backend"`
+	Clipped  *struct {
+		Stdout *bool `json:"stdout"`
+		Stderr *bool `json:"stderr"`
+	} `json:"clipped"`
+	ExitCode *int32 `json:"exitCode"`
+}
+
+type settledRun struct {
+	id       string
+	state    string
+	exitCode *int32
+	clipped  bool
+}
 
 type fabricRunJob struct {
 	ID       string `json:"id"`
@@ -70,12 +93,17 @@ func (s *server) run(ctx context.Context, a *repb.Action, c *repb.Command) (out 
 		return nil, err
 	}
 
-	report, err := os.OpenFile(filepath.Join(scratch, "report"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	report, err := os.OpenFile(filepath.Join(scratch, "report"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "create Fabric report: %v", err)
 	}
 	defer report.Close()
-	args := append([]string{"run", "--preset", "fleet", "--project", execRoot, "--no-profile", "--report-fd", "3", "--cwd", path.Join("/workspace", workingDir)}, s.args...)
+	record, err := os.OpenFile(filepath.Join(scratch, "record"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "create Fabric record: %v", err)
+	}
+	defer record.Close()
+	args := append([]string{"run", "--preset", "fleet", "--project", execRoot, "--no-profile", "--live", "--report-fd", "3", "--record-fd", "4", "--cwd", path.Join("/workspace", workingDir)}, s.args...)
 	for _, entry := range c.GetEnvironmentVariables() {
 		args = append(args, "--env="+entry.Name+"="+entry.Value)
 	}
@@ -85,7 +113,7 @@ func (s *server) run(ctx context.Context, a *repb.Action, c *repb.Command) (out 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 30 * time.Second
-	cmd.ExtraFiles = []*os.File{report}
+	cmd.ExtraFiles = []*os.File{report, record}
 	stdout := runOutput{limit: maxByteStreamBlob}
 	stderr := runOutput{limit: maxByteStreamBlob}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -97,15 +125,15 @@ func (s *server) run(ctx context.Context, a *repb.Action, c *repb.Command) (out 
 	if runErr != nil && (!errors.As(runErr, &exitErr) || exitErr.ExitCode() < 0) {
 		return nil, status.Errorf(codes.Internal, "Fabric run: %v", runErr)
 	}
-	id, providerClipped, err := readRunReport(report, cmd.ProcessState.ExitCode())
+	settled, err := readRunRecord(record, cmd.ProcessState.ExitCode())
 	if err != nil {
 		return nil, err
 	}
-	exitCode, err := s.inspectRun(ctx, id, cmd.ProcessState.ExitCode())
+	exitCode, err := s.inspectRun(ctx, settled, cmd.ProcessState.ExitCode())
 	if err != nil {
 		return nil, err
 	}
-	if providerClipped {
+	if settled.clipped {
 		return nil, status.Error(codes.ResourceExhausted, "Fabric reported truncated guest output")
 	}
 	if stdout.clipped || stderr.clipped {
@@ -176,32 +204,97 @@ func prepareRunOutputs(root, workingDir string, outputs []declaredOutput) error 
 	return nil
 }
 
-func readRunReport(report *os.File, cliExit int) (string, bool, error) {
-	if _, err := report.Seek(0, io.SeekStart); err != nil {
-		return "", false, status.Errorf(codes.Internal, "read Fabric report: %v", err)
+func readRunRecord(record *os.File, cliExit int) (settledRun, error) {
+	if _, err := record.Seek(0, io.SeekStart); err != nil {
+		return settledRun{}, status.Errorf(codes.Internal, "read Fabric record: %v", err)
 	}
-	lines := bufio.NewScanner(report)
-	lines.Buffer(make([]byte, 4096), 1<<20)
-	var id string
-	if lines.Scan() {
-		if match := runJobID.FindStringSubmatch(lines.Text()); match != nil {
-			id = match[1]
+	data, err := io.ReadAll(io.LimitReader(record, 2*recordLineLimit+1))
+	if err != nil {
+		return settledRun{}, status.Errorf(codes.Internal, "read Fabric record: %v", err)
+	}
+	invalid := func(format string, args ...any) (settledRun, error) {
+		return settledRun{}, status.Errorf(codes.Internal, "Fabric wrote an invalid job record (CLI exit %d): %s", cliExit, fmt.Sprintf(format, args...))
+	}
+	var lines [][]byte
+	for len(data) > 0 {
+		end := bytes.IndexByte(data, '\n')
+		if end < 0 {
+			return invalid("unterminated line")
+		}
+		if end+1 > recordLineLimit {
+			return invalid("line exceeds %d bytes", recordLineLimit)
+		}
+		lines, data = append(lines, data[:end]), data[end+1:]
+	}
+	if len(lines) == 0 {
+		return settledRun{}, status.Errorf(codes.Internal, "Fabric did not identify a job (CLI exit %d)", cliExit)
+	}
+	registered, err := decodeRecord(lines[0])
+	if err != nil {
+		return invalid("%v", err)
+	}
+	if *registered.Type != "registered" || registered.State != nil || registered.Clipped != nil || registered.ExitCode != nil || registered.Provider != nil || registered.Backend != nil {
+		return invalid("the first record is not a registration")
+	}
+	id := *registered.ID
+	if len(lines) == 1 {
+		return settledRun{}, status.Errorf(codes.Internal, "Fabric did not settle job %s (CLI exit %d)", id, cliExit)
+	}
+	if len(lines) > 2 {
+		return invalid("more than two records")
+	}
+	settled, err := decodeRecord(lines[1])
+	if err != nil {
+		return invalid("%v", err)
+	}
+	if *settled.Type != "settled" || *settled.ID != id {
+		return invalid("the second record does not settle job %s", id)
+	}
+	if settled.State == nil || settled.Clipped == nil || settled.Clipped.Stdout == nil || settled.Clipped.Stderr == nil {
+		return invalid("the settlement lacks state or clipped")
+	}
+	state := *settled.State
+	switch state {
+	case "succeeded", "failed":
+	case "refused", "cancelled", "unknown", "lost", "killed", "queued", "detached":
+		if settled.ExitCode != nil {
+			return invalid("a %s job has an exit code", state)
+		}
+	default:
+		return invalid("unknown state %q", state)
+	}
+	if settled.ExitCode != nil && (*settled.ExitCode < 0 || *settled.ExitCode > 255) {
+		return invalid("exit code %d", *settled.ExitCode)
+	}
+	if state == "succeeded" && (settled.ExitCode == nil || *settled.ExitCode != 0) {
+		return invalid("a succeeded job lacks exit 0")
+	}
+	for _, name := range []*string{settled.Provider, settled.Backend} {
+		if name != nil && *name == "" {
+			return invalid("empty provider or backend")
 		}
 	}
-	clipped := false
-	for lines.Scan() {
-		clipped = clipped || lines.Text() == "fabric: The provider truncated the captured output."
-	}
-	if err := lines.Err(); err != nil {
-		return "", false, status.Errorf(codes.Internal, "read Fabric report: %v", err)
-	}
-	if id == "" {
-		return "", false, status.Errorf(codes.Internal, "Fabric did not identify a job (CLI exit %d)", cliExit)
-	}
-	return id, clipped, nil
+	return settledRun{id: id, state: state, exitCode: settled.ExitCode, clipped: *settled.Clipped.Stdout || *settled.Clipped.Stderr}, nil
 }
 
-func (s *server) inspectRun(ctx context.Context, id string, cliExit int) (int32, error) {
+func decodeRecord(line []byte) (fabricRecord, error) {
+	var record fabricRecord
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
+		return record, err
+	}
+	if !utf8.Valid(line) || !json.Valid(line) {
+		return record, errors.New("invalid JSON or UTF-8")
+	}
+	if record.Type == nil || record.ID == nil || !runJobID.MatchString(*record.ID) {
+		return record, errors.New("missing type or job ID")
+	}
+	return record, nil
+}
+
+func (s *server) inspectRun(ctx context.Context, settled settledRun, cliExit int) (int32, error) {
+	id := settled.id
 	cmd := exec.CommandContext(ctx, s.fabric, "inspect", id, "--json")
 	cmd.WaitDelay = 5 * time.Second
 	output := runOutput{limit: 1 << 20}
@@ -216,6 +309,9 @@ func (s *server) inspectRun(ctx context.Context, id string, cliExit int) (int32,
 	var job fabricRunJob
 	if err := json.Unmarshal(output.data.Bytes(), &job); err != nil || job.ID != id || job.Finished == nil {
 		return 0, status.Errorf(codes.Internal, "could not confirm Fabric job %s finished", id)
+	}
+	if job.State != settled.state || (job.ExitCode == nil) != (settled.exitCode == nil) || job.ExitCode != nil && *job.ExitCode != *settled.exitCode {
+		return 0, status.Errorf(codes.Internal, "Fabric job %s history disagrees with its settlement", id)
 	}
 	switch job.State {
 	case "succeeded", "failed":

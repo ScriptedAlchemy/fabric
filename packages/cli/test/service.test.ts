@@ -62,6 +62,16 @@ function darwin(name: string) {
   return layout;
 }
 
+test("a Mac provider gets automatic resource sizing unless the owner sets a limit", () => {
+  const options = ["--name", "beta", "--listen", "127.0.0.1:9", "--allow-guest-network"];
+  for (const command of ["up", "join"] as const) {
+    const installation = parseServiceInstall([command, ...options]);
+    const plist = launchdPlist({ ...record, ...installation }, "/var/record.json");
+    assert.doesNotMatch(plist, /--(?:max-jobs|max-runtime|memory-budget-mib|memory-floor-mib|work-disk-mib)|FABRIC_WORK_DISK_MIB/);
+    assert.deepEqual(providerArgs(installation, true), options);
+  }
+});
+
 test("service paths follow the platform", () => {
   const unit = serviceLayout({ platform: "linux", homeDirectory: "/home/user", uid: 1000 });
   assert.equal(unit.platform, "linux");
