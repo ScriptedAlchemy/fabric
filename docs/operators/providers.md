@@ -75,7 +75,7 @@ These flags on `fabric up` and `fabric join` set what a provider admits:
 - `--memory-floor-mib N` keeps that much live memory free for other work after a guest starts.
 - `--max-jobs N` caps concurrent guest and workspace jobs.
 - `--max-runtime 8h` lets a job run for up to eight hours. The default is one hour. Set a whole number of seconds on each provider. The runtime can exceed 24 hours. Mount grants limit when a job can bind a mount, independently of how long the job can run. A shorter job timeout still applies. Check `fabric status` for each provider's limit.
-- `--work-disk-mib N` sizes each native guest's [work disk](../reference.md#work-disks). The provider allocates it before it admits the job. If the disk does not fit, the fleet can try another provider.
+- `--work-disk-mib N` sizes each native guest's [work disk](../reference.md#work-disks). The provider checks free space above its disk floor, subtracts pending root uploads and counts idle images it can reclaim. `fabric status` reports a shortfall. The scheduler skips that provider for native jobs until space returns. The provider checks again when it allocates the disk.
 
 Fabric reuses each host memory sample for 250 ms. On Linux it uses `MemAvailable`, capped by the provider's cgroup limit. On macOS it adds free, inactive and purgeable pages from `vm_stat`. macOS can reclaim some cached pages, so free pages alone understate available memory. Check Memory Pressure in Activity Monitor separately. A Mac under pressure can still report guest capacity. Raise the floor to reserve more for other work.
 

@@ -63,15 +63,24 @@ export async function downloadSignedPreview(commit: string, staging: string, sig
   const expected = parseChecksums(new TextDecoder().decode(sums), commit);
   const directory = join(staging, "release");
   await mkdir(directory);
-  await Promise.all(packages.map(async name => {
+  const stop = new AbortController();
+  const transfer = AbortSignal.any([signal, stop.signal]);
+  const downloads = packages.map(async name => {
     const file = `fabric-${name}-0.0.0-preview.${commit}.tgz`;
     const url = source.packageURL(name, commit);
-    const bytes = await download(url, signal);
+    const bytes = await download(url, transfer);
     if (createHash("sha256").update(bytes).digest("hex") !== expected.get(file)) {
       throw new Error(`@fabric/${name} from ${url} does not match its signed SHA-256 in ${sumsURL}.`);
     }
-    await writeFile(join(directory, file), bytes, { flag: "wx" });
-  }));
+    await writeFile(join(directory, file), bytes, { flag: "wx", signal: transfer });
+  });
+  try {
+    await Promise.all(downloads);
+  } catch (error) {
+    stop.abort(error);
+    await Promise.allSettled(downloads);
+    throw error;
+  }
   return directory;
 }
 

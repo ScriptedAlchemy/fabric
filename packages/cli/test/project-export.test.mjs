@@ -214,6 +214,21 @@ test("an export that ends without a description fails setup", { skip: unixSocket
   await assert.rejects(projectExport(home, { directory: one, providers: [exporter], name }), /closed the export before describing it/);
 });
 
+test("a stalled export reports the local publication phase", { skip: unixSocketUnavailable }, async t => {
+  const opened = Promise.withResolvers();
+  const { home, one } = await fixture(t, (_request, response) => {
+    response.writeHead(200).flushHeaders();
+    opened.resolve();
+    return true;
+  });
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const connecting = projectExport(home, { directory: one, providers: [exporter], name });
+  await opened.promise;
+  deadline.abort();
+  await assert.rejects(connecting, /Timed out publishing project-known on the local provider/);
+});
+
 test("publication deadlines stop at readiness and a silent withdrawal never reports success", { skip: unixSocketUnavailable }, async t => {
   const removing = Promise.withResolvers();
   const { home, one, files } = await fixture(t, (request, response, exports) => {
@@ -235,7 +250,7 @@ test("publication deadlines stop at readiness and a silent withdrawal never repo
   assert.equal(files.list().length, 1);
   const disposing = project[Symbol.asyncDispose]();
   await removing.promise;
-  const refused = assert.rejects(disposing, /abort/i);
+  const refused = assert.rejects(disposing, /Timed out withdrawing project-known from the local provider. Cleanup is unconfirmed/);
   for (const clock of deadlines) clock.abort();
   await refused;
   await project.closed;

@@ -161,7 +161,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     }
   }
 
-  function stagingBytes() {
+  function idleSpace() {
     let logical = 0, allocated = 0;
     for (const digest of images.keys()) {
       const image = currentImage(digest);
@@ -169,6 +169,11 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       logical += image.entry.bytes;
       allocated += image.allocated;
     }
+    return { logical, allocated };
+  }
+
+  function stagingBytes() {
+    const { logical, allocated } = idleSpace();
     return stagingRoom(logical, allocated);
   }
 
@@ -267,6 +272,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     filesystem,
     /** What this store has promised on `on` and not yet allocated. Nothing, when its images live on another filesystem. */
     pendingBytes: (on = filesystem) => on === filesystem ? unallocatedBytes() : 0,
+    reclaimableBytes: (on: bigint) => on === filesystem ? idleSpace().allocated : 0,
     /** Remove idle images until `bytes` more fit above the disk floor on `on`. */
     async reclaimDisk(bytes: number, signal: AbortSignal, on = filesystem) {
       if (on === filesystem) await reclaim(() => bytes <= diskBytes() - unallocatedBytes(), signal);

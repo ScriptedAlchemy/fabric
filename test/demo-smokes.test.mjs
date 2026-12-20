@@ -171,6 +171,8 @@ test("a failed gate step names the failed tests, however far above the end they 
   const report = gateFailureReport(output).split("\n");
   assert.deepEqual(report.slice(0, 5), ["Failed tests:", "✖ the test that failed (12ms)", "✖ its subtest (3ms)", "✖ failing tests:", ""]);
   assert.equal(report.length, 5 + 100);
+  const early = ["✖ failing tests:", "test at update.test.mjs:4", "✖ update", "  AssertionError: staging still exists", ...passing];
+  assert.match(gateFailureReport(early.join("\n")), /AssertionError: staging still exists/);
   // A step that failed without a failed test line, such as a build, still shows where it stopped.
   assert.deepEqual(gateFailureReport("compiling\nerror: no such file").split("\n"), ["compiling", "error: no such file"]);
 });

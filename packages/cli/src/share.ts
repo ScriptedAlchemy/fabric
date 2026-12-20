@@ -82,6 +82,7 @@ async function control(home: string, method: string, path: string, { signal, pub
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
   } catch (error) {
+    signal.throwIfAborted();
     const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
     if (code === "ENOENT" || code === "ECONNREFUSED") {
       throw new UsageError(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
@@ -144,6 +145,7 @@ export async function publishExport(home: string, options: {
     return { published, response };
   } catch (error) {
     response.destroy();
+    opening.signal.throwIfAborted();
     throw error;
   }
 }
@@ -176,8 +178,16 @@ export async function shareCommand(args: readonly string[], signal: AbortSignal,
 
 /** Withdraw a local export, optionally only the identified publication. Returns false when none matches. */
 export async function withdrawExport(home: string, name: string, publicationId?: string, signal?: AbortSignal) {
-  const response = await control(home, "DELETE", `/exports/${encodeURIComponent(name)}`, { publicationId, signal: controlDeadline(signal) });
-  const body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
+  const deadline = controlDeadline(signal);
+  let response, body;
+  try {
+    response = await control(home, "DELETE", `/exports/${encodeURIComponent(name)}`, { publicationId, signal: deadline });
+    body = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted) throw new Error(`Timed out withdrawing ${name} from the local provider. Cleanup is unconfirmed.`, { cause: error });
+    throw error;
+  }
   const removed = body !== null && typeof body === "object" && "removed" in body ? body.removed : undefined;
   if (response.statusCode === 404 && (removed === false || publicationId === undefined)) return false;
   if (response.statusCode !== 200 || removed !== true) {

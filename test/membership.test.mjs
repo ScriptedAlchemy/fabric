@@ -813,6 +813,16 @@ test("fleet notifies a job that completes after a retry while an earlier job sti
   assert.deepEqual(beta.peer.runs, ["fixture"]);
 });
 
+test("a changing capacity refusal keeps only the latest reason and never replays an accepted job", async t => {
+  const samples = [1056, 1064, 8192];
+  const { seed, reader } = await enrollment(t, { readAvailableMemoryMiB: () => samples.shift() ?? 8192, staleGuestOffer: true });
+  const [result] = await pool(reader).schedule([guest()]);
+  assert.equal(result.outcome.status, "done");
+  assert.deepEqual(seed.runs, ["fixture"]);
+  assert.equal(result.refusals.length, 1);
+  assert.match(result.refusals[0].why, /1064 MiB available host memory/);
+});
+
 test("local-socket fleet retries a confirmed low-memory refusal on a healthy provider", { timeout: 10_000 }, async t => {
   const { seed, reader, member } = await enrollment(t, { readAvailableMemoryMiB: () => 1056, staleGuestOffer: true });
   const beta = await member("beta", ["guest-jobs"]);
@@ -1404,6 +1414,7 @@ test("installed fabric run keeps its receipt in history and writes it to the req
   const receipt = JSON.parse((await call("inspect", id, "--json")).stdout).receipt;
   assert.equal(receipt.provider.id, seed.address.id);
   assert.equal(receipt.backend.kind, "wasm");
+  assert.ok((await call("explain", id)).stdout.includes(`Job ${id} · provider job ${receipt.job}`));
 
   // --report-fd takes the run's reports, the JSON receipt and the exit line, and leaves stderr to the guest.
   const reported = await call.reports("run", "--no-project", "--preset", "fleet", "--report-fd", "3", "--", "fixture", "output");

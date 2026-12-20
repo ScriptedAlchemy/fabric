@@ -534,7 +534,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   tracking.update({
     ...(refusals.length && { refusals }),
     ...(job.provider && { placement: job.provider.name }),
-    ...(outcome.status !== "done" && { state: outcome.status, problem }),
+    ...(outcome.status !== "done" ? { state: outcome.status, problem } : publication && { state: "finishing" }),
   });
   if (outcome.status === "done" || outcome.status === "killed") {
     if (!streamed) {
@@ -552,6 +552,6 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }
   if (outcome.status !== "done") report(`fabric: ${problem}`);
   if (outcome.status === "queued") report(`fabric: No provider admitted the job within the ${deadlineMs / 1000} s queue deadline. Pass --deadline to wait longer.`);
-  for (const refusal of job.refusals) report(`fabric: ${refusal.name} (${refusal.state}): ${refusal.why}`);
+  for (const refusal of job.refusals) report(`fabric: earlier placement · ${refusal.name} (${refusal.state}): ${refusal.why}`);
   return outcome.status === "done" ? outcome.exitCode : 1;
 }
