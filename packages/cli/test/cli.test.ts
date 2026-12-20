@@ -91,6 +91,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
       /--root needs a native VM in the local or fleet preset/, /a local native VM run is\nstopped after one hour/,
       /^--platform linux\/ARCH selects the image's platform/m, /^--mount EXPORT@SNAPSHOT:/m]],
     [["run", "--preset", "fleet", "-h"], [/^fleet picks a ready enrolled provider/m]],
+    [["span", "--help"], [/^  fabric span .* --max-resources/m, /^--max-resources sizes each guest/m]],
     [["on", "--help"], [/--project DIR sends a private copy/, /--live to edit the original/, /--output PATH/]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
     [["groups", "--help"], [/plan command in its own native fleet guest/, /paths relative to \/out/, /--workspace DIR/, /--json emits one report/]],

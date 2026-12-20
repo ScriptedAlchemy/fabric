@@ -8,13 +8,13 @@ import { parseArgs } from "node:util";
 import { startSpan } from "@fabric/client/span";
 import type { Span, SpanCommand, SpanOptions, SpanProvider, SpanReport, SpanResult, SpanRunIo } from "@fabric/client/span";
 import { guestPlatform } from "@fabric/contract";
-import type { GuestArchitecture, GuestJob, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
-import { maxGrantTtlMs } from "@fabric/contract/membership";
+import type { GuestArchitecture, GuestJob, GuestNetwork, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
+import { maxGrantTtlMs, nativeVmMinimumMiB } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { describe, openFleet, prepareFleetGuest, remainingAdmissionMs, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
-import { assertMembersBoot, runsNativeSpan } from "./placement.ts";
-import type { GuestRequest } from "./local.ts";
+import { assertMembersBoot, eligibleMembers, memberBootRefusal, runsNativeSpan } from "./placement.ts";
+import type { GuestRequest, GuestSize } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments, runReporter } from "./run.ts";
 import { publishExport } from "./share.ts";
@@ -124,8 +124,35 @@ export async function prepareSpanMembers(selected: readonly ReadyProviderView[],
 
 type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
 
+type MemberSizes = ReadonlyMap<ProviderId, Required<GuestSize>>;
+
+function maxSpanMemberSizes(selected: readonly ReadyProviderView[], network: GuestNetwork | undefined): MemberSizes {
+  const sizes = new Map<ProviderId, Required<GuestSize>>();
+  for (const view of selected) {
+    const { capabilities: { id, name, limits }, offer } = view;
+    if (!offer.freeSlots) throw new UsageError(`Provider ${name} has no free guest slot for --max-resources.`);
+    const cpus = Math.min(offer.freeCores, limits.cores);
+    const memoryMiB = Math.min(offer.freeMemoryMiB, offer.freeGuestBudgetMiB, limits.maxGuestMemoryMiB);
+    if (!Number.isSafeInteger(cpus) || cpus < 1 || !Number.isSafeInteger(memoryMiB) || memoryMiB < nativeVmMinimumMiB) {
+      throw new UsageError(`Provider ${name} needs at least one free core and ${nativeVmMinimumMiB} MiB of available guest RAM for --max-resources.`);
+    }
+    const size = { cpus, memoryMiB };
+    const refusal = memberBootRefusal(view, size, "native-vm", network);
+    if (refusal) throw new UsageError(refusal);
+    sizes.set(id, size);
+  }
+  return sizes;
+}
+
 type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic" | "processLabel"> & SpanRunIo;
-type FleetSpanOptions = { home: string; mounts: readonly Mount[]; deadlineAt: number; backend: Backend | undefined; deadlineHint?: string };
+type FleetSpanOptions = {
+  home: string;
+  mounts: readonly Mount[];
+  deadlineAt: number;
+  backend: Backend | undefined;
+  deadlineHint?: string;
+  memberSizes?: MemberSizes;
+};
 /** A span's report, with why its scratch directory could not be removed when that failed. */
 type FleetSpanReport = SpanReport & { cleanup?: string };
 
@@ -136,9 +163,10 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 }
 
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { home, mounts, deadlineAt, backend, deadlineHint }: FleetSpanOptions,
+  request: Omit<GuestRequest, "command">, { home, ...options }: FleetSpanOptions,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">, scratchOwner?: SpanScratchOwner):
   Promise<Span & { close(): Promise<FleetSpanReport> }> {
+  const { mounts, backend } = options;
   for (const { export: name, at } of mounts) {
     if (usesLocalScratch(at)) {
       throw new UsageError(`${localScratch} is reserved for native Span scratch. Mount ${name} elsewhere.`);
@@ -149,7 +177,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
   const localExports = new Set(scratchOwner ? mounts.map(mount => mount.export) : []);
   if (scratchOwner && providers.length === 1 && backend === "native-vm") {
     return memberSpan(fleet, binaries, providers, origin, request,
-      { mounts, deadlineAt, backend, localExports, privateDisk: true, ...(deadlineHint && { deadlineHint }) }, io);
+      { ...options, localExports, privateDisk: true }, io);
   }
   const { scratch, name } = await createSpanScratch(home, scratchOwner);
   const tmp = scratch.directory, shared = join(tmp, "shared");
@@ -172,7 +200,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const stopSeed = new AbortController();
     localExports.add(name);
     const span = memberSpan(fleet, binaries, providers, origin, request,
-      { mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], deadlineAt, backend, localExports, ...(deadlineHint && { deadlineHint }) },
+      { ...options, mounts: [...mounts, { export: name, at: sharedDir, mode: "rw" }], localExports },
       { ...io, signal: AbortSignal.any([io.signal, stopSpan.signal]) });
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
@@ -201,7 +229,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { mounts, deadlineAt, backend, localExports, privateDisk = false,
+  request: Omit<GuestRequest, "command">, { mounts, deadlineAt, backend, memberSizes, localExports, privateDisk = false,
     deadlineHint = "Pass --deadline DURATION to allow longer, such as --deadline 5m." }:
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
@@ -211,9 +239,11 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
   return startSpan({ ...io, providers, origin, startupMs: remainingAdmissionMs(deadlineAt), startupHint: deadlineHint, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = backend ?? (wasmOnly.has(provider.id) ? "wasm" : undefined);
+      const size = memberSizes ? memberSizes.get(provider.id) : request.size;
+      if (!size) throw new Error(`Missing guest size for Span provider ${provider.name}.`);
       // The member seals its file tree as root and then runs the root command as the requested user.
       const { user, cwd, ...asRoot } = request;
-      const job = await fleet.schedule({ ...asRoot,
+      const job = await fleet.schedule({ ...asRoot, size,
         command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineAt,
         mounts: memberMounts, localExports,
@@ -252,11 +282,16 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
+      "max-resources": { type: "boolean" },
       stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, "report-fd": { type: "string" }, "record-fd": { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) { help(); return 0; }
   if (delimiter < 0 || !args[delimiter + 1]) throw new UsageError("Pass a Linux command after --.");
+  const maxResources = values["max-resources"];
+  if (maxResources && (values.cpus !== undefined || values["memory-mib"] !== undefined)) {
+    throw new UsageError("Use --max-resources without --cpus or --memory-mib.");
+  }
   const requested = parseGuestArguments(values, "fleet", args.slice(delimiter + 1));
   const backend = spanBackend(values.backend);
   const network = values.network === undefined ? undefined : parseNetworkOption(values.network);
@@ -266,6 +301,9 @@ export async function spanCommand(args: string[], help: () => void) {
     throw new UsageError("A span with --image or --root needs native-vm.");
   }
   const pinnedBackend = roots ? "native-vm" : backend;
+  if (maxResources && pinnedBackend !== "native-vm") {
+    throw new UsageError("--max-resources needs --backend native-vm, --image or --root.");
+  }
   const reportFd = reportDescriptor(values["report-fd"]);
   const recordFd = recordDescriptor(values["record-fd"], reportFd);
   const reports = runReporter(reportFd ?? 2);
@@ -305,9 +343,15 @@ export async function spanCommand(args: string[], help: () => void) {
     const deadlineAt = performance.now() + requested.deadlineMs;
     await using fleet = await openFleet({ signal, roots, rootDeadline: deadlineAt });
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
-    const selected = selectDirectNetworkingProviders(initial, network, true,
+    const automatic = maxResources && !values.provider?.length;
+    const candidates = automatic
+      ? eligibleMembers(initial, { cpus: 1, memoryMiB: nativeVmMinimumMiB }, "native-vm", undefined, roots, network)
+      : initial;
+    if (!candidates.length) throw new UsageError("No ready provider can admit a native Span guest for --max-resources.");
+    const selected = selectDirectNetworkingProviders(candidates, network, true,
       values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members", pinnedBackend === "native-vm");
-    assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots);
+    const memberSizes = maxResources ? maxSpanMemberSizes(selected, network) : undefined;
+    if (!memberSizes) assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots);
     const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
@@ -317,17 +361,17 @@ export async function spanCommand(args: string[], help: () => void) {
       throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
     }
     const binaries = await prepareSpanMembers(selected, pinnedBackend);
-    const guest = spanGuest(request, selected, !!fleet.root);
+    const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);
     const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");
     return await reports.finish(store, signal, store.track({
-      mode: "span", program: basename(guest.command[0]), workload, requested: guest.size, network: network ?? "isolated",
+      mode: "span", program: basename(guest.command[0]), workload, ...(!memberSizes && { requested: guest.size }), network: network ?? "isolated",
       placement: providers.map(provider => provider.name).join(", "), reason: `Span starts on ${origin.name} and places eligible child processes on its members.`,
     }, signal, async job => {
       reports.started(job);
       const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest,
-        { home: fleet.home, mounts: requested.mounts, deadlineAt, backend: pinnedBackend }, {
+        { home: fleet.home, mounts: requested.mounts, deadlineAt, backend: pinnedBackend, ...(memberSizes && { memberSizes }) }, {
           signal: job.signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
           onDispatch() {
             job.update({ state: "running", providers: providers.map(provider => provider.id) });
