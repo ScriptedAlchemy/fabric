@@ -94,11 +94,12 @@ Span applies the first row that matches:
 
 The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span cannot move them, and it still counts them: the origin counts the runnable tasks its guest kernel shows, so it sees `rustc` workers and test-runner workers it does not track. Two heavy commands that start in the same millisecond have not loaded the origin yet, and both stay there unless you declare them.
 
-Two environment variables change placement:
+Three environment variables change placement:
 
 - `FABRIC_SPAN=remote COMMAND` sends that command to another guest. Its workers run there too. Export the variable only in the command you want to send, because every exec on the origin that inherits it goes to the other guest.
 - `FABRIC_SPAN_COST=cpu:5s COMMAND` tells Span the command needs about 5 seconds of CPU. Span uses it as the CPU estimate when the origin is full, and places a burst of them without probing one first.
 - `FABRIC_SPAN_COST=cpu:10m COMMAND` with 15 seconds or more declares a heavy job. Mark each heavy command in a script with the same hint and name no machine. Span puts each declared job on the guest with the smaller share of declared jobs per CPU, the origin first on a tie, and so the first goes to the origin and the second to another guest. A declared job lasts as long as the process that declared it. Its children inherit the hint and are placed by the ordinary rules. Below 15 seconds the hint is an estimate only.
+- `FABRIC_SPAN_TARGET=NAME COMMAND </dev/null` runs that command on the one member named NAME. Use it only when the command must run on that machine. It does not balance load. The exec fails when NAME matches no single member or the command cannot leave the origin, as with a live stdin. [Details](../native/span/README.md#pinning-a-process-to-a-member)
 
 The [agent notes](../native/span/README.md#placement-rule) list every case.
 
