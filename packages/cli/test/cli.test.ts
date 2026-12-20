@@ -55,6 +55,8 @@ test("fabric help COMMAND matches COMMAND --help and help all keeps the full ref
   const result = call("help", "run");
   assert.equal(result.status, 0);
   assert.equal(result.stdout, call("run", "--help").stdout);
+  assert.match(result.stdout, /65,536 UTF-16 code units per argument/);
+  assert.match(result.stdout, /--stdin -- wc -c/);
   const all = call("help", "all");
   assert.equal(all.status, 0);
   assert.equal(all.stderr, "");

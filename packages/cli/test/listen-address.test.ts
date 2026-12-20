@@ -138,13 +138,16 @@ test("a provider registers only changed addresses, retries failure and stops on 
   const next = await listenAddress("0.0.0.0:0", { eth1: interfaces.eth1 });
   let current = initial;
   const published: string[] = [];
+  const offline = new Error("seed offline");
+  let available = false;
   const refresh = refreshProviderAddress(initial, async () => current, async route => {
+    if (!available) throw offline;
     published.push(route.advertise);
-    if (published.length === 1) throw new Error("seed offline");
   }, stop.signal);
   await refresh();
   current = next;
-  await assert.rejects(refresh(), /seed offline/);
+  await assert.rejects(refresh(), error => error === offline);
+  available = true;
   await Promise.all([refresh(), refresh()]);
   await refresh();
   current = initial;
@@ -152,7 +155,7 @@ test("a provider registers only changed addresses, retries failure and stops on 
   stop.abort();
   current = next;
   await refresh();
-  assert.deepEqual(published, [next.advertise, next.advertise, initial.advertise]);
+  assert.deepEqual(published, ["10.203.0.10", "192.168.4.10"]);
 });
 
 const id = membershipProviderId("SHA256:" + "a".repeat(64));

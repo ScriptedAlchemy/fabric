@@ -15,7 +15,7 @@ import { createSecureContext } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { membershipWire } from "@fabric/contract/membership";
-import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
+import { PinnedRequestDispatched, pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
 import { ProviderRegistry } from "@fabric/client/discovery-registry";
 import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
@@ -205,50 +205,52 @@ test("a wrong TLS identity aborts before sending any HTTP request", async t => {
   assert.equal(received, 0);
 });
 
-test("a changed seed port is discovered once and a different key receives no credentials", async t => {
-  const { seed, authority } = await enrollment(t);
+test("a recovered seed keeps serving fresh membership when discovery goes offline", async t => {
+  const { seed, authority, member } = await enrollment(t);
   const { seed: other } = await enrollment(t);
   const stale = { ...seed.address, url: other.address.url };
   const saved = { fabricName: "fixture", seed: stale, access: authority.self };
   let requests = 0;
   other.server.on("request", () => requests++);
-  const calls = [];
-  const locate = address => locateSeed(address, "127.0.0.1", async (network, peers) => {
-    calls.push({ network, peers });
-    if (network) throw new Error("Multicast unavailable");
-    return [other.address, stale, seed.address];
-  });
+  let online = true;
+  const locate = address => locateSeed(address, "127.0.0.1", async (_network, peers) =>
+    online && peers?.has("127.0.0.1") ? [other.address, stale, seed.address] : []);
   const client = membershipClient(saved, locate);
-  const expected = [{ ...seed.address, name: "seed" }];
-  assert.deepEqual(await client.providers(), expected);
-  assert.deepEqual(await client.providers(), expected);
+  const expected = { ...seed.address, name: "seed" };
+  assert.deepEqual(await client.providers(), [expected]);
+  online = false;
+  const beta = await member("beta", ["guest-jobs"]);
+  assert.deepEqual(await client.providers(), [expected, { ...beta.peer.address, name: "beta" }]);
   assert.equal(requests, 0);
-  assert.deepEqual(calls, [
-    { network: undefined, peers: new Set(["127.0.0.1"]) },
-    { network: "127.0.0.1", peers: undefined },
-  ]);
-  assert.deepEqual(saved.seed, stale);
+  assert.equal(client.seedAddress().url, seed.address.url);
+  assert.equal(saved.seed.url, other.address.url);
+  let connected = false;
+  other.server.once("connection", () => { connected = true; });
   const spoofed = membershipClient({ ...saved, seed: { ...stale, url: "https://127.0.0.1:1" } }, async () => stale);
   await assert.rejects(spoofed.providers(), /TLS identity/);
+  assert.equal(connected, true);
   assert.equal(requests, 0);
   assert.equal(spoofed.seedAddress().url, "https://127.0.0.1:1");
 });
 
-test("a dispatched membership request never triggers rediscovery or replay", async t => {
-  const { seedKey, authority } = await enrollment(t);
-  let requests = 0, searches = 0;
+test("a lost registration response never replays the request at either address", async t => {
+  const { seedKey, authority, seed: replacement } = await enrollment(t);
+  let requests = 0, replays = 0;
+  replacement.server.on("request", () => replays++);
   const server = createHttpsServer(seedKey, request => { requests++; request.socket.destroy(); });
   t.after(() => server[Symbol.asyncDispose]());
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const seed = { id: seedKey.id, url: `https://127.0.0.1:${server.address().port}` };
-  const client = membershipClient({ fabricName: "fixture", seed, access: authority.self }, async address => {
+  let searches = 0;
+  const client = membershipClient({ fabricName: "fixture", seed, access: authority.self }, async () => {
     searches++;
-    return address;
+    return replacement.address;
   });
-  await assert.rejects(client.register(seed.url));
+  await assert.rejects(client.register(seed.url), PinnedRequestDispatched);
   assert.equal(requests, 1);
   assert.equal(searches, 0);
+  assert.equal(replays, 0);
 });
 
 test("a shared link keeps the pin, falls back before dispatch, and never replays a sent request", async t => {

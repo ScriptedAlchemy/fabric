@@ -186,6 +186,11 @@ Use --dry-run to see placement, file access, networking and time limits without 
 Add --check-providers to sample fleet offers and runtime caps without reserving capacity.
 Options after COMMAND belong to the program. Use fabric ps to find job IDs and fabric explain JOB for placement.
 
+Command input
+A single fleet guest accepts up to 65,536 UTF-16 code units per argument. For larger inputs, use a file
+or pass --stdin to stream data. This example counts the bytes in a local file.
+  fabric run --preset fleet --no-project --stdin -- wc -c < data.bin
+
 Network
 Networking defaults to isolated. --network direct requests outbound access subject to host policy.
 On macOS, native guests use the system resolver and host sockets for outbound IPv4 TCP and UDP.

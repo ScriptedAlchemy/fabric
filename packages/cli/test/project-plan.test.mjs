@@ -365,6 +365,20 @@ test("project configuration is inert until prepare, and CLI resources override t
   assert.equal(prepare.filesystem, "team:dev");
   assert.doesNotMatch(JSON.stringify([run, prepare]), /private-preparation/);
   assert.deepEqual(await readdir(cwd), ["fabric.ts"]);
+  const limit = "private-preparation".padEnd(65_536, "x");
+  for (const [command, status] of [[["sh", "-c", limit], 0], [["sh", "-c", limit + "x"], 2], [[limit + "x"], 2]]) {
+    await writeFile(join(cwd, "fabric.ts"), `export const project = { prepare: ${JSON.stringify(command)} } as const;\n`);
+    const fleet = cli("prepare", "--preset", "fleet", "npm");
+    assert.equal(fleet.status, status, fleet.stderr);
+    assert.doesNotMatch(fleet.stderr + fleet.stdout, /private-preparation/);
+    if (status) {
+      assert.equal(fleet.stdout, "");
+      assert.match(fleet.stderr, command.length > 1
+        ? /Argument 2 of prepare in fabric\.ts is 65537 .*limit is 65536/ : /Executable path of prepare in fabric\.ts is 65537 /);
+      assert.doesNotMatch(fleet.stderr, /--stdin/);
+    }
+    assert.equal(cli("prepare", "--local", "npm").status, 0);
+  }
   await writeFile(join(cwd, "fabric.ts"), 'export const project = { network: "direct" } as const;');
   const refused = cli("run", "npm", "test");
   assert.equal(refused.status, 2);
