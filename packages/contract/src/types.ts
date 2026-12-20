@@ -136,6 +136,7 @@ export type ProcessJobInit = Omit<ProcessJob, "input"> & {
 export interface JobTimings {
   /** Local CLI process start to guest command dispatch (Wasm) or agent start report (native). */
   readonly startupMs?: number;
+  /** Scheduled fleet guests measure from queue entry through the admission reply. Zero without a scheduler. */
   readonly queuedMs: number;
   readonly bootMs: number;
   readonly execMs: number;

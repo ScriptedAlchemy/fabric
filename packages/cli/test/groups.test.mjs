@@ -65,13 +65,14 @@ async function fixture(t) {
 
 test("groups submits literal argv in private native guests and publishes verified files in plan order", async t => {
   const { out, run, parent } = await fixture(t);
+  t.mock.method(performance, "now", () => exports.size * 1000);
   const plan = [
     group("first", { provider: "alpha", outputs: [{ path: "proof", sha256: digest("one") }] }),
     group("second", { outputs: [{ path: "nested/proof" }] }),
     group("third", { provider: beta.id, outputs: [] }),
   ];
   control.schedule = async (jobs, options) => {
-    assert.equal(options.deadlineMs, 720_000);
+    assert.equal(options.deadlineMs, 717_000, "all three publications count against admission");
     assert.deepEqual(options.providers, new Set([beta.id, alpha.id]));
     assert.deepEqual(jobs.map(job => job.where), [{ kind: "provider", id: alpha.id }, { kind: "any" }, { kind: "provider", id: beta.id }]);
     for (const [index, job] of jobs.entries()) {

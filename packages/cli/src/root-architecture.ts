@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { guestArchitecture } from "@fabric/contract";
 import type { GuestArchitecture, GuestRoot } from "@fabric/contract";
-import { RootArchiveError } from "@fabric/guest/root-image";
+import { RootArchiveError, type cachedRootSource } from "@fabric/guest/root-image";
 import { mainModule } from "./build-dir.ts";
 
 const block = 512;
@@ -40,24 +40,38 @@ export async function rootArchiveArchitecture(archive: string): Promise<GuestArc
 
 type RootHeader = { architecture?: GuestArchitecture; bytes?: number };
 
+export type CachedRoot = NonNullable<Awaited<ReturnType<typeof cachedRootSource>>>;
+type CacheLookup = { cacheDir: string };
+
 export function readLocalRoot(path: string, deadline: number, signal: AbortSignal): Promise<RootHeader>;
 export function readLocalRoot(path: string, deadline: number, signal: AbortSignal, digestDir: string): Promise<GuestRoot>;
-export async function readLocalRoot(path: string, deadline: number, signal: AbortSignal, digestDir?: string) {
+export function readLocalRoot(path: string, deadline: number, signal: AbortSignal, cache: CacheLookup): Promise<CachedRoot | undefined>;
+export async function readLocalRoot(path: string, deadline: number, signal: AbortSignal, lookup?: string | CacheLookup) {
   signal.throwIfAborted();
   const remaining = Math.ceil(deadline - performance.now());
   const timeout = new Error(`Admission deadline elapsed reading local --root ${path}. No guest was submitted. Check the archive and its filesystem.`);
   if (remaining <= 0) throw timeout;
   const stop = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
-  const args = digestDir ? [resolve(path), resolve(digestDir)] : [resolve(path)];
+  const args = [resolve(path)];
+  if (typeof lookup === "string") args.push(resolve(lookup));
+  else if (lookup) args.push(resolve(lookup.cacheDir), "cache");
   // A stalled filesystem can keep a libuv worker blocked after cancellation. The CLI can abandon a child process.
   const reader = fork(join(dirname(mainModule), "../src/root-reader.js"), args, {
     cwd: dirname(mainModule), execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
-  const reply = Promise.withResolvers<RootHeader | GuestRoot>();
+  const reply = Promise.withResolvers<RootHeader | GuestRoot | CachedRoot | undefined>();
   reader.once("error", reply.reject);
   reader.once("exit", code => reply.reject(new Error(`Local --root reader exited before reporting a result (${code}).`)));
-  reader.once("message", (message: RootHeader & { root?: GuestRoot; error?: string }) => {
-    if (!digestDir) reply.resolve(message.error ? {} : message);
+  reader.once("message", (message: RootHeader & { root?: GuestRoot; cached?: Omit<CachedRoot, typeof Symbol.asyncDispose>; error?: string }) => {
+    if (typeof lookup === "object") {
+      if (!message.cached) return reply.resolve(undefined);
+      // The child owns the pin. Its PID must stay live until all transfers finish.
+      const released = new Promise<number | null>(resolve => reader.once("exit", resolve));
+      reply.resolve({ ...message.cached, async [Symbol.asyncDispose]() {
+        if (reader.connected) reader.disconnect();
+        if (await released !== 0) throw new Error("The local root reader could not release its cached image.");
+      } });
+    } else if (!lookup) reply.resolve(message.error ? {} : message);
     else if (message.root) reply.resolve(message.root);
     else reply.reject(new RootArchiveError(message.error ?? "Cannot inspect the local root archive"));
   });

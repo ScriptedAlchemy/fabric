@@ -19,7 +19,7 @@ import { mainModule, version } from "./build-dir.ts";
 import { requestControl } from "./control-socket.ts";
 import { managedInstall, managedInstallAt } from "./managed-install.ts";
 import type { ManagedInstall } from "./managed-install.ts";
-import { quietState } from "./quiet.ts";
+import { updateQuietFile } from "./quiet.ts";
 import { adoptManagedInstall, existingService, managedProgram, restartService, restoreService, serviceLayout } from "./service.ts";
 import type { ServiceRecord } from "./service.ts";
 import { claimStaging, stagePreview, swapInstall } from "./update.ts";
@@ -69,18 +69,10 @@ async function serviceFor(home: string) {
   return record;
 }
 
-/** Removes the quiet state only while it still holds the value this update wrote. */
-async function releaseQuiet(home: string, state: ProviderUpdateState) {
-  if (!state.quietUntil) return;
-  const path = join(home, "quiet-until");
-  const current = await readFile(path, "utf8").catch(() => undefined);
-  if (current === state.quietUntil) await rm(path, { force: true });
-}
-
 async function finish(home: string, state: ProviderUpdateState, phase: ProviderUpdatePhase, why?: string) {
+  await rm(join(home, updateQuietFile), { force: true });
   const install = await managedInstallAt(state.launcher).catch(() => undefined);
   if (install) await rm(stagingOf(install), { recursive: true, force: true });
-  await releaseQuiet(home, state);
   return writeState(home, state, phase, why);
 }
 
@@ -97,7 +89,7 @@ export interface ProviderUpdateHost {
 /** Serves update requests on the peer session and owns an update until it hands the swap to its helper. */
 export async function providerUpdates(host: ProviderUpdateHost) {
   const { home } = host;
-  let running: { id: string; cancel: AbortController } | undefined;
+  let running: { state: ProviderUpdateState; cancel: AbortController } | undefined;
   await reconcile(home);
 
   async function start(requester: ProviderId, id: string, commit: string, drainMs: number): Promise<ProviderUpdateReply> {
@@ -119,10 +111,10 @@ export async function providerUpdates(host: ProviderUpdateHost) {
     catch (error) { return { refused: message(error) }; }
     const state = await writeState(home, { ...base, phase: "staging", at: 0 }, "staging");
     const cancel = new AbortController();
-    running = { id, cancel };
+    running = { state, cancel };
     void run(state, install, AbortSignal.any([cancel.signal, host.signal])).catch(error => {
       process.stderr.write(`fabric: Update ${id} failed. ${message(error)}\n`);
-    }).finally(() => { if (running?.id === id) running = undefined; });
+    }).finally(() => { if (running?.cancel === cancel) running = undefined; });
     return { state };
   }
 
@@ -136,12 +128,11 @@ export async function providerUpdates(host: ProviderUpdateHost) {
       if (signal.aborted) return stopped();
       return finish(home, state, "failed", `The release did not pass its checks. ${message(error)}`);
     }
-    if (!quietState(home)) {
-      const quietUntil = new Date(Math.max(Date.now(), state.deadline) + quietMarginMs).toISOString();
-      await privateWrite(join(home, "quiet-until"), quietUntil);
-      state = { ...state, quietUntil };
-    }
-    state = await writeState(home, state, "draining");
+    if (signal.aborted) return stopped();
+    const quietUntil = new Date(Math.max(Date.now(), state.deadline) + quietMarginMs).toISOString();
+    await privateWrite(join(home, updateQuietFile), quietUntil);
+    state = await writeState(home, { ...state, quietUntil }, "draining");
+    if (running?.state.id === state.id) running.state = state;
     for (;;) {
       if (signal.aborted) return stopped();
       const busy = host.busy();
@@ -150,6 +141,9 @@ export async function providerUpdates(host: ProviderUpdateHost) {
       await delay(250, undefined, { signal }).catch(() => {});
     }
     state = await writeState(home, state, "swapping");
+    if (signal.aborted) return stopped();
+    if (Date.now() >= Date.parse(quietUntil)) return finish(home, state, "failed", "The update pause expired before the swap.");
+    running = undefined;
     try { await spawnHelper(home, state.id); }
     catch (error) { return finish(home, state, "failed", `Could not start the update helper. ${message(error)}`); }
   }
@@ -162,13 +156,14 @@ export async function providerUpdates(host: ProviderUpdateHost) {
     }
     const { value } = request;
     if (value.kind === "start") return start(requester, value.id, value.commit, value.drainMs);
+    if (value.kind === "cancel" && running?.state.id === value.id) {
+      running.cancel.abort();
+      return { state: running.state };
+    }
     const state = await readUpdateState(home);
     if (state?.id !== value.id) return { refused: `No update ${value.id} on this provider.` };
-    if (value.kind === "cancel") {
-      if (!providerUpdateCancellable.has(state.phase)) {
-        return providerUpdateTerminal.has(state.phase) ? { state } : { refused: `Update ${state.id} is ${state.phase} and finishes or rolls back on its own.` };
-      }
-      running?.cancel.abort();
+    if (value.kind === "cancel" && !providerUpdateTerminal.has(state.phase)) {
+      return { refused: `Update ${state.id} is ${state.phase} and finishes or rolls back on its own.` };
     }
     return { state };
   }

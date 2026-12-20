@@ -301,6 +301,80 @@ test("a nonzero CLI status cannot supply a missing guest exit code", async t => 
   }
 });
 
+test("a failed cancellation poll leaves a running job unknown in history and its settlement", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-poll-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  using db = new DatabaseSync(join(home, "jobs.sqlite"));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const parent = new AbortController();
+  const file = join(home, "records");
+  const fd = openSync(file, "w");
+  try {
+    await assert.rejects(store.track(spec, parent.signal, async job => {
+      job.update({ state: "running" });
+      db.exec("ALTER TABLE jobs RENAME COLUMN cancelled TO unavailable");
+      t.mock.timers.tick(200);
+      db.exec("ALTER TABLE jobs RENAME COLUMN unavailable TO cancelled");
+      parent.abort(130);
+      job.signal.throwIfAborted();
+      return 1;
+    }, fd), /no such column: cancelled/);
+  } finally { closeSync(fd); }
+  const { registered, settled } = readJobRecords(readFileSync(file));
+  const job = store.find(registered!.id);
+  assert.equal(job.state, "unknown");
+  assert.match(job.problem!, /no such column: cancelled.*Check for side effects before retrying/);
+  assert.equal(job.exitCode, undefined);
+  assert.deepEqual(settled, { type: "settled", id: job.id, state: "unknown", clipped: { stdout: false, stderr: false } });
+});
+
+test("a failed log flush fails the job even if the guest returns a confirmed zero", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-flush-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  using db = new DatabaseSync(join(home, "jobs.sqlite"));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  await assert.rejects(store.track(spec, t.signal, async job => {
+    job.output(Buffer.from("first"));
+    job.output(Buffer.from(" buffered"));
+    db.exec("CREATE TRIGGER fail_flush BEFORE UPDATE OF output ON jobs BEGIN SELECT RAISE(ABORT, 'flush failed'); END");
+    t.mock.timers.tick(200);
+    db.exec("DROP TRIGGER fail_flush");
+    job.exited(0);
+    return 0;
+  }), /flush failed/);
+  const job = store.newest()!;
+  assert.equal(job.state, "failed");
+  assert.equal(job.exitCode, 0);
+  assert.equal(job.problem, "flush failed");
+  assert.equal(store.logs(job.id).toString(), "first buffered");
+});
+
+test("a later poll failure cannot replace an explicit cancellation", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-cancel-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  using db = new DatabaseSync(join(home, "jobs.sqlite"));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  for (const caller of [true, false]) {
+    const parent = new AbortController();
+    await store.track(spec, parent.signal, async job => {
+      if (caller) parent.abort(130);
+      else store.cancel(job.id);
+      t.mock.timers.tick(200);
+      db.exec("ALTER TABLE jobs RENAME COLUMN cancelled TO unavailable");
+      t.mock.timers.tick(200);
+      db.exec("ALTER TABLE jobs RENAME COLUMN unavailable TO cancelled");
+      return 1;
+    });
+    const job = store.newest()!;
+    assert.equal(job.state, "cancelled");
+    assert.equal(job.exitCode, undefined);
+    if (caller) assert.equal(job.problem, "Cancelled by SIGINT.");
+  }
+});
+
 test("pruning clears expired log contents and compacts large idle histories", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-history-prune-"));
   t.after(() => rm(home, { recursive: true, force: true }));

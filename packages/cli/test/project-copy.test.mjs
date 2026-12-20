@@ -141,3 +141,26 @@ test("the guest prelude unpacks the copy, keeps the command's status and hands b
   assert.equal(await readFile(join(stage.outputsDirectory, "out", "result.txt"), "utf8"), "hello\n");
   assert.equal(await readFile(join(project, "result.txt"), "utf8"), "stale\n");
 });
+
+test("short reads in the first archive range cannot leave a hole before the next range", async t => {
+  const { createKernel } = await import("unkernel/node");
+  const vm = await createKernel({ worker: false });
+  t.after(() => vm.stop());
+  const [shell, flag, script, ...args] = copiedCommand(["cmp", "/tmp/data", "data"], "/workspace");
+  // A pipe delivers the complete input in short reads to the first BusyBox dd. Later readers seek normally.
+  const fixture = `mkdir -p /var/tmp /fabric-project
+head -c 2097152 /dev/zero | tr '\\000' X > /tmp/data
+tar -cf /fabric-project/project.tar -C /tmp data
+dd() {
+  case " $* " in
+    *" skip=0 "*)
+      echo piped
+      shift
+      cat /fabric-project/project.tar | command dd "$@" ;;
+    *) command dd "$@" ;;
+  esac
+}`;
+  const result = await vm.exec(shell, [flag, fixture + "\n" + script, ...args]);
+  assert.equal(result.exitCode, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout, "piped\n");
+});

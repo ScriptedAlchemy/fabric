@@ -126,11 +126,10 @@ type GuestFit = FleetFit & { needsRoot?: boolean; timeoutMs?: number | undefined
  * for it, or refuses its direct networking. Otherwise the provider picks native-vm, and a published native admission
  * refusal means it would refuse the job rather than fall back.
  */
-function effectiveBackend(job: GuestFit, capabilities: ReadyProviderView["capabilities"], memoryMiB: number) {
+function effectiveBackend(job: GuestFit, memoryMiB: number, native: boolean, nativeNetworkRefusal?: string) {
   const pinned = job.root || job.needsRoot || job.architecture ? "native-vm" : job.backend;
   if (pinned) return { backend: pinned, pinned: true };
-  const native = capabilities.backends.some(backend => backend.kind === "native-vm");
-  const networkRefused = job.network === "direct" && !!capabilities.nativeNetworkRefusal;
+  const networkRefused = job.network === "direct" && !!nativeNetworkRefusal;
   return { backend: !native || memoryMiB < nativeVmMinimumMiB || networkRefused ? "wasm" as const : "native-vm" as const, pinned: false };
 }
 
@@ -154,13 +153,12 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   }
   if (memoryMiB > capabilities.limits.maxGuestMemoryMiB) return incompatible(`Admits up to ${capabilities.limits.maxGuestMemoryMiB} MiB per guest`);
   if (cpus > capabilities.limits.cores) return incompatible(`Admits up to ${capabilities.limits.cores} vCPUs per guest`);
-  if (!capabilities.backends.length && !offer.freeSlots && !offer.freeCores && capabilities.unavailable.length) {
-    return { verdict: "waiting" as const, why: capabilities.unavailable.at(-1)!.why };
-  }
-  const backends = capabilities.backends.filter(backend => backend.kind !== "process");
-  const { backend, pinned } = effectiveBackend(job, capabilities, memoryMiB);
-  const waiting = (why: string) => ({ verdict: "waiting" as const, backend, why });
-  if (!backends.length) return incompatible("No guest backend");
+  // Quiet providers append their active backends with one pause reason after any existing failures.
+  const pause = !capabilities.backends.length && !offer.freeSlots && !offer.freeCores ? capabilities.unavailable.at(-1)?.why : undefined;
+  const backends = pause === undefined ? capabilities.backends : capabilities.unavailable.filter(entry => entry.why === pause);
+  if (!backends.some(candidate => candidate.kind !== "process")) return incompatible("No guest backend");
+  const native = backends.some(candidate => candidate.kind === "native-vm");
+  const { backend, pinned } = effectiveBackend(job, memoryMiB, native, capabilities.nativeNetworkRefusal);
   if (!backends.some(candidate => candidate.kind === backend)) return incompatible(`No ${backend} backend`);
   if (backend === "native-vm") {
     if (job.network === "direct" && capabilities.nativeNetworkRefusal) return incompatible(capabilities.nativeNetworkRefusal);
@@ -176,6 +174,12 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   }
   const roots = offer.roots;
   if (rooted && !roots) return incompatible("No enrolled root storage");
+  if (backend === "wasm") {
+    const refused = wasmRefusal(cpus, memoryMiB);
+    if (refused) return incompatible(refused);
+  }
+  if (pause !== undefined) return { verdict: "waiting" as const, why: pause };
+  const waiting = (why: string) => ({ verdict: "waiting" as const, backend, why });
   if (job.root && roots && !holdsRoot(job, offer)) {
     const reuseImage = roots.rdma && imageOnly?.(roots.rdma, capabilities.id);
     const bytes = job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
@@ -186,10 +190,6 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
         offer.freeMemoryMiB < guestWorkingSetMiB(guestRootBuilder.memoryMiB)) {
       return waiting("The root image builder needs two free vCPUs and 2048 MiB of guest RAM");
     }
-  }
-  if (backend === "wasm") {
-    const refused = wasmRefusal(cpus, memoryMiB);
-    if (refused) return incompatible(refused);
   }
   const workingSet = guestWorkingSetMiB(memoryMiB, rooted && job.memoryMiB !== undefined);
   if (memoryMiB > offer.freeGuestBudgetMiB) {
@@ -409,7 +409,8 @@ export class EnrolledProviderPool {
     const allowed = (id: ProviderId) => !providers || providers.has(id);
     const self = this;
     const views = () => self.registry.list().filter(view => allowed(providerIdentity(view).id));
-    const deadlineAt = performance.now() + deadlineMs;
+    const queuedAt = performance.now();
+    const deadlineAt = queuedAt + deadlineMs;
     const remaining = () => deadlineAt - performance.now();
     /** None once the queue deadline passes. A request still in flight is aborted then, and none starts after it. */
     const beforeDeadline = <A, E>(work: Effect.Effect<A, E>) => Effect.suspend(() => {
@@ -512,6 +513,8 @@ export class EnrolledProviderPool {
       }
       if (remaining() <= 0) return park();
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
+      // Measure through the admission reply, before input and event observers can delay delivery.
+      let queuedMs = 0;
       const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus,
         ...(!work.job.root && { memoryMiB: reservation.memoryMiB }) }, stop, event => {
         if (stop.aborted) return;
@@ -520,13 +523,18 @@ export class EnrolledProviderPool {
           if (turn) return turn.release(true).then(() => onEvent?.(work.index, event));
         }
         return onEvent?.(work.index, event);
-      }, { id: id.value, grants, ...(span && { span }), ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) });
+      }, { id: id.value, grants, onAdmitted: () => { queuedMs = performance.now() - queuedAt; },
+        ...(span && { span }), ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) });
       const outcome = yield* (span
         ? Effect.uninterruptible(Effect.promise(() => runGuest(signal ?? new AbortController().signal)))
         : Effect.promise(runGuest));
       if (outcome.status === "refused") {
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         return retry("refused", why);
+      }
+      if (outcome.status === "done" || outcome.status === "killed") {
+        const { receipt } = outcome;
+        return finish({ ...outcome, receipt: { ...receipt, timings: { ...receipt.timings, queuedMs } } });
       }
       finish(outcome);
     }).pipe(Effect.ensuring(Effect.promise(async () => {
