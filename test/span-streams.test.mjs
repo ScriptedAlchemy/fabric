@@ -462,51 +462,70 @@ test("a detached producer's final output and seal reach the origin during close"
   assert.deepEqual(report.records.find(entry => entry.id === id).exit, { status: 0 });
 });
 
-for (const [finish, fd] of [["credit", 1], ["closed", 2], ["stub-done", 1]]) {
-  test(`a placed exit with outstanding output on fd ${fd} handles ${finish}`, async t => {
-    const id = randomUUID();
-    const sentExit = defer();
-    const { span, agents, capture } = await topology(t, undefined, { beforeInput(frames) {
-      if (frames.some(is("exit", id))) sentExit.resolve();
-    } });
-    const [alpha, beta] = agents.values();
-    const run = span.run(command);
-    const root = await take(alpha, "spawn");
-    await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "null-device" });
-    await take(beta, "spawn", id);
-    await beta.emit({ t: "out", id, fd: 1, data: Buffer.from("abc") },
-      { t: "out", id, fd: 2, data: Buffer.from("def") },
-      { t: "stats", id, ...usage }, { t: "exit", id, status: 0 });
-    await sentExit.promise;
+async function placedExitWithOutput(t, outcome) {
+  const id = randomUUID();
+  const exit = { t: "exit", id, ...outcome };
+  const sentExit = defer();
+  const { span, agents, capture } = await topology(t, undefined, { beforeInput(frames) {
+    if (frames.some(is("exit", id))) sentExit.resolve();
+  } });
+  const [alpha, beta] = agents.values();
+  const run = span.run(command);
+  const root = await take(alpha, "spawn");
+  await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "null-device" });
+  await take(beta, "spawn", id);
+  await beta.emit({ t: "out", id, fd: 1, data: Buffer.from("abc") },
+    { t: "out", id, fd: 2, data: Buffer.from("def") },
+    { t: "stats", id, ...usage }, exit);
+  await sentExit.promise;
 
-    async function checkExit(expected) {
-      await alpha.emit({ t: "out", id: root.id, fd: 1, data: Buffer.of(1) });
-      await take(alpha, "credit", root.id, 1);
-      assert.deepEqual(alpha.inbox.filter(is("exit", id)).map(frame => frame.status), expected);
-    }
-    await checkExit([]);
-    assert.deepEqual(alpha.inbox.find(is("stats", id)), { t: "stats", id, ...usage });
-    await alpha.emit({ t: "credit", id, fd, bytes: 2 }, { t: "credit", id, fd: 3 - fd, bytes: 3 });
-    await checkExit([]);
-    if (finish === "stub-done") {
-      await alpha.emit({ t: "stub-done", id });
-      await checkExit([]);
-    } else {
-      await alpha.emit(finish === "closed" ? { t: "closed", id, fd } : { t: "credit", id, fd, bytes: 1 });
-      await checkExit([0]);
-      await alpha.emit({ t: "stub-done", id });
-    }
+  async function checkExitAfterRoundTrip(expected) {
+    await alpha.emit({ t: "out", id: root.id, fd: 1, data: Buffer.of(1) });
+    await take(alpha, "credit", root.id, 1);
+    assert.deepEqual(alpha.inbox.filter(is("exit", id)), expected);
+  }
+  async function close(expectedCredit) {
     await alpha.emit({ t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
     assert.deepEqual((await run).exit, { status: 0 });
     const report = await span.close();
     assert.equal(report.error, undefined);
     assert.equal(capture.outbound.filter(is("retire", id)).length, 1);
-    if (finish === "closed") assert.ok(capture.outbound.some(is("closed", id, fd)));
     const [origin, target] = report.members.map(member => member.transfers.find(entry => entry.kind === "span-link"));
-    assert.equal(origin.sent.credit, finish === "credit" ? 6 : 5);
+    assert.equal(origin.sent.credit, expectedCredit);
     assert.deepEqual(target.received, origin.sent);
+  }
+  return { id, exit, alpha, capture, checkExitAfterRoundTrip, close };
+}
+
+for (const [finish, fd, outcome] of [
+  ["credit", 1, { status: 0 }],
+  ["credit", 2, { signal: 15 }],
+  ["closed", 2, { status: 7 }],
+  ["stub-done", 1, { signal: 9 }],
+]) {
+  test(`a placed ${"signal" in outcome ? "signal" : "status"} exit with outstanding output on fd ${fd} handles ${finish}`, async t => {
+    const { id, exit, alpha, capture, checkExitAfterRoundTrip, close } = await placedExitWithOutput(t, outcome);
+    await checkExitAfterRoundTrip([]);
+    assert.deepEqual(alpha.inbox.find(is("stats", id)), { t: "stats", id, ...usage });
+    await alpha.emit({ t: "credit", id, fd, bytes: 2 }, { t: "credit", id, fd: 3 - fd, bytes: 3 });
+    await checkExitAfterRoundTrip([]);
+    if (finish !== "stub-done") {
+      await alpha.emit(finish === "closed" ? { t: "closed", id, fd } : { t: "credit", id, fd, bytes: 1 });
+      await checkExitAfterRoundTrip([exit]);
+    }
+    await alpha.emit({ t: "stub-done", id });
+    await checkExitAfterRoundTrip(finish === "stub-done" ? [] : [exit]);
+    await close(finish === "credit" ? 6 : 5);
+    if (finish === "closed") assert.ok(capture.outbound.some(is("closed", id, fd)));
   });
 }
+
+test("a placed process loss reaches the stub with output still unacknowledged", async t => {
+  const { id, alpha, checkExitAfterRoundTrip, close } = await placedExitWithOutput(t, { error: "lost process" });
+  await checkExitAfterRoundTrip([{ t: "exit", id, signal: 9, lost: true }]);
+  await alpha.emit({ t: "stub-done", id });
+  await close(0);
+});
 
 test("a failed direct link close is reported even after the root exits", async t => {
   const { span } = await topology(t, async call => {

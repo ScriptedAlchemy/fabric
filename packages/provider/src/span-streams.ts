@@ -114,7 +114,7 @@ type Route = {
   stubDone?: true;
   sealed?: true;
   terminal?: true;
-  pendingExit?: Extract<SpanAgentFrame, { t: "exit"; status: number }>;
+  pendingExit?: Extract<SpanAgentFrame, { t: "exit" }>;
   killed?: true;
   wrote?: true;
   stats?: Extract<SpanAgentFrame, { t: "stats" }>;
@@ -465,7 +465,7 @@ class SpanStreams {
         if (!placed.stubDone) {
           if (frame.t === "exit" && "error" in frame && placed.killed) {
             this.#guest.push({ t: "exit", id: frame.id, signal: 9, lost: true });
-          } else if (frame.t === "exit" && "status" in frame && hasUncreditedOutput(placed)) {
+          } else if (frame.t === "exit" && !("error" in frame) && hasUncreditedOutput(placed)) {
             placed.pendingExit = frame;
           } else this.#guest.push(frame);
         }
