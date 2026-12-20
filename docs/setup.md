@@ -72,7 +72,9 @@ fabric run --on beta --no-project uname -sm
 
 The `--name beta` flag sets the provider name used by `--on beta`.
 
-`fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. Both hosts must be able to reach each other's advertised address and port. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
+`fabric init` starts the seed as a per-user systemd service on Linux or a launch agent on macOS. Repeat it to check the running seed. The provider listens on all IPv4 interfaces by default, prefers the LAN over a VPN or container bridge and remembers the selected port. A running provider checks for address changes every 15 seconds and registers changes with the seed. If the seed moves, Fabric looks it up on the LAN and at its known IPv4 addresses. Both hosts still need a working network route. When both machines run Tailscale, Fabric can use their Tailscale addresses automatically.
+
+Discovery uses UDP port 47691. Fabric checks the enrolled TLS key before it sends a credential. Another service on the same machine cannot take over the enrollment. Use `--no-announce` with `fabric up` or `fabric join` to disable discovery replies. If you need a specific interface or firewall port, pass, for example, `--listen 192.168.1.20:47401` on first setup, using an address assigned to that machine. A loopback address works only on the same machine.
 
 If the SSH target needs Fabric, `add` verifies the signed preview for the seed’s commit and sends the tarballs over SSH. For an offline install, keep the original release directory accessible, set `FABRIC_RELEASE_DIR` or pass `fabric add beta --release /path/to/release`. Fabric trusts locally supplied tarballs. A remote install uses the peer's default private prefix. To use an existing installation elsewhere, put `fabric` on the remote account's noninteractive PATH.
 
@@ -95,7 +97,9 @@ The update replaces the installation in one step and removes the old files. It p
 
 ### Update every provider
 
-On the seed, update the enrolled providers one at a time:
+If your installed version predates `fabric fleet update`, upgrade the fleet together. Let active jobs finish, stop submitting new work and install the same signed preview on every host. Restart the seed first, then the other providers. Keep each provider’s existing Fabric home. Check that `fabric status --json` lists the same provider IDs before resuming work. Mixing membership protocol versions can cause an `Invalid membership field name` error.
+
+Once every service supports fleet updates, run either command on the seed.
 
 ```sh
 fabric fleet update "$COMMIT"

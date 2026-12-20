@@ -501,7 +501,11 @@ test("a fresh machine advertises its stable identity until enrollment or cancell
   const advertised = [], first = Promise.withResolvers(), second = Promise.withResolvers();
   let stopped = 0;
   const deps = { home, layout, address: async () => "192.0.2.23",
-    announce: async (peer, network) => { assert.equal(network, "192.0.2.23"); advertised.push(peer); return () => { stopped++; }; },
+    announce: async (peer, network) => {
+      assert.equal(network, "192.0.2.23");
+      advertised.push(peer);
+      return { multicast: advertised.length === 1, close() { stopped++; } };
+    },
     print: line => first.resolve(line) };
   const abort = new AbortController();
   const firstRun = availableForPairing(abort.signal, deps);
@@ -512,7 +516,7 @@ test("a fresh machine advertises its stable identity until enrollment or cancell
   await assert.rejects(firstRun, /abort|stop/i);
   assert.equal(stopped, 1);
   const next = availableForPairing(signal, { ...deps, print: line => second.resolve(line) });
-  await second.promise;
+  assert.match(await second.promise, /fabric add 192\.0\.2\.23/);
   await writeFile(join(home, "membership.json"), JSON.stringify({ schema: 1, ...online(peer).enrollment }), { mode: 0o600 });
   await next;
   assert.deepEqual(advertised, Array(2).fill({ id, url: "https://192.0.2.23" }));

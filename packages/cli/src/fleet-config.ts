@@ -4,7 +4,7 @@ import { isIPv4 } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { decodeJsonText } from "@fabric/contract";
-import { membershipProviderId } from "@fabric/contract/membership";
+import { maxProviderLinks, membershipProviderId } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
 import { field, isRecord } from "@fabric/contract/wire";
@@ -54,9 +54,12 @@ export async function fleetSources(home: string): Promise<FleetSource[]> {
   return process.env.FABRIC_HOME ? [{ home }] : (await fleetConfig(home)).sources;
 }
 
+export function isTailAddress(ip: unknown): ip is string {
+  return typeof ip === "string" && isIPv4(ip) && /^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(ip);
+}
+
 function tailAddress(ips: unknown) {
-  return Array.isArray(ips) ? ips.find((ip): ip is string => typeof ip === "string" &&
-    isIPv4(ip) && /^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(ip)) : undefined;
+  return Array.isArray(ips) ? ips.find(isTailAddress) : undefined;
 }
 
 export function tailInventory(status: unknown) {
@@ -89,8 +92,8 @@ export async function tailscale() {
 }
 
 export function routeLinks(local: readonly LinkInterface[], names: ReadonlyMap<string, string>, inventory?: ReturnType<typeof tailInventory>) {
-  // Tailscale installs host routes. Only explicitly associated members get a link on this virtual network.
-  const links = inventory ? [...local, { address: inventory.self, prefix: 10, mbps: null }] : local;
+  const links = inventory && !local.some(link => link.address === inventory.self && link.prefix === 10)
+    ? [...local, { address: inventory.self, prefix: 10, mbps: null }] : local;
   function route<T extends ProviderAddress>(peer: T): T {
     const ip = inventory?.addresses.get(names.get(peer.id) ?? "");
     if (!ip) return peer;
@@ -98,7 +101,7 @@ export function routeLinks(local: readonly LinkInterface[], names: ReadonlyMap<s
     endpoint.hostname = ip;
     const url = endpoint.origin;
     if (url === peer.url || peer.links?.some(link => link.url === url)) return peer;
-    return { ...peer, links: [...(peer.links ?? []), { url, prefix: 10, mbps: null }] };
+    return { ...peer, links: [...(peer.links ?? []).slice(0, maxProviderLinks - 1), { url, prefix: 10, mbps: null }] };
   }
   return { links, route };
 }

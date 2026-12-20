@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
 import { padding, tarEntry, zeros } from "../src/group-root.ts";
-import { rootArchiveArchitecture } from "../src/root-architecture.ts";
+import { readLocalRoot, rootArchiveArchitecture } from "../src/root-architecture.ts";
 import { hostArchitecture } from "../src/run.ts";
 
 const owner = { uid: 0, gid: 0 };
@@ -56,4 +56,36 @@ test("a root archive's first executable ELF names its platform", async t => {
   assert.match(local.stderr, /A local native VM runs linux\/.* Use --preset fleet/);
   assert.equal(plan("--preset", "fleet", "--root", arm).status, 0);
   assert.equal(plan("--preset", "fleet", "--root", none, "--platform", "linux/amd64").status, 0);
+});
+
+test("local root inspection returns the size for placement and the digest for staging", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "fabric-root-read-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "root.tar");
+  const data = archive([["bin/sh", 0o755, elf(183)]]);
+  await writeFile(file, data);
+  const deadline = performance.now() + 60_000;
+  assert.deepEqual(await readLocalRoot(file, deadline, t.signal), { architecture: "arm64", bytes: data.length });
+  const root = await readLocalRoot(file, deadline, t.signal, join(dir, "digests"));
+  assert.equal(root.archiveBytes, data.length);
+  assert.match(root.sha256, /^[0-9a-f]{64}$/);
+  await assert.rejects(readLocalRoot(file, performance.now(), t.signal), /deadline elapsed reading local --root.*No guest/);
+  const stop = new AbortController();
+  const reading = readLocalRoot(file, deadline, stop.signal);
+  stop.abort(new Error("stop before submission"));
+  await assert.rejects(reading, /stop before submission/);
+});
+
+test("a stalled root reader cannot keep the CLI alive past the admission deadline", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "fabric-root-blocked-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const stall = join(dir, "stall.cjs");
+  await writeFile(stall, 'if (process.send) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); }');
+  const result = spawnSync(process.execPath, [mainModule, "run", "--dry-run", "--no-project", "--preset", "fleet",
+    "--deadline", "250ms", "--root", "input.tar", "--", "true"], {
+    cwd: dir, encoding: "utf8", timeout: 30_000, env: { ...process.env, NODE_OPTIONS: `--require="${stall}"`, FABRIC_HOME: join(dir, "state") },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /deadline elapsed reading local --root input.tar.*No guest was submitted/);
 });

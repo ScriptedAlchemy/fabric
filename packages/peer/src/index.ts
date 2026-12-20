@@ -163,7 +163,7 @@ type Dial = { opening: Promise<PeerSession>; inbound: PromiseWithResolvers<PeerS
 export class PeerSessions {
   readonly #incarnation = token();
   readonly #key: IdentityKey;
-  readonly #links: readonly LinkInterface[];
+  #links: readonly LinkInterface[];
   readonly #handle: PeerHandler;
   readonly #native: NativePeer | undefined;
   readonly #laneMemory: LaneMemory | undefined;
@@ -192,6 +192,10 @@ export class PeerSessions {
     this.#probe = options.probe;
     this.#provider = options.provider;
     this.#keepaliveMs = options.keepaliveMs;
+  }
+
+  updateLocalLinks(links: readonly LinkInterface[]) {
+    this.#links = links;
   }
 
   #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean, native?: PeerEngine, fallback?: string): PeerSession {
@@ -234,8 +238,8 @@ export class PeerSessions {
     return session;
   }
 
-  async #connect(peer: ProviderAddress, inbound: Promise<PeerSession>) {
-    const routes = await selectTransports(this.#links, peer, { ...(!this.#native && { kind: "tcp" }),
+  async #connect(peer: ProviderAddress, inbound: Promise<PeerSession>, links = this.#links) {
+    const routes = await selectTransports(links, peer, { ...(!this.#native && { kind: "tcp" }),
       ...(this.#probe && { probe: this.#probe }) });
     const lifetime = this.#lifetime.signal;
     let failure: unknown;
@@ -265,7 +269,7 @@ export class PeerSessions {
         if (error instanceof SessionRefusal) throw error;
         failure = error;
         if (candidate.kind === "rocev2") fallback ??= `${candidate.local} to ${candidate.remote}: ${error instanceof Error ? error.message : String(error)}`;
-        invalidateTransportSelection(this.#links, peer, candidate.kind);
+        invalidateTransportSelection(links, peer, candidate.kind);
       }
     }
     throw failure ?? new Error("No pinned peer route");

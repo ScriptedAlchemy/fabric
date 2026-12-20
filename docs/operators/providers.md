@@ -44,7 +44,7 @@ beta  ready  SHA256:76f8…b663  wasm,native-vm
   Alternate RoCEv2 10.203.11.2 to 10.203.11.1 on roceP2p1s0f1 with 0.046 ms RTT and 0.088 ms a frame at 200000 Mb/s
 ```
 
-Wait for `ready` on both rows before you submit work. The `Selects` line shows the link Fabric picked. The block leaves out the `Offers` lines and three `Alternate TCP` lines. On a routed network, give the seed a fixed address before you issue invites, such as `--listen 192.0.2.10:47401`. Create a fresh invite for each provider. [Enrollment, restarts and routed networks](../../demos/fabric/MEMBERSHIP.md)
+Wait for `ready` on both rows before you submit work. The `Selects` line shows the link Fabric picked. The block leaves out the `Offers` lines and three `Alternate TCP` lines. This example disables discovery replies. If the seed must be reachable through a fixed firewall rule, set its endpoint before issuing invites, for example `--listen 192.0.2.10:47401`. Create a fresh invite for each provider. [Enrollment, restarts and routed networks](../../demos/fabric/MEMBERSHIP.md)
 
 ## Limit what a provider admits
 

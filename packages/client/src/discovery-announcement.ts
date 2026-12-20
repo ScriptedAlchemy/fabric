@@ -14,17 +14,19 @@ export async function announceProvider(address: ProviderAddress, network?: strin
   try {
     socket.bind(port);
     await once(socket, "listening");
-    socket.addMembership(group, network);
   } catch (error) {
     socket.close();
     throw error;
   }
   socket.on("error", () => {});
+  let multicast = true;
+  try { socket.addMembership(group, network); }
+  catch { multicast = false; }
   const reply = Buffer.from(JSON.stringify({ id: address.id, url: address.url }));
   socket.on("message", (message, from) => {
     if (message.equals(request)) socket.send(reply, from.port, from.address, () => {});
   });
-  return () => socket.close();
+  return { multicast, close: () => socket.close() };
 }
 
 export async function browseProviders(network?: string, peers?: ReadonlySet<string>) {

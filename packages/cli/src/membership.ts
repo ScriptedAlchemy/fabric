@@ -56,7 +56,8 @@ import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { quietState } from "./quiet.ts";
 import { providerUpdates } from "./provider-update.ts";
-import { discoverMembership, localControl, locator } from "./enrollment.ts";
+import { enrollmentRoutes, isTailAddress, tailscale } from "./fleet-config.ts";
+import { discoverMembership, localControl, locateSeed } from "./enrollment.ts";
 import { publicationIdHeader, validPublicationId } from "./share.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
@@ -108,6 +109,46 @@ export async function listenAddress(
 
 const virtualInterface = /^(utun|tun|tap|wg|tailscale|zt|ppp|ipsec|gif|stf|awdl|llw|anpi|docker|br-|veth|virbr|vmnet|vboxnet|bridge|cni|flannel|podman)/;
 const privateLan = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+
+type Listener = Awaited<ReturnType<typeof listenAddress>>;
+
+export function providerNetwork(listen: string, interfaces = networkInterfaces, inventory = tailscale) {
+  let verified: string | undefined;
+  return async (): Promise<Listener> => {
+    const available = interfaces();
+    const listener = await listenAddress(listen, available);
+    if (listener.host !== "0.0.0.0") return listener;
+    const candidates = Object.values(available).flatMap(entries => entries?.map(entry => entry.address) ?? [])
+      .filter(isTailAddress);
+    if (verified && !candidates.includes(verified)) verified = undefined;
+    if (!verified && candidates.length) {
+      const self = (await inventory())?.self;
+      if (self && candidates.includes(self)) verified = self;
+    }
+    if (!verified) return listener;
+    const links = listener.links.filter(link => link.address !== verified).slice(0, maxProviderLinks - 1);
+    return { ...listener, links: [...links, { address: verified, prefix: 10, mbps: null }] };
+  };
+}
+
+export function refreshProviderAddress(current: Listener, read: () => Promise<Listener>,
+  publish: (next: Listener) => Promise<void>, signal: AbortSignal) {
+  let registered: Listener | undefined = current;
+  let refreshing = false;
+  return async () => {
+    if (refreshing || signal.aborted) return;
+    refreshing = true;
+    try {
+      const next = await read();
+      if (signal.aborted || JSON.stringify(registered) === JSON.stringify(next)) return;
+      registered = undefined;
+      await publish(next);
+      registered = next;
+    } finally {
+      refreshing = false;
+    }
+  };
+}
 
 const onLoopback = (url: string) => new URL(url).hostname === "127.0.0.1";
 async function storedEnrollment(path: string) {
@@ -206,7 +247,9 @@ async function launch({ command, args, home }: Launch) {
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
   const concurrency = Math.min(cpus, maxJobs ?? cpus);
-  const { host, port, advertise, links } = await listenAddress(values.listen ?? "0.0.0.0:0");
+  const readNetwork = providerNetwork(values.listen ?? "0.0.0.0:0");
+  const listener = await readNetwork();
+  const { host, port, advertise, links } = listener;
   const identity = await providerIdentity(home);
   const { id } = identity;
   const statePath = join(home, savedState.enrollment.file);
@@ -245,7 +288,7 @@ async function launch({ command, args, home }: Launch) {
     try {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
       if (request.method === "GET" && request.url === "/") {
-        const seed = client?.seedAddress() ?? enrollment.seed;
+        const seed = client?.seedAddress() ?? address;
         membershipResponse(response, 200, { self: address, enrollment: schema({ ...enrollment, seed }) });
       } else if (request.method === "GET" && request.url === "/version") {
         membershipResponse(response, 200, { version, pid: process.pid });
@@ -333,10 +376,11 @@ async function launch({ command, args, home }: Launch) {
       signal: stop.signal,
     });
     const active = new Map(helper?.interfaces.map(link => [link.address, link.roce]));
-    localLinks = links.map(link => {
+    const withRdma = (links: Listener["links"]) => links.map(link => {
       const roce = active.get(link.address);
       return roce ? { ...link, roce } : link;
     });
+    localLinks = withRdma(links);
     const interfaces = helper?.interfaces.filter(link => localLinks.some(local => local.address === link.address));
     if (helper && interfaces?.length) {
       rdma = { helper: { ...helper, interfaces }, floorMiB: memoryFloorMiB ?? defaultMemoryFloorMiB() };
@@ -508,7 +552,6 @@ async function launch({ command, args, home }: Launch) {
     });
     server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });
     if (stop.signal.aborted) return 0;
-    // Members pin the seed's address, so a provider asked for any port keeps the one it had across restarts.
     const portPath = join(home, "port");
     const remembered = port === 0 ? await rememberedPort(portPath) : undefined;
     await listenTcp(server, host, remembered ?? port, remembered !== undefined);
@@ -518,15 +561,25 @@ async function launch({ command, args, home }: Launch) {
       await privateWrite(portPath, `${bound.port}\n`);
     }
     const origin = (ip: string) => membershipOrigin(new URL(`https://${ip}:${bound.port}`).origin);
-    address = { id, url: origin(advertise), ...(localLinks.length && { links: localLinks.map(({ address, ...link }) => {
-      const roceProbe = probes?.get(address);
-      return { ...link, url: origin(address), ...(roceProbe && { roceProbe }) };
-    }) }) };
-    const locate = locator(advertise);
-    if (!values["no-announce"]) {
-      try { stopAnnouncing = await announceProvider(address, advertise); }
-      catch { process.stderr.write("fabric: Local announcement unavailable. The pinned seed address still works.\n"); }
+    const location = (ip: string): ProviderAddress => ({ id, url: origin(ip),
+      ...(localLinks.length && { links: localLinks.map(({ address, ...link }) => {
+        const roceProbe = probes?.get(address);
+        return { ...link, url: origin(address), ...(roceProbe && { roceProbe }) };
+      }) }),
+    });
+    async function announce(ip: string) {
+      if (values["no-announce"]) return;
+      stopAnnouncing?.();
+      stopAnnouncing = undefined;
+      try {
+        const { close, multicast } = await announceProvider(address, ip);
+        if (stop.signal.aborted) { close(); return; }
+        stopAnnouncing = close;
+        if (!multicast) process.stderr.write(`fabric: Multicast unavailable on ${ip}. Direct discovery still works.\n`);
+      } catch { process.stderr.write("fabric: Discovery unavailable. Clients can still use a reachable enrolled address.\n"); }
     }
+    address = location(advertise);
+    await announce(advertise);
     if (authority) {
       enrollment = { fabricName: authority.fabricName, seed: address, access: authority.self };
     } else {
@@ -535,20 +588,35 @@ async function launch({ command, args, home }: Launch) {
         try { joined = await redeemInvite(invite, invite.seed, address, name, identity); }
         catch (error) {
           if (error instanceof MembershipHttpError || error instanceof PinnedRequestDispatched) throw error;
-          const found = await locator(onLoopback(invite.seed.url) ? "127.0.0.1" : advertise)(invite.seed);
+          const found = await locateSeed(invite.seed, onLoopback(invite.seed.url) ? "127.0.0.1" : advertise);
           if (found.url === invite.seed.url) throw error;
           joined = await redeemInvite(invite, found, address, name, identity);
         }
         await privateWrite(statePath, JSON.stringify(schema(joined)));
       }
       if (!joined || joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
-      const { enrollmentRoutes } = await import("./fleet-config.ts");
       const routes = await enrollmentRoutes(home, localLinks);
-      client = membershipClient(joined, locate, identity, routes.links, routes.route);
+      client = membershipClient(joined, seed => locateSeed(seed, new URL(address.url).hostname), identity, routes.links, routes.route);
       if (!invite) await client.register(address.url, address.links);
       await client.providers().catch(() => {});
       enrollment = joined;
     }
+    const refreshAddress = refreshProviderAddress(listener, readNetwork, async next => {
+      localLinks = withRdma(next.links);
+      sessions.updateLocalLinks(localLinks);
+      const previous = address;
+      address = location(next.advertise);
+      if (address.url !== previous.url || !stopAnnouncing) await announce(next.advertise);
+      if (client && !stop.signal.aborted) {
+        client.updateRoutes(await enrollmentRoutes(home, localLinks));
+        await client.register(address.url, address.links, stop.signal);
+      }
+    }, stop.signal);
+    using networkInterval = host === "0.0.0.0" ? setInterval(() => {
+      void refreshAddress().catch(error => {
+        if (!stop.signal.aborted) console.error("fabric: Cannot refresh provider address. Will retry.", error.message);
+      });
+    }, 15_000).unref() : undefined;
     const applicationModule = values["application-host"];
     if (applicationModule && !stop.signal.aborted) {
       const module: unknown = await import(/* webpackIgnore: true */ pathToFileURL(resolve(applicationModule)).href);
