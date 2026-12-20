@@ -529,7 +529,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const { outcome } = job;
   if (outcome.status === "done") tracking.exited(outcome.exitCode);
   const problem = outcome.status === "unknown" || outcome.status === "lost"
-    ? `${describe(job)} Check for side effects before retrying.` : describe(job);
+    ? `${describe(job)}${job.provider ? ` · ${job.provider.name}` : ""}. Check for side effects before retrying.` : describe(job);
   const refusals = refusalSummary(outcome.status === "queued" ? [...job.refusals, ...outcome.reason] : job.refusals);
   tracking.update({
     ...(refusals.length && { refusals }),
