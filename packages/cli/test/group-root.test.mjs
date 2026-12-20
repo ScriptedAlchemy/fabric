@@ -142,6 +142,8 @@ test("groups refuse special files and detect edits to workspace files that were 
 
   const input = join(source, "a-input");
   await writeFile(input, "before");
+  const old = new Date("2019-01-01T00:00:00Z");
+  await utimes(input, old, old);
   await symlink("a-input", join(source, "z-link"));
   const original = fs.readlink;
   t.mock.method(fs, "readlink", async (path, ...args) => {

@@ -106,7 +106,7 @@ jobs:
     needs: mac-helper
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.mac-helper.outputs.kernel || 'ubuntu-26.04-arm' }}
-    timeout-minutes: 360
+    timeout-minutes: ${{ startsWith(needs.mac-helper.outputs.kernel, 'fabric-jit-') && 35 || 360 }}
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -216,6 +216,8 @@ jobs:
       - run: npm run build
       - run: npm test
       - if: matrix.arch == 'x64'
+        env:
+          FABRIC_HOME: ${{ runner.temp }}/fabric-home
         run: npm run test:demos
 
   mac-helper:

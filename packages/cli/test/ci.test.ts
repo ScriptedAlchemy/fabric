@@ -28,7 +28,7 @@ jobs:
       - run: touch must-not-exist
   linux-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 36
     permissions: { id-token: write }
     steps:
       - uses: ./.github/actions/setup-bazel
@@ -52,7 +52,7 @@ jobs:
   assert.equal(existsSync(join(cwd, "must-not-exist")), false);
   const all = doctor(".github/workflows/ci.yml");
   assert.equal(all.status, 1, all.stderr);
-  assert.match(all.stdout, /240 min.*35 min.*59 min.*15 min/);
+  assert.match(all.stdout, /timeout 36 min\. Set a limit of 1 to 35 min \(59 min guest including up to 5 min idle\)/);
   assert.match(all.stdout, /360 min/);
   assert.match(all.stdout, /Tailscale.*OIDC/);
   assert.doesNotMatch(all.stdout + all.stderr, /hidden-value/);

@@ -6,9 +6,8 @@ import { projectFile } from "./project-profile.ts";
 import { UsageError } from "./usage.ts";
 
 const guestMinutes = 59;
-const idleMinutes = 15;
-const startupAndTeardownMinutes = 9;
-const jobMinutes = guestMinutes - idleMinutes - startupAndTeardownMinutes;
+const idleMinutes = 5;
+const jobMinutes = 35;
 
 function workflowJobs(source: string) {
   const document = parseDocument(source, { prettyErrors: false, logLevel: "silent" });
