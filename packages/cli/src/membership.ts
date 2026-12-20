@@ -132,16 +132,50 @@ export function providerNetwork(listen: string, interfaces = networkInterfaces, 
   };
 }
 
+export function providerAnnouncements(signal: AbortSignal,
+  open: (address: ProviderAddress, ip: string) => Promise<{ multicast: boolean; close(): void }> = announceProvider) {
+  let url: string | undefined;
+  let socket: Awaited<ReturnType<typeof open>> | undefined;
+  signal.addEventListener("abort", () => socket?.close(), { once: true });
+  return {
+    get pending() { return !socket?.multicast; },
+    async announce(address: ProviderAddress, ip: string) {
+      if (signal.aborted) return;
+      const changed = url !== address.url;
+      if (changed) {
+        socket?.close();
+        socket = undefined;
+        url = address.url;
+      }
+      if (socket?.multicast) return;
+      try {
+        const next = await open(address, ip);
+        // Retain a working direct socket until multicast recovers.
+        if (signal.aborted || (socket && !next.multicast)) { next.close(); return; }
+        socket?.close();
+        socket = next;
+        if (!next.multicast) process.stderr.write(`fabric: Multicast unavailable on ${ip}. Direct discovery still works.\n`);
+      } catch {
+        if (changed) process.stderr.write("fabric: Discovery unavailable. Clients can still use a reachable enrolled address.\n");
+      }
+    },
+  };
+}
+
 export function refreshProviderAddress(current: Listener, read: () => Promise<Listener>,
-  publish: (next: Listener) => Promise<void>, signal: AbortSignal) {
+  publish: (next: Listener) => Promise<void>, signal: AbortSignal, retryAnnouncement?: (ip: string) => Promise<void>) {
   let registered: Listener | undefined = current;
   let refreshing = false;
   return async () => {
     if (refreshing || signal.aborted) return;
     refreshing = true;
     try {
-      const next = await read();
-      if (signal.aborted || JSON.stringify(registered) === JSON.stringify(next)) return;
+      const next = current.host === "0.0.0.0" ? await read() : current;
+      if (signal.aborted) return;
+      if (JSON.stringify(registered) === JSON.stringify(next)) {
+        await retryAnnouncement?.(next.advertise);
+        return;
+      }
       registered = undefined;
       await publish(next);
       registered = next;
@@ -324,9 +358,7 @@ async function launch({ command, args, home }: Launch) {
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
-  let stopAnnouncing: (() => void) | undefined;
   const close = async () => {
-    stopAnnouncing?.();
     server?.cancelJobs();
     application = undefined;
     try { await applicationHost?.dispose(); }
@@ -569,17 +601,8 @@ async function launch({ command, args, home }: Launch) {
         return { ...link, url: origin(address), ...(roceProbe && { roceProbe }) };
       }) }),
     });
-    async function announce(ip: string) {
-      if (values["no-announce"]) return;
-      stopAnnouncing?.();
-      stopAnnouncing = undefined;
-      try {
-        const { close, multicast } = await announceProvider(address, ip);
-        if (stop.signal.aborted) { close(); return; }
-        stopAnnouncing = close;
-        if (!multicast) process.stderr.write(`fabric: Multicast unavailable on ${ip}. Direct discovery still works.\n`);
-      } catch { process.stderr.write("fabric: Discovery unavailable. Clients can still use a reachable enrolled address.\n"); }
-    }
+    const announcements = values["no-announce"] ? undefined : providerAnnouncements(stop.signal);
+    const announce = async (ip: string) => announcements?.announce(address, ip);
     address = location(advertise);
     await announce(advertise);
     if (authority) {
@@ -606,16 +629,17 @@ async function launch({ command, args, home }: Launch) {
     const refreshAddress = refreshProviderAddress(listener, readNetwork, async next => {
       localLinks = withRdma(next.links);
       sessions.updateLocalLinks(localLinks);
-      const previous = address;
       address = location(next.advertise);
-      if (address.url !== previous.url || !stopAnnouncing) await announce(next.advertise);
+      await announce(next.advertise);
       if (client && !stop.signal.aborted) {
         client.updateRoutes(await enrollmentRoutes(home, localLinks));
         await client.register(address.url, address.links, stop.signal);
       }
-    }, stop.signal);
-    using networkInterval = host === "0.0.0.0" ? setInterval(() => {
-      void refreshAddress().catch(error => {
+    }, stop.signal, announce);
+    using networkInterval = host === "0.0.0.0" || announcements?.pending ? setInterval(() => {
+      void refreshAddress().then(() => {
+        if (host !== "0.0.0.0" && !announcements?.pending) clearInterval(networkInterval);
+      }).catch(error => {
         if (!stop.signal.aborted) console.error("fabric: Cannot refresh provider address. Will retry.", error.message);
       });
     }, 15_000).unref() : undefined;

@@ -81,6 +81,7 @@ async function call(sessions: PeerSessions, target: ProviderAddress, request: Pr
 /** Starts the update and follows it to a terminal phase, across the provider's restart. Cancels it when `signal` aborts. */
 async function updateProvider(sessions: PeerSessions, target: ProviderAddress, name: string, commit: string, drainMs: number,
   signal: AbortSignal): Promise<Result> {
+  if (signal.aborted) return { name, phase: "skipped", why: "The update was cancelled before it started." };
   const id = randomUUID();
   const until = Date.now() + drainMs + settleMs;
   let state: ProviderUpdateState | undefined;
@@ -91,7 +92,6 @@ async function updateProvider(sessions: PeerSessions, target: ProviderAddress, n
   };
   // A start whose reply was lost is retried with the same ID, which the provider answers with the update it accepted.
   for (let request: ProviderUpdateRequest = { kind: "start", id, commit, drainMs }; ;) {
-    if (signal.aborted && state === undefined) return { name, phase: "skipped", why: "The update was cancelled before it started." };
     if (signal.aborted && request.kind !== "cancel") request = { kind: "cancel", id };
     try {
       const reply = await call(sessions, target, request, AbortSignal.any([AbortSignal.timeout(10_000),
@@ -111,6 +111,7 @@ async function updateProvider(sessions: PeerSessions, target: ProviderAddress, n
       lastError = error instanceof Error ? error.message : String(error);
       if (request.kind === "cancel" && state === undefined) return { name, phase: "unknown", why: lastError };
     }
+    if (signal.aborted && request.kind !== "cancel") continue;
     if (Date.now() >= until) return { name, phase: state?.phase ?? "unknown", why: `No result before the deadline. ${lastError}`.trim() };
     await delay(pollMs, undefined, request.kind === "cancel" ? {} : { signal }).catch(() => {});
   }

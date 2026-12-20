@@ -2,8 +2,10 @@ import type { Writable } from "node:stream";
 
 const gone = new WeakSet<Writable>();
 
-function brokenPipe(error: unknown) {
-  return error instanceof Error && "code" in error && error.code === "EPIPE";
+function brokenPipe(stream: Writable, error: unknown) {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  // macOS can report ENOTCONN when a reader closes a child process's stdio pipe mid-write.
+  return error.code === "EPIPE" || (error.code === "ENOTCONN" && (stream === process.stdout || stream === process.stderr));
 }
 
 /** Whether the process reading this stream has exited, as `head` does in `fabric doctor | head -1`. */
@@ -11,12 +13,12 @@ export function readerClosed(stream: Writable) {
   return gone.has(stream);
 }
 
-/** Drop later writes to stdout or stderr once their reader has exited, instead of failing on EPIPE. */
+/** Drop later writes to stdout or stderr once their reader has exited. */
 export function quietBrokenPipes() {
   for (const stream of [process.stdout, process.stderr]) {
     stream.on("error", error => {
-      // After EPIPE the stream is destroyed, and each later write reports that instead.
-      if (brokenPipe(error) || gone.has(stream)) gone.add(stream);
+      // After a broken pipe the stream is destroyed, and each later write reports that instead.
+      if (brokenPipe(stream, error) || gone.has(stream)) gone.add(stream);
       // Without another listener, any other error stays fatal as it is by default.
       else if (stream.listenerCount("error") === 1) throw error;
     });
@@ -32,7 +34,7 @@ export async function writeOutput(stream: Writable, chunk: Uint8Array, signal: A
     const aborted = () => finish(signal.reason);
     const drained = () => finish();
     const failed = (error: Error) => {
-      if (!brokenPipe(error)) return finish(error);
+      if (!brokenPipe(stream, error)) return finish(error);
       gone.add(stream);
       finish();
     };

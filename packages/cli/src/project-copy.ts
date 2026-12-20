@@ -246,7 +246,7 @@ copy_ranges() {
   pids= failed=
   for i in 0 1 2 3 4 5 6 7; do
     [ $((i * part * block)) -lt "$size" ] || break
-    dd if="$source" of="$archive" bs=$block skip=$((i * part)) seek=$((i * part)) count=$part conv=notrunc 2>/dev/null &
+    dd if="$source" of="$archive" bs=$block iflag=fullblock skip=$((i * part)) seek=$((i * part)) count=$part conv=notrunc 2>/dev/null &
     pids="$pids $!"
   done
   for pid in $pids; do wait "$pid" || failed=1; done

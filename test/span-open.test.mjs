@@ -277,7 +277,7 @@ test("a span's export and scratch directory go once its member jobs settle, with
       return { outcome: { status: "killed", signal: 9 } };
     } };
     const span = await openFleetSpan(scripted, { agent: new Uint8Array(1), wasmOnly: new Set() }, providers, providers[0].id,
-      { size: { cpus: 1, memoryMiB: 256 } }, { home: fleet.home, mounts: [], deadlineMs: 60_000, backend: undefined }, { signal: outer.signal });
+      { size: { cpus: 1, memoryMiB: 256 } }, { home: fleet.home, mounts: [], deadlineAt: performance.now() + 60_000, backend: undefined }, { signal: outer.signal });
     const ready = span.ready();
     const staging = join(fleet.home, "staging", "span");
     const [scratch] = await readdir(staging);

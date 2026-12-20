@@ -8,6 +8,27 @@ const a = membershipProviderId(`SHA256:${"a".repeat(64)}`);
 const b = membershipProviderId(`SHA256:${"b".repeat(64)}`);
 const second = 1_000_000_000n;
 
+for (const event of ["caller abort", "manager close"]) {
+  test(`a ${event} after membership lookup prevents lease installation`, async () => {
+    const members = Promise.withResolvers<ReadonlySet<typeof a>>();
+    const manager = new MembershipLeases(() => members.promise, () => 0n);
+    const caller = new AbortController();
+    const updates: bigint[] = [];
+    try {
+      const pending = manager.bind(a, caller.signal, deadline => updates.push(deadline));
+      members.resolve(new Set([a]));
+      // The lookup resumes first and queues bind's continuation behind this await.
+      await members.promise;
+      if (event === "caller abort") caller.abort();
+      else manager.close();
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.deepEqual(updates, []);
+    } finally {
+      manager.close();
+    }
+  });
+}
+
 test("membership leases expire from request start and discard late replies", async () => {
   let now = 1n;
   let members: Promise<ReadonlySet<typeof a>> = Promise.resolve(new Set([a]));

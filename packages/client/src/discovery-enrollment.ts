@@ -28,7 +28,7 @@ request = pinnedRequest) {
 export function membershipClient(enrollment: Enrollment, locate: (seed: ProviderAddress) => Promise<ProviderAddress>, key?: IdentityKey, localLinks?: readonly LinkInterface[],
   route: <T extends ProviderAddress>(address: T) => T = address => address) {
   let seed = route(enrollment.seed);
-  let search: Promise<ProviderAddress> | undefined;
+  const searches = new WeakMap<ProviderAddress, Promise<ProviderAddress>>();
   const credential = enrollment.access.credential;
   type SeedConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
   let reads: { target: ProviderAddress; opening: Promise<SeedConnection>; connection?: SeedConnection } | undefined;
@@ -61,7 +61,12 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
 
   async function rediscover(target: ProviderAddress) {
     if (target.url !== seed.url) return seed;
-    search ??= locate(target).finally(() => { search = undefined; });
+    // A lookup depends on the failed address and its links. Another request may already have moved the seed.
+    let search = searches.get(target);
+    if (!search) {
+      search = locate(target).finally(() => searches.delete(target));
+      searches.set(target, search);
+    }
     return route(await search);
   }
 
@@ -79,7 +84,8 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
       signal?.throwIfAborted();
       if (next.id !== target.id || next.url === target.url) throw error;
       const result = await call(next, path, decode, options, request);
-      if (seed === target) seed = next;
+      // A providers reply supplies the full address, including links, after identity validation.
+      if (path !== "providers" && seed === target) seed = next;
       return result;
     }
   }
@@ -92,10 +98,11 @@ export function membershipClient(enrollment: Enrollment, locate: (seed: Provider
     },
     /** Every enrolled provider, the seed first, each with the name it enrolled under. */
     async providers(signal?: AbortSignal): Promise<EnrolledProvider[]> {
+      const target = seed;
       const snapshot = await send("providers", membershipWire.snapshot, undefined, signal);
       if (snapshot.fabricName !== enrollment.fabricName || snapshot.self.id !== seed.id) throw new Error("Fabric authority returned a different identity or fabric");
       const { name, ...current } = route(snapshot.self);
-      if (seed.url !== current.url || JSON.stringify(seed.links) !== JSON.stringify(current.links)) seed = current;
+      if (seed === target && (seed.url !== current.url || JSON.stringify(seed.links) !== JSON.stringify(current.links))) seed = current;
       return [{ ...seed, name }, ...snapshot.providers.map(route)];
     },
     grant(audience: ProviderId, scope: GrantScope, signal?: AbortSignal) {

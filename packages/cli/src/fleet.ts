@@ -8,7 +8,6 @@ import type { ProjectGitDirectory } from "./project-git.ts";
 import { copiedCommand, copyArchiveAt, copyOutputsAt, gitTrust } from "./project-copy.ts";
 import type { ProjectCopy } from "./project-copy.ts";
 import { createReadStream } from "node:fs";
-import { cachedRootSource } from "@fabric/guest/root-image";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { detectRdma, probeTransports, startRootRdma } from "@fabric/guest/rdma";
@@ -20,7 +19,7 @@ import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestNetwork, 
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
-import { readLocalRoot } from "./root-architecture.ts";
+import { readLocalRoot, type CachedRoot } from "./root-architecture.ts";
 import { enrolledPool } from "./enrollment.ts";
 import { fleetAdmission } from "./fleet-admission.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
@@ -128,6 +127,7 @@ interface FleetGuestOptions {
   localExports?: ReadonlySet<Mount["export"]>;
   mounts?: readonly Mount[];
   deadlineMs?: number;
+  deadlineAt?: number;
   provider?: ProviderId;
   providers?: ReadonlySet<ProviderId>;
   backend?: GuestJob["backend"];
@@ -217,6 +217,12 @@ function describeArchitectures(byArchitecture: Map<GuestArchitecture, readonly R
     .map(([architecture, views]) => `${guestPlatform(architecture)} on ${views.map(view => view.capabilities.name).join(", ")}`).join("; ")}.`;
 }
 
+export function remainingAdmissionMs(deadlineAt: number) {
+  const remaining = Math.floor(deadlineAt - performance.now());
+  if (remaining < 1) throw new Error("Admission deadline elapsed before guest submission.");
+  return remaining;
+}
+
 /**
  * Open this machine's enrolled fleet. With `roots`, the fleet is ready to send a root, which `attach` then supplies
  * once. assetBase locates the RoCEv2 root helper. The CLI's own build is loaded only when a root needs it and none is given.
@@ -231,13 +237,14 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
   let archive: string | undefined;
   let root: GuestRoot | undefined;
   let architecture: GuestArchitecture | undefined;
-  let cached: Awaited<ReturnType<typeof cachedRootSource>>;
+  let cached: CachedRoot | undefined;
   async function attach(source: FleetRoot) {
     if (!withRoots) throw new Error("This fleet was opened without roots.");
     if (archive !== undefined) throw new Error("The fleet already has a root.");
     if (source.lease) roots.use(source.lease);
-    cached = roots.use(helper ? await cachedRootSource(source.archive, join(fleetHome, "roots")).catch(() => undefined) : undefined);
-    root = source.root ?? cached?.root ?? await readLocalRoot(source.archive, rootDeadline ?? performance.now() + guestAdmissionMs(true), signal, join(fleetHome, "root-digests"));
+    const deadline = rootDeadline ?? performance.now() + guestAdmissionMs(true);
+    if (helper) cached = roots.use(await readLocalRoot(source.archive, deadline, signal, { cacheDir: join(fleetHome, "roots") }));
+    root = source.root ?? cached?.root ?? await readLocalRoot(source.archive, deadline, signal, join(fleetHome, "root-digests"));
     architecture = source.architecture;
     archive = source.archive;
   }
@@ -274,7 +281,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), provider, providers, backend, requiredArchitecture, onRootTransfer, onRootStaging, onEvent, onStdin, onSettled, span }:
+    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), deadlineAt = performance.now() + deadlineMs, provider, providers, backend, requiredArchitecture, onRootTransfer, onRootStaging, onEvent, onStdin, onSettled, span }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
@@ -290,7 +297,8 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
     const path = archive;
     const scheduled = (async () => {
       await using admission = project === undefined ? undefined : await fleetAdmission(fleetHome, project);
-      return await pool.schedule(guests, { signal, deadlineMs, ...(localExports && { localExports }), ...(span && { span }), ...(admission && { admission }),
+      signal.throwIfAborted();
+      return await pool.schedule(guests, { signal, deadlineMs: remainingAdmissionMs(deadlineAt), ...(localExports && { localExports }), ...(span && { span }), ...(admission && { admission }),
         ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
         ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
         ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
@@ -413,7 +421,8 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }) {
   const network = requested.network;
   const roots = reference !== undefined || requested.root !== undefined;
-  await using fleet = await openFleet({ signal, roots, ...(home && { home }), ...(rootDeadline !== undefined && { rootDeadline }) });
+  const deadlineAt = rootDeadline ?? performance.now() + deadlineMs;
+  await using fleet = await openFleet({ signal, roots, ...(home && { home }), rootDeadline: deadlineAt });
   const span = target || distributed || project || network === "direct" || needs ? await import("./span.ts") : undefined;
   let selected = await span?.selectSpanProviders(fleet, target ? [target] : members, needs?.architecture ? undefined : architecture, signal);
   let allowedProviders: ReadonlySet<ProviderId> | undefined;
@@ -448,10 +457,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   if (pinned) tracking.update({ placement: providerName(selected!, pinned) });
   if (roots) report(`fabric: Preparing guest root · ${network ?? "isolated"} network · ${deadlineMs / 1000}s admission deadline including root staging.`);
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
-  if (rootDeadline !== undefined) {
-    deadlineMs = Math.ceil(rootDeadline - performance.now());
-    if (deadlineMs <= 0) throw new Error("Admission deadline elapsed preparing the local root. No guest was submitted.");
-  }
+  remainingAdmissionMs(deadlineAt);
   if (distributed && !members && fleet.root) {
     selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag, undefined, network);
   }
@@ -496,7 +502,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     let started = false;
     const missing = requested.root && !vitest && onMissingCommand ? spanMissingCommand(request.command[0]) : undefined;
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, guest,
-      { home: fleet.home, mounts, deadlineMs, backend, ...(vitest && { vitest }) }, {
+      { home: fleet.home, mounts, deadlineAt, backend, ...(vitest && { vitest }) }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
         onDispatch: () => {
           if (started) return;
@@ -520,7 +526,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   }
   // Output is written as it arrives and in full. The outcome's own copy is capped, so it is printed only when nothing was streamed.
   let streamed = false;
-  const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineMs, onStdin,
+  const job = await fleet.schedule(workspaceOverlay ? { ...request, workspaceOverlay } : request, { signal, mounts, deadlineAt, onStdin,
     ...(publication && { project: project!, localExports: new Set(published.map(mount => mount.export)) }),
     ...(needs?.backend && { backend: needs.backend }), ...(needs?.architecture && { requiredArchitecture: needs.architecture }),
     ...(workspaceOverlay && { backend: "native-vm" }),

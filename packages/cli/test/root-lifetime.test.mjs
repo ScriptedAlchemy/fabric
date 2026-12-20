@@ -151,3 +151,57 @@ test("a span that fails before member startup releases its acquired root", async
   // The rejection is delivered after the preparation scope has disposed its pin.
   assert.deepEqual(await pins(cacheDir), []);
 });
+
+for (const cancel of [false, true]) {
+  test(`openSpan interrupts a cached root filesystem stall on ${cancel ? "caller cancellation" : "its admission deadline"}`, async t => {
+    const { home, archive, cacheDir } = await fixture(t);
+    const stall = join(home, "stall.cjs"), marker = join(home, "lookup");
+    await writeFile(stall, `
+      const fs = require("node:fs/promises");
+      const realpath = fs.realpath;
+      fs.realpath = function(path, ...args) {
+        if (path === ${JSON.stringify(archive)} && process.argv[4] === "cache") {
+          require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        }
+        return realpath(path, ...args);
+      };
+      require("node:module").syncBuiltinESMExports();
+    `);
+    const prior = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = `--require="${stall}"`;
+    t.after(() => {
+      if (prior === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = prior;
+    });
+    const timer = new AbortController(), caller = new AbortController();
+    const deadlineMs = cancel ? 1_800_000 : 30_000;
+    t.mock.method(performance, "now", () => 100);
+    const timeout = t.mock.method(AbortSignal, "timeout", () => timer.signal);
+    const entered = Promise.withResolvers();
+    watchFile(marker, { interval: 50 }, info => { if (info.nlink) entered.resolve(); });
+    t.after(() => unwatchFile(marker));
+    const opening = openSpan({ home, root: archive, deadlineMs, signal: caller.signal, origin: "missing" });
+    await Promise.race([entered.promise, opening]);
+    if (cancel) caller.abort(new Error("cancel cache lookup"));
+    else timer.abort();
+    await assert.rejects(opening, cancel ? /cancel cache lookup/ : /Admission deadline elapsed reading local --root/);
+    assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[deadlineMs]]);
+    assert.deepEqual(await pins(cacheDir), []);
+  });
+}
+
+test("a cache miss leaves only the rest of the root deadline for the digest", async t => {
+  const { home, archive, replace } = await fixture(t);
+  await replace();
+  let now = 10_000;
+  t.mock.method(performance, "now", () => now);
+  const timeout = t.mock.method(AbortSignal, "timeout", () => {
+    now += 5_000;
+    return new AbortController().signal;
+  });
+  await using fleet = await openFleet({ home, roots: true, signal: t.signal, rootDeadline: 30_000 });
+  await fleet.attach({ archive });
+  assert.equal(fleet.root.archiveBytes, (await stat(archive)).size);
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[20_000], [15_000]]);
+});

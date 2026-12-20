@@ -1,5 +1,6 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
@@ -7,12 +8,15 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 
 import { guestRootHeader } from "@fabric/contract";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { inspectRootArchive } from "@fabric/guest/root-image";
+import { mainModule } from "../packages/cli/src/build-dir.ts";
+import { guestAdmissionMs } from "../packages/cli/src/usage.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { discoverMembership, enrolledPool } from "../packages/cli/src/enrollment.ts";
@@ -208,8 +212,23 @@ test("fabric run --preset fleet --root refuses a Wasm-only provider", {
   await using fleet = cluster;
   const archive = join(fleet.directory, "root.tar");
   await writeFile(archive, tar([{ path: "contents", data: "root\n" }]));
-  await assert.rejects(fleet.run(["run", "--no-project", "--preset", "fleet", "--deadline", "1s", "--root", archive, "--", "true"]),
-    error => error.code === 1 && error.stdout === "" && /No native-vm backend/.test(error.stderr));
+  // The scheduler reports an incompatible offer at queue expiry. Let it try placement once
+  // before advancing only the submitting CLI's clock on the next offer.
+  const clock = join(fleet.directory, "queue-clock.mjs");
+  await writeFile(clock, `
+    import { subscribe } from "node:diagnostics_channel";
+    const now = performance.now.bind(performance);
+    let offers = 0;
+    subscribe("http.client.response.finish", ({ request, response }) => {
+      if (request.path === "/v1/membership/view" && response.statusCode === 200 && ++offers === 2) {
+        performance.now = () => now() + ${guestAdmissionMs(true)};
+      }
+    });
+  `);
+  await assert.rejects(promisify(execFile)(process.execPath,
+    ["--import", clock, mainModule, "run", "--no-project", "--preset", "fleet", "--root", archive, "--", "true"],
+    { env: { ...process.env, FABRIC_HOME: fleet.home }, signal: t.signal }),
+    { code: 1, stdout: "", stderr: /No native-vm backend/ });
   assert.equal(existsSync(rootPath(fleet, "fleet-1")), false);
 });
 

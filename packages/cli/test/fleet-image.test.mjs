@@ -87,7 +87,7 @@ switch (args[0]) {
   const reports = [];
   const run = ({ platform, signal = t.signal } = {}) => runFleet({ size: {} }, image, platform, {
     signal, stdout: () => {}, stderr: () => {}, report: line => reports.push(line),
-  }, { mounts: [], deadlineMs: 1, job: { id: "queued", update() {}, exited() { assert.fail("Queued job exited"); } } });
+  }, { mounts: [], deadlineMs: 60_000, job: { id: "queued", update() {}, exited() { assert.fail("Queued job exited"); } } });
   const entries = async () => existsSync(join(home, "image-archives"))
     ? (await readdir(join(home, "image-archives"))).filter(name => /^[a-f0-9]{64}$/.test(name)) : [];
   return { directory, home, revision, commands, count, run, reports, entries };
@@ -174,4 +174,22 @@ test("a cancelled fleet export removes its container and keeps no archive", asyn
   delete process.env.FABRIC_TEST_DOCKER;
   assert.equal(await run(), 1);
   assert.equal(control.jobs.length, 1);
+});
+
+test("the scheduler only receives the admission time left after preparing the project environment", async t => {
+  const { home, directory } = await fixture(t);
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const budgets = [];
+  control.schedule = async (_, { deadlineMs }) => {
+    budgets.push(deadlineMs);
+    return [{ index: 0, refusals: [], outcome: { status: "queued", reason: [] } }];
+  };
+  const run = cost => runFleet({ root: join(directory, "a.tar"), command: ["true"], size: {} }, undefined, "arm64",
+    { signal: t.signal, report() {} }, { home, mounts: [], deadlineMs: 90_000, rootDeadline: now + 30_000,
+      async cacheEnv() { now += cost; return {}; }, job: { id: "project", update() {} } });
+  assert.equal(await run(17_000), 1);
+  await assert.rejects(run(30_000), /Admission deadline elapsed before guest submission/);
+  await assert.rejects(run(31_000), /Admission deadline elapsed before guest submission/);
+  assert.deepEqual(budgets, [13_000]);
 });

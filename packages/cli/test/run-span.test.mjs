@@ -4,6 +4,7 @@ import test from "node:test";
 import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
 import { distributedMembers, spanGuest, spanMissingCommand } from "../src/fleet.ts";
 import { parseRunArgs, vitestHistory } from "../src/run.ts";
+import { openFleetSpan } from "../src/span.ts";
 import { UsageError } from "../src/usage.ts";
 
 test("--span runs bare pnpm test across the fleet with the current project", () => {
@@ -118,4 +119,27 @@ test("the Span missing executable diagnostic survives any split and ignores unre
     match.observe(Buffer.from("more output"));
     assert.ok(!match.complete());
   }
+});
+
+test("Span startup and its member queue share the deadline left after preparation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 17_000;
+  t.mock.method(performance, "now", () => now);
+  const provider = { id: providerCapabilities.id, name: "member" };
+  const submissions = [];
+  const fleet = { async schedule(_, { signal, deadlineAt }) {
+    submissions.push(deadlineAt);
+    await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    return { outcome: { status: "killed", signal: 9 } };
+  } };
+  const open = () => openFleetSpan(fleet, { agent: new Uint8Array(1), wasmOnly: new Set() }, [provider], provider.id,
+    { size: {} }, { mounts: [], deadlineAt: 30_000, backend: "native-vm" }, { signal: t.signal }, {});
+  const span = await open();
+  const ready = span.ready();
+  now = 30_000;
+  t.mock.timers.tick(13_000);
+  assert.match((await ready).error, /of its 13\.0 s startup deadline/);
+  await span.close();
+  await assert.rejects(open(), /Admission deadline elapsed before guest submission/);
+  assert.deepEqual(submissions, [30_000]);
 });

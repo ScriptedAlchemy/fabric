@@ -92,7 +92,7 @@ CPU pressure includes other applications. The provider samples roughly once per 
 
 Fleet project jobs from one Fabric home take turns. When several projects wait for the same provider, the eligible project that provider served least recently goes first. A refused attempt rejoins the queue after its cooldown. Jobs from another submitting home compete for capacity without this order.
 
-A provider in `fabric quiet` finishes its running jobs and declines new ones, so it never matches until its deadline passes or its operator runs `fabric quiet off`. Automatic placement skips it.
+A provider in `fabric quiet` finishes its running jobs and declines new ones. Automatic placement skips it. A live plan still reports permanent incompatibilities it can determine from the quiet provider’s advertised limits and backends. An update can keep the provider paused after `fabric quiet off`.
 
 ## Run macOS tools or CUDA on a host
 

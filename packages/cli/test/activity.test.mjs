@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -450,18 +450,19 @@ function command(home, args, stdin = "ignore") {
   let stdout = "", stderr = "";
   const records = [];
   child.stdio[3].on("data", chunk => records.push(chunk));
-  child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+  const started = Promise.withResolvers();
+  child.stdout.setEncoding("utf8").on("data", chunk => {
+    stdout += chunk;
+    if (/^started\r?\n/m.test(stdout)) started.resolve();
+  });
   child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
-  const done = once(child, "close").then(([code]) => ({ code, stdout, stderr, records: Buffer.concat(records) }));
-  return { child, done, output: () => stdout };
-}
-
-async function until(check) {
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    await new Promise(resolve => setTimeout(resolve, 50));
+  const done = once(child, "close").then(([code, signal]) => ({ code, signal, stdout, stderr, records: Buffer.concat(records) }));
+  function waitForStart() {
+    return Promise.race([started.promise, done.then(result => {
+      assert.fail(`fabric ${args[0]} exited before reporting started (${result.signal ?? result.code}): ${result.stderr}`);
+    })]);
   }
+  return { child, done, waitForStart };
 }
 
 test("fabric on --workspace and fabric span show the providers that ran them to a viewer started with --activity-viewer", { skip: unixSocketUnavailable || needsFederationBuild }, async t => {
@@ -481,25 +482,31 @@ test("fabric on --workspace and fabric span show the providers that ran them to 
   const other = (await readProviderIdentity(homes.other)).id;
   const reading = async home => (await fleetActivity(home)).find(result => result.source === source);
 
-  const hosted = command(homes.source, ["on", "linux", "--workspace", "app", "--", "/bin/sh", "-c",
-    "touch started; until [ -e release ]; do sleep 0.05; done; echo secret-program"]);
-  await until(() => access(join(workspace, "started")).then(() => true, () => false));
-  const span = command(homes.source, ["span", "--record-fd", "3", "--provider", "source", "--provider", "other", "--stdin", "--", "/bin/sh", "-c", "echo started; read line; echo secret-program"], "pipe");
-  await until(() => span.output().includes("started"));
+  const hosted = command(homes.source, ["on", process.platform, "--workspace", "app", "--", "/bin/sh", "-c",
+    "echo started; until [ -e release ]; do sleep 0.05; done; echo secret-program"]);
+  let span;
+  try {
+    await hosted.waitForStart();
+    span = command(homes.source, ["span", "--record-fd", "3", "--provider", "source", "--provider", "other", "--stdin",
+      "--", "/bin/sh", "-c", "echo started; read line; echo secret-program"], "pipe");
+    await span.waitForStart();
 
-  const before = await readdir(homes.viewer);
-  const shown = await reading(homes.viewer);
-  assert.deepEqual(shown.activity.jobs.map(job => job.providers.toSorted()).sort(), [[source], [source, other].sort()].sort());
-  assert.ok(shown.activity.jobs.every(job => job.state === "running"));
-  for (const word of ["secret", workspace, "sleep", "/bin/sh"]) assert.ok(!JSON.stringify(shown).includes(word), word);
-  assert.deepEqual(await readdir(homes.viewer), before);
-  assert.deepEqual(await reading(homes.other), { source, state: "unshared" }, "a member the source did not list");
-
-  await writeFile(join(workspace, "release"), "");
-  span.child.stdin.end("go\n");
-  assert.equal((await hosted.done).code, 0);
+    const before = await readdir(homes.viewer);
+    const shown = await reading(homes.viewer);
+    assert.deepEqual(shown.activity.jobs.map(job => job.providers.toSorted()).sort(), [[source], [source, other].sort()].sort());
+    assert.ok(shown.activity.jobs.every(job => job.state === "running"));
+    for (const word of ["secret", workspace, "sleep", "/bin/sh"]) assert.ok(!JSON.stringify(shown).includes(word), word);
+    assert.deepEqual(await readdir(homes.viewer), before);
+    assert.deepEqual(await reading(homes.other), { source, state: "unshared" }, "a member the source did not list");
+  } finally {
+    span?.child.stdin.end("go\n");
+    await writeFile(join(workspace, "release"), "");
+    await Promise.all([hosted.done, span?.done]);
+  }
+  const host = await hosted.done;
+  assert.equal(host.code, 0, host.stderr);
   const result = await span.done;
-  assert.equal(result.code, 0);
+  assert.equal(result.code, 0, result.stderr);
   const receipt = jobReceipt(mainModule, { ...process.env, FABRIC_HOME: homes.source }, result.records);
   assert.deepEqual(receipt.members.map(member => member.provider.id).sort(), [source, other].sort());
   assert.deepEqual((await reading(homes.viewer)).activity.jobs, []);

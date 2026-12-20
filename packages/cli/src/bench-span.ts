@@ -96,7 +96,9 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
     if (mix && remoteJobs.length) mix.remoteJobs = remoteJobs;
     const work = mix ?? (output && manifest ? { command: requested.request.command!, output, expected: manifest } : prepareSpanHashes(jobMiB));
     const run = async () => {
-      await using fleet = await openFleet({ home, signal, roots: requested.image !== undefined || requested.request.root !== undefined });
+      const { deadlineMs } = requested;
+      const rootDeadline = performance.now() + deadlineMs;
+      await using fleet = await openFleet({ home, signal, rootDeadline, roots: requested.image !== undefined || requested.request.root !== undefined });
       let selected = await selectSpanProviders(fleet, values.provider, requested.architecture);
       if (!values.provider) selected = selected.filter(({ capabilities }) => capabilities.backends.some(offer => offer.kind === backend))
         .sort((a, b) => b.capabilities.limits.cores - a.capabilities.limits.cores || a.capabilities.name.localeCompare(b.capabilities.name)).slice(0, members);
@@ -115,7 +117,13 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
       const { response, published } = await publishExport(home, { name, directory: localRoot, mode: "rw", allow: providers.map(p => p.id), ttlMs: tier === "real" ? 21_600_000 : 3_600_000 }, undefined, signal);
       try {
         const mounts = [...requested.mounts, parseMountArgument(`${name}:${spanMount}`)];
-        const { deadlineMs } = requested;
+        // Preparation belongs to the first attempt. Each later attempt gets its own admission budget.
+        let firstAttempt = true;
+        function attemptDeadline() {
+          if (!firstAttempt) return performance.now() + deadlineMs;
+          firstAttempt = false;
+          return rootDeadline;
+        }
         const guestFor = ({ cpus, command, env, memoryMiB, matched }: SpanBenchRun & { matched?: true }) =>
           ({ ...request, command, size: { ...request.size, cpus, ...(memoryMiB !== undefined &&
             { memoryMiB: matched ? memoryMiB : Math.min(memoryMiB, request.size.memoryMiB ?? memoryMiB) }) },
@@ -175,7 +183,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
             if (supervise) {
               const diagnostics = new Map<string, Buffer[]>();
               const output = captureOutput();
-              const settings = { home, mounts, backend, deadlineMs };
+              const settings = { home, mounts, backend, deadlineAt: attemptDeadline() };
               const io = {
                 signal, ...(mix && { processLabel: mixProcessLabel }),
                 diagnostic(provider: typeof origin, bytes: Buffer) {
@@ -222,7 +230,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
                 ...(!matched && first && { work: { start: first.start, end: first.end } }) };
             }
             const timings: { submitted: number; accepted?: number; booted?: number } = { submitted: performance.now() };
-            const job = await fleet.schedule(guest, { signal, provider: origin.id, backend, mounts, deadlineMs,
+            const job = await fleet.schedule(guest, { signal, provider: origin.id, backend, mounts, deadlineAt: attemptDeadline(),
               onEvent(event) {
                 if (event.type === "accepted") timings.accepted = performance.now();
                 if (event.type === "booted") timings.booted = performance.now();
@@ -252,7 +260,7 @@ export async function spanBenchCommand(args: string[], signal: AbortSignal) {
           async runBatch(requests) {
             const submitted = performance.now();
             const timings = requests.map((): { submitted: number; accepted?: number; booted?: number } => ({ submitted }));
-            const results = await fleet.scheduleMany(requests.map(guestFor), { signal, backend, mounts, deadlineMs,
+            const results = await fleet.scheduleMany(requests.map(guestFor), { signal, backend, mounts, deadlineAt: attemptDeadline(),
               providers: new Set(providers.map(p => p.id)), onEvent(index, event) {
                 const item = timings[index]!;
                 if (event.type === "accepted") item.accepted = performance.now();

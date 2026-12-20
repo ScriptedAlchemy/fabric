@@ -239,6 +239,8 @@ export async function history(home = fabricHome()) {
       let pending = 0;
       let exitCode: number | undefined;
       let executionFailed = false;
+      let historyFailure: Error | undefined;
+      const published = () => job.verification?.status === "verified" && job.verification.artifacts;
       const buffer = Buffer.allocUnsafe(64 * 1024);
       function flush() {
         if (pending) append.run(buffer.subarray(0, pending), job.id);
@@ -248,13 +250,18 @@ export async function history(home = fabricHome()) {
         try {
           flush();
           if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
-        } catch (error) { stop.abort(error); }
+        } catch (error) {
+          if (!signal.aborted) {
+            historyFailure = error instanceof Error ? error : new Error(String(error));
+            stop.abort(historyFailure);
+          }
+        }
       }, 200);
       timer.unref();
       try {
         record({ type: "registered", id: job.id });
         signal.throwIfAborted();
-        return await execute({
+        const status = await execute({
           id: job.id, signal,
           exited(code) { exitCode = code; },
           output(bytes) {
@@ -275,15 +282,19 @@ export async function history(home = fabricHome()) {
           },
           update(fields) { Object.assign(job, fields); update(); },
         });
+        if (historyFailure && !published()) throw historyFailure;
+        return status;
       } catch (error) {
         executionFailed = true;
         job.problem = error instanceof Error ? error.message : String(error);
+        if (historyFailure && !published() && job.problem !== historyFailure.message) {
+          job.problem = `${historyFailure.message} ${job.problem}`;
+        }
         throw error;
       } finally {
         clearInterval(timer);
         flush();
-        const published = job.verification?.status === "verified" && job.verification.artifacts;
-        if (signal.aborted && !published) {
+        if (signal.aborted && !historyFailure && !published()) {
           job.state = "cancelled";
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
         } else if (exitCode !== undefined) {

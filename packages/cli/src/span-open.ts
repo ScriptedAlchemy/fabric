@@ -65,7 +65,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
   const native = image !== undefined || root !== undefined;
-  const deadlineMs = options.deadlineMs ?? guestAdmissionMs(native);
+  const deadlineAt = performance.now() + (options.deadlineMs ?? guestAdmissionMs(native));
   if (native && backend === "wasm") throw new TypeError("A span with an image or a root needs native-vm.");
   const pinned = native ? "native-vm" : backend;
   const architecture = platform === undefined ? undefined : parseGuestPlatform(platform);
@@ -83,7 +83,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     ...(root !== undefined && { root }), ...(network !== undefined && { network }) };
   const opened = Promise.withResolvers<OpenSpan>();
   const start = async () => {
-    await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native });
+    await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native, rootDeadline: deadlineAt });
     const initial = await selectSpanProviders(fleet, names, explicit, signal);
     // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
     const selected = selectDirectNetworkingProviders(initial, network, true,
@@ -96,7 +96,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(selected, pinned, agent);
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, spanGuest(request, selected, !!fleet.root),
-      { home: home ?? fabricHome(), mounts: parsed, deadlineMs, backend: pinned, deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
+      { home: home ?? fabricHome(), mounts: parsed, deadlineAt, backend: pinned, deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {
       const members = await span.ready();
