@@ -1,30 +1,39 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { createRsbuild } from "@rsbuild/core";
 import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
 import { capability } from "@fabric/application/contract";
+import { sessionHostModule } from "../packages/cli/src/build-dir.ts";
 import { inspectContainerImage, prepareImageArchive } from "../packages/cli/src/container-image.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { createFabric } from "../packages/cli/src/sdk.ts";
+import { sessionReleases } from "../packages/cli/src/sdk-session.ts";
 import { stagingPath } from "../packages/cli/src/staging.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 import { CI } from "./fixtures/session-application-contract.mjs";
 
-const image = "node:26.13.1-bookworm-slim";
+const image = "docker.io/library/node:26.13.1-bookworm-slim";
 const publisher = `SHA256:${"a".repeat(64)}`;
 const native = !needsFederationBuild && !unixSocketUnavailable && process.arch === "arm64" && await checkNative();
 let skip = needsFederationBuild || unixSocketUnavailable || (!native?.available && "needs an ARM64 native guest");
 if (!skip) {
-  try { execFileSync("docker", ["image", "inspect", "--platform", "linux/arm64", image], { stdio: "ignore" }); }
+  try {
+    const inspect = (...flags) => execFileSync("docker", ["image", "inspect", ...flags, "--format", "{{.Os}}/{{.Architecture}}", image],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (inspect() !== "linux/arm64" && inspect("--platform", "linux/arm64") !== "linux/arm64") throw new Error("wrong platform");
+  }
   catch { skip = `needs a local ARM64 Docker image ${image}`; }
 }
 
@@ -35,10 +44,7 @@ async function seal(directory, asset) {
   return { publisher, artifactManifest: digest };
 }
 
-test("available SDK sessions run pinned imports in one resident native guest", { skip, timeout: 240_000 }, async t => {
-  const work = await mkdtemp(join(tmpdir(), "fabric-sdk-import-"));
-  t.after(() => rm(work, { recursive: true, force: true }));
-  const local = join(work, "local"), published = join(work, "published"), tampered = join(work, "tampered");
+async function buildRelease(local) {
   const build = await createRsbuild({ rsbuildConfig: {
     source: { entry: {} },
     server: { cors: { origin: "http://localhost" } },
@@ -51,6 +57,79 @@ test("available SDK sessions run pinned imports in one resident native guest", {
     } },
   } });
   await build.build();
+}
+
+test("the bundled session host keeps application I/O separate and imports the original configuration", {
+  skip: !existsSync(sessionHostModule) && "needs the standalone session host build", timeout: 45_000,
+}, async t => {
+  const work = await mkdtemp(join(tmpdir(), "fabric-session-host-"));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const local = join(work, "local"), tampered = join(work, "tampered");
+  const staging = Promise.withResolvers();
+  let launches = 0, diagnostics = "";
+  let tamper = false;
+  await buildRelease(local);
+  await cp(local, tampered, { recursive: true });
+  const pin = await seal(local, "session asset");
+  const bad = await seal(tampered, "changed after staging");
+  const release = pin.artifactManifest;
+  const session = sessionReleases(work, work, { pins: [pin, bad], directories: { [release]: local, [bad.artifactManifest]: tampered } })({
+    path: work, applicationPath: work,
+    async withApplicationFiles(write) {
+      await staging.promise;
+      const manifest = await write(work, t.signal);
+      if (tamper) {
+        await writeFile(join(work, bad.artifactManifest, "remoteEntry.js"), "throw Error('unverified entry ran');");
+      }
+      return manifest;
+    },
+    async runHost(command, args, { stdin, onStdout, signal }) {
+      launches++;
+      // Supply private scratch in place of the guest's /span-local.
+      const child = spawn(command, [...args, work], { cwd: work });
+      const stop = () => child.kill();
+      signal.addEventListener("abort", stop, { once: true });
+      Readable.from(stdin).pipe(child.stdin);
+      child.stderr.on("data", bytes => { diagnostics += bytes; });
+      child.stdout.on("data", bytes => {
+        try { onStdout(bytes); } catch (error) { diagnostics += error.message; stop(); }
+      });
+      const [exitCode] = await once(child, "close");
+      signal.removeEventListener("abort", stop);
+      return { exitCode, stderr: diagnostics };
+    },
+  });
+  try {
+    const configuration = { target: { branch: "first" } };
+    const importing = session.import(CI, { release, configuration });
+    configuration.target.branch = "second";
+    staging.resolve();
+    const first = await importing;
+    await assert.rejects(session.import(CI, { release, configuration: { target: NaN } }), /JSON value/);
+    const mismatch = capability(CI.id, CI.version, { branch: CI.verbs.branch });
+    await assert.rejects(session.import(mismatch, { release }), /descriptor does not match/);
+    tamper = true;
+    await assert.rejects(session.import(CI, { release: bad.artifactManifest }), /does not match the artifact manifest/);
+    const second = await session.import(CI, { release, configuration });
+    assert.equal(await first.branch(null), "first");
+    assert.equal(await second.branch(null), "second");
+    for await (const event of first.events(null)) { assert.equal(event, 1); break; }
+    await second.close();
+    assert.equal(await first.build("still connected"), "still connected");
+    assert.equal(launches, 1);
+  } finally {
+    staging.resolve();
+    await session.close();
+  }
+  assert.match(diagnostics, /application output/);
+  assert.match(diagnostics, /child output/);
+});
+
+test("available SDK sessions run pinned imports in one resident native guest", { skip, timeout: 240_000 }, async t => {
+  const work = await mkdtemp(join(tmpdir(), "fabric-sdk-import-"));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const local = join(work, "local"), published = join(work, "published"), tampered = join(work, "tampered");
+  await buildRelease(local);
   await cp(local, published, { recursive: true });
   await cp(local, tampered, { recursive: true });
   const pin = await seal(local, "local asset");
@@ -80,11 +159,12 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   assert.ok(span.workspace);
   await assert.rejects(span.import(CI, { release: "0".repeat(64) }), /pinned release digest/);
   await assert.rejects(span.import(CI, { release: bad.artifactManifest }), /does not match the artifact manifest/);
-  const wrong = capability(CI.id, 2, CI.verbs);
-  await assert.rejects(span.import(wrong, { release: pin.artifactManifest }), /contract version 2/);
+  const wrong = capability(CI.id, 1, CI.verbs);
+  await assert.rejects(span.import(wrong, { release: pin.artifactManifest }), /contract version 1/);
   const [ci, other] = await Promise.all([span.import(CI, { release: pin.artifactManifest }), span.import(CI, { release: peer.artifactManifest })]);
   assert.equal(ci.info.release, pin.artifactManifest);
   assert.equal(other.info.release, peer.artifactManifest);
+  assert.equal(await ci.branch(null), "default");
   const first = await ci.identity(null);
   const second = await other.identity(null);
   const boot = await span.run("cat", ["/proc/sys/kernel/random/boot_id"]);
@@ -111,7 +191,7 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   const report = await span.close();
   assert.equal(report.error, undefined);
   assert.equal(report.members[0].backend.kind, "native-vm");
-  assert.equal(report.records.filter(record => record.argv0 === "node").length, 1);
+  assert.equal(report.records.filter(record => record.argv0 === "/bin/sh").length, 1);
   await assert.rejects(ci.identity(null));
   await assert.rejects(span.import(CI, { release: pin.artifactManifest }), /session closed/);
   assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
@@ -123,10 +203,11 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   await using fresh = await fabric.session({ resources: "available", root: prepared.archive, platform: "linux/arm64", signal: t.signal });
   assert.equal((await fresh.run("sh", ["-ec", "test ! -e output"])).exitCode, 0);
   const crashing = await fresh.import(CI, { release: pin.artifactManifest });
+  assert.equal(await crashing.branch(null), "default");
   await assert.rejects(crashing.crash(null), /Guest application host ended: exit 71/);
   await assert.rejects(fresh.import(CI, { release: pin.artifactManifest }), /Guest application host ended: exit 71/);
   assert.equal((await fresh.run("true")).exitCode, 0);
   const failed = await fresh.close();
-  assert.equal(failed.records.filter(record => record.argv0 === "node").length, 1);
+  assert.equal(failed.records.filter(record => record.argv0 === "/bin/sh").length, 1);
   assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
 });

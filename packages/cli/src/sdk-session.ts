@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createApplicationFabric } from "@fabric/application/fabric";
+import { createApplicationFabric, snapshotDefinition } from "@fabric/application/fabric";
 import { isApplicationContract, type ApplicationContract } from "@fabric/application/contract";
 import { connectGuestApplicationHost } from "@fabric/application/guest-host";
 import type { ApplicationCallOptions, TypedServiceHandle } from "@fabric/application/types";
@@ -52,10 +52,13 @@ export function sessionReleases(home: string, project: string, options?: FabricR
       await files.withApplicationFiles(async (directory, signal) => {
         const writing = AbortSignal.any([lifetime.signal, signal]);
         const bytes = await readFile(sessionHostModule, { signal: writing });
-        await writeFile(join(directory, script), bytes, { mode: 0o600, signal: writing });
+        await writeFile(join(directory, script), bytes, { flag: "wx", mode: 0o600, signal: writing });
       });
-      const host = await connectGuestApplicationHost({ run: files.runHost }, "node",
-        [`${files.applicationPath}/${script}`, files.applicationPath, files.path, JSON.stringify(pins)],
+      // Save the control pipes before Node starts. Application code and children inheriting
+      // standard I/O get EOF on stdin and send both output streams to diagnostics.
+      const host = await connectGuestApplicationHost({ run: files.runHost }, "/bin/sh",
+        ["-c", 'exec node "$@" 3<&0 4>&1 </dev/null >&2', "session-host",
+          `${files.applicationPath}/${script}`, files.applicationPath, files.path, JSON.stringify(pins)],
         { id: "span-session", cwd: files.path, signal: lifetime.signal });
       return { host, fabric: createApplicationFabric({ hosts: [host] }) };
     }
@@ -68,6 +71,8 @@ export function sessionReleases(home: string, project: string, options?: FabricR
       const pin = pins.find(pin => pin.artifactManifest === release);
       if (!pin) throw new Error("Session import requires a pinned release digest.");
       if (!workspace) throw new Error("The selected Fabric remote cannot stage session imports.");
+      const definition = snapshotDefinition({ name: `import-${randomUUID()}`, contract, release, resources: { workspace: "workspace" },
+        ...(configuration !== undefined && { configuration }) });
       let writing = staged.get(release);
       if (!writing) {
         writing = workspace.withApplicationFiles(async (directory, signal) => {
@@ -86,14 +91,17 @@ export function sessionReleases(home: string, project: string, options?: FabricR
         void writing.catch(() => staged.delete(release));
       }
       const manifest = await untilAbort(() => writing, request);
-      if (manifest.capabilities[contract.id]?.contract !== contract.version) {
+      const listed = manifest.capabilities[contract.id];
+      if (listed?.contract !== contract.version) {
         throw new Error(`Pinned release does not provide ${contract.id} at contract version ${contract.version}.`);
+      }
+      if (listed.descriptor && !contract.accepts(listed.descriptor)) {
+        throw new Error(`Pinned release descriptor does not match the contract for ${contract.id}.`);
       }
       request.throwIfAborted();
       resident ??= start(workspace);
       const { fabric } = await untilAbort(() => resident!, request);
-      return fabric.create({ name: `import-${randomUUID()}`, contract, release, resources: { workspace: "workspace" },
-        ...(configuration !== undefined && { configuration }) }, { signal: request });
+      return fabric.create(definition, { signal: request });
     }
 
     return {

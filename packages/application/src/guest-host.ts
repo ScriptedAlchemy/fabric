@@ -1,3 +1,4 @@
+import type { Readable, Writable } from "node:stream";
 import type { JsonValue } from "@fabric/contract";
 import { peerSmallBytes } from "@fabric/contract/peer";
 import { guestLines, protocolError } from "./guest-lines.ts";
@@ -33,8 +34,8 @@ export function connectGuestApplicationHost(runner: GuestServiceRunner, command:
   const finished = Promise.resolve().then(() => runner.run(command, args, {
     cwd: options.cwd, signal: stop.signal, stdin: stdin(), onStdout: chunk => lines.write(chunk),
   })).then(result => {
-    const detail = (result.error || ("stderr" in result && typeof result.stderr === "string" && result.stderr.trim().slice(-2048))) ||
-      `exit ${result.exitCode ?? "unknown"}`;
+    const diagnostics = "stderr" in result && typeof result.stderr === "string" && result.stderr.trim().slice(-2048);
+    const detail = result.error || `exit ${result.exitCode ?? "unknown"}${diagnostics ? ": " + diagnostics : ""}`;
     failed(lines.partial ? protocolError() : new Error(`Guest application host ended: ${detail}`));
   }, error => { failed(error); }).finally(() => {
     stop.abort(new Error("Guest application host ended."));
@@ -60,25 +61,25 @@ export function connectGuestApplicationHost(runner: GuestServiceRunner, command:
 }
 
 /** Serve the application message transport inside the guest process. */
-export async function serveGuestApplicationHost(host: ApplicationHost) {
+export async function serveGuestApplicationHost(host: ApplicationHost, input: Readable, output: Writable) {
   let receive: (message: JsonValue) => void;
   let disconnected: () => void;
   let closed = false;
   const lines = guestLines(value => receive(value));
-  const write = process.stdout.write.bind(process.stdout);
   const server = serveApplicationMessages(host, {
-    send: message => { write(frame(message)); },
+    send: message => { output.write(frame(message)); },
     onMessage(handler) { receive = handler; },
     onClose(handler) { disconnected = handler; },
     close() {
       if (closed) return;
       closed = true;
-      process.stdin.destroy();
+      input.destroy();
+      output.end();
       disconnected();
     },
   }, limits);
   try {
-    for await (const chunk of process.stdin) lines.write(chunk);
+    for await (const chunk of input) lines.write(chunk);
     if (lines.partial) throw protocolError();
   } catch (error) {
     if (!closed) throw error;
