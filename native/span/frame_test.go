@@ -117,7 +117,7 @@ func TestControlIntegerVectorsAgreeWithTheTypeScriptCodec(t *testing.T) {
 
 func TestFrameRoundTrip(t *testing.T) {
 	frames := []Frame{
-		Hello{Member: "a", CPUs: 5, Kernel: "6.12.120", Arch: "aarch64"},
+		Hello{Member: "a", CPUs: 5, Kernel: "7.3.10", Arch: "aarch64"},
 		Capacity{Remote: 3, Running: 2, Routed: 5, Members: []string{"b", "c"}},
 		Capacity{Members: []string{}},
 		Load{Running: 7, Started: 3},

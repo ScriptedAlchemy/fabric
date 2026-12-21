@@ -1,33 +1,33 @@
+Subject: [PATCH] 9p: Use vmalloc for large fd messages
+
+Linux can fall back to vmalloc if a contiguous buffer allocation fails.
+On the fd transport avoid the high-order allocation and the full-size
+slab cache altogether. Request completion can free buffers under a lock.
+
+---
 diff --git a/include/net/9p/transport.h b/include/net/9p/transport.h
 --- a/include/net/9p/transport.h
 +++ b/include/net/9p/transport.h
-@@ -50,6 +50,7 @@
- 	char *name;		/* name of transport */
- 	int maxsize;		/* max message size of transport */
+@@ -34,6 +34,7 @@
+  * @supports_vmalloc: set if this transport can work with vmalloc'd buffers
+  *                    (non-physically contiguous memory). Transports requiring
+  *                    DMA should leave this as false.
++ * @vmalloc_fcalls: use vmalloc directly for messages larger than a page
+  * @create: member function to create a new connection on this transport
+  * @close: member function to discard a connection on this transport
+  * @request: member function to issue a request to the transport
+@@ -55,6 +56,7 @@
  	bool pooled_rbuffers;
+ 	bool def;		/* this transport should be default */
+ 	bool supports_vmalloc;	/* can work with vmalloc'd buffers */
 +	bool vmalloc_fcalls;
- 	int def;		/* this transport should be default */
  	struct module *owner;
  	int (*create)(struct p9_client *client,
-diff --git a/mm/vmalloc.c b/mm/vmalloc.c
---- a/mm/vmalloc.c
-+++ b/mm/vmalloc.c
-@@ -3386,6 +3386,7 @@
- 	if (addr && llist_add((struct llist_node *)addr, &p->list))
- 		schedule_work(&p->wq);
- }
-+EXPORT_SYMBOL_GPL(vfree_atomic);
- 
- /**
-  * vfree - Release memory allocated by vmalloc()
+ 		      struct fs_context *fc);
 diff --git a/net/9p/client.c b/net/9p/client.c
 --- a/net/9p/client.c
 +++ b/net/9p/client.c
-@@ -15,9 +15,11 @@
- #include <linux/idr.h>
- #include <linux/mutex.h>
- #include <linux/slab.h>
-+#include <linux/sched/mm.h>
+@@ -18,6 +18,7 @@
  #include <linux/sched/signal.h>
  #include <linux/uaccess.h>
  #include <linux/uio.h>
@@ -35,48 +35,45 @@ diff --git a/net/9p/client.c b/net/9p/client.c
  #include <linux/netfs.h>
  #include <net/9p/9p.h>
  #include <linux/seq_file.h>
-@@ -96,7 +98,13 @@
+@@ -96,7 +97,10 @@
  static int p9_fcall_init(struct p9_client *c, struct p9_fcall *fc,
  			 int alloc_msize)
  {
 -	if (likely(c->fcall_cache) && alloc_msize == c->msize) {
 +	if (c->trans_mod->vmalloc_fcalls && alloc_msize > PAGE_SIZE) {
-+		unsigned int nofs = memalloc_nofs_save();
-+
-+		fc->sdata = vmalloc(alloc_msize);
-+		memalloc_nofs_restore(nofs);
++		fc->sdata = __vmalloc(alloc_msize, GFP_NOFS);
 +		fc->cache = NULL;
 +	} else if (likely(c->fcall_cache) && alloc_msize == c->msize) {
  		fc->sdata = kmem_cache_alloc(c->fcall_cache, GFP_NOFS);
  		fc->cache = c->fcall_cache;
- 	} else {
-@@ -121,6 +129,8 @@
- 
+ 		if (!fc->sdata && c->trans_mod->supports_vmalloc) {
+@@ -129,7 +133,7 @@
  	if (fc->cache)
  		kmem_cache_free(fc->cache, fc->sdata);
-+	else if (is_vmalloc_addr(fc->sdata))
-+		vfree_atomic(fc->sdata);
  	else
- 		kfree(fc->sdata);
+-		kvfree(fc->sdata);
++		kvfree_atomic(fc->sdata);
  }
-@@ -908,6 +918,9 @@
- 	err = p9_client_version(clnt);
+ EXPORT_SYMBOL(p9_fcall_fini);
+ 
+@@ -916,6 +920,9 @@
  	if (err)
  		goto close_trans;
-+
+ 
 +	if (clnt->trans_mod->vmalloc_fcalls && clnt->msize > PAGE_SIZE)
 +		return clnt;
- 
++
  	cache_name = kasprintf(GFP_KERNEL,
  		"9p-fcall-cache-%u", atomic_inc_return(&seqno));
+ 	if (!cache_name) {
 diff --git a/net/9p/trans_fd.c b/net/9p/trans_fd.c
 --- a/net/9p/trans_fd.c
 +++ b/net/9p/trans_fd.c
-@@ -1021,6 +1021,7 @@
+@@ -1022,6 +1022,7 @@
  
  static struct p9_trans_module p9_fd_trans = {
  	.name = "fd",
 +	.vmalloc_fcalls = true,
  	.maxsize = MAX_SOCK_BUF,
- 	.def = 0,
- 	.create = p9_fd_create,
+ 	.def = false,
+ 	.supports_vmalloc = true,

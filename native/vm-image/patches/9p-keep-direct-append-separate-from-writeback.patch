@@ -60,21 +60,21 @@ diff --git a/fs/9p/vfs_file.c b/fs/9p/vfs_file.c
  		if ((v9ses->cache & CACHE_WRITEBACK) && (omode & P9_OWRITE)) {
  			int writeback_omode = (omode & ~(P9_OWRITE | o_append)) | P9_ORDWR;
  
-@@ -78,6 +110,10 @@
- 		if (err < 0) {
+@@ -79,6 +111,10 @@
  			p9_fid_put(fid);
  			return err;
-+		}
+ 		}
 +		if (fid->append_fid && fid->append_fid->qid.path != fid->qid.path) {
 +			p9_fid_put(fid);
 +			return -ESTALE;
- 		}
++		}
  		if ((file->f_flags & O_APPEND) &&
  			(!v9fs_proto_dotu(v9ses) && !v9fs_proto_dotl(v9ses)))
+ 			generic_file_llseek(file, 0, SEEK_END);
 diff --git a/fs/9p/vfs_inode_dotl.c b/fs/9p/vfs_inode_dotl.c
 --- a/fs/9p/vfs_inode_dotl.c
 +++ b/fs/9p/vfs_inode_dotl.c
-@@ -231,6 +231,7 @@
+@@ -230,6 +230,7 @@
  	kgid_t gid;
  	umode_t mode;
  	int p9_omode = v9fs_open_to_dotl_flags(flags);
@@ -82,7 +82,7 @@ diff --git a/fs/9p/vfs_inode_dotl.c b/fs/9p/vfs_inode_dotl.c
  	const unsigned char *name = NULL;
  	struct p9_qid qid;
  	struct inode *inode;
-@@ -285,6 +286,10 @@
+@@ -280,6 +281,10 @@
  		goto out;
  	}
  
@@ -93,22 +93,22 @@ diff --git a/fs/9p/vfs_inode_dotl.c b/fs/9p/vfs_inode_dotl.c
  	if ((v9ses->cache & CACHE_WRITEBACK) && (p9_omode & P9_OWRITE)) {
  		p9_omode = (p9_omode & ~(P9_OWRITE | P9_DOTL_APPEND)) | P9_ORDWR;
  		p9_debug(P9_DEBUG_CACHE,
-@@ -304,6 +309,11 @@
- 		err = PTR_ERR(fid);
+@@ -300,6 +305,11 @@
  		p9_debug(P9_DEBUG_VFS, "p9_client_walk failed %d\n", err);
  		goto out;
-+	}
+ 	}
 +	if (append && S_ISREG(mode)) {
 +		err = v9fs_open_append_fid(ofid, fid);
 +		if (err)
 +			goto out;
- 	}
++	}
  	inode = v9fs_get_new_inode_from_fid(v9ses, fid, dir->i_sb);
  	if (IS_ERR(inode)) {
+ 		err = PTR_ERR(inode);
 diff --git a/fs/9p/v9fs_vfs.h b/fs/9p/v9fs_vfs.h
 --- a/fs/9p/v9fs_vfs.h
 +++ b/fs/9p/v9fs_vfs.h
-@@ -56,6 +56,7 @@
+@@ -71,6 +71,7 @@
  			   unsigned int flags);
  int v9fs_dir_release(struct inode *inode, struct file *filp);
  int v9fs_file_open(struct inode *inode, struct file *file);
@@ -127,8 +127,8 @@ diff --git a/fs/9p/vfs_addr.c b/fs/9p/vfs_addr.c
 +		fid = fid->append_fid;
  	len = p9_client_write(fid, subreq->start, &subreq->io_iter, &err);
  	if (len > 0) {
- 		unsigned long long end = subreq->start + len;
-@@ -132,6 +134,8 @@
+ 		uoff_t end = subreq->start + len, i_size, remote, zp;
+@@ -185,6 +187,8 @@
  	rreq->wsize = fid->clnt->msize - P9_IOHDRSZ;
  	if (fid->iounit)
  		rreq->wsize = min(rreq->wsize, fid->iounit);
@@ -140,7 +140,7 @@ diff --git a/fs/9p/vfs_addr.c b/fs/9p/vfs_addr.c
 diff --git a/include/net/9p/client.h b/include/net/9p/client.h
 --- a/include/net/9p/client.h
 +++ b/include/net/9p/client.h
-@@ -249,6 +249,7 @@
+@@ -251,6 +251,7 @@
  	struct p9_qid qid;
  	u32 iounit;
  	kuid_t uid;
@@ -151,10 +151,10 @@ diff --git a/include/net/9p/client.h b/include/net/9p/client.h
 diff --git a/include/linux/netfs.h b/include/linux/netfs.h
 --- a/include/linux/netfs.h
 +++ b/include/linux/netfs.h
-@@ -281,6 +281,7 @@
+@@ -279,6 +279,7 @@
+ #define NETFS_RREQ_UPLOAD_TO_SERVER	11	/* Need to write to the server */
  #define NETFS_RREQ_USE_IO_ITER		12	/* Use ->io_iter rather than ->i_pages */
- #define NETFS_RREQ_ALL_QUEUED		13	/* All subreqs are now queued */
- #define NETFS_RREQ_NEED_RETRY		14	/* Need to try retrying */
+ #define NETFS_RREQ_NEED_PUT_RA_REFS	17	/* Need to put the folio refs RA gave us */
 +#define NETFS_RREQ_APPEND		18	/* Append requested for this write */
  #define NETFS_RREQ_USE_PGPRIV2		31	/* [DEPRECATED] Use PG_private_2 to mark
  						 * write to cache on read */
@@ -162,20 +162,20 @@ diff --git a/include/linux/netfs.h b/include/linux/netfs.h
 diff --git a/net/9p/client.c b/net/9p/client.c
 --- a/net/9p/client.c
 +++ b/net/9p/client.c
-@@ -1315,6 +1315,9 @@
- 	struct p9_client *clnt;
+@@ -1323,6 +1323,9 @@
  	struct p9_req_t *req;
  	int retries = 0;
-+
+ 
 +	if (fid->append_fid)
 +		p9_fid_put(xchg(&fid->append_fid, NULL));
- 
++
  again:
  	p9_debug(P9_DEBUG_9P, ">>> TCLUNK fid %d (try %d)\n",
+ 		 fid->fid, retries);
 diff --git a/fs/netfs/direct_write.c b/fs/netfs/direct_write.c
 --- a/fs/netfs/direct_write.c
 +++ b/fs/netfs/direct_write.c
-@@ -57,6 +57,8 @@
+@@ -247,6 +247,8 @@
  	if (IS_ERR(wreq))
  		return PTR_ERR(wreq);
  

@@ -12,46 +12,46 @@ Keep the ordinary lookup path for whiteouts and positive entries.
 diff --git a/fs/overlayfs/namei.c b/fs/overlayfs/namei.c
 --- a/fs/overlayfs/namei.c
 +++ b/fs/overlayfs/namei.c
-@@ -12,6 +12,7 @@
+@@ -13,6 +13,7 @@
  #include <linux/ratelimit.h>
  #include <linux/mount.h>
  #include <linux/exportfs.h>
 +#include <linux/magic.h>
  #include "overlayfs.h"
  
- #include "../internal.h"	/* for vfs_path_lookup */
-@@ -1057,6 +1058,7 @@
- 	unsigned int ctr = 0;
- 	struct inode *inode = NULL;
+ struct ovl_lookup_data {
+@@ -1130,6 +1131,7 @@
+ 	struct dentry *this;
+ 	struct dentry *origin = NULL;
  	bool upperopaque = false;
 +	bool live_9p_miss = false;
- 	char *upperredirect = NULL;
- 	struct dentry *this;
+ 	bool uppermetacopy = false;
+ 	int metacopy_size = 0;
  	unsigned int i;
-@@ -1141,8 +1143,12 @@
+@@ -1201,8 +1203,12 @@
  		if (err)
- 			goto out_put;
+ 			return err;
  
 -		if (!this)
 +		if (!this) {
-+			if (!d.stop && lower.dentry->d_sb->s_magic == V9FS_MAGIC &&
++			if (!d->stop && lower.dentry->d_sb->s_magic == V9FS_MAGIC &&
 +			    !ovl_dentry_remote(lower.dentry))
 +				live_9p_miss = true;
  			continue;
 +		}
  
- 		if ((uppermetacopy || d.metacopy) && !ofs->config.metacopy) {
- 			dput(this);
-@@ -1357,6 +1363,12 @@
+ 		/*
+ 		 * If no origin fh is stored in upper of a merge dir, store fh
+@@ -1420,6 +1426,12 @@
+ 				      OVL_I_E(inode));
+ 	} else {
+ 		ovl_dentry_init_reval(dentry, NULL, NULL);
++		if (live_9p_miss) {
++			/* The server can create this name without notifying overlayfs. */
++			spin_lock(&dentry->d_lock);
++			dentry->d_flags |= DCACHE_DONTCACHE;
++			spin_unlock(&dentry->d_lock);
++		}
  	}
  
- 	ovl_dentry_init_reval(dentry, upperdentry, OVL_I_E(inode));
-+	if (!inode && live_9p_miss) {
-+		/* The server can create this name without notifying overlayfs. */
-+		spin_lock(&dentry->d_lock);
-+		dentry->d_flags |= DCACHE_DONTCACHE;
-+		spin_unlock(&dentry->d_lock);
-+	}
- 
- 	revert_creds(old_cred);
- 	if (origin_path) {
+ 	return 0;
