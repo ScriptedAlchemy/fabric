@@ -57,7 +57,9 @@ function registryWith(ready, unreachable) {
 
 /** A pool whose first guest grant stops the schedule, so the placement is recorded and nothing is dispatched. */
 async function pool(t, registry) {
-  const key = await providerIdentity(await mkdtemp(join(tmpdir(), "fabric-mount-placement-")));
+  const directory = await mkdtemp(join(tmpdir(), "fabric-mount-placement-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const key = await providerIdentity(directory);
   const dispatched = Promise.withResolvers();
   const stop = new AbortController();
   const client = { async grant(provider, scope) {

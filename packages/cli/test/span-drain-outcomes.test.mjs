@@ -53,10 +53,11 @@ async function runSpan(t, outcome) {
   const span = await openFleetSpan(fleet, { agent: new Uint8Array(1), wasmOnly: new Set() }, [provider], provider.id,
     { size: {} }, { home: "unused", mounts: [], deadlineAt: performance.now() + 60_000, backend: "native-vm" },
     { signal: t.signal }, {});
-  const [{ exit }, report] = await Promise.all([span.run(rootCommand({ command: ["/bin/true"] }), {}), span.close()]);
-  // The CLI's own composition of the two, as runFleetSpan reports it.
-  const result = { exit: report.error ? { error: report.error } : exit, ...report };
-  return { fleet, result };
+  const { exit } = await span.run(rootCommand({ command: ["/bin/true"] }));
+  assert.deepEqual(exit, { status: 0 });
+  const report = await span.close();
+  assert.equal(fleet.submissions.length, 1, "a member must never be replayed");
+  return report;
 }
 
 // Nothing in this reason says "receipt" or "mismatch", so only the structured outcome can mark it uncertain.
@@ -68,18 +69,16 @@ test("a zero root cannot mask a guest the provider lost or could not account for
     { status: "unknown", provider: provider.id, reason: neutral },
     { status: "lost", provider: provider.id, reason: guestReceiptMismatch },
   ]) {
-    const { fleet, result } = await runSpan(t, outcome);
-    assert.match(result.exit.error ?? "", new RegExp(`${outcome.status} · ${outcome.reason}`), outcome.reason);
-    assert.equal(result.members[0].warning, undefined, outcome.status);
-    assert.equal(fleet.submissions.length, 1, "a lost member is never replayed");
+    const report = await runSpan(t, outcome);
+    assert.ok(report.error?.includes(`${outcome.status} · ${outcome.reason}`), report.error ?? outcome.reason);
+    assert.equal(report.members[0].warning, undefined, outcome.status);
   }
 });
 
 test("a confirmed nonzero member exit during drain stays a warning beside the root's status", async t => {
   for (const outcome of [{ status: "done", exitCode: 3 }, { status: "killed", signal: 9 }]) {
-    const { fleet, result } = await runSpan(t, { ...outcome, receipt: { kind: "guest" }, stdout: "", stderr: "" });
-    assert.deepEqual(result.exit, { status: 0 });
-    assert.match(result.members[0].warning, outcome.status === "done" ? /exit 3/ : /killed 9/);
-    assert.equal(fleet.submissions.length, 1);
+    const report = await runSpan(t, { ...outcome, receipt: { kind: "guest" }, stdout: "", stderr: "" });
+    assert.equal(report.error, undefined);
+    assert.match(report.members[0].warning, outcome.status === "done" ? /exit 3/ : /killed 9/);
   }
 });
