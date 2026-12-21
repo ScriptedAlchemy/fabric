@@ -78,6 +78,14 @@ The first import that passes release checks starts the guest Node host. Later im
 
 Build the release as a Node Module Federation remote with the container name `RELEASE_NAME_PLACEHOLDER` from `@fabric/client/release/bytes`. Export `descriptor` and `open` from the remote expose with `expose(CI, factory)` from `@fabric/application/expose`. Bundle JS dependencies into the sealed output. A verified release can require Node built-ins and load its own verified chunks. Seal the output with `sealRelease` from `@fabric/client/release/seal`, map the contract ID and version to its expose, and distribute the resulting digest and publisher ID with the contract. Import only the contract and pin on the caller. [Build and seal a release](../module-federation.md#how-a-release-gets-from-a-publisher-to-a-consumer) · [Example Node release build](../../demos/application/rsbuild.config.mjs)
 
+### Session workspace storage
+
+Fabric serves `span.workspace` to each member over 9P from `FABRIC_HOME/staging/span` on the submitting host. Native guests keep their private work disks and cached root images in separate locations. The December 21, 2026 TraceDecay smoke imported its verified application into a two-member Span and started a Git fetch. The temporary pack on the shared workspace grew from about 28 MiB to 97 MiB over roughly two minutes, and the fetch was still in progress at the second sample. The shared export was on the submitting Mac's internal volume. The guest work disk and the prepared root archive used BigSSD.
+
+Keep shared storage for files that members need to exchange. Native Span already provides `/span-local` on each member's work disk. A capability that keeps Git data or build intermediates there keeps subprocesses that reference those paths on that member. [Span storage and lifetime](../span.md#files)
+
+Fabric can extend its storage placement policy to put large shared session scratch on the designated data volume. It can also offer an origin-local workspace for metadata-heavy operations such as Git fetch and checkout, with explicit publication for outputs peers need. Distributed build steps can use a verified read-only source snapshot with each member's writable files on its own disk. Evaluate the shared and local paths with the same inputs, record full fetch and checkout durations separately, and verify useful work on both physical hosts for distributed runs.
+
 ## Add Fabric to your own Module Federation host
 
 A host that already uses `@module-federation/runtime` adds Fabric as one more remote and a plugin. Save this as `host.mjs`:
