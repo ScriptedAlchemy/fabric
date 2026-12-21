@@ -215,3 +215,79 @@ test("native builds use the configured directory while explicit paths remain cwd
   assert.notEqual(result.status, 0);
   assert.equal(JSON.parse(result.stdout.trim()).directory, join(fixture.root, "elsewhere/explicit"));
 });
+
+function rstestCheckout(t, files) {
+  const fixture = checkout(t, files);
+  for (const name of ["@fabric", "@module-federation", "@rstest"]) {
+    symlinkSync(fileURLToPath(new URL(`../node_modules/${name}`, import.meta.url)), join(fixture.root, "node_modules", name), "dir");
+  }
+  for (const file of ["rstest.config.mjs", "test/rstest/setup-federation.mjs"]) {
+    fixture.write(file);
+    copyFileSync(new URL(`../${file}`, import.meta.url), join(fixture.root, file));
+  }
+  fixture.write("demos/consumer/chromium.mjs", "export const launchChromium = async () => undefined;\n");
+  fixture.write("packages/client/src/node-remotes.ts");
+  fixture.write("elsewhere/kernel.wasm");
+  const configured = (env, body) => fixture.run(["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    const { default: configure } = await import("./rstest.config.mjs");
+    const { projects } = await configure();
+    const skip = JSON.parse(projects.find(project => project.name === "browser").source.define.__FABRIC_RSTEST_BROWSER_SKIP__);
+    const missing = "needs a built Wasm kernel";
+    const shell = ${JSON.stringify(env.UNKERNEL_KERNEL_FILE)};
+    ${body}
+  `], { env });
+  const setUp = (env, body) => fixture.run(["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { existsSync } from "node:fs";
+    import { join } from "node:path";
+    globalThis.__FABRIC_RSTEST_DIRECTORY__ = join(process.cwd(), "rstest-output");
+    const shell = ${JSON.stringify(env.UNKERNEL_KERNEL_FILE)};
+    const { default: setup } = await import("./test/rstest/setup-federation.mjs");
+    ${body}
+  `], { env });
+  return { ...fixture, configured, setUp };
+}
+
+test("Rstest finds a kernel named only by .env, lets the shell override it and reports a missing one", t => {
+  const named = (file) => `UNKERNEL_KERNEL_FILE=${file}\n`;
+  const present = rstestCheckout(t, { ".env": named("elsewhere/kernel.wasm") });
+  passed(present.configured({}, `
+    assert.notEqual(skip, missing);
+    assert.equal(process.env.UNKERNEL_KERNEL_FILE, shell);
+  `));
+  passed(present.configured({ UNKERNEL_KERNEL_FILE: "nowhere/kernel.wasm" }, `assert.equal(skip, missing);`));
+  const absent = rstestCheckout(t, { ".env": named("nowhere/kernel.wasm") });
+  passed(absent.configured({}, `assert.equal(skip, missing);`));
+  passed(absent.configured({ UNKERNEL_KERNEL_FILE: "elsewhere/kernel.wasm" }, `assert.notEqual(skip, missing);`));
+  const none = rstestCheckout(t);
+  rmSync(join(none.root, "build"), { recursive: true });
+  passed(none.configured({}, `assert.equal(skip, missing);`));
+  const mode = rstestCheckout(t, { ".env": named("nowhere/kernel.wasm"), ".env.production": named("elsewhere/kernel.wasm") });
+  passed(mode.configured({}, `assert.notEqual(skip, missing);`));
+});
+
+test("Rstest setup builds for a kernel named only by .env and stays out of the way without one", t => {
+  const attempt = `
+    await assert.rejects(setup(), error => {
+      assert.match(error.message, /build:federation/);
+      return true;
+    });
+    assert.equal(existsSync(__FABRIC_RSTEST_DIRECTORY__), false);
+    assert.equal(process.env.UNKERNEL_KERNEL_FILE, shell);
+  `;
+  const skipped = `
+    assert.equal(await setup(), undefined);
+    assert.equal(existsSync(__FABRIC_RSTEST_DIRECTORY__), false);
+    assert.equal(process.env.FABRIC_RSTEST_DIRECTORY, undefined);
+  `;
+  const present = rstestCheckout(t, { ".env": "UNKERNEL_KERNEL_FILE=elsewhere/kernel.wasm\n" });
+  passed(present.setUp({}, attempt));
+  passed(present.setUp({ UNKERNEL_KERNEL_FILE: "nowhere/kernel.wasm" }, skipped));
+  const absent = rstestCheckout(t, { ".env": "UNKERNEL_KERNEL_FILE=nowhere/kernel.wasm\n" });
+  passed(absent.setUp({}, skipped));
+  passed(absent.setUp({ UNKERNEL_KERNEL_FILE: "elsewhere/kernel.wasm" }, attempt));
+  const none = rstestCheckout(t);
+  rmSync(join(none.root, "build"), { recursive: true });
+  passed(none.setUp({}, skipped));
+});

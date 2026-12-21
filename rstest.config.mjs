@@ -7,13 +7,14 @@ import { join } from "node:path";
 import { federation } from "@module-federation/rstest";
 import { defineConfig } from "@rstest/core";
 import { launchChromium } from "./demos/consumer/chromium.mjs";
+import { buildConfiguration } from "./scripts/federation-inputs.mjs";
 
 const require = createRequire(import.meta.url);
 const executablePath = process.env.CHROMIUM_EXECUTABLE;
-const hasKernel = existsSync(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
 const globalSetup = "./test/rstest/setup-federation.mjs";
 
 export default defineConfig(async () => {
+  const hasKernel = existsSync((await buildConfiguration()).kernelFile);
   const buildDirectory = join(tmpdir(), `fabric-rstest-${randomUUID()}`);
   const buildSource = { define: { __FABRIC_RSTEST_DIRECTORY__: JSON.stringify(buildDirectory) } };
   const chromium = hasKernel && await launchChromium();

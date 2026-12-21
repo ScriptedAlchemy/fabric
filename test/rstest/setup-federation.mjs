@@ -1,17 +1,17 @@
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { serve } from "@fabric/provider/serve";
+import { buildConfiguration } from "../../scripts/federation-inputs.mjs";
 
 const exec = promisify(execFile);
 
 export default async function setup() {
   const directory = __FABRIC_RSTEST_DIRECTORY__;
   if (process.env.FABRIC_RSTEST_DIRECTORY === directory) return;
-  const kernelPath = resolve(process.env.UNKERNEL_KERNEL_FILE ?? "build/unkernel.wasm");
-  if (!existsSync(kernelPath)) return;
+  if (!existsSync((await buildConfiguration()).kernelFile)) return;
   await mkdir(directory);
   let hosting;
   const close = async () => {
