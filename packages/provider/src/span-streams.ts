@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { JobId, JobTransfer, ProviderId, SpanStreamBytes } from "@fabric/contract";
 import { peerBulkBytes, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
-import { encodeSpanPeerOpen, parseSpanPeerOpen, SpanFrameReader, spanControlBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
+import { encodeSpanPeerOpen, parseSpanPeerOpen, SpanFrameReader, spanControlBytes, spanDataBytes, spanDataHeaderBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
 import type { SpanAgentFrame, SpanFrame, SpanJob, SpanSpawn } from "@fabric/contract/span";
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import { peerKeepaliveMs, PeerReplyError } from "@fabric/peer/frames";
@@ -35,8 +35,66 @@ interface Budget {
   routes: number;
 }
 
+type StreamData = Extract<SpanFrame, { t: "in" | "out" | "credit" }>;
+
+/** A queued frame. A stream's data and credit stay open to more of the same until they are written. */
+interface Queued {
+  size: number;
+  readonly encode: () => Uint8Array;
+  readonly done?: () => void;
+  readonly open?: OpenFrame;
+}
+
+const isStreamData = (frame: SpanFrame): frame is StreamData => frame.t === "in" || frame.t === "out" || frame.t === "credit";
+const streamKey = (frame: StreamData) => frame.id + frame.t + ("fd" in frame ? frame.fd : "");
+const streamKeys = (id: string) => ["in", "out1", "out2", "credit0", "credit1", "credit2"].map(kind => id + kind);
+
+class OpenFrame {
+  readonly key: string;
+  readonly #frame: StreamData;
+  #payload = Buffer.alloc(0);
+  #length = 0;
+
+  constructor(frame: StreamData) {
+    this.key = streamKey(frame);
+    this.#frame = frame;
+    if (frame.t === "credit") this.#length = frame.bytes;
+    else {
+      this.#payload = Buffer.from(frame.data);
+      this.#length = frame.data.length;
+    }
+  }
+
+  get frame(): StreamData {
+    return this.#frame.t === "credit" ? { ...this.#frame, bytes: this.#length }
+      : { ...this.#frame, data: this.#payload.subarray(0, this.#length) };
+  }
+
+  /** Bytes on the wire. */
+  get size() {
+    return this.#frame.t === "credit" ? spanFrameParts(this.frame)[0]!.length : spanDataHeaderBytes + this.#length;
+  }
+
+  add(frame: StreamData) {
+    const added = frame.t === "credit" ? frame.bytes : frame.data.length;
+    const length = this.#length + added;
+    if (length > (frame.t === "credit" ? spanWindowBytes : spanDataBytes)) return false;
+    if (frame.t !== "credit") {
+      if (length > this.#payload.length) {
+        const grown = Buffer.allocUnsafe(Math.min(spanDataBytes, Math.max(length, 2 * this.#payload.length)));
+        this.#payload.copy(grown, 0, 0, this.#length);
+        this.#payload = grown;
+      }
+      this.#payload.set(frame.data, this.#length);
+    }
+    this.#length = length;
+    return true;
+  }
+}
+
 class FrameQueue {
-  #queue: { data: Uint8Array; done?: () => void }[] = [];
+  #queue: Queued[] = [];
+  readonly #open = new Map<string, Queued>();
   #running: Promise<void> | undefined;
   #closed = false;
   #size = 0;
@@ -51,18 +109,45 @@ class FrameQueue {
     this.#fail = fail;
   }
 
-  push(frame: SpanFrame, done?: () => void) {
-    this.enqueue(Buffer.concat(spanFrameParts(frame)), done);
+  /**
+   * Credit bounds a stream's bytes, not its frames, so a window can arrive as a million one-byte frames. Data and credit
+   * join the frame of their stream that is still waiting. Any other frame of the process keeps its place among them.
+   */
+  push(frame: SpanFrame, done?: (sent: SpanFrame) => void) {
+    if (!isStreamData(frame)) {
+      if ("id" in frame) for (const key of streamKeys(frame.id)) this.#open.delete(key);
+      this.enqueue(Buffer.concat(spanFrameParts(frame)), done && (() => done(frame)));
+      return;
+    }
+    const waiting = this.#open.get(streamKey(frame));
+    if (waiting?.open!.add(frame)) {
+      const added = waiting.open!.size - waiting.size;
+      this.#reserve(added);
+      waiting.size += added;
+      return;
+    }
+    const open = new OpenFrame(frame);
+    const item: Queued = { size: open.size, open, encode: () => Buffer.concat(spanFrameParts(open.frame)),
+      ...(done && { done: () => done(open.frame) }) };
+    this.#add(item);
+    this.#open.set(open.key, item);
   }
 
   enqueue(data: Uint8Array, done?: () => void) {
+    this.#add({ size: data.length, encode: () => data, ...(done && { done }) });
+  }
+
+  #reserve(size: number) {
     if (this.#closed) throw new Error("Span stream writer is closed");
-    if (this.#budget.queued + data.length > this.#budget.maxQueued || this.#queue.length >= 32_768) {
-      throw new Error("Span stream queue exceeded its reservation");
-    }
-    this.#budget.queued += data.length;
-    this.#size += data.length;
-    this.#queue.push({ data, ...(done && { done }) });
+    if (this.#budget.queued + size > this.#budget.maxQueued) throw new Error("Span stream queue exceeded its reservation");
+    this.#budget.queued += size;
+    this.#size += size;
+  }
+
+  #add(item: Queued) {
+    if (this.#queue.length >= 32_768) throw new Error("Span stream queue exceeded its reservation");
+    this.#reserve(item.size);
+    this.#queue.push(item);
     this.#start();
   }
 
@@ -80,12 +165,13 @@ class FrameQueue {
     while (!this.#closed && this.#queue.length) {
       let size = 0, take = 0;
       for (const item of this.#queue) {
-        if (take === batchFrames || size && size + item.data.length > batchBytes) break;
-        size += item.data.length;
+        if (take === batchFrames || size && size + item.size > batchBytes) break;
+        size += item.size;
         take++;
       }
       const batch = this.#queue.splice(0, take);
-      const data = batch.length === 1 ? batch[0]!.data : Buffer.concat(batch.map(item => item.data), size);
+      for (const item of batch) if (item.open && this.#open.get(item.open.key) === item) this.#open.delete(item.open.key);
+      const data = batch.length === 1 ? batch[0]!.encode() : Buffer.concat(batch.map(item => item.encode()), size);
       await this.#writeFragments(data);
       if (this.#closed) return;
       this.#size -= size;
@@ -107,6 +193,7 @@ class FrameQueue {
     this.#budget.queued -= this.#size;
     this.#size = 0;
     this.#queue = [];
+    this.#open.clear();
   }
 }
 
@@ -226,9 +313,7 @@ class Pair {
   }
 
   send(frame: SpanFrame, delivered?: () => void) {
-    if (frame.t === "in" || frame.t === "out" || frame.t === "credit") {
-      this.#writer.push(frame, () => count(this.sent, frame));
-    } else this.#writer.push(frame, delivered);
+    this.#writer.push(frame, isStreamData(frame) ? sent => count(this.sent, sent) : delivered);
   }
 
   idle() { return this.#writer.idle(); }

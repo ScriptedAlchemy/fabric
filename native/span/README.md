@@ -64,7 +64,7 @@ A walk of `/proc/PID/task/*/children` cannot do this: `setsid` forks when its ca
 
 ## Flow control
 
-Each streamed descriptor, fd 0 toward a root that accepts input and fds 1 and 2 from every process, has an allowance that starts at 1 MiB. Its sender reads only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream. When a stub cannot write a remote process's output because its reader is gone, it sends `closed`, and the member closes that descriptor of the process. Its next write fails with `EPIPE`, or kills it with `SIGPIPE`, as it would locally.
+Each streamed descriptor, fd 0 toward a root that accepts input and fds 1 and 2 from every process, has an allowance that starts at 1 MiB. Its sender reads only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream. The allowance counts payload bytes, so while a provider's queue waits it joins the queued `in`, `out` and `credit` frames of each stream. Tiny writes then take few queue entries, and a process's other frames keep their place. When a stub cannot write a remote process's output because its reader is gone, it sends `closed`, and the member closes that descriptor of the process. Its next write fails with `EPIPE`, or kills it with `SIGPIPE`, as it would locally.
 
 ## Placement rule
 
@@ -72,7 +72,7 @@ An exec stays local when any of these hold:
 
 - the exec is the root command's own exec, or a stub running its process here;
 - the file is missing, not executable, neither ELF nor `#!`, or under a root that does not see `/.s`;
-- the caller is in another network namespace, where the stub could not reach the supervisor's abstract socket;
+- the caller, or a child it would fork, is in another mount, PID, network, IPC, UTS, cgroup, time or user namespace than the supervisor. The process would start in the other member's own namespaces and leave its sandbox, and from another network namespace the stub could not reach the supervisor's abstract socket. `FABRIC_SPAN=remote` does not override this, and a `FABRIC_SPAN_TARGET` pin to another member is refused. Execs outside the namespace are placed as usual;
 - it is an `execveat` with any flag or relative to a descriptor;
 - the caller is past `RLIMIT_NPROC`, so the exec would fail with `EAGAIN`;
 - its path, argv, environment or cwd is not UTF-8;

@@ -714,8 +714,10 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	if !ok {
 		return local(ReasonNotRunnable)
 	}
-	// The stub finds this supervisor through an abstract socket, which exists only in this network namespace.
-	if !sameNamespace(tid, "net") {
+	// A process placed on another member starts in that member's own namespaces. It would leave a sandbox its caller built
+	// with unshare: its private mounts, its PID namespace and the rest. The stub also finds this supervisor through an
+	// abstract socket, which exists only in this network namespace.
+	if foreignNamespace(tid) != "" {
 		return local(ReasonNamespace)
 	}
 	argv, err := argvMem.stringArray(argvArg)

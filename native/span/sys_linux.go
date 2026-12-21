@@ -441,13 +441,26 @@ func placedInputFD(tid, fd int) StdinMode {
 	return ""
 }
 
-// sameNamespace reports whether a task is in this process's namespace of the given kind.
-func sameNamespace(tid int, kind string) bool {
-	var ours, theirs syscall.Stat_t
-	if syscall.Stat("/proc/self/ns/"+kind, &ours) != nil || syscall.Stat("/proc/"+strconv.Itoa(tid)+"/ns/"+kind, &theirs) != nil {
-		return false
+// namespaceKinds are the entries of /proc/TID/ns. The two for_children entries name the namespaces a task's children start
+// in: after unshare(CLONE_NEWPID) the caller keeps its own PID namespace and only its children get the new one.
+var namespaceKinds = [...]string{"mnt", "pid", "pid_for_children", "net", "ipc", "uts", "cgroup", "time", "time_for_children", "user"}
+
+// foreignNamespace names the first kind of namespace a task, or a child it would fork, does not share with this process,
+// or is empty when it shares them all. A kind this kernel does not have is shared. One that cannot be read is not.
+func foreignNamespace(tid int) string {
+	for _, kind := range namespaceKinds {
+		var ours, theirs syscall.Stat_t
+		if err := syscall.Stat("/proc/self/ns/"+kind, &ours); err == syscall.ENOENT {
+			continue
+		} else if err != nil {
+			return kind
+		}
+		// A new PID namespace whose first process has not been forked has no entry to read.
+		if syscall.Stat("/proc/"+strconv.Itoa(tid)+"/ns/"+kind, &theirs) != nil || ours.Dev != theirs.Dev || ours.Ino != theirs.Ino {
+			return kind
+		}
 	}
-	return ours.Dev == theirs.Dev && ours.Ino == theirs.Ino
+	return ""
 }
 
 // taskFlags reads a task's PF_* flags, the ninth field of /proc/TID/stat.

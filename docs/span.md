@@ -87,6 +87,7 @@ Span applies the first row that matches:
 
 | The exec | Runs |
 | --- | --- |
+| Runs in its own mount, PID, network or other Linux namespace, for example under `unshare` | In the guest of its parent, even with `FABRIC_SPAN=remote`. A `FABRIC_SPAN_TARGET` naming another member is refused |
 | Inherits a descriptor above 2 that lacks close-on-exec, or has a stdin other than `/dev/null`, a pipe at EOF, or an anonymous subprocess socketpair | In the guest of its parent |
 | Names `/dev/shm` in its path, arguments, environment or working directory | In the guest of its parent |
 | Runs a native member’s `/span-local` executable, even through a symlink, or names that directory in its path, arguments, environment or working directory | In the guest of its parent |

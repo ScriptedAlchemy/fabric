@@ -163,6 +163,46 @@ func TestPlacedInputRejectsNullDescriptorsWithDifferentSemantics(t *testing.T) {
 	}
 }
 
+func TestForeignNamespaceNamesWhatACallerDoesNotShare(t *testing.T) {
+	const newTime = 0x80
+	for _, c := range []struct {
+		want            string
+		clone, unshared uintptr
+	}{
+		{want: ""},
+		{want: "mnt", clone: syscall.CLONE_NEWNS},
+		{want: "pid", clone: syscall.CLONE_NEWPID},
+		{want: "pid_for_children", unshared: syscall.CLONE_NEWPID},
+		{want: "net", clone: syscall.CLONE_NEWNET},
+		{want: "ipc", clone: syscall.CLONE_NEWIPC},
+		{want: "uts", clone: syscall.CLONE_NEWUTS},
+		{want: "cgroup", clone: syscall.CLONE_NEWCGROUP},
+		{want: "time", unshared: newTime},
+		{want: "user", clone: syscall.CLONE_NEWUSER},
+	} {
+		t.Run("caller:"+c.want, func(t *testing.T) {
+			attr := &syscall.SysProcAttr{Cloneflags: c.clone, Unshareflags: c.unshared}
+			if c.want != "" && os.Geteuid() != 0 {
+				// The user namespace gives an unprivileged test the right to make the others. It is compared last.
+				attr.Cloneflags |= syscall.CLONE_NEWUSER
+			}
+			child := exec.Command("sleep", "60")
+			child.SysProcAttr = attr
+			if err := child.Start(); err != nil {
+				t.Skipf("this host refuses the namespace: %v", err)
+			}
+			defer child.Wait()
+			defer child.Process.Kill()
+			if got := foreignNamespace(child.Process.Pid); got != c.want {
+				t.Fatalf("foreignNamespace = %q, want %q", got, c.want)
+			}
+		})
+	}
+	if foreignNamespace(1<<30) == "" {
+		t.Fatal("a task that does not exist shares every namespace")
+	}
+}
+
 func TestDrainedPipeIsAnEmptyPipeWithoutWriters(t *testing.T) {
 	self := syscall.Gettid()
 	probe, err := pidfdOpen(self, pidfdThread)
