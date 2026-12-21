@@ -1,0 +1,8 @@
+{
+  "name": "fabric-tla-models",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "tla": "0.0.24"
+  }
+}
