@@ -138,6 +138,7 @@ interface FleetGuestOptions {
   onEvent?: (event: JobEvent) => void | Promise<void>;
   onStdin?: GuestIo["onStdin"];
   span?: import("@fabric/contract/span").SpanJob;
+  maxSpanResources?: () => Promise<{ cpus: number; memoryMiB: number }>;
 }
 
 type FleetGuestRequest = Omit<GuestRequest, "root"> & {
@@ -282,7 +283,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), deadlineAt = performance.now() + deadlineMs, provider, providers, backend, requiredArchitecture, onRootTransfer, onRootStaging, onEvent, onStdin, onSettled, span }:
+    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), deadlineAt = performance.now() + deadlineMs, provider, providers, backend, requiredArchitecture, onRootTransfer, onRootStaging, onEvent, onStdin, onSettled, span, maxSpanResources }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
@@ -300,6 +301,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
       await using admission = project === undefined ? undefined : await fleetAdmission(fleetHome, project);
       signal.throwIfAborted();
       return await pool.schedule(guests, { signal, deadlineMs: remainingAdmissionMs(deadlineAt), ...(localExports && { localExports }), ...(span && { span }), ...(admission && { admission }),
+        ...(maxSpanResources && { maxSpanResources }),
         ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
         ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
         ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),

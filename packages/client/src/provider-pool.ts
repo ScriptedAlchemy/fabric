@@ -56,6 +56,8 @@ interface ScheduleOptions {
   signal?: AbortSignal;
   providers?: ReadonlySet<ProviderId>;
   span?: import("@fabric/contract/span").SpanJob;
+  /** After every member finishes preparation, return this native member's live size. The job sets its ceiling. */
+  maxSpanResources?: () => Promise<{ cpus: number; memoryMiB: number }>;
   rootArchive?: (root: GuestRoot) => Readable;
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
@@ -369,7 +371,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, maxSpanResources, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     if (admission && (jobs.length !== 1 || span)) throw new TypeError("A fleet admission turn needs one non-Span guest");
     const local = this.self && localExports && new Set(localExports);
@@ -391,6 +393,9 @@ export class EnrolledProviderPool {
       const pinned = value.where.kind === "provider" ? value.where.id : undefined;
       const spanJob = span?.jobs.find(member => member.provider === pinned)?.job;
       if (span && (!spanJob || !onStdin)) throw new TypeError("A Span member needs pinned placement and streaming stdin");
+      if (maxSpanResources && (!span || jobs.length !== 1 || value.backend !== "native-vm" || !value.cpus || !value.memoryMiB)) {
+        throw new TypeError("Maximum resources need one sized native Span member");
+      }
       // A submission larger than one peer frame is refused by every provider, so it is refused here. Placement
       // sets cpus and memoryMiB and adds one grant per mount, so the check counts their largest size.
       const sized = { ...value, cpus: 9999, memoryMiB: 99_999_999 };
@@ -401,7 +406,10 @@ export class EnrolledProviderPool {
       if (bytes + (value.mounts?.length ?? 0) * mountGrantAllowance > peerBulkBytes) {
         throw new TypeError(`Job ${index + 1}: A peer job submission takes at most 1 MiB with its mount grants`);
       }
-      return [index, { index, job: value, spanJob, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
+      // Only the native minimum must fit before staging. Root builder requirements still apply.
+      const ceiling = maxSpanResources && { cpus: value.cpus!, memoryMiB: value.memoryMiB! };
+      const jobToPlace = ceiling ? { ...value, cpus: 1, memoryMiB: nativeVmMinimumMiB } : value;
+      return [index, { index, job: jobToPlace, ceiling, spanJob, refusals: new Map<string, FleetDiagnostic>(), retryAt: new Map<ProviderId, number>(),
         mountable: undefined as ReadonlySet<ProviderId> | undefined }];
     }));
     type Queued = NonNullable<ReturnType<typeof pending.get>>;
@@ -512,11 +520,21 @@ export class EnrolledProviderPool {
         }
       }
       if (remaining() <= 0) return park();
+      let submission = { ...work.job, cpus: reservation.cpus, ...(!root && { memoryMiB: reservation.memoryMiB }) };
+      if (maxSpanResources && work.ceiling) {
+        const size = yield* Effect.result(beforeDeadline(request(maxSpanResources)));
+        if (Result.isFailure(size) || self.registry.target(provider.id)?.url !== target.url) {
+          const why = Result.isFailure(size) ? message(size.failure.cause) : "Provider address changed before dispatch";
+          return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
+        }
+        if (Option.isNone(size.success) || remaining() <= 0) return park();
+        const { cpus, memoryMiB } = size.success.value;
+        submission = { ...work.job, cpus: Math.min(work.ceiling.cpus, cpus), memoryMiB: Math.min(work.ceiling.memoryMiB, memoryMiB) };
+      }
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
       // Measure through the admission reply, before input and event observers can delay delivery.
       let queuedMs = 0;
-      const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, { ...work.job, cpus: reservation.cpus,
-        ...(!work.job.root && { memoryMiB: reservation.memoryMiB }) }, stop, event => {
+      const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, submission, stop, event => {
         if (stop.aborted) return;
         if (event.type === "accepted") {
           reservation.accepted = true;
@@ -529,6 +547,9 @@ export class EnrolledProviderPool {
         ? Effect.uninterruptible(Effect.promise(() => runGuest(signal ?? new AbortController().signal)))
         : Effect.promise(runGuest));
       if (outcome.status === "refused") {
+        // Another Span may have won one provider while we hold another. Fail startup and
+        // let the hub cancel its peers instead of requeuing this member in isolation.
+        if (maxSpanResources && span && span.jobs.length > 1) return finish(outcome);
         const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         return retry("refused", why);
       }
