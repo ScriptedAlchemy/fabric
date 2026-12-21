@@ -114,7 +114,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const preset = flags.preset ?? (standalone || flags.on || flags.distributed || flags.span || useProjectPlacement || needs ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
-  if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout and receipts to stderr.");
+  if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout, reports to stderr and the receipt to --report-fd.");
   const implicitProject = Array.isArray(args) && !flags.project && command.length > 0 && !flags["no-project"] && !flags.mount && preset !== "portable";
   const needsAccess = implicitProject && separator && !flags.span;
   const project = flags.project ?? (implicitProject && !needsAccess ? "." : undefined);
