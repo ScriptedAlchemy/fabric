@@ -10,10 +10,6 @@ const provider = { id: providerCapabilities.id, name: "member" };
 const wire = frame => Buffer.concat(spanFrameParts(frame));
 const stats = { userMs: 1, systemMs: 1, elapsedMs: 2, maxRssKiB: 64 };
 
-/**
- * A fleet whose one job plays the Span agent: it says hello, runs the root command to a zero exit, and settles with
- * `outcome` once the span closes it. That is the shape of a guest lost after its root succeeded.
- */
 function fleetEndingWith(outcome) {
   const submissions = [];
   return { submissions, async schedule(_, { signal, onEvent, onStdin, span }) {
@@ -49,7 +45,6 @@ function fleetEndingWith(outcome) {
 
 async function runSpan(t, outcome) {
   const fleet = fleetEndingWith(outcome);
-  // A named session's one native member keeps its scratch on its own disk, so no export is published.
   const span = await openFleetSpan(fleet, { agent: new Uint8Array(1), wasmOnly: new Set() }, [provider], provider.id,
     { size: {} }, { home: "unused", mounts: [], deadlineAt: performance.now() + 60_000, backend: "native-vm" },
     { signal: t.signal }, {});
@@ -60,13 +55,12 @@ async function runSpan(t, outcome) {
   return report;
 }
 
-// Nothing in this reason says "receipt" or "mismatch", so only the structured outcome can mark it uncertain.
-const neutral = "provider went quiet";
+const unrelatedReason = "provider went quiet";
 
 test("a zero root cannot mask a guest the provider lost or could not account for while the span drained", async t => {
   for (const outcome of [
-    { status: "lost", provider: provider.id, reason: neutral },
-    { status: "unknown", provider: provider.id, reason: neutral },
+    { status: "lost", provider: provider.id, reason: unrelatedReason },
+    { status: "unknown", provider: provider.id, reason: unrelatedReason },
     { status: "lost", provider: provider.id, reason: guestReceiptMismatch },
   ]) {
     const report = await runSpan(t, outcome);

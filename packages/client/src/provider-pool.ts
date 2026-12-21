@@ -334,8 +334,6 @@ export class EnrolledProviderPool {
    */
   #mountPlacement(jobs: readonly GuestJob[], candidates: () => readonly ReadyProviderView[]) {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
-    // Only ready providers publish exports, so a member already marked unreachable cannot change the answer.
-    // The placement loop refreshes the same way, and its probe of that member goes on without holding up this job.
     const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
       Effect.match({ onSuccess: found => found.exports, onFailure: error => message(error.cause) }),

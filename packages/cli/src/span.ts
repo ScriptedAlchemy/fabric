@@ -256,9 +256,9 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       });
       const { outcome } = job;
       if (outcome.status === "done" && outcome.exitCode === 0 && outcome.receipt.kind === "guest") return { receipt: outcome.receipt };
-      // Losing a member during drain invalidates even a successful root exit.
       const error = describe(job);
-      return outcome.status === "lost" || outcome.status === "unknown" ? { error, outcome: outcome.status } : { error };
+      const uncertain = outcome.status === "lost" || outcome.status === "unknown";
+      return uncertain ? { error, outcome: outcome.status } : { error };
     },
   });
 }

@@ -14,7 +14,6 @@ const stopped = { message: /stopped at the first grant/ };
 const mounted = (fields = {}) => ({ isolation: "guest", where: { kind: "any" }, command: "/bin/true", args: [], cpus: 1, memoryMiB: 512,
   mounts: [{ export: "fixtures", at: "/work", mode: "ro" }], ...fields });
 
-/** A provider that publishes `exports` over pinned TLS, so the pool lists them as it would from a real exporter. */
 async function exporter(t, name, exports) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-mount-placement-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -34,11 +33,6 @@ async function exporter(t, name, exports) {
   return { address, view };
 }
 
-/**
- * A registry over one ready exporter and one provider that was unreachable at the last probe. Probing the unreachable
- * one has no answer until `release()`, as for a host that takes seconds to fail. A refresh that does not wait for
- * unreachable members returns at once, like the real registry's, and `waited` records every refresh that does wait.
- */
 function registryWith(ready, unreachable) {
   const probe = Promise.withResolvers();
   const waited = Promise.withResolvers();
@@ -55,7 +49,6 @@ function registryWith(ready, unreachable) {
     } };
 }
 
-/** A pool whose first guest grant stops the schedule, so the placement is recorded and nothing is dispatched. */
 async function pool(t, registry) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-mount-placement-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -78,7 +71,6 @@ test("a mounted job is placed on the ready exporter while an unrelated provider'
   t.after(release);
   const { pool: fleet, dispatched, stop } = await pool(t, registry);
   const scheduled = assert.rejects(fleet.schedule([mounted()], { signal: stop.signal, deadlineMs: 120_000 }), stopped);
-  // The stalled probe is never answered here, so only a placement that does not wait for it reaches a grant.
   const first = await Promise.race([dispatched.then(placed => ({ placed })), waited.then(() => ({ waited: true }))]);
   assert.equal(first.waited, undefined, "mount placement waited for a provider that was already unreachable");
   assert.deepEqual(first.placed, [ready.address.id, "guest-jobs"]);

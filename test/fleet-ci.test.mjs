@@ -256,7 +256,6 @@ test("PR checks keep independent failure results and recheck the smoke labels af
 const submitScript = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
 const pilotUnit = readFileSync(new URL("../scripts/fleet-ci/fabric-pr@.service", import.meta.url), "utf8");
 const submitBackoff = Number(/^backoff=(\d+)$/m.exec(readFileSync(submitScript, "utf8"))?.[1]);
-/** A sleep that records its argument instead of waiting. */
 const stubSleep = root => writeFileSync(join(root, "sleep"), '#!/bin/sh\necho "$1" >> sleeps\n', { mode: 0o700 });
 const sleeps = root => existsSync(join(root, "sleeps")) ? readFileSync(join(root, "sleeps"), "utf8").trim().split("\n").map(Number) : [];
 const registrationFixture = t => {
@@ -269,7 +268,6 @@ const registrationFixture = t => {
 const submitIn = (root, env = {}) => spawnSync("bash", [submitScript, root, "sha256:" + "c".repeat(64)], {
   cwd: root, env: { PATH: root + ":" + process.env.PATH, ...env }, encoding: "utf8",
 });
-// The guest runs the listener with --report-fd 3, which takes the run's reports in order: the JSON receipt, then the exit line.
 const receipt = 'fabric: receipt {"kind":"guest"}';
 const exitLine = status => `fabric: exit ${status} · seed native-vm · 1.2 s · fabric explain 1a2b3c4d`;
 
@@ -281,7 +279,6 @@ test("the pilot unit restarts within seconds and leaves the failure pause to the
   assert.match(pilotUnit, /^KillMode=control-group$/m);
   assert.match(pilotUnit, /^KillSignal=SIGINT$/m);
   assert.match(pilotUnit, /^TimeoutStopSec=90$/m);
-  // A failing start waits the same total as a failing submission, so neither loops faster than once a minute.
   assert.equal(seconds + submitBackoff, 60);
   const pre = /^ExecStartPre=\/bin\/sh -c '(.*)'$/m.exec(pilotUnit)?.[1] ?? assert.fail(pilotUnit);
   assert.equal(seconds + Number(/\{ sleep (\d+); exit 1; \}$/.exec(pre)?.[1]), 60);
@@ -343,7 +340,6 @@ exit 1
   assert.equal(calls(), 5);
   assert.match(run("exit 1").stderr, /exit unconfirmed/);
   assert.equal(calls(), 5);
-  // Every failure, held or not, pauses before it returns to the unit's short restart delay.
   assert.deepEqual(sleeps(root), Array(8).fill(submitBackoff));
 });
 
@@ -376,14 +372,12 @@ echo '${receipt}' >&3
 exit "\${STATUS:-1}"
 `, { mode: 0o700 });
   const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").length;
-  // A nonzero exit the guest reported is confirmed: its report is dropped, and the next start is not held.
   const confirmed = submitIn(root, { EXIT_LINE: exitLine(7), STATUS: "7" });
   assert.equal(confirmed.status, 7);
   assert.match(confirmed.stderr, /fabric: receipt /);
   assert.equal(existsSync(join(root, ".fabric-report")), false);
   assert.equal(submitIn(root, { EXIT_LINE: exitLine(7), STATUS: "7" }).status, 7);
   assert.equal(calls(), 2);
-  // A receipt with no exit line after it, or a bare job state, leaves the outcome uncertain.
   assert.equal(submitIn(root).status, 1);
   assert.equal(readFileSync(join(root, ".fabric-report"), "utf8"), receipt + "\n");
   assert.match(submitIn(root).stderr, /exit unconfirmed/);
@@ -393,8 +387,6 @@ exit "\${STATUS:-1}"
 
 test("an explicit stop ends the submission without the failure pause", async t => {
   const root = registrationFixture(t);
-  // Like the guest listener, the stub reports its exit after SIGINT. The foreground child announces itself, so the
-  // group signal always finds it and cannot arrive before the stub is waiting.
   writeFileSync(join(root, "fabric"), `#!/bin/sh
 trap 'echo "${exitLine(130)}" >&3; exit 130' INT
 cat >/dev/null
@@ -410,8 +402,7 @@ cat >/dev/null
     if (stderr.includes("started\n")) resolve();
   }));
   const closed = once(child, "close");
-  await started;
-  // systemd signals the whole control group, as here.
+  await Promise.race([started, closed.then(() => assert.fail(stderr || "listener exited before startup"))]);
   process.kill(-child.pid, "SIGINT");
   const [code] = await closed;
   assert.equal(code, 130);

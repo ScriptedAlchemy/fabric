@@ -20,6 +20,7 @@ import { UsageError } from "./usage.ts";
 
 const logLimit = 1024 * 1024;
 const historyTimeoutMs = 5000;
+const sqliteBusy = 5;
 const week = 7 * 86400_000;
 
 /** fabric submit sets this in the child it forks. The child's first tracked job acknowledges it over IPC. */
@@ -173,6 +174,10 @@ export async function readHistory(home: string) {
   return jobReader(new DatabaseSync(file, { timeout: historyTimeoutMs, readOnly: true }));
 }
 
+function isSqliteBusy(error: unknown) {
+  return error instanceof Error && "errcode" in error && (Number(error.errcode) & 0xff) === sqliteBusy;
+}
+
 export async function history(home = fabricHome()) {
   await privateDirectory(home);
   const db = new DatabaseSync(join(home, "jobs.sqlite"), { timeout: historyTimeoutMs });
@@ -247,22 +252,27 @@ export async function history(home = fabricHome()) {
         if (pending) append.run(buffer.subarray(0, pending), job.id);
         pending = 0;
       }
-      // While another job owns the write lock, keep the bytes for the next tick.
-      // Clipping and final settlement still require a successful write.
-      function flushIfAvailable() {
+      function flushUnlessBusy() {
         if (!pending) return;
         db.exec("PRAGMA busy_timeout = 0");
         try {
           flush();
         } catch (error) {
-          if (!(error instanceof Error && "errcode" in error && (Number(error.errcode) & 255) === 5 /* SQLITE_BUSY */)) throw error;
+          if (!isSqliteBusy(error)) throw error;
         } finally {
           db.exec(`PRAGMA busy_timeout = ${historyTimeoutMs}`);
         }
       }
+      function makeLogSpace() {
+        flushUnlessBusy();
+        if (!pending) return;
+        const larger = Buffer.allocUnsafe(logLimit);
+        buffer.copy(larger, 0, 0, pending);
+        buffer = larger;
+      }
       const timer = setInterval(() => {
         try {
-          flushIfAvailable();
+          flushUnlessBusy();
           if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
         } catch (error) {
           if (!signal.aborted) {
@@ -280,15 +290,7 @@ export async function history(home = fabricHome()) {
           exited(code) { exitCode = code; },
           output(bytes) {
             const take = Math.min(remaining, bytes.length);
-            if (pending + take > buffer.length) {
-              flushIfAvailable();
-              if (pending) {
-                // Only a contended writer needs room for the entire retained prefix.
-                const larger = Buffer.allocUnsafe(logLimit);
-                buffer.copy(larger, 0, 0, pending);
-                buffer = larger;
-              }
-            }
+            if (pending + take > buffer.length) makeLogSpace();
             if (take && (take >= buffer.length || remaining === logLimit)) append.run(bytes.subarray(0, take), job.id);
             else if (take) {
               buffer.set(bytes.subarray(0, take), pending);

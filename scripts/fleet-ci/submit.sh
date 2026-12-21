@@ -1,20 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-# The unit restarts after five seconds. A clean exit goes straight back to
-# listening. Every other exit, including a refused start or a held registration,
-# waits here first, so failures keep the earlier one-minute cadence. An explicit
-# stop skips the wait: systemd's SIGINT only sets the flag, and the run ends.
 backoff=55
 stopping=
 trap 'stopping=1' INT TERM
-# shellcheck disable=SC2329 # Runs as the EXIT trap.
-finish() {
-  local code=$?
-  trap - EXIT
-  if (( code != 0 )) && [[ -z $stopping ]]; then sleep "$backoff" || true; fi
-  exit "$code"
-}
-trap finish EXIT
+trap 'if (( $? != 0 )) && [[ -z $stopping ]]; then sleep "$backoff" || true; fi' EXIT
 registration=${1:?Pass the private directory of a stopped repository runner}
 image=${2:?Pass the trusted runner image ID}
 [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Expected a Docker image ID" >&2; exit 2; }
