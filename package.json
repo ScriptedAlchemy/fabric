@@ -49,7 +49,7 @@
     "@types/node": "24.19.5",
     "adm-zip": "0.6.1",
     "github-slugger": "2.0.0",
-    "markdown-it": "15.1.1",
+    "markdown-it": "15.2.0",
     "obuild": "0.4.46",
     "pkg-pr-new": "0.0.96",
     "playwright": "1.66.1",
