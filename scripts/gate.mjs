@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { launchChromium } from "../demos/consumer/chromium.mjs";
+import { root } from "./package-scope.mjs";
 
 const allowedSkips = new Set([
   "needs Chromium",
@@ -105,7 +105,6 @@ export function gateSkips(output, capabilities = { chromium: false }) {
   }).map(reason => ({ reason: reason || "unspecified", allowed: gateAllowsSkip(reason, capabilities) }));
 }
 
-const root = fileURLToPath(new URL("../", import.meta.url));
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
 function cleanBuild() {

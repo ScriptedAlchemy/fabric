@@ -4,10 +4,9 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { root } from "./package-scope.mjs";
 
 const require = createRequire(import.meta.url);
-const root = fileURLToPath(new URL("../", import.meta.url));
 const source = join(root, "third_party/unkernel");
 
 export function buildSdk(kernelFile) {

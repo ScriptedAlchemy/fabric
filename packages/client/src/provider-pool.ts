@@ -24,6 +24,7 @@ import type { RootRdmaOffer } from "@fabric/contract";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
+import { errorMessage } from "@fabric/contract/wire";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -81,7 +82,6 @@ interface Exporter {
 }
 
 const ready = (view: ProviderView): view is ReadyProviderView => view.state === "ready";
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** A membership or exporter request that failed, or a mount no exporter grants. A promise caller receives `cause`. */
 class Unavailable extends Data.TaggedError("Unavailable")<{ readonly cause: unknown }> {}
@@ -302,7 +302,7 @@ export class EnrolledProviderPool {
       const key = this.#key;
       const targets = !names.length ? [] : this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
       return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
-        Effect.catch(error => message(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
+        Effect.catch(error => errorMessage(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
         Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow, snapshot: item.snapshot }))),
       ), { concurrency: "unbounded" }).pipe(Effect.map(published => {
         const found = Map.groupBy(published.flat(), exporter => exporter.name);
@@ -338,7 +338,7 @@ export class EnrolledProviderPool {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
     const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
-      Effect.match({ onSuccess: found => found.exports, onFailure: error => message(error.cause) }),
+      Effect.match({ onSuccess: found => found.exports, onFailure: error => errorMessage(error.cause) }),
     );
     return Effect.map(published, exports => {
       const known = new Map(this.registry.list().map(view => {
@@ -402,7 +402,7 @@ export class EnrolledProviderPool {
       let bytes;
       try { bytes = encodePeerJobStart({ kind: "guest", id: spanJob ?? placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [],
         ...(onStdin && { stdin: true }), ...(span && { span }) }).byteLength; }
-      catch (error) { throw new TypeError(`Job ${index + 1}: ${error instanceof Error ? error.message : String(error)}`); }
+      catch (error) { throw new TypeError(`Job ${index + 1}: ${errorMessage(error)}`); }
       if (bytes + (value.mounts?.length ?? 0) * mountGrantAllowance > peerBulkBytes) {
         throw new TypeError(`Job ${index + 1}: A peer job submission takes at most 1 MiB with its mount grants`);
       }
@@ -469,7 +469,7 @@ export class EnrolledProviderPool {
       const target = self.registry.target(provider.id);
       if (!target) return retry("pre-dispatch", "Provider is no longer ready");
       const grant = yield* Effect.result(beforeDeadline(request(stop => self.#client.grant(provider.id, "guest-jobs", stop))));
-      if (Result.isFailure(grant)) return retry("pre-dispatch", message(grant.failure.cause));
+      if (Result.isFailure(grant)) return retry("pre-dispatch", errorMessage(grant.failure.cause));
       if (Option.isNone(grant.success) || remaining() <= 0) return park();
       const token = grant.success.value;
       if (self.registry.target(provider.id)?.url !== target.url) return retry("pre-dispatch", "Provider address changed before dispatch");
@@ -495,7 +495,7 @@ export class EnrolledProviderPool {
           if (cause instanceof Error && "code" in cause && cause.code === "ECONNRESET") {
             return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
           }
-          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(error) } });
+          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: errorMessage(error) } });
         }
         if (Option.isNone(granted.success)) return park();
         grants = granted.success.value;
@@ -511,7 +511,7 @@ export class EnrolledProviderPool {
         })));
         const refuseRoot = (why: string) => finish({ status: "refused",
           reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
-        if (Result.isFailure(staged)) return refuseRoot(message(staged.failure.cause));
+        if (Result.isFailure(staged)) return refuseRoot(errorMessage(staged.failure.cause));
         if (Option.isNone(staged.success)) {
           return finish({ status: "queued", reason: [{ provider: provider.id, name: provider.name, state: "root staging",
             why: "Queue deadline elapsed during root preparation" }] });
@@ -594,7 +594,7 @@ export class EnrolledProviderPool {
         if (pending.size) {
           const observed = new Set([...reserved].filter(job => job.accepted));
           const probe = yield* beforeDeadline(Effect.match(request(() => self.registry.refresh({ waitForUnreachable: false })), {
-            onSuccess: () => undefined, onFailure: error => message(error.cause) }));
+            onSuccess: () => undefined, onFailure: error => errorMessage(error.cause) }));
           if (Option.isSome(probe)) probeFailure = probe.value;
           if (Option.isSome(probe) && probe.value === undefined) {
             const offers = views().filter(ready);

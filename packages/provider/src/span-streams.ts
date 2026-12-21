@@ -6,6 +6,7 @@ import { encodeSpanPeerOpen, parseSpanPeerOpen, SpanFrameReader, spanControlByte
 import type { SpanAgentFrame, SpanFrame, SpanJob, SpanSpawn } from "@fabric/contract/span";
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
 import { peerKeepaliveMs, PeerReplyError } from "@fabric/peer/frames";
+import { errorMessage } from "@fabric/contract/wire";
 
 const maxRoutes = 256;
 const maxQueued = (maxRoutes * 2 + 32) * spanWindowBytes;
@@ -16,7 +17,6 @@ const unknownJob = 2;
 const invalidLink = 22;
 const routeRefused = "The Span provider has no free process stream windows";
 
-const describe = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 const bytes = () => ({ stdout: 0, stderr: 0, credit: 0 });
 type ByteCounts = ReturnType<typeof bytes>;
 
@@ -314,12 +314,12 @@ class SpanStreams {
   }
 
   linkLost(peer: ProviderId, cause: unknown) {
-    this.fail(new Error("Span provider link to " + peer + " failed: " + describe(cause), { cause }));
+    this.fail(new Error("Span provider link to " + peer + " failed: " + errorMessage(cause), { cause }));
   }
 
   fail(cause: unknown) {
     if (this.signal.aborted || this.#ended) return;
-    this.#failure = cause instanceof Error ? cause : new Error(describe(cause));
+    this.#failure = cause instanceof Error ? cause : new Error(errorMessage(cause));
     this.#controller.abort(this.#failure);
   }
 
@@ -351,7 +351,7 @@ class SpanStreams {
       this.signal.throwIfAborted();
       await (await this.#input.promise).end();
     } catch (cause) {
-      this.fail(new Error("Span provider link shutdown failed: " + describe(cause), { cause }));
+      this.fail(new Error("Span provider link shutdown failed: " + errorMessage(cause), { cause }));
       throw cause;
     }
   }

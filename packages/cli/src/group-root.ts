@@ -63,7 +63,7 @@ export function* tarEntry(name: string, type: string, mode: number, size: number
   yield tarHeader(path, type, mode, size, owner, link);
 }
 
-function sameEntry(before: BigIntStats, after: BigIntStats) {
+export function sameEntry(before: BigIntStats, after: BigIntStats) {
   return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode && before.size === after.size &&
     before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
 }

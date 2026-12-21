@@ -10,7 +10,7 @@ import { discardSpeedRoot, speedRootTransfer } from "./speed-root.ts";
 import { nativeMountSpeed } from "./speed-guest.ts";
 import { checkNative } from "./local.ts";
 import { guardHost, measureSpeedHost, sampleSpeedHost } from "./speed-host.ts";
-import { pageWork, publishSpeedFiles, useSpeedFiles } from "./speed-files.ts";
+import { pageReads, pageWork, publishSpeedFiles, useSpeedFiles } from "./speed-files.ts";
 import { receiveSpeedSocket, serveSpeedSocket } from "./speed-socket.ts";
 
 export async function runSpeedWorker(lifetime: AbortSignal) {
@@ -55,7 +55,7 @@ export async function runSpeedWorker(lifetime: AbortSignal) {
       if (typeof local !== "string" || typeof peer !== "string" || !isIPv4(local) || !isIPv4(peer) ||
           typeof size !== "number" || typeof requesters !== "number" ||
           !pageWork.some(work => work.size === size && work.requesters === requesters)) throw new Error("Invalid raw RoCEv2 work");
-      const reads = Math.min(256, Math.max(4, Math.ceil(bytes / size / requesters)));
+      const reads = pageReads(bytes, size, requesters);
       const { helper } = await detectRdma(nativeAssetBase, signal);
       if (!helper || !helper.interfaces.some(entry => entry.address === local)) throw new Error("needs RDMA: local RoCEv2 interface unavailable");
       const listen = input.op === "raw-listen";

@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { errorMessage } from "@fabric/contract/wire";
 import { untilAbort } from "./abort.ts";
 import { browserMachine } from "./browser.ts";
 
@@ -101,7 +102,7 @@ export function mountGuestCommand() {
         fields.disabled = false;
       }
     } catch (error) {
-      fleetUnavailable(error instanceof Error ? error.message : String(error));
+      fleetUnavailable(errorMessage(error));
     }
   })();
 
@@ -162,7 +163,7 @@ export function mountGuestCommand() {
       if (where === "tab") await runInTab();
       else await runThroughFabric(where);
     } catch (error) {
-      show("failed", error instanceof Error ? error.message : String(error));
+      show("failed", errorMessage(error));
     } finally {
       fields.disabled = false;
     }

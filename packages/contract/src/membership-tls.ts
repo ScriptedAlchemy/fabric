@@ -9,6 +9,7 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { connect } from "node:tls";
 import type { TLSSocket } from "node:tls";
+import { errorMessage } from "./wire.ts";
 import { hostLinks, invalidateTransportSelection, selectTransports } from "./transports.ts";
 import type { LinkInterface } from "./transports.ts";
 import { membershipOrigin, membershipProviderId } from "./membership.ts";
@@ -46,7 +47,7 @@ export class MembershipHttpError extends Error {
 
 export class PinnedRequestDispatched extends Error {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    super(errorMessage(cause), { cause });
   }
 }
 

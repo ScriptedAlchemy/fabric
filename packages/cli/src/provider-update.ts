@@ -12,7 +12,7 @@ import {
   encodeProviderUpdate, parseProviderUpdateRequest, previewVersion, providerUpdateCancellable, providerUpdateTerminal,
 } from "@fabric/contract/update";
 import type { ProviderUpdatePhase, ProviderUpdateReply, ProviderUpdateState } from "@fabric/contract/update";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { privateWrite } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { mainModule, version } from "./build-dir.ts";
@@ -34,7 +34,6 @@ const quietMarginMs = 15 * 60_000;
 const stateFile = (home: string) => join(home, savedState.update.file);
 const stagingOf = (install: Pick<ManagedInstall, "prefix">) => join(install.prefix, "lib", ".fabric-update");
 const stagedOf = (install: Pick<ManagedInstall, "prefix">) => join(stagingOf(install), "prefix", "lib", "fabric-cli");
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function readUpdateState(home: string): Promise<ProviderUpdateState | undefined> {
   try { return savedState.update.parse(await readFile(stateFile(home))); }
@@ -57,7 +56,7 @@ async function updateTarget() {
   if (current) return current;
   const prefix = process.env.FABRIC_INSTALL_PREFIX ?? join(homedir(), ".local");
   return managedInstallAt(join(prefix, "bin", "fabric")).catch(error => {
-    throw new Error(`No installation made by install.sh to update. ${message(error)} Install one in ${prefix} first.`);
+    throw new Error(`No installation made by install.sh to update. ${errorMessage(error)} Install one in ${prefix} first.`);
   });
 }
 
@@ -100,7 +99,7 @@ export async function providerUpdates(host: ProviderUpdateHost) {
     }
     let install: ManagedInstall, record: ServiceRecord;
     try { [install, record] = await Promise.all([updateTarget(), serviceFor(home)]); }
-    catch (error) { return { refused: message(error) }; }
+    catch (error) { return { refused: errorMessage(error) }; }
     const to = previewVersion(commit);
     const base = { schema: 1 as const, id, commit, requester, from: version, to, deadline: Date.now() + drainMs, launcher: install.launcher, provider: process.pid };
     const [recorded, managed] = await Promise.all([record.cli, managedProgram(install).cli].map(path => realpath(path).catch(() => path)));
@@ -108,12 +107,12 @@ export async function providerUpdates(host: ProviderUpdateHost) {
       return { state: await writeState(home, { ...base, phase: "current", at: 0 }, "current") };
     }
     try { await claimStaging(install); }
-    catch (error) { return { refused: message(error) }; }
+    catch (error) { return { refused: errorMessage(error) }; }
     const state = await writeState(home, { ...base, phase: "staging", at: 0 }, "staging");
     const cancel = new AbortController();
     running = { state, cancel };
     void run(state, install, AbortSignal.any([cancel.signal, host.signal])).catch(error => {
-      process.stderr.write(`fabric: Update ${id} failed. ${message(error)}\n`);
+      process.stderr.write(`fabric: Update ${id} failed. ${errorMessage(error)}\n`);
     }).finally(() => { if (running?.cancel === cancel) running = undefined; });
     return { state };
   }
@@ -126,7 +125,7 @@ export async function providerUpdates(host: ProviderUpdateHost) {
       await stagePreview(install, stagingOf(install), state.commit, signal, ["ignore", 2, "pipe"]);
     } catch (error) {
       if (signal.aborted) return stopped();
-      return finish(home, state, "failed", `The release did not pass its checks. ${message(error)}`);
+      return finish(home, state, "failed", `The release did not pass its checks. ${errorMessage(error)}`);
     }
     if (signal.aborted) return stopped();
     const quietUntil = new Date(Math.max(Date.now(), state.deadline) + quietMarginMs).toISOString();
@@ -145,7 +144,7 @@ export async function providerUpdates(host: ProviderUpdateHost) {
     if (Date.now() >= Date.parse(quietUntil)) return finish(home, state, "failed", "The update pause expired before the swap.");
     running = undefined;
     try { await spawnHelper(home, state.id); }
-    catch (error) { return finish(home, state, "failed", `Could not start the update helper. ${message(error)}`); }
+    catch (error) { return finish(home, state, "failed", `Could not start the update helper. ${errorMessage(error)}`); }
   }
 
   async function handle(requester: ProviderId, body: Uint8Array): Promise<ProviderUpdateReply> {
@@ -170,7 +169,7 @@ export async function providerUpdates(host: ProviderUpdateHost) {
 
   return {
     async reply(requester: ProviderId, body: Uint8Array) {
-      return { body: encodeProviderUpdate(await handle(requester, body).catch(error => ({ refused: message(error) }))) };
+      return { body: encodeProviderUpdate(await handle(requester, body).catch(error => ({ refused: errorMessage(error) }))) };
     },
   };
 }
@@ -224,7 +223,7 @@ async function awaitProvider(home: string, expected: string, previous: number) {
       const running = await runningProvider(home);
       if (running.pid !== previous && running.version === expected) return running.pid;
       last = `it reports ${running.version}${running.pid === previous ? " from the previous process" : ""}`;
-    } catch (error) { last = message(error); }
+    } catch (error) { last = errorMessage(error); }
     await delay(500);
   }
   throw new Error(`The provider did not come back with ${expected} within ${restartMs / 1000} s: ${last}.`);
@@ -260,7 +259,7 @@ export async function applyProviderUpdate(home: string) {
   try {
     nativeWorkedBeforeSwap = (await (await import("./local.ts")).checkNative()).available;
     await swapInstall(install, stagedOf(install), never);
-  } catch (error) { return finish(home, state, "failed", message(error)); }
+  } catch (error) { return finish(home, state, "failed", errorMessage(error)); }
   let replaced: ServiceRecord | undefined;
   let running = state.provider;
   try {
@@ -272,7 +271,7 @@ export async function applyProviderUpdate(home: string) {
     await smoke(install, home, state.id, nativeWorkedBeforeSwap);
     return await finish(home, state, "updated");
   } catch (error) {
-    const why = message(error);
+    const why = errorMessage(error);
     state = await writeState(home, state, "rolling-back", why);
     try {
       await swapInstall(install, stagedOf(install), never);
@@ -281,7 +280,7 @@ export async function applyProviderUpdate(home: string) {
       await awaitProvider(home, state.from, running);
       return await finish(home, state, "rolled-back", why);
     } catch (rollback) {
-      return finish(home, state, "failed", `${why} Rolling back also failed: ${message(rollback)}`);
+      return finish(home, state, "failed", `${why} Rolling back also failed: ${errorMessage(rollback)}`);
     }
   }
 }

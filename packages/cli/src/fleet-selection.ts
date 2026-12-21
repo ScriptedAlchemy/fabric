@@ -2,6 +2,7 @@ import { providerIdentity } from "@fabric/client/discovery-registry";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import type { GuestArchitecture, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { frameTimeMs } from "@fabric/contract/transports";
+import { errorMessage } from "@fabric/contract/wire";
 import { discoverMembership } from "./enrollment.ts";
 import { fleetSources } from "./fleet-config.ts";
 import type { FleetSource } from "./fleet-config.ts";
@@ -58,7 +59,7 @@ export async function fleetMembers(sources: readonly FleetSource[], discover: (h
       if (!members.length) warnings.push(`No enrolled providers available from ${enrollment.fabricName}.`);
       return members;
     } catch (error) {
-      warnings.push(`Discovery failed for Fabric home ${home} · ${error instanceof Error ? error.message : String(error)}`);
+      warnings.push(`Discovery failed for Fabric home ${home} · ${errorMessage(error)}`);
       return [];
     }
   }));

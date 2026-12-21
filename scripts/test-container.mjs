@@ -8,10 +8,8 @@
  * report their capability skips here.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { root } from "./package-scope.mjs";
 import { shellQuote } from "./shell-quote.mjs";
-
-const root = fileURLToPath(new URL("../", import.meta.url));
 
 /** Pinned by index digest, like the native VM recipe's images. Its Node satisfies this repository's engine range. */
 export const containerImage =
