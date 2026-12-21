@@ -76,15 +76,15 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 
 ### Install Fabric
 
-Install the verified portable preview in a Node project with Node.js 24.20 or newer.
+Install the verified signed preview in a Node project with Node.js 24.20 or newer.
 
 ```sh
-npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
 npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```
 
-The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. The pinned preview predates the unpublished platform packages. In a full preview, npm installs eight JavaScript packages and selects one of four optional platform packages. Keep optional dependencies enabled. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
+The last command prints `Linux aarch64` on stdout and an exit line on stderr. Add `-g` for a global `fabric`. Each Fabric dependency resolves to the same commit. npm installs eight JavaScript packages and selects one of four optional platform packages. Keep optional dependencies enabled. [What a canary ships](../RELEASING.md#what-runs-from-an-installed-package)
 
 Without access to pkg.pr.new, use the [tarball installer](setup.md#offline-installation-from-tarballs) to select the correct platform.
 

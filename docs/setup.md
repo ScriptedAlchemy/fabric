@@ -2,10 +2,10 @@
 
 ## Install a pkg.pr.new canary
 
-On macOS or Linux with Node.js 24.20 or newer, install this verified portable preview.
+On macOS or Linux with Node.js 24.20 or newer, install this verified signed preview.
 
 ```sh
-npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa"
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
 fabric explain last
@@ -14,20 +14,19 @@ fabric explain last
 `fabric doctor` should report `wasm (emulated) ready`. The guest prints `Linux aarch64`.
 For a project install, omit `-g` and use `npx fabric`.
 
-The pinned commit predates this checkout's multi-platform preview. That change
-is unpublished. For a full preview, use the install command from a successful
-[Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml)
-whose [signed checksums](../RELEASING.md#commit-previews) list all twelve tarballs.
+This preview is the `main` commit whose [signed checksums](../RELEASING.md#commit-previews)
+list all twelve tarballs. To install a later commit, use the install command from
+a successful [Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml).
 Each Fabric dependency uses the same 40-character commit SHA.
 
-A full preview contains eight JavaScript packages and four optional platform
+A preview contains eight JavaScript packages and four optional platform
 packages. Leave optional dependencies enabled. npm may download all four to
 read their platform metadata. It installs only the package for your OS and CPU,
 even with `--ignore-scripts`. See [native guest requirements](#enable-native-project-images).
 
 ### Managed installation
 
-With a signed full npm preview, run `fabric init --name alpha`. Fabric verifies the signed packages for the same commit and sets up a private service runtime under `$FABRIC_HOME/service` (by default `~/.fabric/service`). It leaves your npm command in place. The same setup runs before redeeming an invite on a peer that already has the npm CLI. A retry reuses a matching installation. The portable example above predates this feature.
+After installing the signed npm preview, run `fabric init --name alpha`. Fabric verifies the signed packages for the same commit and sets up a private service runtime under `$FABRIC_HOME/service` (by default `~/.fabric/service`). It leaves your npm command in place. The same setup runs before redeeming an invite on a peer that already has the npm CLI. A retry reuses a matching installation.
 
 For a separate managed command on your `PATH`, run the installer from a trusted checkout of a full preview.
 
