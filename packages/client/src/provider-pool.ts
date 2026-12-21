@@ -530,7 +530,7 @@ export class EnrolledProviderPool {
       if (maxSpanResources && work.ceiling) {
         const size = yield* Effect.result(beforeDeadline(request(maxSpanResources)));
         if (Result.isFailure(size) || self.registry.target(provider.id)?.url !== target.url) {
-          const why = Result.isFailure(size) ? message(size.failure.cause) : "Provider address changed before dispatch";
+          const why = Result.isFailure(size) ? errorMessage(size.failure.cause) : "Provider address changed before dispatch";
           return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
         }
         if (Option.isNone(size.success) || remaining() <= 0) return park();
