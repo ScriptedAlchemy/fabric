@@ -246,14 +246,17 @@ test("initial placement refreshes a timed-out discovery only when no usable offe
   assert.equal(probes, 6);
 });
 
-test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
+test("an unpinned span member on a provider of another architecture runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
   const offers = [{ kind: "native-vm" }, { kind: "wasm" }];
   const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers, architecture: "arm64" } },
     { capabilities: { id: "X64", name: "x64", backends: offers, architecture: "amd64" } },
     { capabilities: { id: "PORTABLE", name: "portable", backends: [{ kind: "wasm" }], architecture: "arm64" } }];
-  const agent = new Uint8Array(1);
-  assert.deepEqual([...(await prepareSpanMembers(selected, undefined, agent)).wasmOnly], ["X64", "PORTABLE"]);
-  await assert.rejects(prepareSpanMembers(selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 runs linux\/amd64/);
+  const agent = async architecture => Buffer.from(architecture);
+  const unpinned = await prepareSpanMembers(selected, undefined, undefined, agent);
+  assert.deepEqual([[...unpinned.wasmOnly], String(unpinned.agent)], [["X64", "PORTABLE"], "arm64"]);
+  await assert.rejects(prepareSpanMembers(selected, "native-vm", undefined, agent), /This Span runs linux\/arm64 guests\. Provider x64 runs linux\/amd64/);
+  const x64 = await prepareSpanMembers([selected[1]], "native-vm", "amd64", agent);
+  assert.deepEqual([[...x64.wasmOnly], String(x64.agent)], [[], "amd64"]);
   // Every member boots the same root, so a root's platform must be every member's.
   assert.doesNotThrow(() => spanRootFits(selected, undefined));
   assert.throws(() => spanRootFits(selected, "arm64"), /Provider x64 runs linux\/amd64 guests and the span's root is linux\/arm64/);

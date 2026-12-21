@@ -11,6 +11,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
         fonts-liberation fonts-noto-color-emoji libasound2t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 \
         libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libwayland-client0 \
         libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2; \
+    else \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross; \
     fi \
     && rm -rf /var/lib/apt/lists/* && useradd --uid 1001 --create-home --shell /bin/bash runner
 COPY --from=node /usr/local/ /usr/local/
@@ -24,5 +26,6 @@ RUN test -n "$RUNNER_POLICY" && printf '%s\n' "$RUNNER_POLICY" > /opt/fabric-ci/
 ENV HOME=/home/runner PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 WORKDIR /home/runner
 USER 1001:1001
-RUN printf 'int main(void) { return 0; }\n' | aarch64-linux-gnu-gcc -static -x c - -o /tmp/arm64-check \
-    && rm /tmp/arm64-check && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+RUN for target in aarch64 x86_64; do \
+      printf 'int main(void) { return 0; }\n' | "$target-linux-gnu-gcc" -static -x c - -o /tmp/link-check && rm /tmp/link-check || exit 1; \
+    done && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag

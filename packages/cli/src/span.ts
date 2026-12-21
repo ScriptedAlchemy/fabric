@@ -14,7 +14,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { errorMessage } from "@fabric/contract/wire";
 import { describe, openFleet, prepareFleetGuest, remainingAdmissionMs, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
-import { assertMembersBoot, eligibleMembers, memberBootRefusal, runsNativeSpan } from "./placement.ts";
+import { assertMembersBoot, eligibleMembers, guestCpuLimit, memberBootRefusal, runsNativeSpan, spanArchitecture } from "./placement.ts";
 import type { GuestRequest, GuestSize } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments, runReporter } from "./run.ts";
@@ -100,45 +100,46 @@ export function spanRootFits(selected: readonly ReadyProviderView[], architectur
   }
 }
 
-async function readAgent() {
+async function readAgent(architecture: GuestArchitecture) {
   // Loaded on first use, so a program that supplies its own agent never locates a build directory.
   const { buildDir } = await import("./build-dir.ts");
-  const path = join(buildDir, "span", "linux-arm64", "fabric-span");
+  const path = join(buildDir, "span", `linux-${architecture}`, "fabric-span");
   return readFile(path).catch(error => {
     throw new Error(`Could not load the span agent at ${path}. Run npm run build:native.`, { cause: error });
   });
 }
 
-export async function prepareSpanMembers(selected: readonly ReadyProviderView[], backend: Backend | undefined, agent?: Uint8Array) {
+export async function prepareSpanMembers(selected: readonly ReadyProviderView[], backend: Backend | undefined,
+  architecture = spanArchitecture([], undefined), loadAgent: (architecture: GuestArchitecture) => Promise<Uint8Array> = readAgent) {
   const wasmOnly = new Set<ProviderId>();
   for (const { capabilities } of selected) {
-    const { id, name, backends, architecture } = capabilities;
+    const { id, name, backends } = capabilities;
     if (!backends.length) throw new UsageError(`Provider ${name} does not offer any guest backends. Check fabric status.`);
     if (backend && !backends.some(offer => offer.kind === backend)) throw new UsageError(`Provider ${name} does not offer ${backend} guests.`);
-    if (!runsNativeSpan(capabilities)) {
-      if (backend === "native-vm") throw new UsageError(`The native span agent needs an ARM64 guest. Provider ${name} runs ${guestPlatform(architecture)}.`);
+    if (!runsNativeSpan(capabilities, architecture)) {
+      if (backend === "native-vm") throw new UsageError(`This Span runs ${guestPlatform(architecture)} guests. Provider ${name} runs ${guestPlatform(capabilities.architecture)}.`);
       wasmOnly.add(id);
     }
   }
-  return { agent: agent ?? await readAgent(), wasmOnly };
+  return { agent: await loadAgent(architecture), wasmOnly, architecture };
 }
 
-type SpanMembers = Awaited<ReturnType<typeof prepareSpanMembers>>;
+interface SpanMembers { readonly agent: Uint8Array; readonly wasmOnly: ReadonlySet<ProviderId>; readonly architecture?: GuestArchitecture }
 
 type MemberSizes = ReadonlyMap<ProviderId, Required<GuestSize>>;
 
-function maxSpanMemberSizes(selected: readonly ReadyProviderView[], network: GuestNetwork | undefined): MemberSizes {
+function maxSpanMemberSizes(selected: readonly ReadyProviderView[], network: GuestNetwork | undefined, architecture: GuestArchitecture | undefined): MemberSizes {
   const sizes = new Map<ProviderId, Required<GuestSize>>();
   for (const view of selected) {
     const { capabilities: { id, name, limits }, offer } = view;
     if (!offer.freeSlots) throw new UsageError(`Provider ${name} has no free guest slot for --max-resources.`);
-    const cpus = Math.min(offer.freeCores, limits.cores);
+    const cpus = Math.min(offer.freeCores, limits.cores, guestCpuLimit(view.capabilities.architecture));
     const memoryMiB = Math.min(offer.freeMemoryMiB, offer.freeGuestBudgetMiB, limits.maxGuestMemoryMiB);
     if (!Number.isSafeInteger(cpus) || cpus < 1 || !Number.isSafeInteger(memoryMiB) || memoryMiB < nativeVmMinimumMiB) {
       throw new UsageError(`Provider ${name} needs at least one free core and ${nativeVmMinimumMiB} MiB of available guest RAM for --max-resources.`);
     }
     const size = { cpus, memoryMiB };
-    const refusal = memberBootRefusal(view, size, "native-vm", network);
+    const refusal = memberBootRefusal(view, size, "native-vm", network, architecture);
     if (refusal) throw new UsageError(refusal);
     sizes.set(id, size);
   }
@@ -146,25 +147,26 @@ function maxSpanMemberSizes(selected: readonly ReadyProviderView[], network: Gue
 }
 
 export function selectSpanAdmission(initial: readonly ReadyProviderView[], names: readonly string[] | undefined,
-  backend: Backend | undefined, roots: boolean, network: GuestNetwork | undefined, maxResources: boolean | undefined) {
+  backend: Backend | undefined, roots: boolean, network: GuestNetwork | undefined, maxResources: boolean | undefined,
+  architecture?: GuestArchitecture) {
   const candidates = maxResources && !names?.length
-    ? eligibleMembers(initial, { cpus: 1, memoryMiB: nativeVmMinimumMiB }, "native-vm", undefined, roots, network)
+    ? eligibleMembers(initial, { cpus: 1, memoryMiB: nativeVmMinimumMiB }, "native-vm", undefined, roots, network, architecture)
     : initial;
   if (!candidates.length) throw new UsageError("No ready provider can admit a native Span guest for --max-resources.");
   const selected = selectDirectNetworkingProviders(candidates, network, true,
     names?.length ? `span provider ${names.join(", ")}` : "the selected Span members", backend === "native-vm");
-  return { selected, memberSizes: maxResources ? maxSpanMemberSizes(selected, network) : undefined };
+  return { selected, memberSizes: maxResources ? maxSpanMemberSizes(selected, network, architecture) : undefined };
 }
 
 // Each pinned member has its own queue. Let them prepare roots concurrently, then check the whole
 // roster against one fresh set of offers before any member can hold a guest waiting for another.
-function maxSpanAdmission({ pool }: Fleet, providers: SpanProvider[], network: GuestNetwork | undefined) {
+function maxSpanAdmission({ pool }: Fleet, providers: SpanProvider[], network: GuestNetwork | undefined, architecture: GuestArchitecture | undefined) {
   const staged = Promise.withResolvers<MemberSizes>();
   const pending = new Set(providers.map(provider => provider.id));
   async function refresh(ids: readonly ProviderId[]) {
     await pool.registry.refresh({ waitForUnreachable: false });
     const views = pool.registry.list();
-    return maxSpanMemberSizes(ids.map(id => namedReadyProvider(views, id)), network);
+    return maxSpanMemberSizes(ids.map(id => namedReadyProvider(views, id)), network, architecture);
   }
   return async (id: ProviderId, resize?: "member") => {
     if (resize || providers.length === 1) return (await refresh([id])).get(id)!;
@@ -290,8 +292,8 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
     deadlineHint = "Pass --deadline DURATION to allow longer, such as --deadline 5m." }:
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
-  const { agent, wasmOnly } = binaries;
-  const admission = memberSizes && maxSpanAdmission(fleet, providers, request.network);
+  const { agent, wasmOnly, architecture } = binaries;
+  const admission = memberSizes && maxSpanAdmission(fleet, providers, request.network, architecture);
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
   return startSpan({ ...io, providers, origin, startupMs: remainingAdmissionMs(deadlineAt), startupHint: deadlineHint, agent: () => agent,
@@ -407,9 +409,10 @@ export async function spanCommand(args: string[], help: () => void) {
     const deadlineAt = performance.now() + requested.deadlineMs;
     await using fleet = await openFleet({ signal, roots, rootDeadline: deadlineAt });
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
-    const { selected, memberSizes } = selectSpanAdmission(initial, values.provider, pinnedBackend, roots, network, maxResources);
-    if (!memberSizes) assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots);
-    const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
+    const architecture = spanArchitecture(initial, pinnedBackend, requested.architecture);
+    const { selected, memberSizes } = selectSpanAdmission(initial, values.provider, pinnedBackend, roots, network, maxResources, architecture);
+    if (!memberSizes) assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots, architecture);
+    const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
@@ -417,7 +420,7 @@ export async function spanCommand(args: string[], help: () => void) {
     if (values.origin && providers.filter(({ name }) => values.origin === name).length > 1) {
       throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
     }
-    const binaries = await prepareSpanMembers(selected, pinnedBackend);
+    const binaries = await prepareSpanMembers(selected, pinnedBackend, architecture);
     const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);

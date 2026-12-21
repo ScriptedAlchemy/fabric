@@ -2,11 +2,11 @@ import type { SpanMember, SpanProvider, SpanReport } from "@fabric/client/span";
 import { runOnSpan } from "@fabric/client/span-run";
 import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run";
 import { parseGuestPlatform, parseMount } from "@fabric/contract";
-import type { GuestNetwork } from "@fabric/contract";
+import type { GuestArchitecture, GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { openFleet, prepareFleetGuest, spanGuest } from "./fleet.ts";
 import { openFleetSpan, prepareSpanMembers, selectSpanAdmission, selectSpanProviders, spanRootFits, type SpanWorkspace } from "./span.ts";
-import { assertMembersBoot } from "./placement.ts";
+import { assertMembersBoot, spanArchitecture } from "./placement.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { guestAdmissionMs } from "./usage.ts";
 
@@ -28,8 +28,9 @@ export interface OpenSpanOptions {
   /** An uncompressed root filesystem tar to boot every member from. Native VM members only. */
   root?: string;
   /**
-   * The platform of the image or root, such as linux/arm64. Without providers, only providers of this platform are
-   * members. Absent, an image takes the one platform of the selected providers.
+   * The platform of the image or root, linux/arm64 or linux/amd64. Every member runs it natively. Without providers,
+   * only providers of this platform are members. Absent, the Span takes the one platform its native providers run, or
+   * linux/arm64 when they run both.
    */
   platform?: string;
   /** Fabric exports every member mounts at the same path. Snapshot IDs select read-only inputs. */
@@ -42,8 +43,8 @@ export interface OpenSpanOptions {
   signal?: AbortSignal;
   /** Lines the member agents write about themselves. */
   onDiagnostic?: (provider: SpanProvider, text: string) => void;
-  /** The fabric-span agent. The CLI build's copy when absent. */
-  agent?: Uint8Array;
+  /** Reads the fabric-span agent for a guest architecture. The CLI build's copy when absent. */
+  agent?: (architecture: GuestArchitecture) => Promise<Uint8Array>;
   /** Where to look for the RoCEv2 root helper. The CLI build when absent. */
   assetBase?: URL;
 }
@@ -92,14 +93,15 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   const start = async () => {
     await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native, rootDeadline: deadlineAt });
     const initial = await selectSpanProviders(fleet, names, explicit, signal);
-    const { selected, memberSizes } = selectSpanAdmission(initial, names, pinned, native, network, resources === "available");
-    if (!memberSizes) assertMembersBoot(selected, requested.size, pinned, network, native);
-    const { request } = await prepareFleetGuest(fleet, requested, image, explicit, signal, selected);
+    const members = spanArchitecture(initial, pinned, explicit);
+    const { selected, memberSizes } = selectSpanAdmission(initial, names, pinned, native, network, resources === "available", members);
+    if (!memberSizes) assertMembersBoot(selected, requested.size, pinned, network, native, members);
+    const { request } = await prepareFleetGuest(fleet, requested, image, members, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const matches = originName === undefined ? providers.slice(0, 1) : providers.filter(({ id, name }) => originName === id || originName === name);
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
-    const binaries = await prepareSpanMembers(selected, pinned, agent);
+    const binaries = await prepareSpanMembers(selected, pinned, members, agent);
     const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, guest,
       { home: home ?? fabricHome(), mounts: parsed, deadlineAt, backend: pinned, workspace: !scratchOwner,
