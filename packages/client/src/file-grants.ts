@@ -1,12 +1,18 @@
+import type { IncomingMessage } from "node:http";
 import { parseExportName, parseExportSnapshot, parseMountGrant, parseProviderId } from "@fabric/contract";
 import type { MountGrant, ProviderId } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { pinnedRequest, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
-function refusal(document: unknown, status: number | undefined) {
+
+async function exporterReply(response: IncomingMessage) {
+  const body = readMembershipBody(response, membershipBodyLimit);
+  if (response.statusCode === 200) return membershipWire.document(await body);
+  // A disconnect while reading the explanation cannot undo an HTTP refusal.
+  const document = await body.then(bytes => membershipWire.document(bytes), () => undefined);
   const error = document !== null && typeof document === "object" && "error" in document ? document.error : undefined;
-  return new Error(typeof error === "string" ? error : `The exporter answered HTTP ${status ?? 0}`);
+  throw new Error(typeof error === "string" ? error : `The exporter answered HTTP ${response.statusCode ?? 0}`);
 }
 
 function parseAudience(allow: unknown): "enrolled" | ProviderId[] | undefined {
@@ -22,8 +28,7 @@ function parseAudience(allow: unknown): "enrolled" | ProviderId[] | undefined {
 
 export async function listFileExports(target: ProviderAddress, key: IdentityKey, signal?: AbortSignal) {
   const response = await pinnedRequest(target, "/v1/files/exports", { signal: signal && AbortSignal.any([signal, AbortSignal.timeout(4_000)]) }, key);
-  const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
-  if (response.statusCode !== 200) throw refusal(document, response.statusCode);
+  const document = await exporterReply(response);
   if (document === null || typeof document !== "object" || !("exports" in document) || !Array.isArray(document.exports)) {
     throw new Error("The exporter returned an unreadable export list");
   }
@@ -44,8 +49,7 @@ export async function requestFileGrant(target: ProviderAddress, key: IdentityKey
     signal: signal && AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
   }, key);
-  const document = membershipWire.document(await readMembershipBody(response, membershipBodyLimit));
-  if (response.statusCode !== 200) throw refusal(document, response.statusCode);
+  const document = await exporterReply(response);
   const grant = parseMountGrant(document);
   if (!grant.ok) throw new Error(grant.error.message);
   if (grant.value.snapshot !== request.snapshot || grant.value.export !== request.export || grant.value.mode !== request.mode ||
