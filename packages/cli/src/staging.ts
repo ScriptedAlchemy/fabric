@@ -29,25 +29,31 @@ async function nearestRealDirectory(path: string): Promise<{ directory: string; 
   }
 }
 
-async function requireStagingDisk(real: string, shown: string) {
+const homeHint = "Set FABRIC_HOME to a directory on a local disk.";
+
+async function requireStagingDisk(real: string, shown: string, hint: string) {
   try { await requireDisk(real, "Staged files"); }
   catch (error) {
     if (!(error instanceof DiskBackingError)) throw error;
     const { kind, why } = error.backing;
     throw new UsageError(`Fabric cannot stage files in ${shown}: ${kind === "memory" ? why : `nothing shows that they would reach a disk: ${why}`}. ` +
-      "Set FABRIC_HOME to a directory on a local disk.", { cause: error });
+      hint, { cause: error });
   }
 }
 
 export async function stagingDirectory(home: string, label: string): Promise<string> {
-  const path = stagingPath(home, label);
+  return diskDirectory(stagingPath(home, label), homeHint);
+}
+
+/** Create `path` as a private directory on a disk and answer its real path. */
+export async function diskDirectory(path: string, hint: string): Promise<string> {
   const { directory, missing } = await nearestRealDirectory(path);
   const staged = join(directory, ...missing);
   try {
-    await requireStagingDisk(directory, staged);
+    await requireStagingDisk(directory, staged, hint);
     await mkdir(staged, { recursive: true, mode: 0o700 });
     const leaf = await realpath(staged);
-    await requireStagingDisk(leaf, staged);
+    await requireStagingDisk(leaf, staged, hint);
     return leaf;
   } catch (error) {
     if (field(error, "code") !== "EACCES") throw error;

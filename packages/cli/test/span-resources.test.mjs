@@ -14,7 +14,7 @@ import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const boundary = new URL("./support/span-resources-pool.mjs", import.meta.url).href;
 const { fixture } = await import(boundary);
-let spanCommand, EnrolledProviderPool, PeerJobClient;
+let spanCommand, openSpan, EnrolledProviderPool, PeerJobClient;
 test.before(async t => {
   const buildDir = await mkdtemp(join(tmpdir(), "fsr-build-"));
   t.after(() => rm(buildDir, { recursive: true, force: true }));
@@ -30,6 +30,7 @@ test.before(async t => {
   } });
   try {
     ({ spanCommand } = await import("../src/span.ts"));
+    ({ openSpan } = await import("../src/span-open.ts"));
     ({ EnrolledProviderPool } = await import("@fabric/client/provider-pool"));
     ({ PeerJobClient } = await import("@fabric/client/peer-jobs"));
   } finally { hooks.deregister(); env.mock.restore(); }
@@ -164,7 +165,7 @@ async function contention(t) {
     assert.equal(code, 1);
     return readFile(path, "utf8");
   };
-  return { views, jobs, registry, launch, root };
+  return { home, views, jobs, registry, launch, root };
 }
 
 test("--max-resources waits for every root and sizes from the final offers within the original limits", { skip: unixSocketUnavailable }, async t => {
@@ -299,4 +300,26 @@ test("a lone --max-resources member can retry a confirmed refusal with a smaller
   };
   assert.match(await launch("report", ["--backend", "native-vm"], ["--provider", "small"]), /lost after admission/);
   assert.deepEqual(jobs.map(job => job.memoryMiB), [8192, 4096]);
+});
+
+test("an available-resources session starts beside its workspace export unless the caller chooses", { skip: unixSocketUnavailable }, async t => {
+  const { home, views } = await contention(t);
+  let origins;
+  fixture.submit = async (id, _signal, _event, span) => {
+    origins.add(span.jobs[0].provider);
+    return { status: "lost", provider: id, reason: "stop after dispatch" };
+  };
+  const start = async options => {
+    origins = new Set();
+    await assert.rejects(openSpan({ home, backend: "native-vm", agent: new Uint8Array(1), signal: t.signal, ...options }), /stop after dispatch/);
+    return [...origins];
+  };
+  const available = { resources: "available" };
+  // The enrolled home belongs to small, which sorts after large.
+  assert.deepEqual(await start(available), [small.capabilities.id]);
+  assert.deepEqual(await start({ ...available, origin: "large" }), [large.capabilities.id]);
+  assert.deepEqual(await start({ ...available, providers: ["large", "small"] }), [large.capabilities.id], "named providers keep the caller's order");
+  assert.deepEqual(await start({ cpus: 1, memoryMiB: 256 }), [large.capabilities.id], "a fixed-size span keeps name order");
+  views[0].offer.freeSlots = 0;
+  assert.deepEqual(await start(available), [large.capabilities.id], "a full exporter is not a member");
 });

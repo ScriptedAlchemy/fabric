@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, realpath, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { decodeJsonText, parseExportName } from "@fabric/contract";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { validPublicationId, withdrawExport } from "./share.ts";
-import { stagingDirectory, stagingPath } from "./staging.ts";
+import { diskDirectory, stagingDirectory, stagingPath } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 export type SpanScratch = { directory: string; identity: string; publicationId?: string };
@@ -58,10 +58,36 @@ async function scratchIdentity(directory: string) {
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
-async function readSpanRunEntries(home: string): Promise<SpanRunEntries> {
-  const staging = stagingPath(home, "span");
+/** Where an operator places Span scratch, as a directory or as a link to one on a data volume. Absent, it stays in staging. */
+export const spanScratchPath = (home: string) => join(resolve(home), "span-scratch");
+
+/** Every location that can hold this home's Span scratch. Placement can change while spans run in the other one. */
+const scratchLocations = (home: string) => [spanScratchPath(home), stagingPath(home, "span")];
+
+/** The real directory at a location, or undefined where nothing is. A link to a missing directory is an error: its volume may be unmounted. */
+async function scratchLocation(path: string) {
+  if (!await ifPresent(lstat(path))) return;
+  const real = await ifPresent(realpath(path));
+  if (!real) throw new UsageError(`Span scratch at ${path} links to a directory that is not there. Mount its volume or replace the link.`);
+  if (!(await lstat(real)).isDirectory()) throw new UsageError(`Span scratch at ${path} is not a directory.`);
+  return real;
+}
+
+async function scratchParent(home: string) {
+  const placed = spanScratchPath(home);
+  const real = await scratchLocation(placed);
+  if (!real) return stagingDirectory(home, "span");
+  const info = await lstat(real);
+  if (info.uid !== process.getuid?.() || info.mode & 0o022) {
+    throw new UsageError(`Span scratch at ${placed} must belong to you and be writable only by you.`);
+  }
+  return diskDirectory(real, `Point ${placed} at a directory on a local disk.`);
+}
+
+async function readSpanRunEntries(location: string): Promise<SpanRunEntries> {
   try {
-    if (!(await ifPresent(lstat(dirname(staging))))?.isDirectory() || !(await ifPresent(lstat(staging)))?.isDirectory()) return [];
+    const staging = await scratchLocation(location);
+    if (!staging) return [];
     const entries = await readdir(staging, { withFileTypes: true });
     return entries.flatMap(entry => {
       if (!entry.isDirectory() || !entry.name.startsWith("span-run-")) return [];
@@ -83,10 +109,10 @@ export async function releaseSpanScratch(home: string, scratch: SpanScratch, sig
   const { directory, identity } = scratch;
   signal?.throwIfAborted();
   const stillOwned = async () => {
-    const staging = await ifPresent(realpath(stagingPath(home, "span")));
+    const locations = await Promise.all(scratchLocations(home).map(path => ifPresent(realpath(path))));
     const current = await scratchIdentity(directory);
-    if (staging === undefined && current === undefined) return false;
-    if (staging !== dirname(directory)) throw new Error(`Span scratch staging changed for ${directory}.`);
+    if (current === undefined && locations.every(path => path === undefined)) return false;
+    if (!locations.includes(dirname(directory))) throw new Error(`Span scratch staging changed for ${directory}.`);
     if (current === undefined) return false;
     if (current !== identity) throw new Error(`Span scratch was replaced at ${directory}.`);
     return true;
@@ -116,7 +142,7 @@ export async function createSpanScratch(home: string, owner?: SpanScratchOwner) 
   }
   const publicationId = randomUUID();
   const leaf = owner ? scratchPrefix(owner.id) + randomBytes(8).toString("hex") : "span-run-" + publicationId;
-  const directory = join(await stagingDirectory(home, "span"), leaf);
+  const directory = join(await scratchParent(home), leaf);
   const name = parseExportName(scratchExport(directory));
   if (!name.ok) throw new Error("The span's /tmp export name is invalid.");
   await mkdir(directory, { mode: 0o700 });
@@ -159,14 +185,17 @@ export async function cleanSpanScratch(home: string, dryRun: boolean, options: C
   const automatic = options.automatic;
   const signal = automatic ? AbortSignal.timeout(automatic.timeoutMs ?? automaticSweepTimeoutMs) : undefined;
   const actions: SpanScratchCleanAction[] = [];
-  const staging = stagingPath(home, "span");
-  const listed = await readSpanRunEntries(home);
-  if ("error" in listed) {
-    const reason = listed.error instanceof Error ? listed.error.message : String(listed.error);
-    actions.push({ path: staging, action: "skipped", reason });
-    return actions;
+  // Both locations can name one directory.
+  const found = new Map<string, SpanRunEntry>();
+  for (const location of scratchLocations(home)) {
+    const listed = await readSpanRunEntries(location);
+    if ("error" in listed) {
+      actions.push({ path: location, action: "skipped", reason: errorMessage(listed.error) });
+      continue;
+    }
+    for (const entry of listed) found.set(entry.path, entry);
   }
-  for (const { path, publicationId } of listed) {
+  for (const { path, publicationId } of found.values()) {
     if (signal?.aborted) break;
     const scratch = await abandoned(path, publicationId).catch(() => undefined);
     if (!scratch) continue;
