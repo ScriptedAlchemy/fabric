@@ -1,3 +1,4 @@
+import { gpuReservation, hasGb10, hostPressure, readPressure } from "./host-pressure.ts";
 import { hostCpuSampler } from "./host-cpu.ts";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -198,7 +199,7 @@ async function storedEnrollment(path: string) {
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
-async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, span }: GuestExecutionContext, maxSeconds: number,
+async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, span, onResidentMemory }: GuestExecutionContext, maxSeconds: number,
   openMount: OpenJobMount): Promise<GuestExecutionResult> {
   const mounts = [];
   const { workDisk } = job;
@@ -210,6 +211,7 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
     }
     const env = job.env;
     const result = await nativeGuest([job.command, ...job.args, ...(span ? ["--work-disk"] : [])], {
+      ...(onResidentMemory && { onResidentMemory }),
       cpus: job.cpus, memoryMiB: job.memoryMiB, signal, timeoutMs: maxSeconds * 1000, workDisk,
       ...(job.network !== undefined && { network: job.network }),
       exportMounts: mounts.map(({ fs, guest, readOnly, immutable }) => ({ fs, guest, readOnly, immutable })),
@@ -551,21 +553,38 @@ async function launch({ command, args, home }: Launch) {
       });
     }
     const sampleCpu = hostCpuSampler();
-    using cpuInterval = setInterval(sampleCpu, 1000).unref();
+    const gpu = process.platform === "linux" && process.arch === "arm64" && hasGb10() ? gpuReservation(home) : undefined;
+    const pressure = hostPressure();
+    let pressureReason: string | undefined;
+    let sampling = false;
+    async function sampleLoad() {
+      if (sampling) return;
+      sampling = true;
+      try {
+        const next = pressure(sampleCpu(), await readPressure());
+        if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
+        pressureReason = next;
+      } finally {
+        sampling = false;
+      }
+    }
+    await Promise.all([gpu?.refresh(), sampleLoad()]);
+    using gpuInterval = gpu && setInterval(() => void gpu.refresh(), 5000).unref();
+    using cpuInterval = setInterval(() => void sampleLoad(), 1000).unref();
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address,
       capabilities() {
         const refusal = workDisks?.supported && workDisks.disks.admissionRefusal(workDiskMiB);
         return refusal ? { ...verifiedCapabilities, nativeAdmissionRefusal: refusal } : verifiedCapabilities;
       },
-      admissionRefusal: () => quietState(home)?.reason,
+      admissionRefusal: () => quietState(home)?.reason ?? pressureReason ?? gpu?.refusal(),
       ...(activityViewers.size && { activity: { viewers: activityViewers, read: () => readActivity(home) } }),
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
       offer: () => {
         const hostCpuPercent = sampleCpu();
         return { provider: id, ...(roots && { roots: roots.offer() }), ...(hostCpuPercent !== undefined && { hostCpuPercent }),
           freeCores: server?.freeCores() ?? 0, freeSlots: server?.freeSlots() ?? 0,
-          freeMemoryMiB: server?.freeMemoryMiB() ?? 0, freeGuestBudgetMiB: server?.freeGuestBudgetMiB() ?? 0, at: Date.now() };
+          ...(server?.memoryOffer() ?? { freeMemoryMiB: 0, freeGuestBudgetMiB: 0 }), at: Date.now() };
       },
     });
     server = await createWorkspaceServer({
@@ -578,6 +597,8 @@ async function launch({ command, args, home }: Launch) {
         return workDisks.disks.allocate(workDiskMiB, signal);
       } } }),
       ...(memoryFloorMiB !== undefined && { memoryFloorMiB }),
+      ...(gpu && { protectedMemoryMiB: gpu.reservation,
+        admissionLog: (message: string) => process.stderr.write(message + "\n") }),
       async connectSpanPeer(peer, signal) {
         const target = (await providers(signal)).find(provider => provider.id === peer);
         if (!target) throw new Error("The Span origin is missing from enrolled membership: " + peer);

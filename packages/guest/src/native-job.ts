@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
@@ -129,6 +130,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   onStdout?: (data: Buffer) => unknown;
   onStderr?: (data: Buffer) => unknown;
   onConsole?: (data: Buffer) => void;
+  onResidentMemory?: (readMiB: () => number) => void;
   onEvent?: (event: GuestEvent) => void;
 }
 
@@ -617,6 +619,15 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   // A caller's Go debugging flags must not switch the Mac helper away from system DNS.
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio,
     ...(vz && image.network === "direct" && { env: { ...process.env, GODEBUG: "netdns=cgo" } }),
+  });
+  if (!vz && child.pid) options.onResidentMemory?.(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return 0;
+    try {
+      const status = readFileSync(`/proc/${child.pid}/status`, "utf8");
+      return Math.floor(Number(/^RssAnon:\s+(\d+) kB$/m.exec(status)?.[1] ?? 0) / 1024);
+    } catch {
+      return 0;
+    }
   });
   return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, { ...options,
     onEvent(event) {
