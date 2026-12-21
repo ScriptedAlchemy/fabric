@@ -64,14 +64,6 @@ export interface OpenSpan {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-/**
- * An available-resources session works in a directory its own provider exports, and each small write there waits for
- * the export owner. Starting on that provider keeps a network round trip out of every write.
- */
-function defaultOrigin(providers: readonly SpanProvider[], exporter: string | undefined) {
-  return providers.find(({ id }) => id === exporter) ?? providers[0]!;
-}
-
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
 export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
@@ -108,8 +100,9 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     const { request } = await prepareFleetGuest(fleet, requested, image, explicit, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
-    const exporter = resources === "available" && !names?.length ? fleet.pool.self?.id : undefined;
-    const matches = originName === undefined ? [defaultOrigin(providers, exporter)] : providers.filter(({ id, name }) => originName === id || originName === name);
+    // A session workspace is exported by this home's provider. Prefer it for synchronous writes.
+    const exporter = !scratchOwner && resources === "available" && !names?.length ? fleet.pool.self?.id : undefined;
+    const matches = originName === undefined ? [providers.find(({ id }) => id === exporter) ?? providers[0]!] : providers.filter(({ id, name }) => originName === id || originName === name);
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(selected, pinned, agent);
     const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
