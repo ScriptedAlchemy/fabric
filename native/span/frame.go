@@ -53,7 +53,7 @@ type Load struct {
 type StdinMode string
 
 const (
-	StdinStream StdinMode = "stream"      // only a root command can receive input from the hub
+	StdinStream StdinMode = "stream"      // input from the caller or a placed process's origin
 	StdinNull   StdinMode = "null-device" // /dev/null, opened for reading
 	StdinEOF    StdinMode = "eof-pipe"    // a drained pipe with no writer
 )
@@ -71,6 +71,7 @@ type Spawn struct {
 	Env       []string  `json:"env"`
 	Cwd       string    `json:"cwd"`
 	Stdin     StdinMode `json:"stdin"`
+	Sockets   int       `json:"sockets,omitempty"` // bits 0..2 identify anonymous stream socket stdio
 	Supervise bool      `json:"supervise,omitempty"`
 	// The caller's credentials for a redirected process. Absent means the member's own.
 	UID     *uint32   `json:"uid,omitempty"`
@@ -113,6 +114,11 @@ type Out struct {
 	ID   string
 	FD   int
 	Data []byte
+}
+
+type OutEnd struct {
+	ID string `json:"id"`
+	FD int    `json:"fd"`
 }
 
 type Signal struct {
@@ -167,6 +173,7 @@ func (Spawn) kind() string    { return "spawn" }
 func (In) kind() string       { return "in" }
 func (InEnd) kind() string    { return "in-end" }
 func (Out) kind() string      { return "out" }
+func (OutEnd) kind() string   { return "out-end" }
 func (Signal) kind() string   { return "signal" }
 func (Exit) kind() string     { return "exit" }
 func (StubDone) kind() string { return "stub-done" }
@@ -206,8 +213,9 @@ var shapes = map[string]shape{
 	"hello":     {[]string{"member", "cpus", "kernel", "arch"}, nil, []string{"cpus"}, decodeInto[Hello]},
 	"capacity":  {[]string{"remote", "running", "routed", "members"}, nil, []string{"remote", "running", "routed"}, decodeInto[Capacity]},
 	"load":      {[]string{"running", "started"}, nil, []string{"running", "started"}, decodeInto[Load]},
-	"spawn":     {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "target", "supervise", "uid", "gid", "groups", "umask", "rlimits"}, []string{"uid", "gid", "umask"}, decodeInto[Spawn]},
+	"spawn":     {[]string{"id", "path", "argv", "env", "cwd", "stdin"}, []string{"root", "target", "supervise", "uid", "gid", "groups", "umask", "rlimits", "sockets"}, []string{"uid", "gid", "umask", "sockets"}, decodeInto[Spawn]},
 	"in-end":    {[]string{"id"}, nil, nil, decodeInto[InEnd]},
+	"out-end":   {[]string{"id", "fd"}, nil, []string{"fd"}, decodeInto[OutEnd]},
 	"signal":    {[]string{"id", "signal"}, nil, []string{"signal"}, decodeInto[Signal]},
 	"exit":      {[]string{"id"}, []string{"status", "signal", "error", "neverStarted", "lost"}, []string{"status", "signal"}, decodeInto[Exit]},
 	"stub-done": {[]string{"id"}, nil, nil, decodeInto[StubDone]},
@@ -370,6 +378,9 @@ func spawnFitsWire(s Spawn, byteLimit, nodeLimit int) bool {
 	if s.Supervise {
 		nodes++
 	}
+	if s.Sockets != 0 {
+		nodes++
+	}
 	if s.UID != nil {
 		nodes++
 	}
@@ -456,6 +467,9 @@ func Decode(line []byte) (Frame, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s frame: %w", t, err)
 	}
+	if v, ok := f.(Spawn); ok && fields["sockets"] != nil && v.Sockets == 0 {
+		return nil, fmt.Errorf("spawn sockets must select at least one descriptor")
+	}
 	if err := validate(f); err != nil {
 		return nil, fmt.Errorf("%s frame: %w", t, err)
 	}
@@ -508,7 +522,11 @@ func validate(f Frame) error {
 		if v.Supervise && v.Target != "" {
 			return fmt.Errorf("a root command has no target")
 		}
-		if !(v.Stdin == StdinNull || (v.Supervise && v.Stdin == StdinStream) || (!v.Supervise && v.Stdin == StdinEOF)) {
+		if v.Sockets < 0 || v.Sockets > 7 || v.Supervise && v.Sockets != 0 {
+			return fmt.Errorf("invalid socket stdio mask")
+		}
+		if (v.Sockets&1 != 0) != (!v.Supervise && v.Stdin == StdinStream) ||
+			!(v.Stdin == StdinNull || v.Stdin == StdinStream || !v.Supervise && v.Stdin == StdinEOF) {
 			return fmt.Errorf("invalid stdin mode %q for this spawn", v.Stdin)
 		}
 		if v.Groups != nil {
@@ -538,6 +556,11 @@ func validate(f Frame) error {
 		}
 		return id(v.ID)
 	case InEnd:
+		return id(v.ID)
+	case OutEnd:
+		if v.FD != 1 && v.FD != 2 {
+			return fmt.Errorf("fd %d is not an output", v.FD)
+		}
 		return id(v.ID)
 	case Credit:
 		if v.FD < 0 || v.FD > 2 || v.Bytes < 1 || v.Bytes > maxCredit {

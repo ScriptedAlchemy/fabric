@@ -208,6 +208,66 @@ for (const separate of [false, true]) {
   });
 }
 
+for (const separate of [false, true]) {
+  test(`placed socket stdio carries input, credit and EOF for a ${separate ? "separate" : "colocated"} caller`, async t => {
+    const { span, agents, capture } = await topology(t, undefined, { separate });
+    const [alpha, beta] = agents.values();
+    const run = span.run(command);
+    const root = await take(alpha, "spawn");
+    const id = randomUUID();
+    await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "stream", sockets: 7 });
+    assert.equal((await take(beta, "spawn", id)).sockets, 7);
+    const data = Buffer.of(0, 128, 255);
+    await beta.emit({ t: "credit", id, fd: 0, bytes: data.length });
+    assert.equal((await take(alpha, "credit", id, 0)).bytes, data.length);
+    await alpha.emit({ t: "in", id, data }, { t: "in-end", id });
+    assert.deepEqual(Buffer.from((await take(beta, "in", id)).data), data);
+    await take(beta, "in-end", id);
+    await beta.emit({ t: "out", id, fd: 2, data }, { t: "out-end", id, fd: 2 }, { t: "in-end", id });
+    assert.deepEqual(Buffer.from((await take(alpha, "out", id, 2)).data), data);
+    await take(alpha, "out-end", id, 2);
+    await take(alpha, "in-end", id);
+    await alpha.emit({ t: "credit", id, fd: 2, bytes: data.length });
+    await take(beta, "credit", id, 2);
+    await beta.emit({ t: "out-end", id, fd: 1 }, { t: "stats", id, ...usage }, { t: "exit", id, status: 17 });
+    await take(alpha, "out-end", id, 1);
+    assert.equal((await take(alpha, "exit", id)).status, 17);
+    await alpha.emit({ t: "stub-done", id }, { t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
+    assert.deepEqual((await run).exit, { status: 0 });
+    const caller = [...capture.submitter, ...capture.caller].filter(({ frame }) => frame.id === id);
+    assert.ok(caller.every(({ frame }) => ["spawn", "placed", "stats", "exit"].includes(frame.t)));
+    const report = await span.close();
+    assert.equal(report.error, undefined);
+    const [atOrigin, atTarget] = ["alpha", "beta"].map(name =>
+      report.members.find(member => member.provider.name === name).transfers.find(transfer => transfer.kind === "span-link"));
+    assert.equal(atOrigin.sent.stdin, data.length);
+    assert.equal(atTarget.received.stdin, data.length);
+    assert.equal(atOrigin.received.credit, 0);
+    assert.equal(atTarget.sent.credit, 0);
+    assert.equal(atOrigin.sent.credit, data.length);
+    assert.equal(atTarget.received.credit, data.length);
+  });
+}
+
+for (const [name, sender, frames, error] of [
+  ["input beyond credit", 0, id => [{ t: "in", id, data: Buffer.of(1) }], /input exceeded its Span credit/],
+  ["input in the output direction", 1, id => [{ t: "in", id, data: Buffer.of(1) }], /Invalid target Span agent frame in/],
+  ["output after EOF", 1, id => [{ t: "out-end", id, fd: 1 }, { t: "out", id, fd: 1, data: Buffer.of(1) }], /sent data after EOF/],
+]) {
+  test(`a placed socket stream refuses ${name}`, async t => {
+    const { span, agents } = await topology(t);
+    const [alpha, beta] = agents.values();
+    const run = span.run(command);
+    const root = await take(alpha, "spawn");
+    const id = randomUUID();
+    await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "stream", sockets: 7 });
+    await take(beta, "spawn", id);
+    await [alpha, beta][sender].emit(...frames(id));
+    assert.match((await run).exit.error, error);
+    await span.ended();
+  });
+}
+
 test("an unanswered placed start cancels the admitted jobs with no replay", async t => {
   const started = defer(), withheld = defer();
   const { span, agents, capture, fixtures, actualOutcomes } = await topology(t, async call => {

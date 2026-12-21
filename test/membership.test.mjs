@@ -795,10 +795,13 @@ test("fleet placement uses slots, cores, aggregate memory, per-guest limits and 
   const pressured = make("pressured", 8, 8, 1024);
   pressured.offer.freeGuestBudgetMiB = 8192;
   const big = guest("fixture", undefined, { cpus: 1, memoryMiB: 1990 });
-  const pending = Array.from({ length: 3 }, () => ({ provider: "pressured", cpus: 1, memoryMiB: 1990 }));
-  assert.equal(placeFleetJob(big, [pressured], pending)?.view, pressured);
-  assert.equal(placeFleetJob(big, [pressured], [...pending, pending[0]]), undefined);
-  const roomier = make("roomier", 8, 8, 1536);
+  assert.equal(placeFleetJob(big, [pressured]), undefined);
+  const budgeted = make("budgeted", 8, 8, 8192);
+  budgeted.offer.freeGuestBudgetMiB = 8192;
+  const pending = Array.from({ length: 3 }, () => ({ provider: "budgeted", cpus: 1, memoryMiB: 1990 }));
+  assert.equal(placeFleetJob(big, [budgeted], pending)?.view, budgeted);
+  assert.equal(placeFleetJob(big, [budgeted], [...pending, pending[0]]), undefined);
+  const roomier = make("roomier", 8, 8, 2048);
   roomier.offer.freeGuestBudgetMiB = 8192;
   assert.equal(placeFleetJob(big, [pressured, roomier])?.view, roomier);
 });

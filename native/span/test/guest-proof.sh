@@ -272,10 +272,39 @@ expect script '[ "$(cat script.out)" = "0=./s.sh args=a b c" ] && [ "$(tally scr
 hub nested -- /bin/sh -c "FABRIC_SPAN=local $PROOF hub-local --agent $SPAN --members 1 -- /bin/echo inner-ran 2> /dev/null; FABRIC_SPAN=remote /bin/echo outer-next; [ -e /.s ] && echo stub-present"
 expect nested '[ "$(tr "\n" " " < nested.out)" = "inner-ran outer-next stub-present " ] && [ "$(tally nested b spawned)" = 1 ]' "$(tr '\n' ' ' < nested.out)"
 
-# A caller in another network namespace runs here, where its stub could not reach the supervisor.
+# A caller in a namespace of its own runs here: another member has neither its mounts nor its PIDs, and a stub in another
+# network namespace could not reach the supervisor. Each case ends with an exec outside the namespace, which still moves.
 if command -v unshare > /dev/null; then
-  hub netns -- /bin/sh -c 'FABRIC_SPAN=local unshare -n /bin/sh -c "FABRIC_SPAN=remote /bin/echo in-netns; echo rc=\$?"'
-  expect netns '[ "$(tr "\n" " " < netns.out)" = "in-netns rc=0 " ]' "$(tr '\n' ' ' < netns.out)"
+  outside='FABRIC_SPAN=remote /bin/true'
+  hub netns -- /bin/sh -c "FABRIC_SPAN=local unshare -n /bin/sh -c 'FABRIC_SPAN=remote /bin/echo in-netns; echo rc=\$?'; $outside"
+  expect netns '[ "$(tr "\n" " " < netns.out)" = "in-netns rc=0 " ] && [ "$(tally netns b spawned)" = 1 ]' "$(tr '\n' ' ' < netns.out)"
+
+  # The shape of a sandboxed test runner: private binds, then an exec of the test in fresh mount and PID namespaces.
+  mkdir -p mountns/private mountns/shared
+  echo private > mountns/private/mark
+  echo shared > mountns/shared/mark
+  cat > sandbox.sh <<'SANDBOX'
+mount --bind "$1/private" "$1/shared" || exit 3
+FABRIC_SPAN=remote /bin/cat "$1/shared/mark"
+FABRIC_SPAN=remote /bin/sh -c 'echo "$1" > "$0"' "$1/shared/written" inside
+SANDBOX
+  hub mountns -- /bin/sh -c "FABRIC_SPAN=local unshare -m /bin/sh $DIR/sandbox.sh $DIR/mountns; $outside"
+  expect mountns '[ "$(cat mountns.out)" = private ] && [ -e mountns/private/written ] && [ ! -e mountns/shared/written ] && [ "$(tally mountns b spawned)" = 1 ]' \
+    "read=$(cat mountns.out) escaped-write=$([ -e mountns/shared/written ] && echo yes || echo no) member-b=$(tally mountns b spawned)"
+  hub target-mountns -- /bin/sh -c "unshare -m /bin/sh -c 'FABRIC_SPAN_TARGET=b /bin/touch $DIR/target-mountns.ran < /dev/null; echo rc=\$?'"
+  expect target-mountns '[ "$(cat target-mountns.out)" = rc=126 ] && [ ! -e target-mountns.ran ] && [ "$(tally target-mountns b spawned)" = 0 ] &&
+    grep -q "^fabric-span: FABRIC_SPAN_TARGET=b: /bin/touch cannot run on that member: its caller is in a Linux namespace" target-mountns.err' \
+    "$(cat target-mountns.out) $(grep FABRIC_SPAN_TARGET target-mountns.err)"
+
+  # With a fork the shell is PID 1 of the namespace. Without one the caller keeps its own PID namespace, and only the
+  # first child it forks, here the innermost shell, is PID 1.
+  printf '%s\n' "FABRIC_SPAN=remote /bin/sh -c 'echo \$\$'; :" > pidns.sh
+  hub pidns -- /bin/sh -c "FABRIC_SPAN=local unshare -p -f /bin/sh $DIR/pidns.sh; $outside"
+  expect pidns '[ "$(cat pidns.out)" = 2 ] && [ "$(tally pidns b spawned)" = 1 ]' "pid=$(cat pidns.out) member-b=$(tally pidns b spawned)"
+  printf '%s\n' "FABRIC_SPAN=remote exec /bin/sh -c 'FABRIC_SPAN=local /bin/sh -c \"echo \\\$\\\$\"; :'" > pidns-children.sh
+  hub pidns-children -- /bin/sh -c "FABRIC_SPAN=local unshare -p /bin/sh $DIR/pidns-children.sh; $outside"
+  expect pidns-children '[ "$(cat pidns-children.out)" = 1 ] && [ "$(tally pidns-children b spawned)" = 1 ]' \
+    "child-pid=$(cat pidns-children.out) member-b=$(tally pidns-children b spawned)"
 fi
 
 # A descriptor above 2 the caller passes on keeps the exec here, where the descriptor is.
