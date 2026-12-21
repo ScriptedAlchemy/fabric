@@ -217,9 +217,10 @@ test("--max-resources resizes a refused member after another member has been adm
       return { status: "lost", provider: id, reason: "cancelled" };
     }
     await admitted.promise;
-    if (++smallAttempts === 1) {
-      views[0].offer.freeMemoryMiB = 7800;
-      const why = "This guest needs 8192 MiB of live headroom";
+    if (++smallAttempts <= 2) {
+      const priorOffer = smallAttempts === 1 ? 8192 : 7800;
+      views[0].offer.freeMemoryMiB = smallAttempts === 1 ? 7800 : 7400;
+      const why = `This guest needs ${priorOffer} MiB of live headroom`;
       onRefused({ status: 429, name: "Busy", message: why, host: "small" });
       return { status: "refused", reason: { kind: "no-fit", providers: [{ name: "small", why }] } };
     }
@@ -228,7 +229,7 @@ test("--max-resources resizes a refused member after another member has been adm
   assert.match(await launch("report", ["--root", root]), /stop after resized dispatch/);
   assert.equal(rootStages.size, 2);
   assert.deepEqual(jobs.filter(job => job.where.id === small.capabilities.id).map(job => [job.cpus, job.memoryMiB]),
-    [[8, 8192], [8, 7800]]);
+    [[8, 8192], [8, 7800], [8, 7400]]);
   assert.equal(jobs.filter(job => job.where.id === large.capabilities.id).length, 1);
 });
 
