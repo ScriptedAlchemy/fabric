@@ -83,20 +83,20 @@ test("the bundled session host keeps application I/O separate and imports the or
       }
       return manifest;
     },
-    async runHost(command, args, { stdin, onStdout, signal }) {
-      launches++;
+    async runHost(command, args, { stdin, onStdout, onStderr, signal }) {
+      if (++launches === 1) return { exitCode: 9 };
       // Supply private scratch in place of the guest's /span-local.
       const child = spawn(command, [...args, work], { cwd: work });
       const stop = () => child.kill();
       signal.addEventListener("abort", stop, { once: true });
       Readable.from(stdin).pipe(child.stdin);
-      child.stderr.on("data", bytes => { diagnostics += bytes; });
+      child.stderr.on("data", bytes => { diagnostics += bytes; onStderr(bytes); });
       child.stdout.on("data", bytes => {
         try { onStdout(bytes); } catch (error) { diagnostics += error.message; stop(); }
       });
       const [exitCode] = await once(child, "close");
       signal.removeEventListener("abort", stop);
-      return { exitCode, stderr: diagnostics };
+      return { exitCode };
     },
   });
   try {
@@ -104,7 +104,11 @@ test("the bundled session host keeps application I/O separate and imports the or
     const importing = session.import(CI, { release, configuration });
     configuration.target.branch = "second";
     staging.resolve();
-    const first = await importing;
+    await assert.rejects(importing, /Guest application host ended: exit 9/);
+    configuration.target.branch = "first";
+    const retrying = session.import(CI, { release, configuration });
+    configuration.target.branch = "second";
+    const first = await retrying;
     await assert.rejects(session.import(CI, { release, configuration: { target: NaN } }), /JSON value/);
     const mismatch = capability(CI.id, CI.version, { branch: CI.verbs.branch });
     await assert.rejects(session.import(mismatch, { release }), /descriptor does not match/);
@@ -116,7 +120,10 @@ test("the bundled session host keeps application I/O separate and imports the or
     for await (const event of first.events(null)) { assert.equal(event, 1); break; }
     await second.close();
     assert.equal(await first.build("still connected"), "still connected");
-    assert.equal(launches, 1);
+    assert.equal(launches, 2);
+    await assert.rejects(first.crash(null), /Guest application host ended: exit 71/);
+    await assert.rejects(session.import(CI, { release }), /Guest application host ended: exit 71/);
+    assert.equal(launches, 2);
   } finally {
     staging.resolve();
     await session.close();
@@ -176,7 +183,8 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   assert.equal((await span.run("cat", ["output"])).stdout, "output from guest");
   await assert.rejects(ci.fail(null), /fixture build failed/);
   for await (const item of ci.events(null)) { assert.equal(item, 1); break; }
-  assert.equal((await span.run("cat", ["stream-returned"])).stdout, "yes");
+  // Cancelling a stream does not wait for the guest's generator to finish its cleanup.
+  assert.equal((await span.run("sh", ["-ec", "until test -s stream-returned; do sleep .05; done; cat stream-returned"], { signal: AbortSignal.timeout(10_000) })).stdout, "yes");
   const abort = new AbortController();
   const waiting = ci.wait(null, { signal: abort.signal });
   const cancelled = assert.rejects(waiting, /cancelled by caller/);

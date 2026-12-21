@@ -147,7 +147,10 @@ export async function connectApplicationMessages(port: ClientPort, kind: "worker
         try { if (!exited) port.send({ schema: 1, id: message.id, operation: "cancel" }); } catch { /* Exit also rejects the request. */ }
       });
     });
-    return session.run(reply.pipe(within("Application host request timed out; it was not retried")), signal).catch(error => {
+    // Guest service work runs until it settles, its caller aborts or the owned process exits.
+    const unbounded = kind === "guest" && ["create", "invoke", "stream-next"].includes(message.operation);
+    const settled = unbounded ? reply : reply.pipe(within("Application host request timed out; it was not retried"));
+    return session.run(settled, signal).catch(error => {
       throw managed && !sent ? new ApplicationCreateNotSent(error) : error;
     });
   }

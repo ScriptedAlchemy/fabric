@@ -48,7 +48,7 @@ export function sessionReleases(home: string, project: string, options?: FabricR
     let resident: ReturnType<typeof start> | undefined;
 
     async function start(files: NonNullable<OpenSpan["workspace"]>) {
-      const script = "session-host.mjs";
+      const script = `session-host-${randomUUID()}.mjs`;
       await files.withApplicationFiles(async (directory, signal) => {
         const writing = AbortSignal.any([lifetime.signal, signal]);
         const bytes = await readFile(sessionHostModule, { signal: writing });
@@ -99,7 +99,12 @@ export function sessionReleases(home: string, project: string, options?: FabricR
         throw new Error(`Pinned release descriptor does not match the contract for ${contract.id}.`);
       }
       request.throwIfAborted();
-      resident ??= start(workspace);
+      if (!resident) {
+        resident = start(workspace);
+        // A host that never opened received no request, so a later import can start another.
+        // One that opened and then exited stays failed, because its calls may have run.
+        void resident.catch(() => { resident = undefined; });
+      }
       const { fabric } = await untilAbort(() => resident!, request);
       return fabric.create(definition, { signal: request });
     }

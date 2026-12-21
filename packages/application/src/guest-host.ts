@@ -1,15 +1,15 @@
 import type { Readable, Writable } from "node:stream";
 import type { JsonValue } from "@fabric/contract";
-import { peerSmallBytes } from "@fabric/contract/peer";
 import { guestLines, protocolError } from "./guest-lines.ts";
 import type { GuestServiceRunner } from "./guest-service.ts";
 import { connectApplicationMessages, serveApplicationMessages } from "./messages.ts";
 import type { ApplicationMessageClientOptions } from "./messages.ts";
-import { DEFAULT_MAX_PENDING, messageText } from "./transport.ts";
+import { DEFAULT_MAX_PENDING, DEFAULT_MESSAGE_BYTES, messageText } from "./transport.ts";
 import type { ApplicationHost } from "./types.ts";
 
-const limits = { maxMessageBytes: peerSmallBytes };
-const frame = (value: unknown) => Buffer.from(messageText(value, peerSmallBytes) + "\n");
+// Both ends use the message transport's default bound. An oversized message fails its own call before it is written.
+const frame = (value: unknown) => Buffer.from(messageText(value, DEFAULT_MESSAGE_BYTES) + "\n");
+const diagnosticBytes = 8192;
 
 /** Runs the application message transport on an owned guest command's stdin and stdout. */
 export function connectGuestApplicationHost(runner: GuestServiceRunner, command: string, args: readonly string[],
@@ -19,7 +19,8 @@ export function connectGuestApplicationHost(runner: GuestServiceRunner, command:
   let wake = Promise.withResolvers<void>();
   let receive: (message: JsonValue) => void;
   let failed: (error: unknown) => void;
-  const lines = guestLines(value => receive(value));
+  let stderr = Buffer.alloc(0);
+  const lines = guestLines(value => receive(value), DEFAULT_MESSAGE_BYTES);
   const notify = () => {
     wake.resolve();
     wake = Promise.withResolvers<void>();
@@ -33,8 +34,10 @@ export function connectGuestApplicationHost(runner: GuestServiceRunner, command:
   }
   const finished = Promise.resolve().then(() => runner.run(command, args, {
     cwd: options.cwd, signal: stop.signal, stdin: stdin(), onStdout: chunk => lines.write(chunk),
+    // Keep the latest output, because a long-lived host outlasts any capture of the first bytes.
+    onStderr(chunk) { stderr = Buffer.concat([stderr, chunk.subarray(-diagnosticBytes)]).subarray(-diagnosticBytes); },
   })).then(result => {
-    const diagnostics = "stderr" in result && typeof result.stderr === "string" && result.stderr.trim().slice(-2048);
+    const diagnostics = stderr.toString().trim().slice(-2048);
     const detail = result.error || `exit ${result.exitCode ?? "unknown"}${diagnostics ? ": " + diagnostics : ""}`;
     failed(lines.partial ? protocolError() : new Error(`Guest application host ended: ${detail}`));
   }, error => { failed(error); }).finally(() => {
@@ -57,7 +60,7 @@ export function connectGuestApplicationHost(runner: GuestServiceRunner, command:
       notify();
       await finished;
     },
-  }, "guest", { ...options, ...limits });
+  }, "guest", options);
 }
 
 /** Serve the application message transport inside the guest process. */
@@ -65,7 +68,7 @@ export async function serveGuestApplicationHost(host: ApplicationHost, input: Re
   let receive: (message: JsonValue) => void;
   let disconnected: () => void;
   let closed = false;
-  const lines = guestLines(value => receive(value));
+  const lines = guestLines(value => receive(value), DEFAULT_MESSAGE_BYTES);
   const server = serveApplicationMessages(host, {
     send: message => { output.write(frame(message)); },
     onMessage(handler) { receive = handler; },
@@ -77,7 +80,7 @@ export async function serveGuestApplicationHost(host: ApplicationHost, input: Re
       output.end();
       disconnected();
     },
-  }, limits);
+  });
   try {
     for await (const chunk of input) lines.write(chunk);
     if (lines.partial) throw protocolError();
