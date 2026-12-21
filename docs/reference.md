@@ -107,7 +107,7 @@ To run code from another machine's release, add `fabricRemotes({ cache, pins })`
 
 ### Build from source
 
-A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume. On Apple Silicon the build also needs macOS 13 or later, the Xcode Command Line Tools and Go 1.26 or later for the [native helper](setup.md#enable-native-project-images).
+A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume. On Apple Silicon the build also needs macOS 13 or later, the Xcode Command Line Tools and Go 1.27.4 or later for the [native helper](setup.md#enable-native-project-images).
 
 ```sh
 npm ci --ignore-scripts
