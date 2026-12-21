@@ -221,9 +221,10 @@ func (c *familyCost) smoothCPU(cpu time.Duration) {
 }
 
 func (p *placementCosts) observeLocal(family uint64, elapsed time.Duration) {
-	// Local wall time includes contention and waits. An early exit bounds the
-	// useful serial work. A long exit needs remote CPU measurements or a hint.
-	if elapsed > 0 && elapsed <= p.setup {
+	// Local wall time includes contention and waits, so an early exit bounds the
+	// useful serial work from above. It can lower an estimate, never raise one. A
+	// long exit needs remote CPU measurements or a hint.
+	if c := p.families[family]; elapsed > 0 && elapsed <= p.setup && (!c.known || elapsed < c.cpu) {
 		p.update(family, func(c *familyCost) { c.smoothCPU(elapsed) })
 	}
 }

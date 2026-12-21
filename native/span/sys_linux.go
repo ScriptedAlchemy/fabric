@@ -326,7 +326,7 @@ func placedStdin(tid int) StdinMode {
 // pipes. The peer credential ties the pair to this process's parent. Named
 // sockets and inherited connection sockets keep their original kernel.
 func relayableSocketStdio(tid int, targets [3]string) int {
-	if !useStaticStartShim() || !slices.ContainsFunc(targets[:], func(target string) bool {
+	if !slices.ContainsFunc(targets[:], func(target string) bool {
 		return strings.HasPrefix(target, "socket:")
 	}) {
 		return 0
@@ -350,6 +350,10 @@ func relayableSocketStdio(tid int, targets [3]string) int {
 			return 0 // Duplicated fds must keep a single shared file description.
 		}
 		names[name] = true
+		// A duplicate has its own close-on-exec flag, so read the task's. The exec closes such a descriptor.
+		if flags, err := descriptorFlags(tid, fd); err != nil || flags&syscall.O_CLOEXEC != 0 {
+			continue
+		}
 		dup, _, errno := syscall.Syscall(sysPidfdGetfd, uintptr(pidfd), uintptr(fd), 0)
 		if errno == 0 {
 			if parentSocket(int(dup), parent) {
@@ -359,6 +363,20 @@ func relayableSocketStdio(tid int, targets [3]string) int {
 		}
 	}
 	return sockets
+}
+
+// descriptorFlags reads a task's own descriptor flags, close-on-exec included.
+func descriptorFlags(tid, fd int) (uint64, error) {
+	info, err := os.ReadFile("/proc/" + strconv.Itoa(tid) + "/fdinfo/" + strconv.Itoa(fd))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(info), "\n") {
+		if v, ok := strings.CutPrefix(line, "flags:"); ok {
+			return strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+		}
+	}
+	return 0, errors.New("descriptor has no flags")
 }
 
 func parentSocket(fd, parent int) bool {
@@ -403,31 +421,22 @@ func placedInputFD(tid, fd int) StdinMode {
 	default:
 		return ""
 	}
-	info, err := os.ReadFile(task + "/fdinfo/" + num)
-	if err != nil {
+	flags, err := descriptorFlags(tid, fd)
+	// fdinfo uses the kernel's flag, not libc's O_LARGEFILE (zero on 64-bit).
+	largeFile := uint64(0o400000) // arm64, including the Wasm guest
+	if runtime.GOARCH == "amd64" {
+		largeFile = 0o100000
+	}
+	// Only a plain read descriptor is mirrored. Do not change O_NONBLOCK, O_PATH, or close-on-exec
+	// into a blocking descriptor that the program inherits. O_LARGEFILE is transparent here.
+	if err != nil || flags&^largeFile != syscall.O_RDONLY {
 		return ""
 	}
-	for _, line := range strings.Split(string(info), "\n") {
-		if v, ok := strings.CutPrefix(line, "flags:"); ok {
-			flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
-			// fdinfo uses the kernel's flag, not libc's O_LARGEFILE (zero on 64-bit).
-			largeFile := uint64(0o400000) // arm64, including the Wasm guest
-			if runtime.GOARCH == "amd64" {
-				largeFile = 0o100000
-			}
-			// Only a plain read descriptor is mirrored. Do not change O_NONBLOCK, O_PATH, or close-on-exec
-			// into a blocking descriptor that the program inherits. O_LARGEFILE is transparent here.
-			if err != nil || flags&^largeFile != syscall.O_RDONLY {
-				return ""
-			}
-			if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {
-				return StdinNull
-			}
-			if name, err := os.Readlink(task + "/fd/" + num); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, fd) {
-				return StdinEOF
-			}
-			return ""
-		}
+	if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {
+		return StdinNull
+	}
+	if name, err := os.Readlink(task + "/fd/" + num); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, fd) {
+		return StdinEOF
 	}
 	return ""
 }
@@ -505,17 +514,8 @@ func inheritsDescriptor(tid int) bool {
 		if err != nil || n <= 2 {
 			continue
 		}
-		info, err := os.ReadFile(dir + "/fdinfo/" + e.Name())
-		if err != nil {
+		if flags, err := descriptorFlags(tid, n); err != nil || flags&syscall.O_CLOEXEC == 0 {
 			return true
-		}
-		for _, line := range strings.Split(string(info), "\n") {
-			if v, ok := strings.CutPrefix(line, "flags:"); ok {
-				flags, _ := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
-				if flags&syscall.O_CLOEXEC == 0 {
-					return true
-				}
-			}
 		}
 	}
 	return false

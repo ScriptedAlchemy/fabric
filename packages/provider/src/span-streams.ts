@@ -9,7 +9,8 @@ import { peerKeepaliveMs, PeerReplyError } from "@fabric/peer/frames";
 import { errorMessage } from "@fabric/contract/wire";
 
 const maxRoutes = 256;
-const maxQueued = (maxRoutes * 2 + 32) * spanWindowBytes;
+// A route can hold a full window for each of stdin, stdout and stderr. The rest is for root I/O and control frames.
+const queueLimit = (routes: number) => (routes * 3 + 32) * spanWindowBytes;
 const maxPendingSpawns = 8 * spanControlBytes;
 const batchBytes = 256 * 1024;
 const batchFrames = 256;
@@ -27,6 +28,8 @@ function count(totals: ByteCounts, frame: SpanFrame) {
 }
 
 interface Budget {
+  readonly maxRoutes: number;
+  readonly maxQueued: number;
   queued: number;
   pending: number;
   routes: number;
@@ -54,7 +57,7 @@ class FrameQueue {
 
   enqueue(data: Uint8Array, done?: () => void) {
     if (this.#closed) throw new Error("Span stream writer is closed");
-    if (this.#budget.queued + data.length > maxQueued || this.#queue.length >= 32_768) {
+    if (this.#budget.queued + data.length > this.#budget.maxQueued || this.#queue.length >= 32_768) {
       throw new Error("Span stream queue exceeded its reservation");
     }
     this.#budget.queued += data.length;
@@ -404,9 +407,9 @@ class SpanStreams {
 
   #addRoute(id: string, pair: Pair, sockets = 0) {
     if (this.#routes.has(id)) throw new Error("Duplicate placed process");
-    if (this.#routes.size >= maxRoutes) throw new Error("Span peer exceeded the per-job route limit");
+    if (this.#routes.size >= this.#budget.maxRoutes) throw new Error("Span peer exceeded the per-job route limit");
     const placed = route(pair, sockets);
-    if (this.#budget.routes < maxRoutes) this.#budget.routes++;
+    if (this.#budget.routes < this.#budget.maxRoutes) this.#budget.routes++;
     else placed.refused = true;
     this.#routes.set(id, placed);
     return placed;
@@ -527,7 +530,7 @@ class SpanStreams {
         if (this.#ending) return;
         const size = spanFrameParts(frame)[0]!.length;
         if (this.#pending.has(frame.id) || this.#routes.has(frame.id) || this.#roots.has(frame.id)) throw new Error("Duplicate Span spawn");
-        if (this.#budget.pending + size > maxPendingSpawns || this.#budget.routes >= maxRoutes) {
+        if (this.#budget.pending + size > maxPendingSpawns || this.#budget.routes >= this.#budget.maxRoutes) {
           this.#caller.push({ t: "skip", id: frame.id, root: frame.root });
           this.#guest.push({ t: "exit", id: frame.id, error: routeRefused, neverStarted: true });
           return;
@@ -638,10 +641,10 @@ class SpanStreams {
   }
 }
 
-export function spanStreams(self: ProviderId, connect: Connect) {
+export function spanStreams(self: ProviderId, connect: Connect, routes = maxRoutes) {
   const members = new Map<JobId, SpanStreams>();
   const links = new WeakMap<PeerSession, Map<number, Pair>>();
-  const budget: Budget = { routes: 0, queued: 0, pending: 0 };
+  const budget: Budget = { maxRoutes: routes, maxQueued: queueLimit(routes), routes: 0, queued: 0, pending: 0 };
 
   function bind(member: SpanStreams, session: PeerSession, incoming: number, outgoing: number) {
     let streams = links.get(session);

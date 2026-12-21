@@ -679,7 +679,10 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 			return local(ReasonUnreadable)
 		}
 	}
-	sockets := relayableSocketStdio(tid, targets)
+	sockets := 0
+	if useStaticStartShim() {
+		sockets = relayableSocketStdio(tid, targets)
+	}
 	facts.SocketStdio = sockets != 0
 	facts.StdioPipe, facts.Blocked = s.stdioRestrictions(root, targets, sockets)
 	if reason := facts.blocked(); reason != "" {

@@ -131,10 +131,13 @@ shell scripts, inline shell commands, BusyBox applets, and direct Python and Nod
 entrypoints. Python and Node script arguments do not change the family. Span
 does not try to find the entrypoint behind arbitrary interpreter options.
 
-A short local lifetime bounds useful work. A long lifetime alone does not show
-how much time the process spent on CPU. A remote run that uses less than half
+A short local lifetime includes waiting and contention, so it bounds useful work
+from above. It can lower a family's estimate and never raises it. A long lifetime
+alone does not show how much time the process spent on CPU. A remote run that uses less than half
 its elapsed time on CPU gives no evidence of useful CPU work. Span allows one
 exploration at a time, with at least eight eligible exec attempts between probes.
+While a family's first exploration runs, its siblings with their own socketpair
+stdio can use other free peer vCPUs.
 An unknown family can probe when the origin is busy and a peer has a free vCPU.
 After 64 decisions that keep a learned family local on cost under those same
 conditions, it can probe again when the shared probe budget allows. Starting

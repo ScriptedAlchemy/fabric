@@ -89,6 +89,36 @@ func TestPlacementCostObservations(t *testing.T) {
 	}
 }
 
+// Local wall time bounds useful work from above, so it can lower an estimate but never raise it. The numbers are from a
+// Node child that echoes 2 MiB: a remote run spends 35 ms of its 313 ms on CPU and a contended local run takes 130 ms.
+func TestLocalWallTimeNeverRaisesAMeasuredEstimate(t *testing.T) {
+	const ms = time.Millisecond
+	const echo, small, shrunk = 1, 2, 3
+	var p placementCosts
+	p.observeRemote(echo, 337*ms, 313*ms, 35*ms, true)
+	p.observeRemote(small, 700*ms, 54*ms, 35*ms, true)
+	p.observeRemote(shrunk, 400*ms, 300*ms, 280*ms, true)
+	p.setup, p.deviation = 200*ms, 0
+	for range 24 {
+		p.observeLocal(echo, 130*ms)
+		p.observeLocal(small, 55*ms)
+		p.observeLocal(shrunk, 20*ms)
+	}
+	if got := p.families[echo].cpu; got != 0 {
+		t.Errorf("waiting in contended local runs became %v of useful CPU", got)
+	}
+	if got := p.families[small].cpu; got != 35*ms {
+		t.Errorf("contended local runs changed a 35 ms measurement to %v", got)
+	}
+	if got := p.families[shrunk].cpu; got >= 40*ms {
+		t.Errorf("short local runs left a stale estimate of %v", got)
+	}
+	p.setup = 40 * ms
+	if d, probe := p.decide(busyProbeFacts(), echo, costHint{}, true); d.Reason != ReasonBreakEven || probe {
+		t.Errorf("a stream-heavy child went remote again: %+v, probe %v", d, probe)
+	}
+}
+
 func TestInterpreterFamilies(t *testing.T) {
 	seed := maphash.MakeSeed()
 	for _, interpreter := range []string{"/usr/bin/python3", "/bin/python3.14", "/usr/bin/node"} {
