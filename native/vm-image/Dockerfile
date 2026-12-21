@@ -20,8 +20,8 @@ ARG DEBIAN_SNAPSHOT=20261218T000000Z
 ARG DEBIAN_INRELEASE_SHA256=bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870
 ARG DEBIAN_UPDATES_INRELEASE_SHA256=4d0ac917d1bc088ab2e6ed2cacb58b87aadb9f19352e3543f80fef76fefa115d
 ARG DEBIAN_SECURITY_INRELEASE_SHA256=1b3de5bf429f8d0cb1408dfee43717c288725dcb1c28f223288f822ead80bd5f
-ARG KERNEL_VERSION=6.12.120
-ARG KERNEL_SHA256=00cef364529fbbb19aa0b69b28292af615d60d395caff411c76c753e3292ac24
+ARG KERNEL_VERSION=7.3.10
+ARG KERNEL_SHA256=42d0e97a7573f377b98f372b69a71c4e7551c9694937917134f076d4961030a1
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # The snapshot's signed indexes name the digest of every package apt installs,
 # so pinning the indexes pins the toolchain and BusyBox. The base image was
@@ -45,7 +45,7 @@ RUN base="$({ grep -o 'snapshot\.debian\.org/archive/debian\(-security\)\?/[0-9]
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
       bc bison build-essential busybox-static ca-certificates curl flex libelf-dev libssl-dev perl xz-utils
 WORKDIR /work
-RUN curl -fsSL --retry 5 "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz" -o linux.tar.xz && \
+RUN curl -fsSL --retry 5 "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${KERNEL_VERSION}.tar.xz" -o linux.tar.xz && \
     echo "${KERNEL_SHA256}  linux.tar.xz" | sha256sum -c - && \
     mkdir linux && tar -xJf linux.tar.xz -C linux --strip-components=1 && rm linux.tar.xz
 COPY patches/ patches/
@@ -122,7 +122,7 @@ RUN mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run
       echo "    {\"kind\": \"apt-index\", \"name\": \"debian-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/dists/trixie/InRelease\", \"sha256\": \"${DEBIAN_INRELEASE_SHA256}\"},"; \
       echo "    {\"kind\": \"apt-index\", \"name\": \"debian-updates-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/dists/trixie-updates/InRelease\", \"sha256\": \"${DEBIAN_UPDATES_INRELEASE_SHA256}\"},"; \
       echo "    {\"kind\": \"apt-index\", \"name\": \"debian-security-snapshot\", \"url\": \"http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/dists/trixie-security/InRelease\", \"sha256\": \"${DEBIAN_SECURITY_INRELEASE_SHA256}\"},"; \
-      echo "    {\"kind\": \"source\", \"name\": \"linux\", \"version\": \"${KERNEL_VERSION}\", \"url\": \"https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz\", \"sha256\": \"${KERNEL_SHA256}\"}"; \
+      echo "    {\"kind\": \"source\", \"name\": \"linux\", \"version\": \"${KERNEL_VERSION}\", \"url\": \"https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${KERNEL_VERSION}.tar.xz\", \"sha256\": \"${KERNEL_SHA256}\"}"; \
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
       echo '  "sources": {'; \

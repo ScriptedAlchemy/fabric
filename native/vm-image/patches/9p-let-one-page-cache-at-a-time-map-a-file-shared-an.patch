@@ -23,7 +23,7 @@ which another client may have changed since they were read.
 diff --git a/fs/9p/v9fs.h b/fs/9p/v9fs.h
 --- a/fs/9p/v9fs.h
 +++ b/fs/9p/v9fs.h
-@@ -140,6 +140,8 @@ struct v9fs_inode {
+@@ -159,6 +159,8 @@
  	struct netfs_inode netfs; /* Netfslib context and vfs inode */
  	struct p9_qid qid;
  	unsigned int cache_validity;
@@ -35,7 +35,7 @@ diff --git a/fs/9p/v9fs.h b/fs/9p/v9fs.h
 diff --git a/fs/9p/vfs_dir.c b/fs/9p/vfs_dir.c
 --- a/fs/9p/vfs_dir.c
 +++ b/fs/9p/vfs_dir.c
-@@ -232,7 +232,14 @@ int v9fs_dir_release(struct inode *inode, struct file *filp)
+@@ -232,7 +232,14 @@
  
  	if (fid) {
  		if ((S_ISREG(inode->i_mode)) && (filp->f_mode & FMODE_WRITE))
@@ -138,22 +138,22 @@ diff --git a/fs/9p/vfs_file.c b/fs/9p/vfs_file.c
  /*
   * Direct user writes on an append open need owner-chosen EOF. Keep that
   * open separate from the fid on the inode list, which netfs can use for
-@@ -508,6 +585,11 @@ v9fs_file_mmap(struct file *filp, struct vm_area_struct *vma)
- 		return generic_file_readonly_mmap(filp, vma);
+@@ -509,6 +586,11 @@
+ 		return generic_file_readonly_mmap_prepare(desc);
  	}
  
-+	if (vma_is_shared_maywrite(vma)) {
++	if (is_shared_maywrite(&desc->vma_flags)) {
 +		retval = v9fs_claim_mapping(filp);
 +		if (retval)
 +			return retval;
 +	}
- 	retval = generic_file_mmap(filp, vma);
+ 	retval = generic_file_mmap_prepare(desc);
  	if (!retval)
- 		vma->vm_ops = &v9fs_mmap_file_vm_ops;
+ 		desc->vm_ops = &v9fs_mmap_file_vm_ops;
 diff --git a/fs/9p/vfs_inode.c b/fs/9p/vfs_inode.c
 --- a/fs/9p/vfs_inode.c
 +++ b/fs/9p/vfs_inode.c
-@@ -232,6 +232,8 @@ struct inode *v9fs_alloc_inode(struct super_block *sb)
+@@ -232,6 +232,8 @@
  	if (!v9inode)
  		return NULL;
  	v9inode->cache_validity = 0;
@@ -165,7 +165,7 @@ diff --git a/fs/9p/vfs_inode.c b/fs/9p/vfs_inode.c
 diff --git a/include/net/9p/9p.h b/include/net/9p/9p.h
 --- a/include/net/9p/9p.h
 +++ b/include/net/9p/9p.h
-@@ -482,6 +482,7 @@ struct p9_iattr_dotl {
+@@ -514,6 +514,7 @@
  
  #define P9_LOCK_FLAGS_BLOCK 1
  #define P9_LOCK_FLAGS_RECLAIM 2
@@ -176,7 +176,7 @@ diff --git a/include/net/9p/9p.h b/include/net/9p/9p.h
 diff --git a/include/net/9p/client.h b/include/net/9p/client.h
 --- a/include/net/9p/client.h
 +++ b/include/net/9p/client.h
-@@ -250,6 +250,7 @@ struct p9_fid {
+@@ -252,6 +252,7 @@
  	u32 iounit;
  	kuid_t uid;
  	struct p9_fid *append_fid; /* companion for direct append writes */

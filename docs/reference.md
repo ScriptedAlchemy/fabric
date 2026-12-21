@@ -117,7 +117,7 @@ npx fabric doctor
 npx fabric run --no-project uname -a
 ```
 
-On a Mac with the native VM image built, `fabric doctor` prints:
+On a Mac with the native VM image built, `fabric doctor` shows Apple Virtualization as `vz`. The versions and hashes in this example vary by build.
 
 ```text
 Node.js v26.12.1
@@ -128,14 +128,14 @@ native-vm (native) ready via vz. Image SHA-256 ca3a57ae…251270. Guest pages 4 
 
 Without the image, the `native-vm` line names what is missing and the command that builds it, `scripts/build-native-vm-image.sh arm64`. Until then, `fabric run` says it fell back to Wasm.
 
-`fabric run` prints the command's output on stdout. Its last line on stderr gives the guest's exit status, or the job state when there is none, with the provider, backend, elapsed time and job ID. `--report-fd 3` adds the full receipt. In this receipt the `local` preset picked the native VM:
+`fabric run` prints the command's output on stdout. Its last line on stderr gives the guest's exit status, or the job state when there is none, with the provider, backend, elapsed time and job ID. `--report-fd 3` adds the full receipt. This ARM64 run used the native VM under KVM. The example shortens IDs and uses a sample provider name.
 
 ```text
 $ fabric run --no-project --report-fd 3 -- uname -a 3>&2
-fabric: job caea9fbc-… · guest · no automatic project mount
-Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
-fabric: receipt {"job":"caea9fbc-…","provider":{"id":"SHA256:600d…","name":"my-mac"},"timings":{"queuedMs":0,"bootMs":375.7…,…},"decided":{"provider":"pinned","backend":"provider-rule"},"kind":"guest","backend":{"kind":"native-vm","cost":"native","hypervisor":"vz",…},"placement":{"onlineCpus":20,…}}
-fabric: exit 0 · my-mac native-vm · 0.4 s · fabric explain caea9fbc
+fabric: job 9b57ad92-… · guest · no automatic project mount
+Linux fabric 7.3.10 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
+fabric: receipt {"job":"9b57ad92-…","provider":{"id":"SHA256:bd41…","name":"my-linux"},"timings":{"queuedMs":0,"bootMs":2184.9…,…},"decided":{"provider":"pinned","backend":"provider-rule"},"kind":"guest","backend":{"kind":"native-vm","cost":"native","hypervisor":"kvm",…},"placement":{"onlineCpus":20,…}}
+fabric: exit 0 · my-linux native-vm · 3.4 s · fabric explain 9b57ad92
 ```
 
 - `npx fabric run --preset portable -- uname -a` prints `Linux unkernel 7.3.4+ … aarch64 Linux` and a receipt with `"backend":{"kind":"wasm","cost":"emulated",…}`.
@@ -562,7 +562,7 @@ On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64
 
 `runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt. [Run a native VM job from Node](operators/node-and-federation.md#run-a-native-vm-job) has a program you can run.
 
-- The native image uses Linux 6.12 from a pinned kernel.org tarball and BusyBox.
+- The native image uses Linux 7.3.10 from a pinned kernel.org tarball and BusyBox.
 - Guests have only loopback by default, so include dependencies in the image. Explicit placement with [`--network direct`](project-commands.md#choose-a-toolchain-and-network) requests outbound access. Providers must opt in with `--allow-guest-network`.
 - The guest mounts cgroup v2 at `/sys/fs/cgroup`, its init reaps orphaned processes, and a missing command exits 127.
 

@@ -19,7 +19,7 @@ import { checkNativeImage, directNetworkMountConflict, driveNativeJob, frame, fr
 import { openWorkDisks, releaseWorkDisk, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import { readCurrentNativeImage } from "./native-image-check.mjs";
 
-readCurrentNativeImage();
+const nativeImage = readCurrentNativeImage();
 
 const probe = await probeNativeJob();
 const vm = (name, run) => test(name, { skip: probe.available ? false : probe.reason }, run);
@@ -130,7 +130,7 @@ function inputAck(sequence, accepted = true) {
   return frame;
 }
 
-const hello = { protocol: 11, kernel: "6.12.0", arch: "arm64" };
+const hello = { protocol: 11, kernel: "7.3.10", arch: "arm64" };
 const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
 const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
 
@@ -404,7 +404,7 @@ vm("native output holds at most one 32 KiB frame while its reader pauses", async
     writer=$!
     while kill -0 "$writer" 2>/dev/null; do
       state=$(cat "/proc/$writer/wchan") || break
-      if [ "$state" = pipe_write ]; then
+      if [ "$state" = anon_pipe_write ]; then
         printf 'fabric-test stdout blocked\\n' >/dev/console
         break
       fi
@@ -882,6 +882,16 @@ vm("native VM probe explains how to build a missing image", async () => {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+vm("the native VM boots the Linux 7 release recorded in its image manifest", async () => {
+  const linux = nativeImage.inputs.find(input => input.name === "linux");
+  assert.match(linux.version, /^7\.\d+\.\d+$/);
+  assert.equal(linux.url, `https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${linux.version}.tar.xz`);
+  const result = await runNativeJob("uname", ["-r"]);
+  assert.equal(result.exitCode, 0, result.stderr.toString());
+  assert.equal(result.stdout.toString().trim(), linux.version);
+  assert.equal(result.receipt.kernel, linux.version);
 });
 
 vm("native VM separates stdout, stderr and console and returns the exact status", async () => {

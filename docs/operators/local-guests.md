@@ -2,7 +2,7 @@
 
 `fabric run` boots a fresh Linux guest on this machine, runs one command and stops the guest. Use it for a test, a build step or a quick check that needs one machine. Pick [Span](../span.md) when the command's processes should use a second machine.
 
-The output below came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
+The `uname -a` example uses the Linux 7.3.10 image on ARM64 KVM and a sample provider name. The other examples came from `node-alpha`, a GX10, on December 14, 2026, at Fabric `ab02611f`. Hashes are shortened.
 
 These examples keep project files out of the guest. Every run appears in `fabric ps`. See [project commands](../project-commands.md) for mounts and network access.
 
@@ -34,10 +34,10 @@ fabric run --no-project --cpus 1 --memory-mib 256 -- uname -a
 ```
 
 ```text
-Linux fabric 6.12.120 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
+Linux fabric 7.3.10 #1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 1970 aarch64 GNU/Linux
 ```
 
-stderr ends with one line such as `fabric: exit 0 · my-mac native-vm · 0.8 s · fabric explain caea9fbc`. This page omits those lines. `fabric inspect JOB --json` or `--report-fd` gives the full receipt. The receipt for this run had `"backend":{"kind":"native-vm",…}` and `"bootMs":653.562194`, and the command returned in 0.81 seconds. A replay of the same command booted in 157 ms. If `local` falls back to Wasm, stderr includes the reason. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
+stderr ends with one line such as `fabric: exit 0 · my-linux native-vm · 1.9 s · fabric explain 97d1af3b`. This page omits those lines. `fabric inspect JOB --json` or `--report-fd` gives the full receipt. Look for `"backend":{"kind":"native-vm",…}` to confirm which guest ran the command. If `local` falls back to Wasm, stderr includes the reason. [Read a receipt](diagnostics-and-benchmarks.md#read-a-receipt)
 
 ## Size the guest, pass input and set limits
 

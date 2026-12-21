@@ -2,11 +2,14 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { listenControl } from "../src/control-socket.ts";
 import { checkInputs, parseInputs, stageInputs } from "../src/job-inputs.ts";
 import { UsageError } from "../src/usage.ts";
+import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 async function fixture(t) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-job-inputs-")));
@@ -99,17 +102,21 @@ test("a failed or cancelled staging leaves nothing behind", async t => {
   assert.deepEqual(await readdir(join(home, "staging", "inputs")), []);
 });
 
-test("discard keeps exported files while their export cannot be confirmed withdrawn", async t => {
+test("discard keeps exported files while their export cannot be confirmed withdrawn", { skip: unixSocketUnavailable }, async t => {
   const directory = await fixture(t);
   const home = join(directory, "home");
   await writeFile(join(directory, "first"), "one");
   const staged = await stageInputs(home, "job-3", parseInputs([join(directory, "first")]), live);
-  // A control socket path that is a directory answers neither "withdrawn" nor "no provider".
-  await mkdir(join(home, "control.sock"));
-  assert.equal(await staged.discard(true), dirname(staged.directory));
-  assert.deepEqual(await readdir(staged.directory), ["first"]);
-  // With no provider in this home, nothing can still be serving the export.
-  await rm(join(home, "control.sock"), { recursive: true });
+  {
+    const requests = [];
+    await using listener = await listenControl(createServer((req, res) => {
+      requests.push([req.method, req.url]);
+      res.writeHead(503).end("{}");
+    }), home);
+    assert.equal(await staged.discard(true), dirname(staged.directory));
+    assert.deepEqual(requests, [["DELETE", "/exports/" + staged.export.name]]);
+    assert.deepEqual(await readdir(staged.directory), ["first"]);
+  }
   assert.equal(await staged.discard(true), undefined);
   assert.deepEqual(await readdir(join(home, "staging", "inputs")), []);
 });

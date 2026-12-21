@@ -1,6 +1,6 @@
 # fabric-span
 
-`fabric-span` is the agent that runs inside each member guest of a Fabric span. It is one static linux/arm64 Go binary that uses only the standard library. It runs in the native VM guest, Linux 6.12 under KVM, and in the Wasm guest, Linux 7.3 with aarch64 user space.
+`fabric-span` is the agent that runs inside each member guest of a Fabric span. It is one static linux/arm64 Go binary that uses only the standard library. Both the native VM under KVM and the Wasm guest run Linux 7.3 with aarch64 user space.
 
 It decides at each exec whether a process starts in this guest or on another member. A process owns no memory pages when it execs, so it can move then without sharing a page between hosts.
 

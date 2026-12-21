@@ -264,6 +264,7 @@ test("platform packages require helpers and images built from the packed sources
   }
   const defaults = "\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00";
   const shapes = { arm64: ["arm64", 4096, "Image"], "arm64-64k": ["arm64", 65536, "Image"], x86_64: ["amd64", 4096, "bzImage"] };
+  const linux = { kind: "source", name: "linux", version: "7.4.1", url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.1.tar.xz" };
   const saveImage = (variant, extra = {}) => {
     const image = join(assets, "images", variant), [architecture, pageSize, kernel] = shapes[variant];
     mkdirSync(image, { recursive: true });
@@ -273,7 +274,7 @@ test("platform packages require helpers and images built from the packed sources
       files[name] = { bytes: data.length, sha256: hash(data) };
     }
     writeFileSync(join(image, "manifest.json"), JSON.stringify({ format: 1, architecture, pageSize, agentProtocol: nativeJobProtocol,
-      kernel, initramfs: "initramfs.cpio.gz", files, sources: recorded, ...extra }));
+      kernel, initramfs: "initramfs.cpio.gz", files, sources: recorded, inputs: [linux], packages: { "busybox-static": "1:1.37.0-6+b9" }, ...extra }));
   };
   for (const key of ["darwin-arm64", "linux-arm64"]) saveHelpers(key);
   for (const variant of Object.keys(shapes)) saveImage(variant);
@@ -297,7 +298,21 @@ test("platform packages require helpers and images built from the packed sources
     for (const file of all.filter(file => file.startsWith("native/") && file.split("/").length === 3)) {
       assert.ok(statSync(join(out, file)).mode & 0o100, file);
     }
-    assert.equal(all.includes("source/vm-image/Dockerfile"), nativePlatforms[key].images.length > 0, key);
+    const hasImage = nativePlatforms[key].images.length > 0;
+    assert.equal(all.includes("source/vm-image/Dockerfile"), hasImage, key);
+    const notices = readFileSync(join(out, "NOTICES.txt"), "utf8");
+    assert.ok(notices.includes("notices"), key);
+    for (const file of ["LICENSE-GPL-2.0.txt", "source/vm-image/LGPL-2.1.txt"]) {
+      assert.equal(notices.includes(file), all.includes(file), `${key} notice for ${file}`);
+    }
+    if (hasImage) {
+      assert.ok(notices.includes("Linux " + linux.version), key);
+      assert.equal(notices.split(linux.url).length - 1, 1, key);
+      assert.ok(notices.includes("busybox-static 1:1.37.0-6+b9"), key);
+      assert.ok(notices.includes("https://snapshot.debian.org/package/busybox/1%3A1.37.0-6/"), key);
+    } else {
+      assert.equal(notices, "notices", key);
+    }
     assert.ok(!all.some(file => file.endsWith("_test.go") || /(?:^|\/)build\//.test(file)), key);
     // Every top-level entry is in `files`, or npm would leave it out of the tarball.
     assert.deepEqual(readdirSync(out).sort(), [...manifest.files].sort(), key);
@@ -308,6 +323,8 @@ test("platform packages require helpers and images built from the packed sources
     }
   }
 
+  saveImage("arm64", { inputs: [] });
+  assert.throws(() => stage("darwin-arm64"), /arm64.*notice/);
   for (const invalid of [{ localTestOnly: true }, { format: undefined }, { pageSize: 16384 }, { agentProtocol: nativeJobProtocol - 1 }]) {
     saveImage("arm64", invalid);
     assert.throws(() => stage("darwin-arm64"), /production arm64/);

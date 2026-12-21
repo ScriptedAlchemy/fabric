@@ -48,7 +48,12 @@ try {
     for (const [key, artifacts] of Object.entries(platformPackageContents)) {
       if (pkg.name !== nativePackageName(key)) continue;
       const expected = [`bazel/${key}`, "bazel/manifest.json", ...(nativeAssets ? ["NOTICES.txt", ...artifacts] : [])];
-      if (nativeAssets && artifacts.length > 2) expected.push("LICENSE-GPL-2.0.txt", "source/vm-image/Dockerfile", "source/vm-image/LGPL-2.1.txt");
+      if (nativeAssets) {
+        const licenses = ["LICENSE-GPL-2.0.txt", "source/vm-image/LGPL-2.1.txt"];
+        if (artifacts.some(file => file.startsWith("native-vm/"))) expected.push("source/vm-image/Dockerfile", ...licenses);
+        const { stdout: notices } = await promisify(execFile)("tar", ["-xOzf", pkg.path, "package/NOTICES.txt"]);
+        for (const file of licenses) assert.equal(notices.includes(file), paths.has(file), `${pkg.name} notice for ${file}`);
+      }
       for (const file of expected) assert.ok(paths.has(file), `Missing preview artifact ${file} in ${pkg.name}`);
     }
     if (pkg.name === "@fabric/cli") {
