@@ -398,3 +398,72 @@ test("an unbooted sized root holds its full headroom across submitters", async t
   await events(first);
   await released(provider.server, 24576);
 });
+
+test("GPU capacity constrains pinned and automatic offers and stale requests before dispatch", async t => {
+  t.mock.method(os, "totalmem", () => 124544 * 1048576);
+  t.mock.method(process, "constrainedMemory", () => 0);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  let protectedMiB = 0, current = 0;
+  const log = [];
+  const provider = await providerFixture(t, {
+    limits: { memoryFloorMiB: 6228, maxMemoryMiB: 82000, memoryBudgetMiB: 82000 },
+    readAvailableMemoryMiB: () => 115000, protectedMemoryMiB: () => ({ current, peak: protectedMiB }),
+    admissionLog: line => log.push(line),
+    guestBackends: [{ kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) }],
+    startGuest: () => assert.fail("overcommitted guest started"),
+  });
+  const stale = { state: "ready", ...await provider.view() };
+  const job = { isolation: "guest", command: "true", cpus: 1, memoryMiB: 73808, where: { kind: "any" } };
+  assert.ok(placeFleetJob(job, [stale]));
+  protectedMiB = 102400;
+  current = 102400;
+  const guarded = { state: "ready", ...await provider.view() };
+  assert.equal(guarded.offer.freeGuestBudgetMiB, 15916);
+  current = 0;
+  assert.equal((await provider.view()).offer.freeGuestBudgetMiB, 6372);
+  assert.equal(placeFleetJob(job, [guarded]), undefined);
+  const pinned = { ...job, where: { kind: "provider", id: guarded.capabilities.id } };
+  assert.equal(placeFleetJob(pinned, [guarded]), undefined);
+  const refused = await provider.submit(pinned);
+  assert.equal(refused.status, 429);
+  assert.match(refused.refusal.message, /102400 MiB protected/);
+  assert.match(log[0], /refused requested=73808MiB.*protected=102400MiB/);
+});
+
+test("concurrent guests retain uncommitted growth after boot and pressure leaves the running job intact", async t => {
+  const done = Promise.withResolvers(), booted = Promise.withResolvers();
+  let available = 1792, resident = 0, pressure;
+  const provider = await providerFixture(t, {
+    limits: { memoryFloorMiB: 256, maxMemoryMiB: 2048, memoryBudgetMiB: 4096 },
+    readAvailableMemoryMiB: () => available, protectedMemoryMiB: () => ({ current: 0, peak: 0 }),
+    admissionRefusal: () => pressure,
+    cleanup: () => done.resolve(),
+    startGuest: async (_, context) => {
+      context.onResidentMemory(() => resident);
+      await context.onEvent({ type: "booted", backend: "wasm" });
+      booted.resolve();
+      await done.promise;
+      return {};
+    },
+  });
+  const replies = await Promise.all([provider.submit({ memoryMiB: 1024 }), provider.submit({ memoryMiB: 1024 })]);
+  assert.deepEqual(replies.map(r => r.status).sort(), [200, 429]);
+  await booted.promise;
+  assert.equal((await provider.view()).offer.freeGuestBudgetMiB, 512);
+  available -= 384;
+  resident = 384;
+  assert.equal((await provider.view()).offer.freeGuestBudgetMiB, 512);
+  available -= 256;
+  assert.equal((await provider.submit({ memoryMiB: 512 })).status, 429);
+  pressure = "sustained CPU load";
+  const paused = await provider.view();
+  assert.equal(paused.offer.freeSlots, 0);
+  assert.equal(paused.capabilities.unavailable[0].why, pressure);
+  assert.equal((await provider.submit({ memoryMiB: 64 })).refusal.message, pressure);
+  assert.equal(provider.server.reservedMemoryMiB(), 1024);
+  pressure = undefined;
+  done.resolve();
+  assert.equal((await events(replies.find(r => r.status === 200))).at(-1).status, "done");
+  assert.equal(provider.server.reservedMemoryMiB(), 0);
+});

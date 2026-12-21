@@ -25,7 +25,7 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, admissionRefusal, directory: suppliedDirectory, host = {}, limits = {},
+  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, admissionRefusal, protectedMemoryMiB, admissionLog, directory: suppliedDirectory, host = {}, limits = {},
   allowGuestNetwork = false, nativeDirectNetwork, nativeDirectNetworkReason,
   readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
@@ -51,14 +51,14 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
         maxGuestMemoryMiB: Math.min(config.maxMemoryMiB, budget), maxSeconds: config.maxSeconds },
     }),
     offer: () => ({ ...(roots && { roots: roots.offer() }), provider: key.id, freeCores: server.freeCores(), freeSlots: server.freeSlots(),
-      freeMemoryMiB: server.freeMemoryMiB(), freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now() }),
+      ...server.memoryOffer(), at: Date.now() }),
   });
   const adapter = startGuest === null ? {} : { startGuest: async (job, context) => guestResult(job, await startGuest(job, context)) };
   const common = { membership, providerId: key.id, tls: { key: key.key, cert: key.cert,
     requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" }, ...adapter, guestBackends,
     allowGuestNetwork, ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
     ...(nativeDirectNetworkReason !== undefined && { nativeDirectNetworkReason }),
-    readAvailableMemoryMiB, roots, ...(connectSpanPeer && { connectSpanPeer }), ...(workDisks && { workDisks }) };
+    protectedMemoryMiB, admissionLog, readAvailableMemoryMiB, roots, ...(connectSpanPeer && { connectSpanPeer }), ...(workDisks && { workDisks }) };
   server = workspaces ? await createWorkspaceServer({ ...common, workspaces, name: host.name ?? "test",
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,
     maxMemoryMiB: config.maxMemoryMiB, memoryBudgetMiB: config.memoryBudgetMiB })

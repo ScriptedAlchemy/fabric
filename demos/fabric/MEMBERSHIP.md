@@ -34,6 +34,14 @@ An explicitly sized root or image guest reserves its full request in live headro
 
 A KVM guest returns memory it has freed to its host while it keeps running, and admission still counts the guest's declared RAM. The working-set estimate governs admission only. Guests can grow after admission. Workspace commands run as native processes under CPU and concurrency limits. Operators running multiple providers on one host must divide the host's RAM between their separate declared budgets.
 
+### Shared memory on NVIDIA GB10
+
+Linux ARM64 providers with an NVIDIA GB10 automatically protect shared CPU and GPU memory. Existing service commands and memory limits still apply. Every five seconds the provider reads CUDA compute allocations from `nvidia-smi`. It keeps the peak for the current minute and the previous 15 minutes in `gpu-memory-peak.json` in the provider home, so restarting the provider during a model reload preserves the reservation. An unreadable or stale GPU sample pauses new admissions. A model that has never run here or has been offline longer than the history window has no guaranteed reservation.
+
+On these hosts every guest needs its full declared memory at admission, including pinned jobs. The provider subtracts the GPU peak, existing guest declarations and the host floor from effective RAM. It also checks live availability after allowing for model regrowth, guest growth and the floor. It credits resident QEMU anonymous memory against guest growth when available. Both limits and the configured aggregate budget bound the offer.
+
+New work pauses when Linux reports memory stalls for at least 10% of the last ten seconds (PSI `some avg10`), swap-out reaches 1,024 pages per sample twice in a row, or CPU use reaches 95% for five consecutive samples. The provider samples once a second and waits for ten healthy samples with memory pressure below 5% before reopening. Existing jobs continue. Manual quiet and update pauses remain independent.
+
 ## Grants and provider identity
 
 An invite permits guest jobs across the fabric. Each destination's operator grants permission to run workspace commands as that provider's OS user and selects the exported working directories with `--workspace NAME=DIR`. Run these commands against the running destination's `FABRIC_HOME`. Use the caller's ID from `fabric ls`.
