@@ -40,12 +40,14 @@ The container mounts the checkout read-only, and `--rm` removes it when it exits
 
 ## Memory across machines
 
-Fabric shares no memory between machines. In a span, `/dev/shm` is private to each member, so a region one member creates is not in the other.
+In a span, `/dev/shm` is private to each member, so a region one member creates is not in the other.
 
 A file on span storage can be mapped shared and writable by one member at a time. While one member holds such a mapping, `mmap` on another fails with `EAGAIN`. Applications must coordinate ordinary file writes with mapped writes.
 
 - All publications and transport routes of an enrolled export owner share the claim. Independent providers that serve the same host file have independent claims.
 - A live bound job keeps the claim through grant expiry and idle cleanup. Closing the file or retiring the mount releases it.
 - With the standalone bearer-token filesystem server, orderly client cleanup closes the open files. If a client disappears without closing them, its claims last until the server shuts down.
+
+The experimental [coherent KVM worker](../../native/coherent/README.md) boots one Linux kernel across two preprovisioned ARM64 hosts.
 
 [What Span does not do](../span.md#what-span-does-not-do) · [Why each guest runs on one machine](../reference.md#why-each-guest-runs-on-one-machine) · [python_owner.py](../../demos/shared-memory/python_owner.py) · [separate-guests.mjs](../../demos/shared-memory/separate-guests.mjs)
