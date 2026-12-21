@@ -51,7 +51,7 @@ A host can run this job when `fabric doctor` prints a line such as `native-vm (n
 
 ## Import a pinned application into a Span session
 
-Use `createFabric` from `@fabric/cli/sdk` with the contract and release pin supplied by your publisher. The native Span path currently uses Linux ARM64 guests. The image must have Node.js 24.20 or newer on its `PATH`. This example uses a local sealed release directory containing `artifact-manifest.json`, `mf-manifest.json`, and the files named by the seal.
+Use `createFabric` from `@fabric/cli/sdk` with the contract and release pin supplied by your publisher. Native Span guests run `linux/arm64` or `linux/amd64`. The image must have Node.js 24.20 or newer on its `PATH`. This example uses a local sealed release directory containing `artifact-manifest.json`, `mf-manifest.json`, and the files named by the seal.
 
 ```ts
 import { createFabric } from "@fabric/cli/sdk";
@@ -73,6 +73,8 @@ const ci = await span.import(CI, { release: pin.artifactManifest });
 Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in the form `{ publisher, artifactManifest }`. Relative directory paths resolve against `createFabric({ project })`, which defaults to the caller's working directory. Omit a digest's directory entry to fetch its pinned bytes from a ready enrolled provider that publishes it with `--publish-release DIR`. Fabric checks the pin and staged files before the guest adopts the release through its verified loader.
 
 `resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. For a prepared filesystem, pass `root: "/path/to/root.tar"` and `platform: "linux/arm64"` in place of `image`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
+
+Pass `platform: "linux/amd64"` for checks that must run on x86-64, such as a build that ships an x86-64 binary. Fabric picks the eligible x86-64 providers, so the caller names no machine. The guests run natively and Fabric never emulates the other architecture. If no ready provider can run the platform, the session is refused. All members of a session run one instruction set, so a session cannot combine ARM64 and x86-64 machines. The resident application sees `process.arch` as `x64`. An available-resources member on x86-64 gets at most 64 vCPUs, the most its guest kernel brings online.
 
 An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). The two-host coherent guest in [PR #73](https://github.com/ScriptedAlchemy/fabric/pull/73) is a separate backend and is intended to run behind this same session API later.
 

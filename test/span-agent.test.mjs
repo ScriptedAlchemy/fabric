@@ -7,10 +7,10 @@ import { probeNativeJob, runNativeJob } from "@fabric/guest/native-job";
 import { prepareSpanProof, spanBuildUnavailable, spanResults } from "./span-agent-support.mjs";
 
 const probe = await probeNativeJob();
-const skip = spanBuildUnavailable || (process.arch === "arm64" ? !probe.available && probe.reason : "needs an ARM64 guest");
+const skip = spanBuildUnavailable || (!probe.available && probe.reason);
 
 test("fabric-span places processes on a second member in a native guest and keeps their semantics", { skip }, async t => {
-  const { dir, args, cases } = prepareSpanProof("/work");
+  const { dir, args, cases } = prepareSpanProof("/work", process.arch === "x64" ? "amd64" : "arm64");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const result = await runNativeJob("/bin/sh", args, {
     cpus: 5, memoryMiB: 4096, timeoutMs: 30 * 60_000, mounts: [{ host: dir, guest: "/work" }],

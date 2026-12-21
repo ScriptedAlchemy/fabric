@@ -111,7 +111,7 @@ func newSupervisor(m *member) (*supervisor, error) {
 	}
 	s.exits = exits
 	stubData := shimStubBytes
-	if runtime.GOARCH != "arm64" || len(stubData) < 64 {
+	if len(stubData) < 64 {
 		stubData, err = os.ReadFile("/proc/self/exe")
 		if err != nil {
 			sock.Close()

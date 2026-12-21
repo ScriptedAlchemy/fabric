@@ -25,7 +25,7 @@ A command that needs macOS tools can [call a host function](host-calls.md) throu
 
 ## Open a span
 
-Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider by default. With `--max-resources` it takes only providers that can admit a native ARM64 Span guest now. The first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
+Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider by default. With `--max-resources` it takes only providers that can admit a native Span guest now. Every member of a span runs one instruction set. Pass `--platform linux/amd64` with `--image` or `--root` to run it on x86-64 providers. Without `--platform`, a fleet with both kinds uses its ARM64 providers. The first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
 
 ```sh
 fabric span --cpus 20 --memory-mib 16384 -- nproc
@@ -206,7 +206,7 @@ The program had to call the migration library, so an unmodified compiler or Node
 | Check | How |
 | --- | --- |
 | Both machines have the same Fabric build | [Build from source](reference.md#build-from-source) |
-| Both machines have the native VM image, unless you pin `--backend wasm` | `scripts/build-native-vm-image.sh arm64` |
+| Both machines have the native VM image, unless you pin `--backend wasm` | `scripts/build-native-vm-image.sh arm64`, or `x86_64` on x86-64 |
 | Both providers are running | `fabric up` on the first and `fabric join` on the second. [Providers](operators/providers.md) |
 | You run `fabric span` beside a provider | Use the same user and `FABRIC_HOME` as that provider |
 

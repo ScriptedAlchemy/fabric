@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,14 +17,7 @@ import (
 // Linux prctl options are architecture-independent; syscall omits this one on amd64.
 const prSetNoNewPrivs = 38
 
-// The arm64 user ABI, which the Wasm kernel also reports to seccomp.
 const (
-	sysSeccomp       = 277
-	sysMemfdCreate   = 279
-	nrExecve         = 221
-	nrExecveat       = 281
-	auditArchAarch64 = 0xC00000B7
-
 	seccompSetModeFilter   = 1
 	filterFlagNewListener  = 1 << 3
 	filterFlagWaitKillable = 1 << 5
@@ -74,7 +66,7 @@ func execFilter() []sockFilter {
 	const ldAbs, jeq, ret = 0x20, 0x15, 0x06
 	return []sockFilter{
 		{ldAbs, 0, 0, 4}, // seccomp_data.arch
-		{jeq, 1, 0, auditArchAarch64},
+		{jeq, 1, 0, auditArch},
 		{ret, 0, 0, retAllow},
 		{ldAbs, 0, 0, 0}, // seccomp_data.nr
 		{jeq, 2, 0, nrExecve},
@@ -346,13 +338,9 @@ func placedInputFD(tid, fd int) StdinMode {
 		if v, ok := strings.CutPrefix(line, "flags:"); ok {
 			flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
 			// fdinfo uses the kernel's flag, not libc's O_LARGEFILE (zero on 64-bit).
-			largeFile := uint64(0o400000) // arm64, including the Wasm guest
-			if runtime.GOARCH == "amd64" {
-				largeFile = 0o100000
-			}
 			// Only a plain read descriptor is mirrored. Do not change O_NONBLOCK, O_PATH, or close-on-exec
 			// into a blocking descriptor that the program inherits. O_LARGEFILE is transparent here.
-			if err != nil || flags&^largeFile != syscall.O_RDONLY {
+			if err != nil || flags&^kernelLargeFile != syscall.O_RDONLY {
 				return ""
 			}
 			if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {

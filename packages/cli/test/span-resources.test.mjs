@@ -18,9 +18,10 @@ let spanCommand, EnrolledProviderPool, PeerJobClient;
 test.before(async t => {
   const buildDir = await mkdtemp(join(tmpdir(), "fsr-build-"));
   t.after(() => rm(buildDir, { recursive: true, force: true }));
-  const agent = join(buildDir, "span", "linux-arm64");
-  await mkdir(agent, { recursive: true });
-  await writeFile(join(agent, "fabric-span"), "test agent");
+  for (const [platform, text] of [["linux-arm64", "test agent"], ["linux-amd64", "AMD64 test agent"]]) {
+    await mkdir(join(buildDir, "span", platform), { recursive: true });
+    await writeFile(join(buildDir, "span", platform, "fabric-span"), text);
+  }
   const env = t.mock.property(process, "env", { ...process.env, UNKERNEL_BUILD_DIR: buildDir });
   const hooks = registerHooks({ resolve(specifier, context, next) {
     if (context.parentURL?.endsWith("/client/src/provider-pool.ts") &&
@@ -110,6 +111,48 @@ test("Span submits each provider's maximum native size and keeps fixed sizes uni
   }
 });
 
+test("--platform picks one instruction set for every member and the matching agent", { skip: unixSocketUnavailable }, async t => {
+  const { home, root } = await spanHome(t);
+  await using report = await open(join(home, "report"), "w");
+  const x86 = provider("x86", "3", { cores: 112, maxGuestMemoryMiB: 32_768 }, { freeCores: 100, freeMemoryMiB: 90_112, freeGuestBudgetMiB: 90_112 });
+  x86.capabilities.architecture = "amd64";
+  const spare = provider("spare", "4", {}, {});
+  spare.capabilities.architecture = "amd64";
+  const rooted = [small, large, x86, spare].map(view => ({ ...view, offer: { ...view.offer, roots: { cached: [], stagingBytes: 1 << 30 } } }));
+  const [arm, bigArm, x64, otherX64] = rooted;
+  const start = (...flags) => spanCommand([...flags, "--report-fd", String(report.fd), "--", "true"], () => assert.fail("unexpected help"));
+  const jobs = schedule => schedule.mock.calls.flatMap(({ arguments: [guests] }) => guests);
+  const agentBytes = job => Number(job.args.at(-3));
+
+  let schedule = stubPool(t, [arm, x64, bigArm]);
+  await start("--max-resources", "--root", root, "--platform", "linux/amd64");
+  const [job, ...others] = jobs(schedule);
+  assert.deepEqual(others, []);
+  // The x86-64 guest kernel brings at most 64 vCPUs online, so the member reserves no more.
+  assert.deepEqual([job.where.id, job.cpus, job.memoryMiB, job.backend, job.architecture], [x86.capabilities.id, 64, 32_768, "native-vm", "amd64"]);
+  assert.equal(agentBytes(job), "AMD64 test agent".length);
+
+  // Without a platform a mixed fleet keeps running ARM64 members, and never both.
+  schedule = stubPool(t, [arm, x64, bigArm]);
+  await start("--max-resources", "--root", root);
+  assert.deepEqual(new Set(jobs(schedule).map(job => job.where.id)), new Set([small.capabilities.id, large.capabilities.id]));
+  for (const job of jobs(schedule)) assert.deepEqual([job.architecture, agentBytes(job)], ["arm64", "test agent".length]);
+
+  // A fleet of one instruction set needs no platform.
+  schedule = stubPool(t, [x64]);
+  await start("--max-resources", "--root", root);
+  assert.deepEqual(jobs(schedule).map(job => [job.where.id, job.architecture]), [[x86.capabilities.id, "amd64"]]);
+
+  schedule = stubPool(t, [arm, x64, otherX64]);
+  for (const [flags, message] of [
+    [["--provider", "small", "--provider", "x86", "--platform", "linux/amd64"], /small cannot boot a linux\/amd64 native VM guest/],
+    [["--provider", "small", "--provider", "x86"], /x86 cannot boot a linux\/arm64 native VM guest/],
+  ]) await assert.rejects(start("--root", root, ...flags), error => error instanceof UsageError && message.test(error.message));
+  schedule = stubPool(t, [arm, bigArm]);
+  await assert.rejects(start("--max-resources", "--root", root, "--platform", "linux/amd64"), /No Fabric providers are ready/);
+  assert.equal(schedule.mock.callCount(), 0);
+});
+
 test("--max-resources requires native execution and excludes fixed size flags", async t => {
   const schedule = stubPool(t, [small, large]);
   for (const flags of [[], ["--backend", "wasm"]]) {
@@ -128,7 +171,7 @@ test("--max-resources refuses the whole span if a selected provider cannot suppl
     [{}, { freeCores: 0 }, native, /small needs at least one free core/],
     [{}, { freeMemoryMiB: 64 }, native, /small.*128 MiB/],
     [{}, { freeGuestBudgetMiB: undefined }, native, /small.*available guest RAM/],
-    [{ backends: providerCapabilities.backends }, {}, ["--image", "fixture:latest"], /small cannot boot an ARM64 native VM guest/],
+    [{ backends: providerCapabilities.backends }, {}, ["--image", "fixture:latest"], /small cannot boot a linux\/arm64 native VM guest/],
     [{ directNetworking: undefined }, {}, [...native, "--network", "direct"], /small does not advertise direct networking/],
     [{ nativeNetworkRefusal: "Fixture native network refusal" }, {}, [...native, "--network", "direct"], /small: Fixture native network refusal/],
   ]) {

@@ -26,15 +26,16 @@ import { CI } from "./fixtures/session-application-contract.mjs";
 
 const image = "docker.io/library/node:26.13.1-bookworm-slim";
 const publisher = `SHA256:${"a".repeat(64)}`;
-const native = !needsFederationBuild && !unixSocketUnavailable && process.arch === "arm64" && await checkNative();
-let skip = needsFederationBuild || unixSocketUnavailable || (!native?.available && "needs an ARM64 native guest");
+const platform = process.arch === "x64" ? "linux/amd64" : "linux/arm64";
+const native = !needsFederationBuild && !unixSocketUnavailable && await checkNative();
+let skip = needsFederationBuild || unixSocketUnavailable || (!native?.available && "needs a native guest");
 if (!skip) {
   try {
     const inspect = (...flags) => execFileSync("docker", ["image", "inspect", ...flags, "--format", "{{.Os}}/{{.Architecture}}", image],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (inspect() !== "linux/arm64" && inspect("--platform", "linux/arm64") !== "linux/arm64") throw new Error("wrong platform");
+    if (inspect() !== platform && inspect("--platform", platform) !== platform) throw new Error("wrong platform");
   }
-  catch { skip = `needs a local ARM64 Docker image ${image}`; }
+  catch { skip = `needs a local ${platform} Docker image ${image}`; }
 }
 
 async function seal(directory, asset) {
@@ -158,12 +159,15 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   assert.equal(offer.freeSlots, 1, JSON.stringify(offer));
   const before = globalThis.__fabricSessionEvaluations;
   const diagnostics = [];
-  await using span = await fabric.session({ resources: "available", image, signal: t.signal,
+  await using span = await fabric.session({ resources: "available", image, platform, signal: t.signal,
     onDiagnostic: (_, message) => diagnostics.push(message) }).catch(error => {
     throw new Error(diagnostics.join("") || error.message, { cause: error });
   });
-  assert.equal(span.members[0].cpus, Math.min(offer.freeCores, offer.cores));
+  assert.equal(span.members[0].cpus, Math.min(offer.freeCores, offer.cores, platform === "linux/amd64" ? 64 : Infinity));
   assert.ok(span.workspace);
+  // The guest kernel and the image's own Node must both run the requested instruction set.
+  const isa = await span.run("node", ["-p", "require('os').machine() + ' ' + process.arch"]);
+  assert.equal(isa.stdout, platform === "linux/amd64" ? "x86_64 x64\n" : "aarch64 arm64\n", isa.stderr);
   await assert.rejects(span.import(CI, { release: "0".repeat(64) }), /pinned release digest/);
   await assert.rejects(span.import(CI, { release: bad.artifactManifest }), /does not match the artifact manifest/);
   const wrong = capability(CI.id, 1, CI.verbs);
@@ -205,10 +209,10 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
   assert.equal((await fabric.status()).machines[0].freeSlots, 1);
 
-  const container = await inspectContainerImage(image, "linux/arm64", t.signal);
+  const container = await inspectContainerImage(image, platform, t.signal);
   await using prepared = await prepareImageArchive(container, t.signal, fleet.home);
   assert.equal(prepared.cache, "hit");
-  await using fresh = await fabric.session({ resources: "available", root: prepared.archive, platform: "linux/arm64", signal: t.signal });
+  await using fresh = await fabric.session({ resources: "available", root: prepared.archive, platform, signal: t.signal });
   assert.equal((await fresh.run("sh", ["-ec", "test ! -e output"])).exitCode, 0);
   const crashing = await fresh.import(CI, { release: pin.artifactManifest });
   assert.equal(await crashing.branch(null), "default");
