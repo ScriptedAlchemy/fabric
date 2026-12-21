@@ -22,9 +22,9 @@ concurrency:
 
 jobs:
   checks:
-    needs: mac-helper
+    needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.mac-helper.outputs.checks || 'ubuntu-26.04' }}
+    runs-on: ${{ needs.route.outputs.checks || 'ubuntu-26.04' }}
     timeout-minutes: 35
     steps:
       - name: Verify the self-hosted Linux checks runner
@@ -62,12 +62,12 @@ jobs:
         run: go test -mod=readonly -race ./...
 
   fleet:
-    needs: mac-helper
+    needs: route
     if: >-
       ${{ !cancelled() && (
         (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
         ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
-    runs-on: ${{ needs.mac-helper.outputs.fleet || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ needs.route.outputs.fleet || 'ubuntu-24.04-arm' }}
     timeout-minutes: 35
     steps:
       - name: Verify the disposable Linux runner
@@ -103,10 +103,10 @@ jobs:
           go -C native/bazel test -race ./...
 
   kernel:
-    needs: mac-helper
+    needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.mac-helper.outputs.kernel || 'ubuntu-26.04-arm' }}
-    timeout-minutes: ${{ startsWith(needs.mac-helper.outputs.kernel, 'fabric-jit-') && 35 || 360 }}
+    runs-on: ${{ needs.route.outputs.kernel || 'ubuntu-26.04-arm' }}
+    timeout-minutes: ${{ startsWith(needs.route.outputs.kernel, 'fabric-jit-') && 35 || 360 }}
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -220,8 +220,8 @@ jobs:
           FABRIC_HOME: ${{ runner.temp }}/fabric-home
         run: npm run test:demos
 
-  mac-helper:
-    runs-on: macos-26
+  route:
+    runs-on: ubuntu-26.04
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -269,23 +269,6 @@ jobs:
         with:
           lookup: 'true'
           variant: x86_64
-      - id: go
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: native/vz/network/go.mod
-          cache: false
-      - id: build
-        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
-        run: node scripts/build-mac-helper.mjs native-assets
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: native-darwin-arm64
-          path: native-assets
-          if-no-files-found: error
-          retention-days: 1
-
       - id: route
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         env:
@@ -298,10 +281,65 @@ jobs:
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         run: node scripts/fleet-ci/routing.mjs
 
+  mac-reuse:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      key: ${{ steps.restore.outputs.key }}
+      hit: ${{ steps.upload.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/fleet-ci/mac-helper.mjs
+      - id: upload
+        if: steps.restore.outputs.hit == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-darwin-arm64
+          path: native-assets
+          if-no-files-found: error
+          retention-days: 1
+
+  mac-helper:
+    needs: mac-reuse
+    if: needs.mac-reuse.outputs.hit != 'true'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: native/vz/network/go.mod
+          cache: false
+      - run: node scripts/build-native.mjs --helpers-only native-assets/darwin-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ github.event_name == 'push' && needs.mac-reuse.outputs.key || 'native-darwin-arm64' }}
+          path: native-assets
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 30 || 1 }}
+
   linux-helpers:
-    needs: mac-helper
+    needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ needs.mac-helper.outputs.helpers || 'ubuntu-26.04-arm' }}
+    runs-on: ${{ needs.route.outputs.helpers || 'ubuntu-26.04-arm' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -315,6 +353,12 @@ jobs:
       - if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libibverbs-dev librdmacm-dev
       - run: node scripts/build-native.mjs --helpers-only native-assets/linux-arm64
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: runner.environment == 'github-hosted'
+        with:
+          go-version-file: native/vz/network/go.mod
+          cache: false
+      - run: node scripts/build-native-notices.mjs native-assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-linux-arm64
@@ -357,8 +401,12 @@ jobs:
           retention-days: 1
 
   preview:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview)
-    needs: [kernel, mac-helper, linux-helpers, image]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview)
+        && needs.kernel.result == 'success' && needs.linux-helpers.result == 'success' && needs.image.result == 'success'
+        && needs.mac-reuse.result == 'success' && (needs.mac-helper.result == 'success' ||
+          (needs.mac-helper.result == 'skipped' && needs.mac-reuse.outputs.hit == 'true')) }}
+    needs: [kernel, mac-reuse, mac-helper, linux-helpers, image]
     env:
       FABRIC_NATIVE_ASSETS: native-assets
     runs-on: ubuntu-26.04

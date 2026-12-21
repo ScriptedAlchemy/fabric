@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 
-// Lookup and restore must agree even when the macOS job produces no outputs.
+// Lookup and restore must agree even when the routing job produces no outputs.
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const tree = execFileSync("git", [
   "ls-tree", "-r", revision, "--", "third_party/unkernel", "scripts/build-kernel.sh",

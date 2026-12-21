@@ -48,21 +48,29 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
 test("Linux checks run the VZ network tests with the race detector", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
-  assert.match(checks, /needs\.mac-helper\.outputs\.checks/);
+  assert.match(checks, /needs\.route\.outputs\.checks/);
   assert.match(checks, /working-directory: native\/vz\/network\n        run: go test -race \.\/\.\.\.$/m);
 });
 
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];
-  assert.match(workflow, /mac-helper:\n    runs-on: macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
-  assert.match(workflow, /linux-helpers:\n[\s\S]*?needs\.mac-helper\.outputs\.helpers[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
+  const reuse = workflow.split("\n  mac-reuse:\n")[1].split("\n  mac-helper:\n")[0];
+  assert.match(reuse, /permissions:\n +contents: read\n +actions: read/);
+  assert.match(reuse, /hit: .*steps\.upload\.outcome == 'success'/);
+  assert.match(reuse, /node scripts\/fleet-ci\/mac-helper\.mjs\n +- id: upload\n +if: steps\.restore\.outputs\.hit == 'true'[\s\S]+name: native-darwin-arm64\n/);
+  const mac = workflow.split("\n  mac-helper:\n")[1].split("\n  linux-helpers:\n")[0];
+  assert.match(mac, /build-native\.mjs --helpers-only native-assets\/darwin-arm64\n[\s\S]*name: .*github\.event_name == 'push' && needs\.mac-reuse\.outputs\.key/);
+  assert.match(workflow, /linux-helpers:\n[\s\S]*?build-native-notices\.mjs native-assets\n[\s\S]*?name: native-linux-arm64\n/);
+  assert.match(workflow, /linux-helpers:\n[\s\S]*?needs\.route\.outputs\.helpers[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
   assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
     [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
   assert.match(image, /NATIVE_VM_IMAGE_DIR="\$PWD\/native-assets\/images\/\$VARIANT" scripts\/build-native-vm-image\.sh "\$VARIANT"/);
   assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
-  assert.match(preview, /needs: \[kernel, mac-helper, linux-helpers, image\]/);
+  assert.match(preview, /needs: \[kernel, mac-reuse, mac-helper, linux-helpers, image\]/);
+  for (const job of ["kernel", "linux-helpers", "image", "mac-reuse"]) assert.ok(preview.includes("needs." + job + ".result == 'success'"));
+  assert.match(preview, /needs\.mac-helper\.result == 'success' \|\|\s+\(needs\.mac-helper\.result == 'skipped' && needs\.mac-reuse\.outputs\.hit == 'true'\)/);
   assert.match(preview, /FABRIC_NATIVE_ASSETS: native-assets[\s\S]*pattern: native-\*\n\s+path: native-assets\n\s+merge-multiple: true[\s\S]*npm run test:preview/);
   assert.match(preview, /npm install --global --ignore-scripts --prefix "\$PWD" --no-audit --no-fund "\$cli"\n\s+test -f \S*@fabric\/native-linux-x64\/native-vm\/x86_64\/bzImage/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);

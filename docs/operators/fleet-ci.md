@@ -8,7 +8,7 @@ Keep the usual checkout and test steps. GitHub still owns logs, artifacts and ca
 
 ## Fabric pull requests
 
-The [workflow](../../.github/workflows/unkernel.yml) uses the GitHub scale set label for the selected architecture. The macOS job allocates one available slot per Linux job in the order below. Portable jobs use either architecture. The kernel job reads a fresh capacity snapshot to route the two smoke jobs.
+The [workflow](../../.github/workflows/unkernel.yml) uses the GitHub scale set label for the selected architecture. The hosted Ubuntu `route` job allocates one available slot per Linux job in the order below. Portable jobs use either architecture. The kernel job reads a fresh capacity snapshot to route the two smoke jobs.
 
 | Same-repository PR work | Fabric preference | Hosted fallback |
 | --- | --- | --- |
@@ -21,13 +21,19 @@ The [workflow](../../.github/workflows/unkernel.yml) uses the GitHub scale set l
 
 Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64. Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the guest job with a rerun instruction.
 
-A failed macOS helper still allows the Linux jobs to run. Missing routing outputs select the hosted defaults. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
+Linux jobs do not wait for a macOS runner. Missing routing outputs select the hosted defaults. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
 
 The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendored source, build scripts, and the locked `unkernel` package that supplies the guest files. Updating an unrelated npm dependency leaves that key unchanged. When the key matches the [checked-in kernels](../../.github/kernel/inputs), CI unpacks both files and verifies their checksums. Otherwise it looks for an exact cache hit before it builds them.
 
 Main pushes and dispatches can use either architecture for the fleet job. The other jobs keep their hosted routes, including image builds and preview signing. Test KVM, RDMA and two-machine paths on capable hardware separately.
 
 The coordinator publishes the two free counts and the time of the oldest positive capacity measurement in milliseconds to `FABRIC_RUNNER_CAPACITY` in the `fabric-ci-routing` environment. It refreshes once a minute and withdraws capacity when the coordinator stops or a pool loses health. Missing, invalid, future, and three-minute-old snapshots select hosted runners. Routing happens before GitHub queues the job. If capacity disappears after selection, check its GitHub and Fabric state before cancelling and starting a fresh workflow run. [Routing code](../../scripts/fleet-ci/routing.mjs)
+
+## Reuse the Apple Silicon launcher
+
+The Ubuntu `mac-reuse` job looks for a [matching helper](../../scripts/fleet-ci/mac-helper.mjs) built by a successful push to this repository's `main` in the same workflow. The key covers the VZ sources, including Go dependencies and entitlements, the native build and digest scripts, and the workflow itself. Changes to Bazel or guest dependencies still refresh the license notices in `linux-helpers`.
+
+Only a fresh macOS build on a main push publishes a keyed artifact, retained for 30 days. A PR, manual run or reused copy cannot extend its lifetime. The first run without a matching artifact, an expired artifact, a lookup error or a failed archive, binary or source digest check requests a fresh hosted macOS build. The job log reports the original commit on a hit. The preview still requires a successfully uploaded helper, checks it against the checkout at packaging time and signs the new packages on hosted Ubuntu.
 
 ## Prepare the submitter
 

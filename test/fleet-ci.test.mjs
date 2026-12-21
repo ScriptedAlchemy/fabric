@@ -89,7 +89,7 @@ test("a dedicated listener admits only its baked manual workflow, repository, br
 });
 
 test("the fleet job applies the same admission before GitHub assigns it a runner", () => {
-  assert.match(fleet, /needs\.mac-helper\.outputs\.fleet/);
+  assert.match(fleet, /needs\.route\.outputs\.fleet/);
   const condition = fleet.match(/^    if: >-\n((?:      .*\n)+)/m)?.[1].replace(/\s+/g, " ").trim();
   assert.equal(condition, "${{ !cancelled() && ( (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || " +
     "((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}");
@@ -109,7 +109,9 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(fleet, /persist-credentials: false/);
   assert.match(fleet, /run: npm test/);
   assert.doesNotMatch(fleet, /--workspace|fabric on|--live|sudo|ssh /);
-  assert.match(workflow, /^  mac-helper:\n    runs-on: macos-\d+$/m);
+  assert.match(workflow, /^  route:\n    runs-on: ubuntu-[\d.]+$/m);
+  assert.equal(workflow.match(/^    needs: route$/gm)?.length, 4);
+  assert.match(workflow, /^  mac-helper:\n    needs: mac-reuse\n    if: needs\.mac-reuse\.outputs\.hit != 'true'\n    runs-on: macos-\d+$/m);
 });
 
 test("self-hosted Linux checks report the architecture and verify runner isolation before checkout", () => {
@@ -192,7 +194,7 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
   for (const job of routed) {
     const timeout = job.match(/\n    timeout-minutes: (.+)/)?.[1];
     if (job.startsWith("kernel:")) {
-      assert.equal(timeout, "${{ startsWith(needs.mac-helper.outputs.kernel, 'fabric-jit-') && 35 || 360 }}");
+      assert.equal(timeout, "${{ startsWith(needs.route.outputs.kernel, 'fabric-jit-') && 35 || 360 }}");
       assert.equal(chooseRunners(snapshot(1, 4, 2), { internal: true }, 1).warmKernel.startsWith("fabric-jit-"), true);
     } else assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
   }
@@ -201,7 +203,7 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
 test("the demo smokes keep their Fabric home on the runner's work disk", () => {
   const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
   assert.match(start, /\n    mount --bind \/mnt\/jobs \/home\/runner\/_work\n/);
-  const smoke = workflow.split("\n  smoke:\n")[1].split("\n  mac-helper:\n")[0];
+  const smoke = workflow.split("\n  smoke:\n")[1].split("\n  route:\n")[0];
   assert.match(smoke, /\n      - if: matrix\.arch == 'x64'\n        env:\n          FABRIC_HOME: \$\{\{ runner\.temp \}\}\/fabric-home\n        run: npm run test:demos\n/);
 });
 
@@ -245,12 +247,12 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.deepEqual(images.map(match => match[1]), ["arm64", "arm64-64k", "x86_64"]);
   assert.ok(kernel.indexOf("node scripts/fleet-ci/routing.mjs --smoke") > images.at(-1).index);
   assert.match(workflow, /smoke:\n    needs: kernel\n[^]*?runs-on: .*needs\.kernel\.outputs\[matrix\.arch\]/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.kernel \|\| 'ubuntu-26\.04-arm'/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.checks \|\| 'ubuntu-26\.04'/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
+  assert.match(workflow, /needs\.route\.outputs\.kernel \|\| 'ubuntu-26\.04-arm'/);
+  assert.match(workflow, /needs\.route\.outputs\.checks \|\| 'ubuntu-26\.04'/);
+  assert.match(workflow, /needs\.route\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
   assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
-  assert.match(fleet, /needs\.mac-helper\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
+  assert.match(fleet, /needs\.route\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 
 const submitScript = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));

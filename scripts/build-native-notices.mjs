@@ -2,14 +2,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-// Build and sign the macOS helper into ASSETS/darwin-arm64 and write ASSETS/NOTICES.txt for every platform package.
-//   node scripts/build-mac-helper.mjs ASSETS
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: true });
-execFileSync(process.execPath, ["scripts/build-native.mjs", "--helpers-only", join(output, "darwin-arm64")], { stdio: "inherit" });
 
 function go(cwd, ...args) {
-  const env = cwd.endsWith("agent") ? { ...process.env, GOOS: "linux", GOARCH: "arm64", CGO_ENABLED: "0" } : process.env;
+  const env = { ...process.env, GOARCH: "arm64", GOOS: "darwin", CGO_ENABLED: "1" };
+  if (cwd.endsWith("agent")) Object.assign(env, { GOOS: "linux", CGO_ENABLED: "0" });
   return execFileSync("go", args, { cwd, encoding: "utf8", env }).trim();
 }
 const goroot = go(".", "env", "GOROOT");

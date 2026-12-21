@@ -96,7 +96,7 @@ export function stageNativePackage(stage, key, { buildDir, assets, sourceRoot = 
   }
   if (assets) {
     const notices = join(assets, "NOTICES.txt");
-    if (!existsSync(notices)) throw new Error("The native assets have no NOTICES.txt. Build it with scripts/build-mac-helper.mjs");
+    if (!existsSync(notices)) throw new Error("The native assets have no NOTICES.txt. Build it with scripts/build-native-notices.mjs");
     writeFileSync(join(stage, "NOTICES.txt"), [...guestNotices, readFileSync(notices, "utf8")].join("\n"));
     files.push("NOTICES.txt");
   }
