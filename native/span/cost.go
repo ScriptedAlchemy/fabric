@@ -82,6 +82,7 @@ type execCost struct {
 	cpu   time.Duration // estimated useful serial work
 	setup time.Duration
 	known bool
+	bound bool // cpu is only an upper bound from local runs
 	warm  bool // this family last cleared the threshold
 }
 
@@ -121,6 +122,7 @@ func (c execCost) worthwhile(local, cpus, outstanding, capacity int) bool {
 type familyCost struct {
 	cpu      time.Duration
 	known    bool
+	measured bool // cpu comes from a remote run; otherwise a known cpu is an upper bound from local runs
 	warm     bool
 	declines uint8 // suitable break-even decisions since the last remote measurement or probe start
 }
@@ -144,7 +146,7 @@ const declinesBetweenReprobes = 64
 
 func (p *placementCosts) facts(family uint64, hint costHint) execCost {
 	c := p.families[family]
-	return execCost{hint: hint, cpu: c.cpu, known: c.known, warm: c.warm, setup: p.setup + p.deviation}
+	return execCost{hint: hint, cpu: c.cpu, known: c.known, bound: c.known && !c.measured, warm: c.warm, setup: p.setup + p.deviation}
 }
 
 // decide runs on both supervisor passes, but only the first counts an attempt.
@@ -157,6 +159,11 @@ func (p *placementCosts) decide(f ExecFacts, family uint64, hint costHint, first
 	f.Cost = p.facts(family, hint)
 	// Prefer a placement justified by the model to one that spends probe budget.
 	d := Place(f)
+	if d.Reason == ReasonBusy && f.Cost.bound && hint.cpu == 0 {
+		// A bound can rule a family out but not justify placing it. Measure it like an unknown one.
+		f.Cost.known = false
+		d = Place(f)
+	}
 	if d.Reason != ReasonBreakEven {
 		return d, false
 	}
@@ -247,11 +254,12 @@ func (p *placementCosts) observeRemote(family uint64, elapsed, execution, cpu ti
 		cpu = min(cpu, execution)
 		p.update(family, func(c *familyCost) {
 			c.declines = 0
-			if probe {
+			if probe || !c.measured {
 				// A purposeful measurement replaces stale work instead of
 				// diluting the new sample with the estimate that caused the probe.
-				c.cpu, c.known = cpu, true
-				c.warm = false
+				// A first measurement replaces a local bound the same way.
+				c.cpu, c.known, c.measured = cpu, true, true
+				c.warm = c.warm && !probe
 			} else {
 				c.smoothCPU(cpu)
 			}

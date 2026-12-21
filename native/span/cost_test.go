@@ -119,6 +119,34 @@ func TestLocalWallTimeNeverRaisesAMeasuredEstimate(t *testing.T) {
 	}
 }
 
+// A family seen only in contended local runs has an upper bound, not a measurement. The bound can show that it is too
+// cheap to offload. When it cannot, one remote run measures the family before the model places more of it.
+func TestLocalWallTimeAloneOnlyEarnsAProbe(t *testing.T) {
+	const ms = time.Millisecond
+	const echo, tiny = 1, 2
+	facts := busyProbeFacts()
+	facts.Running = 16
+	p := placementCosts{setup: 150 * ms, attempt: attemptsBetweenProbes}
+	p.observeLocal(echo, 130*ms)
+	p.observeLocal(tiny, 2*ms)
+	if d, probe := p.decide(facts, tiny, costHint{}, true); d.Reason != ReasonBreakEven || probe {
+		t.Fatalf("a command bounded at 2 ms left the origin: %+v, probe %v", d, probe)
+	}
+	if d, probe := p.decide(facts, echo, costHint{}, true); d.Where != Remote || !probe {
+		t.Fatalf("a bounded family was not measured first: %+v, probe %v", d, probe)
+	}
+	p.startProbe(echo)
+	if d, probe := p.decide(facts, echo, costHint{}, true); d.Where != Local || probe {
+		t.Fatalf("a bound placed a second process during the probe: %+v, probe %v", d, probe)
+	}
+	// A sibling's result can arrive first. It replaces the bound instead of averaging with it.
+	p.observeRemote(echo, 337*ms, 313*ms, 35*ms, false)
+	p.probeFamily, p.attempt = 0, p.nextProbe
+	if d, probe := p.decide(facts, echo, costHint{}, true); d.Reason != ReasonBreakEven || probe || p.families[echo].cpu != 0 {
+		t.Fatalf("a measured waiting family stayed remote: %+v, probe %v, cpu %v", d, probe, p.families[echo].cpu)
+	}
+}
+
 func TestInterpreterFamilies(t *testing.T) {
 	seed := maphash.MakeSeed()
 	for _, interpreter := range []string{"/usr/bin/python3", "/bin/python3.14", "/usr/bin/node"} {

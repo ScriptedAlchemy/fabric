@@ -132,7 +132,9 @@ entrypoints. Python and Node script arguments do not change the family. Span
 does not try to find the entrypoint behind arbitrary interpreter options.
 
 A short local lifetime includes waiting and contention, so it bounds useful work
-from above. It can lower a family's estimate and never raises it. A long lifetime
+from above. It can lower a family's estimate and never raises it. A family with
+only that bound stays local when even the bound would not pay for offloading.
+Otherwise it needs a remote measurement like an unknown family. A long lifetime
 alone does not show how much time the process spent on CPU. A remote run that uses less than half
 its elapsed time on CPU gives no evidence of useful CPU work. Span allows one
 exploration at a time, with at least eight eligible exec attempts between probes.
