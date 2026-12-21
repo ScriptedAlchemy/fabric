@@ -13,7 +13,7 @@ import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, Jo
 import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { declaredLinks, transportCandidates } from "@fabric/contract/transports";
-import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
+import { membershipReply, pinnedRequest, PinnedRequestDispatched } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import { providerIdentity, requestTimedOut } from "./discovery-registry.ts";
@@ -478,8 +478,14 @@ export class EnrolledProviderPool {
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
           const error = granted.failure.cause;
+          const description = requested.length === 1 ? `a grant for ${named.export}` : "mount grants";
           if (requestTimedOut(error)) {
-            return retry("pre-dispatch", `Timed out requesting a grant for ${named.export}`);
+            return retry("pre-dispatch", `Timed out requesting ${description}`);
+          }
+          // The exporter may have received the grant request. No guest has been submitted yet.
+          const cause = error instanceof PinnedRequestDispatched ? error.cause : error;
+          if (cause instanceof Error && "code" in cause && cause.code === "ECONNRESET") {
+            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
           }
           return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(error) } });
         }

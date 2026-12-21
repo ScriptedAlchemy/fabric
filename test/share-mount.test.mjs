@@ -264,18 +264,27 @@ test("a fleet job on another provider mounts with a grant bound to that provider
 
   let attempts = 0;
   files.route = async (request, response, path) => {
-    if (path === "/v1/files/grants" && ++attempts === 1) {
-      await once(response, "close");
-      return;
+    if (path === "/v1/files/grants") {
+      attempts++;
+      if (attempts === 1) {
+        await once(response, "close");
+        return true;
+      }
+      if (attempts === 2) {
+        response.destroy();
+        return true;
+      }
     }
     return route(request, response, path);
   };
   const [recovered] = await owner.schedule([{ ...mounted, where: { kind: "provider", id: runner.address.id } }],
     { localExports: new Set(["fixtures"]), signal: t.signal });
   assert.equal(recovered.outcome.status, "done", JSON.stringify(recovered));
-  assert.equal(attempts, 2, JSON.stringify(recovered.refusals));
+  assert.equal(recovered.provider.id, runner.address.id);
+  assert.equal(attempts, 3, JSON.stringify(recovered.refusals));
+  // The pool retains only the latest pre-dispatch failure for this provider.
   assert.deepEqual(recovered.refusals.map(({ state, why }) => [state, why]), [
-    ["pre-dispatch", "Timed out requesting a grant for fixtures"],
+    ["pre-dispatch", "Connection reset while requesting a grant for fixtures (ECONNRESET)"],
   ]);
   assert.deepEqual(runs, ["cat", "cat", "cat", "cat"]);
   files.route = route;
