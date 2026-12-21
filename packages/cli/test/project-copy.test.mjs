@@ -112,7 +112,7 @@ test("a linked worktree keeps its .git pointer and a plain directory leaves node
 });
 
 test("the guest prelude unpacks the copy, keeps the command's status and hands back declared outputs", {
-  skip: process.platform !== "linux" && "needs Linux stat in the prelude",
+  skip: process.platform !== "linux" && "needs Linux",
 }, async t => {
   const root = await temporary(t);
   const project = join(root, "project");
