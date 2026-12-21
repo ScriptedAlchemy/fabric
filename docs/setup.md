@@ -2,7 +2,7 @@
 
 ## Install a pkg.pr.new canary
 
-On macOS or Linux with Node.js 24.20 or newer, install this verified signed preview.
+On macOS or Linux with Node.js 24.20 or newer, install this preview.
 
 ```sh
 npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
@@ -14,8 +14,8 @@ fabric explain last
 `fabric doctor` should report `wasm (emulated) ready`. The guest prints `Linux aarch64`.
 For a project install, omit `-g` and use `npx fabric`.
 
-This preview is the `main` commit whose [signed checksums](../RELEASING.md#commit-previews)
-list all twelve tarballs. To install a later commit, use the install command from
+The [signed checksums](../RELEASING.md#commit-previews) for this commit list all
+twelve tarballs. To install a later commit, use the install command from
 a successful [Fabric preview job](https://github.com/ScriptedAlchemy/fabric/actions/workflows/unkernel.yml).
 Each Fabric dependency uses the same 40-character commit SHA.
 

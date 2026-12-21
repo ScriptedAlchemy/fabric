@@ -6,10 +6,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { runReporter } from "../src/run.ts";
 
-test("stderr carries report lines and no receipt; --report-fd takes both", () => {
+test("only a separate report descriptor receives the JSON receipt alongside report lines", t => {
   assert.equal(runReporter(2).receipt, undefined);
 
   const directory = mkdtempSync(join(tmpdir(), "fabric-run-reporter-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, "report");
   const fd = openSync(file, "w");
   try {
@@ -19,10 +20,6 @@ test("stderr carries report lines and no receipt; --report-fd takes both", () =>
   } finally {
     closeSync(fd);
   }
-  try {
-    assert.equal(readFileSync(file, "utf8"),
-      'fabric: queued\nfabric: receipt {"job":"abc","provider":{"name":"beta"}}\n');
-  } finally {
-    rmSync(directory, { recursive: true });
-  }
+  assert.equal(readFileSync(file, "utf8"),
+    'fabric: queued\nfabric: receipt {"job":"abc","provider":{"name":"beta"}}\n');
 });
