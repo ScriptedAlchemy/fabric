@@ -145,6 +145,17 @@ function maxSpanMemberSizes(selected: readonly ReadyProviderView[], network: Gue
   return sizes;
 }
 
+export function selectSpanAdmission(initial: readonly ReadyProviderView[], names: readonly string[] | undefined,
+  backend: Backend | undefined, roots: boolean, network: GuestNetwork | undefined, maxResources: boolean | undefined) {
+  const candidates = maxResources && !names?.length
+    ? eligibleMembers(initial, { cpus: 1, memoryMiB: nativeVmMinimumMiB }, "native-vm", undefined, roots, network)
+    : initial;
+  if (!candidates.length) throw new UsageError("No ready provider can admit a native Span guest for --max-resources.");
+  const selected = selectDirectNetworkingProviders(candidates, network, true,
+    names?.length ? `span provider ${names.join(", ")}` : "the selected Span members", backend === "native-vm");
+  return { selected, memberSizes: maxResources ? maxSpanMemberSizes(selected, network) : undefined };
+}
+
 // Each pinned member has its own queue. Let them prepare roots concurrently, then check the whole
 // roster against one fresh set of offers before any member can hold a guest waiting for another.
 function maxSpanAdmission({ pool }: Fleet, providers: SpanProvider[], network: GuestNetwork | undefined) {
@@ -171,9 +182,16 @@ type FleetSpanOptions = {
   backend: Backend | undefined;
   deadlineHint?: string;
   memberSizes?: MemberSizes;
+  workspace?: boolean;
 };
 /** A span's report, with why its scratch directory could not be removed when that failed. */
 type FleetSpanReport = SpanReport & { cleanup?: string };
+
+export interface SpanWorkspace {
+  readonly path: string;
+  readonly applicationPath: string;
+  withApplicationFiles<T>(write: (directory: string, signal: AbortSignal) => Promise<T>): Promise<T>;
+}
 
 /** The root command of a span: the request's own command, with its environment and directory applied over the member's. */
 export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env">): SpanCommand {
@@ -184,7 +202,7 @@ export function rootCommand(request: Pick<GuestRequest, "command" | "cwd" | "env
 export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
   request: Omit<GuestRequest, "command">, { home, ...options }: FleetSpanOptions,
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">, scratchOwner?: SpanScratchOwner):
-  Promise<Span & { close(): Promise<FleetSpanReport> }> {
+  Promise<Span & { close(): Promise<FleetSpanReport>; workspace?: SpanWorkspace }> {
   const { mounts, backend } = options;
   for (const { export: name, at } of mounts) {
     if (usesLocalScratch(at)) {
@@ -200,8 +218,24 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
   }
   const { scratch, name } = await createSpanScratch(home, scratchOwner);
   const tmp = scratch.directory, shared = join(tmp, "shared");
+  const application = join(shared, "application");
+  const files = new AbortController();
+  const fileSignal = AbortSignal.any([files.signal, io.signal]);
+  const writes = new Set<Promise<unknown>>();
+  const workspace: SpanWorkspace | undefined = options.workspace ? {
+    path: `${sharedDir}/workspace`,
+    applicationPath: `${sharedDir}/application`,
+    async withApplicationFiles(write) {
+      fileSignal.throwIfAborted();
+      const writing = write(application, fileSignal);
+      writes.add(writing);
+      try { return await writing; } finally { writes.delete(writing); }
+    },
+  } : undefined;
   let response: { destroy(): void } | undefined;
   const release = async () => {
+    files.abort(new Error("Span workspace closed."));
+    await Promise.allSettled(writes);
     try {
       // Named sessions release both exports under their runtime lock.
       if (!scratchOwner) await releaseSpanScratch(home, scratch);
@@ -211,6 +245,10 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
   };
   try {
     await mkdir(shared, { mode: 0o700 });
+    if (workspace) {
+      await mkdir(join(shared, "workspace"), { mode: 0o700 });
+      await mkdir(application, { mode: 0o700 });
+    }
     // Create on the host so the elected member only needs to open the seed file over 9P.
     await writeFile(join(shared, ".seed-pending"), "", { flag: "wx", mode: 0o600 });
     ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: maxGrantTtlMs },
@@ -234,7 +272,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
       await seed;
       return release();
     });
-    return { ...span, ended: () => released.then(() => {}), close: () => span.close().then(async report => {
+    return { ...span, ...(workspace && { workspace }), ended: () => released.then(() => {}), close: () => span.close().then(async report => {
       const cleanup = await released;
       return cleanup ? { ...report, cleanup } : report;
     }, async error => {
@@ -369,14 +407,7 @@ export async function spanCommand(args: string[], help: () => void) {
     const deadlineAt = performance.now() + requested.deadlineMs;
     await using fleet = await openFleet({ signal, roots, rootDeadline: deadlineAt });
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
-    const automatic = maxResources && !values.provider?.length;
-    const candidates = automatic
-      ? eligibleMembers(initial, { cpus: 1, memoryMiB: nativeVmMinimumMiB }, "native-vm", undefined, roots, network)
-      : initial;
-    if (!candidates.length) throw new UsageError("No ready provider can admit a native Span guest for --max-resources.");
-    const selected = selectDirectNetworkingProviders(candidates, network, true,
-      values.provider?.length ? `span provider ${values.provider.join(", ")}` : "the selected Span members", pinnedBackend === "native-vm");
-    const memberSizes = maxResources ? maxSpanMemberSizes(selected, network) : undefined;
+    const { selected, memberSizes } = selectSpanAdmission(initial, values.provider, pinnedBackend, roots, network, maxResources);
     if (!memberSizes) assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots);
     const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, requested.architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);

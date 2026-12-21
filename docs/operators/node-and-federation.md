@@ -49,6 +49,35 @@ The guest writes outside mounts to a [work disk](../reference.md#work-disks). Th
 
 A host can run this job when `fabric doctor` prints a line such as `native-vm (native) ready via kvm. Image SHA-256 2ffb…0d3d.`
 
+## Import a pinned application into a Span session
+
+Use `createFabric` from `@fabric/cli/sdk` with the contract and release pin supplied by your publisher. The native Span path currently uses Linux ARM64 guests. The image must have Node.js 24.20 or newer on its `PATH`. This example uses a local sealed release directory containing `artifact-manifest.json`, `mf-manifest.json`, and the files named by the seal.
+
+```ts
+import { createFabric } from "@fabric/cli/sdk";
+import { CI, pin } from "./ci-contract.js";
+
+await using fabric = createFabric({
+  releases: {
+    pins: [pin],
+    directories: { [pin.artifactManifest]: "./dist/ci-release" },
+  },
+});
+await using span = await fabric.session({
+  resources: "available",
+  image: "node:26.13.1-bookworm-slim",
+});
+const ci = await span.import(CI, { release: pin.artifactManifest });
+```
+
+Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in the form `{ publisher, artifactManifest }`. Relative directory paths resolve against `createFabric({ project })`, which defaults to the caller's working directory. Omit a digest's directory entry to fetch its pinned bytes from a ready enrolled provider that publishes it with `--publish-release DIR`. Fabric checks the pin and staged files before the guest adopts the release through its verified loader.
+
+`resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
+
+The first import that passes release checks starts the guest Node host. Later imports create their own typed service instances in that same process. Call the contract's unary methods with `await` and its streaming methods with `for await`. Both accept `{ signal }` as a second argument. An import accepts `signal` and JSON `configuration` alongside `release`. Calling `ci.close()` ends that instance. Closing the session disposes its instances and stops the guest host and Span members.
+
+Build the release as a Node Module Federation remote with the container name `RELEASE_NAME_PLACEHOLDER` from `@fabric/client/release/bytes`. Export `descriptor` and `open` from the remote expose with `expose(CI, factory)` from `@fabric/application/expose`. Bundle JS dependencies into the sealed output. A verified release can require Node built-ins and load its own verified chunks. Seal the output with `sealRelease` from `@fabric/client/release/seal`, map the contract ID and version to its expose, and distribute the resulting digest and publisher ID with the contract. Import only the contract and pin on the caller. [Build and seal a release](../module-federation.md#how-a-release-gets-from-a-publisher-to-a-consumer) · [Example Node release build](../../demos/application/rsbuild.config.mjs)
+
 ## Add Fabric to your own Module Federation host
 
 A host that already uses `@module-federation/runtime` adds Fabric as one more remote and a plugin. Save this as `host.mjs`:

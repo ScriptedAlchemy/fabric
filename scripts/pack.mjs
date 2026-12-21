@@ -189,8 +189,10 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
     return { name, directory, manifest: publishedManifest(source, [], { preview }) };
   });
   const cliBundle = "dist/cli/main.mjs";
+  const sessionHost = "dist/session/host.mjs";
   if (packages.includes("cli")) {
     requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
+    requireFile(join(root, "packages/cli", sessionHost), "Run npm run build first.");
     for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/linux-arm64/mix-work", "span/linux-arm64/span-stub", "span/linux-arm64/span-start", "span/manifest.json", "bazel/manifest.json", "bazel/darwin-arm64", "bazel/darwin-x64", "bazel/linux-arm64", "bazel/linux-x64"]) requireFile(join(buildDir, file), "Run npm run build first.");
   }
   mkdirSync(out, { recursive: true });
@@ -230,8 +232,10 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
       if (name === "cli") {
         mkdirSync(join(stage, "dist/cli"), { recursive: true });
         cpSync(join(directory, cliBundle), join(stage, cliBundle));
+        mkdirSync(join(stage, "dist/session"), { recursive: true });
+        cpSync(join(directory, sessionHost), join(stage, sessionHost));
         cpSync(join(directory, "install.sh"), join(stage, "install.sh"));
-        manifest.files.push(cliBundle, "install.sh");
+        manifest.files.push(cliBundle, sessionHost, "install.sh");
         cpSync(join(buildDir, "node"), join(stage, "remote/node"), {
           recursive: true,
           filter: path => relative(join(buildDir, "node"), path) !== "native",

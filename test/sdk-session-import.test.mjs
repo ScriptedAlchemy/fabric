@@ -1,0 +1,128 @@
+import "./private-home.mjs";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createRsbuild } from "@rsbuild/core";
+import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
+import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
+import { sealRelease } from "@fabric/client/release/seal";
+import { capability } from "@fabric/application/contract";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { createFabric } from "../packages/cli/src/sdk.ts";
+import { stagingPath } from "../packages/cli/src/staging.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { needsFederationBuild } from "./built-checkout.mjs";
+import { CI } from "./fixtures/session-application-contract.mjs";
+
+const image = "node:26.13.1-bookworm-slim";
+const publisher = `SHA256:${"a".repeat(64)}`;
+const native = !needsFederationBuild && !unixSocketUnavailable && process.arch === "arm64" && await checkNative();
+let skip = needsFederationBuild || unixSocketUnavailable || (!native?.available && "needs an ARM64 native guest");
+if (!skip) {
+  try { execFileSync("docker", ["image", "inspect", "--platform", "linux/arm64", image], { stdio: "ignore" }); }
+  catch { skip = `needs a local ARM64 Docker image ${image}`; }
+}
+
+async function seal(directory, asset) {
+  await writeFile(join(directory, "label.txt"), asset);
+  const { digest } = await sealRelease(directory, { publisher, kernels: [],
+    capabilities: { [CI.id]: { expose: "./ci", contract: CI.version, descriptor: CI.descriptor } } });
+  return { publisher, artifactManifest: digest };
+}
+
+test("available SDK sessions run pinned imports in one resident native guest", { skip, timeout: 240_000 }, async t => {
+  const work = await mkdtemp(join(tmpdir(), "fabric-sdk-import-"));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const local = join(work, "local"), published = join(work, "published"), tampered = join(work, "tampered");
+  const build = await createRsbuild({ rsbuildConfig: {
+    source: { entry: {} },
+    server: { cors: { origin: "http://localhost" } },
+    environments: { node: {
+      output: { target: "node", module: false, cleanDistPath: true, distPath: { root: local } },
+      plugins: [pluginModuleFederation({
+        name: RELEASE_NAME_PLACEHOLDER, filename: "remoteEntry.js", manifest: true, dts: false,
+        exposes: { "./ci": join(import.meta.dirname, "fixtures/session-application.mjs") },
+      }, { environment: "node", target: "node" })],
+    } },
+  } });
+  await build.build();
+  await cp(local, published, { recursive: true });
+  await cp(local, tampered, { recursive: true });
+  const pin = await seal(local, "local asset");
+  const peer = await seal(published, "published asset");
+  const bad = await seal(tampered, "bad asset");
+  await writeFile(join(tampered, "remoteEntry.js"), "throw Error('tampered');");
+
+  await using fleet = await startLoopbackFleet(t.signal, ["--max-jobs", "1", "--memory-budget-mib", "2048", "--memory-floor-mib", "0",
+    "--work-disk-mib", "2048", "--publish-release", published]);
+  await using fabric = createFabric({ home: fleet.home, project: work, releases: {
+    pins: [pin, peer, bad], directories: { [pin.artifactManifest]: "local", [bad.artifactManifest]: tampered },
+  } });
+  const { machines: [offer] } = await fabric.status();
+  assert.equal(offer?.state, "ready", JSON.stringify(offer));
+  if (!offer.freeSlots && offer.unavailable.some(backend => backend.why.includes("memory pressure"))) {
+    t.skip("host memory pressure prevented test guest admission");
+    return;
+  }
+  assert.equal(offer.freeSlots, 1, JSON.stringify(offer));
+  const before = globalThis.__fabricSessionEvaluations;
+  const diagnostics = [];
+  await using span = await fabric.session({ resources: "available", image, signal: t.signal,
+    onDiagnostic: (_, message) => diagnostics.push(message) }).catch(error => {
+    throw new Error(diagnostics.join("") || error.message, { cause: error });
+  });
+  assert.equal(span.members[0].cpus, Math.min(offer.freeCores, offer.cores));
+  assert.ok(span.workspace);
+  await assert.rejects(span.import(CI, { release: "0".repeat(64) }), /pinned release digest/);
+  await assert.rejects(span.import(CI, { release: bad.artifactManifest }), /does not match the artifact manifest/);
+  const wrong = capability(CI.id, 2, CI.verbs);
+  await assert.rejects(span.import(wrong, { release: pin.artifactManifest }), /contract version 2/);
+  const [ci, other] = await Promise.all([span.import(CI, { release: pin.artifactManifest }), span.import(CI, { release: peer.artifactManifest })]);
+  assert.equal(ci.info.release, pin.artifactManifest);
+  assert.equal(other.info.release, peer.artifactManifest);
+  const first = await ci.identity(null);
+  const second = await other.identity(null);
+  const boot = await span.run("cat", ["/proc/sys/kernel/random/boot_id"]);
+  assert.equal(boot.exitCode, 0, boot.stderr);
+  assert.deepEqual({ ...first }, { platform: "linux", boot: boot.stdout.trim(), pid: second.pid, workspace: span.workspace, asset: "local asset" });
+  assert.deepEqual({ ...second }, { ...first, asset: "published asset" });
+  assert.equal(globalThis.__fabricSessionEvaluations, before);
+  assert.equal(await ci.build("output from guest"), "output from guest");
+  assert.equal((await span.run("cat", ["output"])).stdout, "output from guest");
+  await assert.rejects(ci.fail(null), /fixture build failed/);
+  for await (const item of ci.events(null)) { assert.equal(item, 1); break; }
+  assert.equal((await span.run("cat", ["stream-returned"])).stdout, "yes");
+  const abort = new AbortController();
+  const waiting = ci.wait(null, { signal: abort.signal });
+  const cancelled = assert.rejects(waiting, /cancelled by caller/);
+  assert.equal((await span.run("sh", ["-ec", "until test -f waiting; do sleep .05; done"], { signal: AbortSignal.timeout(10_000) })).exitCode, 0);
+  abort.abort(new Error("cancelled by caller"));
+  await cancelled;
+  assert.equal((await span.run("sh", ["-ec", "until test -s cancelled; do sleep .05; done; cat cancelled"], { signal: AbortSignal.timeout(10_000) })).stdout, "yes");
+  await other.close();
+  assert.equal((await span.run("cat", ["service-closed"])).stdout, "yes");
+  assert.equal((await ci.identity(null)).pid, first.pid);
+
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.equal(report.members[0].backend.kind, "native-vm");
+  assert.equal(report.records.filter(record => record.argv0 === "node").length, 1);
+  await assert.rejects(ci.identity(null));
+  await assert.rejects(span.import(CI, { release: pin.artifactManifest }), /session closed/);
+  assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
+  assert.equal((await fabric.status()).machines[0].freeSlots, 1);
+
+  await using fresh = await fabric.session({ resources: "available", image, signal: t.signal });
+  assert.equal((await fresh.run("sh", ["-ec", "test ! -e output"])).exitCode, 0);
+  const crashing = await fresh.import(CI, { release: pin.artifactManifest });
+  await assert.rejects(crashing.crash(null), /Guest application host ended: exit 71/);
+  await assert.rejects(fresh.import(CI, { release: pin.artifactManifest }), /Guest application host ended: exit 71/);
+  assert.equal((await fresh.run("true")).exitCode, 0);
+  const failed = await fresh.close();
+  assert.equal(failed.records.filter(record => record.argv0 === "node").length, 1);
+  assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
+});

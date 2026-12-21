@@ -23,6 +23,7 @@ export const checkoutRoot = resolve(packageRoot, "../..");
 const base = installed ? process.cwd() : checkoutRoot;
 
 export const mainModule = join(packageRoot, "dist/cli/main.mjs");
+export const sessionHostModule = join(packageRoot, "dist/session/host.mjs");
 
 export const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
 
