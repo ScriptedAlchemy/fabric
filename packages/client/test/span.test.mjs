@@ -844,10 +844,11 @@ test("a span report keeps each member's validated network, root and filesystem r
   ]);
 });
 
-test("a member receipt mismatch fails the aggregate span outcome instead of becoming a warning", async t => {
-  for (const endWith of [
-    { error: `lost · ${guestReceiptMismatch}`, outcome: "lost" },
-    { error: `lost · ${guestReceiptMismatch}` },
+test("a lost or unknown member outcome fails the aggregate span outcome instead of becoming a warning, whatever its text", async t => {
+  for (const [endWith, text] of [
+    [{ error: `lost · ${guestReceiptMismatch}`, outcome: "lost" }, /Guest receipt does not match the submission/],
+    [{ error: "lost · provider went quiet", outcome: "lost" }, /provider went quiet/],
+    [{ error: "unknown · provider went quiet", outcome: "unknown" }, /provider went quiet/],
   ]) {
     const { members, result } = scripted(t, { alpha: 1, beta: 1 });
     const [alpha, beta] = members.values();
@@ -859,11 +860,27 @@ test("a member receipt mismatch fails the aggregate span outcome instead of beco
     beta.endWith = endWith;
     await alpha.exit(root.id, { status: 0 });
     const failed = await result;
-    assert.match(failed.error, /Span member beta-linux on provider beta .*Guest receipt does not match the submission/);
+    assert.match(failed.error, /Span member beta-linux on provider beta /);
+    assert.match(failed.error, text);
     assert.equal(failed.members[1].warning, undefined);
     assert.deepEqual(failed.records.find(record => record.id === processId("background")).exit, { error: failed.error });
     assert.equal(beta.endCount, 1);
   }
+});
+
+test("the receipt mismatch wording alone does not make a member error uncertain", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.emit(spawn(processId("background"), root.id));
+  assert.equal((await beta.next()).id, processId("background"));
+  beta.endWith = { error: `exit 3 · ${guestReceiptMismatch}` };
+  await alpha.exit(root.id, { status: 0 });
+  const drained = await result;
+  assert.deepEqual(drained.exit, { status: 0 });
+  assert.match(drained.members[1].warning, /Guest receipt does not match the submission/);
 });
 
 test("a member that ends nonzero during drain leaves the root status and records a named warning", async t => {
