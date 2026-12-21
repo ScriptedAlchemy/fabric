@@ -10,6 +10,7 @@ import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { RELEASE_NAME_PLACEHOLDER } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
 import { capability } from "@fabric/application/contract";
+import { inspectContainerImage, prepareImageArchive } from "../packages/cli/src/container-image.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { createFabric } from "../packages/cli/src/sdk.ts";
@@ -116,7 +117,10 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
   assert.equal((await fabric.status()).machines[0].freeSlots, 1);
 
-  await using fresh = await fabric.session({ resources: "available", image, signal: t.signal });
+  const container = await inspectContainerImage(image, "linux/arm64", t.signal);
+  await using prepared = await prepareImageArchive(container, t.signal, fleet.home);
+  assert.equal(prepared.cache, "hit");
+  await using fresh = await fabric.session({ resources: "available", root: prepared.archive, platform: "linux/arm64", signal: t.signal });
   assert.equal((await fresh.run("sh", ["-ec", "test ! -e output"])).exitCode, 0);
   const crashing = await fresh.import(CI, { release: pin.artifactManifest });
   await assert.rejects(crashing.crash(null), /Guest application host ended: exit 71/);
