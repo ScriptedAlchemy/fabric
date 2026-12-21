@@ -50,7 +50,11 @@ export const staysZero = () => count === 0;
 test("the TLA runner reports spawn errors and terminating signals", () => {
   const model = join(root, "test", "tla", "admissions-direct.tla.ts");
   const failure = (result, pattern) => assert.throws(
-    () => runTla([model], { log: () => {}, spawn: () => ({ status: null, signal: null, stdout: "", stderr: "", ...result }) }),
+    () => runTla([model], {
+      tla: { executable: "mock-tla" },
+      log: () => {},
+      spawn: () => ({ status: null, signal: null, stdout: "", stderr: "", ...result }),
+    }),
     error => error instanceof TlaRunError && pattern.test(error.message),
   );
   failure({ error: new Error("spawn ENOENT") }, /Could not start TLA-ts/);
