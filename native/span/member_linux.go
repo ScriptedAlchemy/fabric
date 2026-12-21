@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,28 +53,6 @@ type member struct {
 	starters     int
 	startersDone sync.WaitGroup
 	startHook    func(*starting, startStage)
-}
-
-// tally is the member's own accounting, printed to stderr when it stops.
-type tally struct {
-	spawned, supervised int
-	decisions           map[Reason]int
-	redirected          int
-}
-
-func (t *tally) String() string {
-	local := 0
-	reasons := []string{}
-	for r, n := range t.decisions {
-		reasons = append(reasons, fmt.Sprintf("%s:%d", r, n))
-		// A refused exec ran nowhere: its count is in the reasons, and it is neither local nor remote.
-		if r != ReasonBusy && r != ReasonOptIn && r != ReasonTarget && r != ReasonTargetRefused {
-			local += n
-		}
-	}
-	sort.Strings(reasons)
-	return fmt.Sprintf("spawned=%d supervised=%d exec-local=%d exec-remote=%d reasons=%s",
-		t.spawned, t.supervised, local, t.redirected, strings.Join(reasons, ","))
 }
 
 func runMember(args []string) int {

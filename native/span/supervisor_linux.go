@@ -502,19 +502,17 @@ func (s *supervisor) answer(listener int, n *seccompNotif, root string) {
 	tid := int(n.Pid)
 	r, d, _, refused := s.decide(listener, n, tid, root)
 	m := s.m
-	reason := d.Reason
 	resp := seccompResp{ID: n.ID, Flags: notifFlagContinue}
 	if d.Where == Refused {
 		// The exec fails in its caller as one the kernel refused, after a line that says why. Nothing was written to the
 		// caller's memory, and the task must still be the one that asked.
-		reason = ReasonTargetRefused
 		resp = seccompResp{ID: n.ID, Error: -int32(syscall.EPERM)}
 		if ioctlPtr(listener, ioctlNotifIDValid, unsafe.Pointer(&n.ID)) == 0 {
 			tellTask(tid, refused)
 		}
 	}
 	m.mu.Lock()
-	m.tally.decisions[reason]++
+	m.tally.record(d)
 	m.mu.Unlock()
 	if e := ioctlPtr(listener, ioctlNotifSend, unsafe.Pointer(&resp)); e != 0 && r != nil {
 		// A fatal signal ended the caller before the exec was continued. Its memory is no longer its own to write.
