@@ -1,4 +1,5 @@
 import { isIPv4 } from "node:net";
+import { isRecord as object } from "@fabric/contract/wire";
 import { isSha256, isText, networkFor } from "./derive.ts";
 import type { Network, NonEmpty, Provider } from "./types.ts";
 
@@ -73,8 +74,6 @@ export interface SpeedRecord {
   readonly measurements: readonly SpeedRow[];
 }
 
-const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 const integer = (value: unknown, min: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 

@@ -8,11 +8,14 @@ import { maxGrantTtlMs, membershipBodyLimit, membershipProviderId, membershipWir
 import { membershipReply, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { ExportAudience } from "@fabric/provider/file-exports";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { requestControl } from "./control-socket.ts";
 import { shareUsage, UsageError } from "./usage.ts";
 
 export const publicationIdHeader = "fabric-publication-id";
+
+const errorCode = (error: unknown) =>
+  typeof error === "object" && error !== null && "code" in error ? String(field(error, "code")) : "";
 
 export const validPublicationId = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -83,7 +86,7 @@ async function control(home: string, method: string, path: string, { signal, pub
     });
   } catch (error) {
     signal.throwIfAborted();
-    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    const code = errorCode(error);
     if (code === "ENOENT" || code === "ECONNREFUSED") {
       throw new UsageError(`No running Fabric provider at ${home}. Start fabric up or fabric join.`, { cause: error });
     }
@@ -107,7 +110,7 @@ function parseShareCommand(args: readonly string[]) {
       },
     }));
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    throw new UsageError(errorMessage(error));
   }
   const [dir] = positionals;
   if (!dir || positionals.length !== 1) throw new UsageError(`Usage: ${shareUsage}`);
@@ -154,8 +157,8 @@ export async function shareCommand(args: readonly string[], signal: AbortSignal,
   signal.throwIfAborted();
   const { root, name, mode, snapshot, ttlMs, recipients, everyone } = parseShareCommand(args);
   const info = await stat(root).catch(error => {
-    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
-    throw new UsageError(code === "ENOENT" ? `No such directory ${root}.` : error instanceof Error ? error.message : String(error));
+    const code = errorCode(error);
+    throw new UsageError(code === "ENOENT" ? `No such directory ${root}.` : errorMessage(error));
   });
   if (!info.isDirectory()) throw new UsageError(`${root} is not a directory.`);
   const home = fabricHome();

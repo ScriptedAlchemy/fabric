@@ -1,3 +1,4 @@
+import { errorMessage } from "@fabric/contract/wire";
 import { armOrder, isCount, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
 import { isToolchain, validateRecord } from "./record.ts";
 import type {
@@ -5,7 +6,7 @@ import type {
 } from "./types.ts";
 
 const message = (error: unknown): string => {
-  const value = error instanceof Error ? error.message : String(error);
+  const value = errorMessage(error);
   return isText(value) ? value : "Job or benchmark failed without a message";
 };
 

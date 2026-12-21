@@ -12,6 +12,7 @@ import { guestProbe, kernelCpuLimit, parseGuestProbe } from "@fabric/guest/kerne
 import { execPiped } from "@fabric/guest/run";
 import { prepareContainerRoot, prepareRoot } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { installed, manifestUrl, nativeOptions, nodeAssetBase as assetBase } from "./build-dir.ts";
 import { containerExporter } from "./container-image.ts";
 import type { ContainerImage } from "./container-image.ts";
@@ -85,7 +86,7 @@ export async function prepareWasm() {
     return { machine, kernel, cpus: Math.min(resources.cpus, kernelCpuLimit(kernel) ?? 1), wasmKernel: hash("sha256", image) };
   } catch (error) {
     const action = installed ? "Reinstall @fabric/cli, or set UNKERNEL_BUILD_DIR to a checkout's dist" : "Build the checkout with npm run build";
-    throw new Error(`${error instanceof Error ? error.message : String(error)}. ${action}.`, { cause: error });
+    throw new Error(`${errorMessage(error)}. ${action}.`, { cause: error });
   }
 }
 

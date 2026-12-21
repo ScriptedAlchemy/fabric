@@ -4,8 +4,8 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { federationDirectory } from "./federation-inputs.mjs";
+import { root } from "./package-scope.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
 const source = join(root, "native/span");
 const go = process.env.GO ?? "go";
 const agentEnv = { ...process.env, GOFLAGS: "", GOTOOLCHAIN: "local" };

@@ -5,6 +5,7 @@ import type { ProviderCapabilities, ProviderView } from "@fabric/contract";
 import { MembershipHttpError } from "@fabric/contract/membership-tls";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
+import { errorMessage } from "@fabric/contract/wire";
 import { fleetSources } from "./fleet-config.ts";
 import { configuredFleet, fleetMembers } from "./fleet-selection.ts";
 import { discoverMembership } from "./enrollment.ts";
@@ -52,7 +53,7 @@ export function machineHosts(machines: readonly MachineRow[]) {
 async function stoppedMessage(home: string, layout?: ServiceLayout) {
   if (layout) {
     const { existingService, serviceRecovery } = await import("./service.ts");
-    const record = await existingService(layout).catch(error => error instanceof Error ? error.message : String(error));
+    const record = await existingService(layout).catch(error => errorMessage(error));
     if (typeof record === "string") return record;
     if (record) {
       if (record.home !== home) return `The service uses FABRIC_HOME ${record.home}. Check your FABRIC_HOME and run fabric service status.`;

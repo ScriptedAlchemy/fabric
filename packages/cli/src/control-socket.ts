@@ -7,7 +7,7 @@ import { connect } from "node:net";
 import type { Server } from "node:net";
 import { dirname, join } from "node:path";
 import { httpRequest } from "@fabric/contract/membership-tls";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 
 const socketName = "control.sock";
 const sqliteBusy = 5;
@@ -18,7 +18,7 @@ function sqlitePrimaryResult(code: number) {
 }
 
 function socketError(path: string, address: string, error: unknown) {
-  const detail = error instanceof Error ? error.message : String(error);
+  const detail = errorMessage(error);
   const message = detail.includes(address) ? detail.replace(address, () => path) : `Fabric control socket at ${path}: ${detail}`;
   return Object.assign(new Error(message, { cause: error }), { code: field(error, "code") });
 }

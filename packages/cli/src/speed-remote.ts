@@ -10,7 +10,6 @@ import type { enrolledWorkspaces } from "./shell.ts";
 
 const worker = ["packages/cli/dist/cli/main.mjs", "bench", "speed-worker"] as const;
 type Session = Awaited<ReturnType<typeof enrolledWorkspaces>>["session"];
-export const describeError = (error: unknown) => error instanceof Error ? error.message : String(error);
 export interface LinkAddress { address: string; netmask: string }
 
 export interface SpeedPeer {

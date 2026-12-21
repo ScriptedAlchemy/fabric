@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { link, mkdir, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isRecord as object } from "@fabric/contract/wire";
 import { deriveFleetComparison, hasAllRuns, isCount, isSha256, isText, isWorkDigest, kernelsFor, networkFor, phaseDigest, Proofs, summarize, validKernelImage } from "./derive.ts";
 import { checkSpeedMeasurements } from "./speed-record.ts";
 import type { SpeedRecord } from "./speed-record.ts";
 import { isBenchmarkMode, type BenchmarkRecord, type JobRun, type NonEmpty, type PhaseRun, type Provider, type Run, type Toolchain } from "./types.ts";
 
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const array = (value: unknown): value is unknown[] => Array.isArray(value);
 const words = (value: unknown): value is NonEmpty<string> => array(value) && value.length > 0 && value.every(isText);
 const ms = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;

@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { ArtifactTask } from "@fabric/contract";
 import { decodeJsonText, parseWorkspaceName } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { errorMessage, isRecord } from "@fabric/contract/wire";
 import { writeOutput } from "./output.ts";
 import { taskArguments, validateTask } from "./remote-task.ts";
 import { executeCli, recordFd, settledJob } from "./sdk-process.ts";
@@ -40,7 +41,6 @@ const files = [
   { name: "fabric_write", description: "Write UTF-8 text in the configured stopped environment.",
     inputSchema: schema({ path: textField, text: textField }, ["path", "text"]) },
 ];
-const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 type Id = string | number;
 function validId(value: unknown): value is Id { return typeof value === "string" || Number.isSafeInteger(value); }
 function stringArg(value: unknown, field: string) {
@@ -176,11 +176,11 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
     const message = decodeJsonText(raw);
     if (!message.ok) { await write({ id: null, error: { code: -32700, message: "Invalid JSON." } }); return; }
     const value: unknown = message.value;
-    if (!object(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string") {
+    if (!isRecord(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string") {
       await write({ id: null, error: { code: -32600, message: "Invalid request." } }); return;
     }
     const { id, method } = value;
-    const params = object(value.params) ? value.params : {};
+    const params = isRecord(value.params) ? value.params : {};
     if (id === undefined) {
       if (method === "notifications/cancelled" && validId(params.requestId)) pending.get(params.requestId)?.abort(new Error("Agent request cancelled."));
       return;
@@ -203,9 +203,9 @@ export async function serveAgent(client: FabricClient, input: Readable, output: 
     let result;
     try {
       const args = params.arguments === undefined ? {} : params.arguments;
-      if (!object(args)) throw new TypeError("Expected an object of tool arguments.");
+      if (!isRecord(args)) throw new TypeError("Expected an object of tool arguments.");
       result = await tool(stringArg(params.name, "name"), args, AbortSignal.any([lifetime, stop.signal]));
-    } catch (error) { result = { isError: true, ...textResult(error instanceof Error ? error.message : String(error)) }; }
+    } catch (error) { result = { isError: true, ...textResult(errorMessage(error)) }; }
     finally { pending.delete(id); }
     if (!lifetime.aborted && !stop.signal.aborted) await write({ id, result });
   }

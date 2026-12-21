@@ -9,6 +9,8 @@ import { decodeJsonText } from "@fabric/contract";
 import { certificateIdentity } from "@fabric/contract/membership-tls";
 import { fabricHome, privateRead } from "@fabric/provider/provider-identity";
 import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
+import { errorMessage } from "@fabric/contract/wire";
+import { shellQuote } from "./shell-quote.ts";
 import { buildDir, installed, mainModule, nativeImageDir, nodeBuildDir } from "./build-dir.ts";
 import { managedInstall, type ManagedInstall } from "./managed-install.ts";
 import { parseProviderOptions } from "./provider-options.ts";
@@ -104,10 +106,6 @@ async function serviceMissingGroups(run: CommandRunner): Promise<string[]> {
 
 function isMissing(error: unknown) {
   return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 function recordedInstallCommand(record: ServiceRecord): string {
@@ -208,7 +206,7 @@ export function parseServiceInstall(args: readonly string[]): { command: "up" | 
   try {
     parseProviderOptions(command, rest);
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    throw new UsageError(errorMessage(error));
   }
   return { command, args: rest };
 }
@@ -833,7 +831,7 @@ export async function serviceCommand(args: string[], deps: ServiceDeps = {}): Pr
       try {
         recordPath = parseArgs({ args: rest, options: { record: { type: "string" } } }).values.record;
       } catch (error) {
-        throw new UsageError(error instanceof Error ? error.message : String(error));
+        throw new UsageError(errorMessage(error));
       }
       return runInstalledService(recordPath ?? layoutOf(deps).recordPath);
     }
@@ -842,7 +840,7 @@ export async function serviceCommand(args: string[], deps: ServiceDeps = {}): Pr
       try {
         home = parseArgs({ args: rest, options: { home: { type: "string" } } }).values.home;
       } catch (error) {
-        throw new UsageError(error instanceof Error ? error.message : String(error));
+        throw new UsageError(errorMessage(error));
       }
       if (!home) throw new UsageError("fabric service apply-update needs --home HOME.");
       const state = await (await import("./provider-update.ts")).applyProviderUpdate(resolve(home));

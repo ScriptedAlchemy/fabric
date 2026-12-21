@@ -5,6 +5,7 @@ import { parseJobId } from "@fabric/contract";
 import type { GuestReceipt, ProviderId } from "@fabric/contract";
 import { jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
+import { errorMessage } from "@fabric/contract/wire";
 import { untilAbort } from "./abort.ts";
 
 export interface SpanProvider {
@@ -98,6 +99,7 @@ interface Member {
   backend?: GuestReceipt["backend"];
   ended: boolean;
   rootStagingMs?: number;
+  prepared?: true;
   admissionMs?: number;
   bootedMs?: number;
   deliveryAt?: number;
@@ -156,6 +158,7 @@ export type SpanSubmit = (provider: SpanProvider, io: {
   agent: Uint8Array;
   /** The provider is staging the member's root before admission. */
   stagingRoot?(): void;
+  prepared?(): void;
   admitted(): void;
   booted(backend: GuestReceipt["backend"]): void;
   onStdin(writer: PeerJobWriter): void;
@@ -217,7 +220,6 @@ export interface Span {
   ended(): Promise<void>;
 }
 
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const now = () => performance.timeOrigin + performance.now();
 const label = (member: Member) => `member ${member.hello?.member ?? member.provider.name} on provider ${member.provider.name} (${member.provider.id})`;
 const startupStderrBytes = 4096;
@@ -230,7 +232,7 @@ function startupStage(member: Member) {
   const stage = member.hello ? "waiting for provider links after hello"
     : member.bootedMs !== undefined ? "booted, waiting for hello"
     : member.admissionMs !== undefined ? "admitted, booting"
-    : member.rootStagingMs !== undefined ? "staging its root"
+    : member.rootStagingMs !== undefined && !member.prepared ? "staging its root"
     : "waiting for admission";
   return passed.length ? `${stage} (${passed.join(", ")})` : stage;
 }
@@ -349,7 +351,7 @@ export function startSpan(options: SpanOptions): Span {
 
   function relay(member: Member, frame: SpanFrame) {
     return send(member, frame).catch(error => {
-      if (phase !== "draining") fail(member, message(error));
+      if (phase !== "draining") fail(member, errorMessage(error));
     });
   }
 
@@ -450,7 +452,7 @@ export function startSpan(options: SpanOptions): Span {
     phase = "draining";
     drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the span closed"), 60_000);
     const end = (peer: Member) => write(peer, writer => writer.end()).catch(error => {
-      fail(peer, "Span link shutdown failed: " + message(error));
+      fail(peer, "Span link shutdown failed: " + errorMessage(error));
     });
     draining = (async () => {
       await end(origin);
@@ -589,7 +591,7 @@ export function startSpan(options: SpanOptions): Span {
         for (const peer of peers) if (!target || free(peer) > free(target)) target = peer;
       }
       if (!target) throw new Error("spawn without another member");
-      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, message(error)); });
+      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, errorMessage(error)); });
       return;
     }
 
@@ -657,7 +659,8 @@ export function startSpan(options: SpanOptions): Span {
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
         signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength },
-        stagingRoot() { member.rootStagingMs ??= now() - submittedAt; },
+        stagingRoot() { delete member.prepared; member.rootStagingMs ??= now() - submittedAt; },
+        prepared() { member.prepared = true; },
         admitted() { member.admissionMs = now() - submittedAt; },
         booted(backend) { member.backend = backend; member.bootedMs = now() - submittedAt; },
         onStdin(writer) {
@@ -666,7 +669,7 @@ export function startSpan(options: SpanOptions): Span {
           void write(member, stream => {
             member.deliveryAt = now();
             return stream.write(binary);
-          }).catch(error => fail(member, message(error)));
+          }).catch(error => fail(member, errorMessage(error)));
         },
         async stdout(bytes) {
           try {
@@ -674,7 +677,7 @@ export function startSpan(options: SpanOptions): Span {
               deliver(member, frame);
               if (signal.aborted) return false;
             });
-          } catch (error) { fail(member, message(error)); }
+          } catch (error) { fail(member, errorMessage(error)); }
         },
         async stderr(bytes) {
           if (signal.aborted) return;
@@ -692,7 +695,7 @@ export function startSpan(options: SpanOptions): Span {
           }
           if (!diagnostic) return;
           try { await untilAbort(() => diagnostic(member.provider, bytes), signal); }
-          catch (error) { if (!signal.aborted) fail(member, message(error)); }
+          catch (error) { if (!signal.aborted) fail(member, errorMessage(error)); }
         },
       });
       member.ended = true;
@@ -700,13 +703,13 @@ export function startSpan(options: SpanOptions): Span {
       if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown");
       else {
         try { member.frames.finish(); }
-        catch (error) { return fail(member, message(error)); }
+        catch (error) { return fail(member, errorMessage(error)); }
         if (phase === "starting" || phase === "running") fail(member, "guest job ended before the span closed");
         else if (member.outstanding) fail(member, "guest job ended with outstanding processes");
       }
     } catch (error) {
       member.ended = true;
-      memberEndedWithError(member, message(error));
+      memberEndedWithError(member, errorMessage(error));
     }
   });
 
@@ -724,7 +727,7 @@ export function startSpan(options: SpanOptions): Span {
       if (frame.t !== "spawn") throw new TypeError("Expected a span spawn");
       spawn = frame;
     } catch (error) {
-      throw new TypeError(`Invalid span command: ${message(error)}`);
+      throw new TypeError(`Invalid span command: ${errorMessage(error)}`);
     }
     const root: Root = { id: spawn.id, io, input: new AbortController(), inputCredit: Promise.withResolvers<void>(),
       output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>(),
@@ -741,7 +744,7 @@ export function startSpan(options: SpanOptions): Span {
         if (phase === "starting") fail(undefined, `Span interrupted by signal ${number} during startup`);
         else if (phase === "running" && process?.state === "running") {
           void send(origin, { t: "signal", id: root.id, signal: number }).catch(error => {
-            if (!root.input.signal.aborted) fail(origin, message(error));
+            if (!root.input.signal.aborted) fail(origin, errorMessage(error));
           });
         } else return false;
         return true;
@@ -773,7 +776,7 @@ export function startSpan(options: SpanOptions): Span {
               () => { writes.delete(queued); },
               error => {
                 writes.delete(queued);
-                if (!input.aborted) fail(origin, message(error));
+                if (!input.aborted) fail(origin, errorMessage(error));
               },
             );
             writes.add(queued);
@@ -794,7 +797,7 @@ export function startSpan(options: SpanOptions): Span {
           input.removeEventListener("abort", stop);
         }
         if (process.state === "running" && phase === "running") await send(origin, { t: "in-end", id: root.id });
-      })().catch(error => { if (!root.input.signal.aborted) fail(origin, message(error)); });
+      })().catch(error => { if (!root.input.signal.aborted) fail(origin, errorMessage(error)); });
       const delivered = root.exit.promise.then(() => Promise.all([root.output[1], root.output[2]]));
       await untilAbort(() => Promise.race([delivered, root.stopped.promise, failing.promise]), options.signal);
       if (root.killed) {

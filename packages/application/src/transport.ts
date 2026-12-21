@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { untilAbort } from "@fabric/client/abort";
 import { validateAgainstSchema } from "@fabric/contract";
 import type { JsonValue, ParseResult } from "@fabric/contract";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import {
   parseApplicationHostDescription, parseApplicationHostRequest, parseApplicationHostResponse,
   parseApplicationServiceInfo, parseApplicationStreamCursor, parseApplicationStreamItem,
@@ -69,7 +69,7 @@ export function errorResponse(id: string, cause: unknown): ApplicationHostRespon
   const creationRefused = cause instanceof ApplicationCreateNotSent;
   if (cause instanceof ApplicationCreateNotSent) cause = cause.cause;
   try {
-    message = (cause instanceof Error ? cause.message : String(cause)).slice(0, 4096).toWellFormed();
+    message = errorMessage(cause).slice(0, 4096).toWellFormed();
     if (cause instanceof Error) name = cause.name.slice(0, 128).toWellFormed() || "Error";
     const candidate = field(cause, "code");
     if (typeof candidate === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(candidate)) code = candidate;

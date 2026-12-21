@@ -8,6 +8,7 @@ import { membershipWire } from "@fabric/contract/membership";
 import { readMembershipBody } from "@fabric/contract/membership-tls";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { serve } from "@fabric/provider/serve";
+import { errorMessage } from "@fabric/contract/wire";
 import { buildDir } from "./build-dir.ts";
 import { describe, openFleet } from "./fleet.ts";
 import { providerRows } from "./membership.ts";
@@ -66,14 +67,14 @@ function fabricApi(home: string, token: string, origin: () => string) {
         let fabric;
         try { fabric = await enrolledWorkspaces(home); }
         catch (error) {
-          reply(response, 200, { available: false, reason: error instanceof Error ? error.message : String(error) });
+          reply(response, 200, { available: false, reason: errorMessage(error) });
           return;
         }
         const { registry, enrollment, session } = fabric;
         const workspaces = [...registry.owners().keys()].sort().map(name => {
           const path = `/workspace/${name}`;
           try { return { path, owner: session.owner(path).name }; }
-          catch (error) { return { path, why: error instanceof Error ? error.message : String(error) }; }
+          catch (error) { return { path, why: errorMessage(error) }; }
         });
         reply(response, 200, { available: true, fabricName: enrollment.fabricName, providers: providerRows(registry), workspaces });
       } else if (path === "/api/fleet") {
@@ -96,7 +97,7 @@ function fabricApi(home: string, token: string, origin: () => string) {
       }
     } catch (error) {
       if (response.headersSent || response.destroyed) return;
-      reply(response, error instanceof ApiError ? error.status : 502, { error: error instanceof Error ? error.message : String(error) });
+      reply(response, error instanceof ApiError ? error.status : 502, { error: errorMessage(error) });
     }
   };
 }
@@ -133,7 +134,7 @@ export async function openCommand(args: string[]) {
       },
     }));
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    throw new UsageError(errorMessage(error));
   }
   const ui = await startBrowserUi(values["build-dir"] ?? buildDir, { home: fabricHome() });
   console.log(ui.url.href);

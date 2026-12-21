@@ -10,6 +10,7 @@ import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
 import { decodeJsonText, jobInputPath, parseReceipt, type ProviderId } from "@fabric/contract";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { encodeJobRecord } from "./job-record.ts";
 import type { JobRecord, SettledRecord } from "./job-record.ts";
 import { isolatedNetworkFailure, jobHighlights, localBaseline } from "./job-summary.ts";
@@ -174,7 +175,7 @@ export async function readHistory(home: string) {
   return jobReader(new DatabaseSync(file, { timeout: historyTimeoutMs, readOnly: true }));
 }
 
-function isSqliteBusy(error: unknown) {
+export function isSqliteBusy(error: unknown) {
   return error instanceof Error && "errcode" in error && (Number(error.errcode) & 0xff) === sqliteBusy;
 }
 
@@ -310,7 +311,7 @@ export async function history(home = fabricHome()) {
         return status;
       } catch (error) {
         executionFailed = true;
-        job.problem = error instanceof Error ? error.message : String(error);
+        job.problem = errorMessage(error);
         if (historyFailure && !published() && job.problem !== historyFailure.message) {
           job.problem = `${historyFailure.message} ${job.problem}`;
         }

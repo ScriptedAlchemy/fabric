@@ -1,10 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { globSync } from "node:fs";
 import { matchesGlob, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { readCurrentNativeImage } from "../test/native-image-check.mjs";
+import { root } from "./package-scope.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
 const usage = "Usage: npm test -- [--project node|federation|browser] [--test-name-pattern REGEXP] [test paths or quoted globs]";
 
 // These vendored host-runtime suites use only in-process streams, small buffers and temporary files.

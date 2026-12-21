@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright";
+import { errorMessage } from "@fabric/contract/wire";
 import { browserAdapter, browserBenchmark, browserProvider } from "./browser.ts";
 import { isCount } from "./derive.ts";
 import { formatReport, runBenchmark, writeRecord } from "./index.ts";
@@ -28,7 +29,7 @@ export async function browserBenchmarkCommand(args: string[], startBrowserUi: St
       ...(process.env.CHROMIUM_EXECUTABLE && { executablePath: process.env.CHROMIUM_EXECUTABLE }),
     }).then(browser => ({ browser, unavailable: undefined }), (error: unknown) => ({
       browser: undefined,
-      unavailable: `Could not launch Chromium. Run npx playwright install chromium.\n${error instanceof Error ? error.message : String(error)}`,
+      unavailable: `Could not launch Chromium. Run npx playwright install chromium.\n${errorMessage(error)}`,
     }));
     const { browser, unavailable } = launch;
     try {

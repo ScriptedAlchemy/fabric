@@ -11,6 +11,7 @@ import { guestPlatform } from "@fabric/contract";
 import type { GuestArchitecture, GuestJob, GuestNetwork, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { maxGrantTtlMs, nativeVmMinimumMiB } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { describe, openFleet, prepareFleetGuest, remainingAdmissionMs, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import { assertMembersBoot, eligibleMembers, memberBootRefusal, runsNativeSpan } from "./placement.ts";
@@ -144,6 +145,24 @@ function maxSpanMemberSizes(selected: readonly ReadyProviderView[], network: Gue
   return sizes;
 }
 
+// Each pinned member has its own queue. Let them prepare roots concurrently, then check the whole
+// roster against one fresh set of offers before any member can hold a guest waiting for another.
+function maxSpanAdmission({ pool }: Fleet, providers: SpanProvider[], network: GuestNetwork | undefined) {
+  const staged = Promise.withResolvers<MemberSizes>();
+  const pending = new Set(providers.map(provider => provider.id));
+  async function refresh() {
+    await pool.registry.refresh({ waitForUnreachable: false });
+    const views = pool.registry.list();
+    return maxSpanMemberSizes(providers.map(({ id }) => namedReadyProvider(views, id)), network);
+  }
+  return async (id: ProviderId) => {
+    if (providers.length === 1) return (await refresh()).get(id)!;
+    pending.delete(id);
+    if (!pending.size) staged.resolve(refresh());
+    return (await staged.promise).get(id)!;
+  };
+}
+
 type FleetSpanIo = Pick<SpanOptions, "signal" | "diagnostic" | "processLabel"> & SpanRunIo;
 type FleetSpanOptions = {
   home: string;
@@ -187,7 +206,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
       // Named sessions release both exports under their runtime lock.
       if (!scratchOwner) await releaseSpanScratch(home, scratch);
     } catch (error) {
-      return `could not remove the span's scratch directory ${tmp}: ${error instanceof Error ? error.message : String(error)}`;
+      return `could not remove the span's scratch directory ${tmp}: ${errorMessage(error)}`;
     } finally { response?.destroy(); }
   };
   try {
@@ -205,7 +224,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
       if (seedSignal.aborted) return;
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = errorMessage(error);
       stopSpan.abort(new Error(`Could not initialize the span's shared directories. ${detail}`, { cause: error }));
     });
     // Released once, when every member job has settled, whether the span closed, failed or was cancelled, and
@@ -234,6 +253,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
   const { agent, wasmOnly } = binaries;
+  const admission = memberSizes && maxSpanAdmission(fleet, providers, request.network);
   // Live exports carry changes between members. Snapshot mounts share a sealed version and keep their own caches.
   const memberMounts = mounts.map(mount => ({ ...mount, ...(!mount.snapshot && { coherent: true as const }) }));
   return startSpan({ ...io, providers, origin, startupMs: remainingAdmissionMs(deadlineAt), startupHint: deadlineHint, agent: () => agent,
@@ -247,6 +267,10 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
         command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineAt,
         mounts: memberMounts, localExports,
+        ...(admission && { maxSpanResources: () => {
+          member.prepared?.();
+          return admission(provider.id);
+        } }),
         onStdin: member.onStdin, span: member.span, onRootStaging: () => member.stagingRoot?.(),
         onEvent: event => {
           if (event.type === "accepted") member.admitted();

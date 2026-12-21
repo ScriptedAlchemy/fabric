@@ -2,6 +2,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { parseGuestPlatform } from "@fabric/contract";
+import { errorMessage } from "@fabric/contract/wire";
 import { buildImage } from "./container-image.ts";
 import type { ImageRecipe } from "./container-image.ts";
 import { UsageError } from "./usage.ts";
@@ -12,7 +13,7 @@ export async function loadRecipe(file: string): Promise<ImageRecipe> {
   try {
     loaded = await import(/* webpackIgnore: true */ pathToFileURL(resolve(file)).href);
   } catch (error) {
-    throw new UsageError(`Could not load the recipe ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new UsageError(`Could not load the recipe ${file}: ${errorMessage(error)}`);
   }
   const exported = loaded.default;
   if (exported === undefined) throw new UsageError(`${file} has no default export. Use export default { from: "ubuntu:24.04", setup(image) { ... } }.`);
