@@ -31,7 +31,7 @@ async function nearestRealDirectory(path: string): Promise<{ directory: string; 
 
 const homeHint = "Set FABRIC_HOME to a directory on a local disk.";
 
-async function requireStagingDisk(real: string, shown: string, hint: string) {
+export async function requireStagingDisk(real: string, shown: string, hint: string) {
   try { await requireDisk(real, "Staged files"); }
   catch (error) {
     if (!(error instanceof DiskBackingError)) throw error;
