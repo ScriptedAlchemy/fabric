@@ -17,7 +17,8 @@ import { resourceRefusal, unmeasured } from "./speed-host.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";
 import { measureLink } from "./speed-links.ts";
 import { stagingDirectory } from "./staging.ts";
-import { benchmarkLinks, describeError, parseHostDetails, remoteSpeed } from "./speed-remote.ts";
+import { errorMessage } from "@fabric/contract/wire";
+import { benchmarkLinks, parseHostDetails, remoteSpeed } from "./speed-remote.ts";
 import type { SpeedPeer } from "./speed-remote.ts";
 import { UsageError } from "./usage.ts";
 
@@ -59,7 +60,7 @@ async function speedRecord(home: string | undefined, sizeMiB: number, command: s
       peers.push({ view, target, cwd, ...sampled });
     } catch (error) {
       signal.throwIfAborted();
-      skip(id, name, "provider availability", describeError(error));
+      skip(id, name, "provider availability", errorMessage(error));
     }
   }
   const [first, ...rest] = providers;

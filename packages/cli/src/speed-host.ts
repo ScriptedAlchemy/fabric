@@ -11,6 +11,7 @@ import { parseVmStat, readHostAvailableMemoryMiB } from "@fabric/provider/host-m
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { DiskBackingError, requireDisk } from "@fabric/guest/disk-backing";
 import { detectRdma } from "@fabric/guest/rdma";
+import { errorMessage } from "@fabric/contract/wire";
 import { nativeAssetBase } from "./build-dir.ts";
 
 const exec = promisify(execFile);
@@ -54,7 +55,7 @@ export function resourceRefusal({ availableMiB, freeMiB }: Pick<SpeedHost, "avai
 
 // A host can cross its floor part-way through a run. The phase it then refuses was skipped for a stated reason; it did not fail.
 export function unmeasured(error: unknown): { status: "skipped" | "failed"; reason: string } {
-  const reason = error instanceof Error ? error.message : String(error);
+  const reason = errorMessage(error);
   return { status: /^Needs (20|50) GiB /.test(reason) ? "skipped" : "failed", reason };
 }
 

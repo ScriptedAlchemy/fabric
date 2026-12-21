@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { hostLinks, tcpRoundTrip } from "@fabric/contract/transports";
 import type { RoceProbe } from "@fabric/contract/membership";
 import type { LinkInterface, TransportProbe } from "@fabric/contract/transports";
+import { errorMessage } from "@fabric/contract/wire";
 import { resolveNative } from "./native.ts";
 
 const execute = promisify(execFile);
@@ -15,7 +16,7 @@ export async function detectRdma(base: URL, signal?: AbortSignal): Promise<{ hel
   if (process.platform !== "linux" || process.arch !== "arm64") return { reason: "This platform has no RoCEv2 helper" };
   const found = await resolveNative("fabric-rdma", { base, signal }).catch(error => {
     signal?.throwIfAborted();
-    return { path: undefined, reason: `The RoCEv2 helper could not be loaded. ${error instanceof Error ? error.message : String(error)}` };
+    return { path: undefined, reason: `The RoCEv2 helper could not be loaded. ${errorMessage(error)}` };
   });
   if (found.path === undefined) return { reason: found.reason };
   try {

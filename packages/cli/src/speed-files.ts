@@ -20,6 +20,10 @@ export const pageWork = [
   { size: 2 * bytesPerMiB, requesters: 1 }, { size: 2 * bytesPerMiB, requesters: 4 },
 ] as const;
 
+export function pageReads(bytes: number, size: number, requesters: number) {
+  return Math.min(256, Math.max(4, Math.ceil(bytes / size / requesters)));
+}
+
 const speedFileMiB = (sizeMiB: number) => Math.max(sizeMiB, 2);
 
 export function speedPageReadOffset(sizeMiB: number, requestSize: number, index: number) {
@@ -92,7 +96,7 @@ export async function useSpeedFiles(target: ProviderAddress, name: string, sizeM
     if (!first) throw new Error("No filesystem benchmark lane");
     const samples = [];
     for (const { size, requesters } of pageWork) {
-      const reads = Math.min(256, Math.max(4, Math.ceil(bytes / size / requesters)));
+      const reads = pageReads(bytes, size, requesters);
       const from = performance.now();
       await Promise.all(lanes.slice(0, requesters).map(async lane => {
         for (let i = 0; i < reads; i++) await lane.read(speedPageReadOffset(sizeMiB, size, i), size);

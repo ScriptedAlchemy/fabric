@@ -53,8 +53,12 @@ export interface ApplicationContract<
   accepts(live: unknown): boolean;
 }
 
+function tracked(set: WeakSet<object>, value: unknown): boolean {
+  return typeof value === "object" && value !== null && set.has(value);
+}
+
 export function isApplicationContract(value: unknown): value is ApplicationContract {
-  return typeof value === "object" && value !== null && contracts.has(value);
+  return tracked(contracts, value);
 }
 
 function invalid(code: SchemaFailure | "invalid-contract" | "unsupported-schema", message: string): never {
@@ -99,7 +103,7 @@ function createSchema<T>(
 }
 
 function isSchema(value: unknown): value is Schema<unknown> {
-  return typeof value === "object" && value !== null && schemas.has(value);
+  return tracked(schemas, value);
 }
 
 function requireSchema(value: unknown, label: string): Schema<unknown> {
@@ -196,7 +200,7 @@ export function struct<const Fields>(
 }
 
 function isVerb(value: unknown): value is Verb {
-  return typeof value === "object" && value !== null && verbs.has(value);
+  return tracked(verbs, value);
 }
 
 export function applicationVerb(contract: ApplicationContract, name: string): Verb | undefined {

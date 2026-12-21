@@ -4,7 +4,7 @@ import { chmod, copyFile, mkdir, mkdtemp, open, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { maxJobInputs, parseJobInputName, parseJobInputs } from "@fabric/contract";
 import type { JobInput, JobInputName } from "@fabric/contract";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { removeTree } from "./environment-store.ts";
 import { withdrawalConfirmed } from "./share.ts";
 import { stagingDirectory } from "./staging.ts";
@@ -48,7 +48,7 @@ export async function checkInputs(requested: readonly RequestedInput[]) {
   for (const { path } of requested) {
     const info = await stat(path).catch(error => {
       if (field(error, "code") === "ENOENT" || field(error, "code") === "ENOTDIR") throw new UsageError(`--input found no file at ${path}.`);
-      throw new UsageError(`--input cannot read ${path}. ${error instanceof Error ? error.message : String(error)}`);
+      throw new UsageError(`--input cannot read ${path}. ${errorMessage(error)}`);
     });
     if (!info.isFile()) {
       throw new UsageError(`--input needs a file and ${path} is not one. Share a directory with fabric share --snapshot and mount it.`);

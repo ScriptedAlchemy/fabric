@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { membershipWire } from "@fabric/contract/membership";
 import { parseProviderUpdateState } from "@fabric/contract/update";
+import { errorMessage } from "@fabric/contract/wire";
 import { privateRead } from "./provider-identity.ts";
 
 /**
@@ -26,7 +27,7 @@ export async function unreadableSavedState(home: string): Promise<string | undef
     try { parse(await privateRead(path)); }
     catch (error) {
       if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") continue;
-      return `${path}: ${error instanceof Error ? error.message : String(error)}`;
+      return `${path}: ${errorMessage(error)}`;
     }
   }
   return undefined;

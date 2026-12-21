@@ -12,7 +12,7 @@ import type { JobContext } from "./jobs.ts";
 import type { Command } from "./local.ts";
 import { withdrawalConfirmed } from "./share.ts";
 import { gitBlobs, projectGitFiles } from "./git-workspace.ts";
-import { padding, tarEntry, zeros } from "./group-root.ts";
+import { padding, sameEntry, tarEntry, zeros } from "./group-root.ts";
 import { stagingDirectory } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
@@ -38,11 +38,6 @@ export interface ProjectCopy {
 
 const root = { uid: 0, gid: 0 };
 const noFollow = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-
-function sameEntry(before: BigIntStats, after: BigIntStats) {
-  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode && before.size === after.size &&
-    before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
-}
 
 function changed(path: string) {
   return new UsageError(`${path} changed while Fabric copied the project. Keep the project quiescent until the guest starts, or pass --live.`);

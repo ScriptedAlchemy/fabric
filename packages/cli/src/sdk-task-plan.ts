@@ -1,5 +1,6 @@
 import { decodeJsonText, guestPlatform, parseGuestPlatform } from "@fabric/contract";
 import type { GuestNetwork } from "@fabric/contract";
+import { isRecord } from "@fabric/contract/wire";
 
 export interface ProviderPlan {
   id: string;
@@ -47,11 +48,10 @@ function invalid(path: string, expected: string): never {
 }
 
 function record(value: unknown, path: string, required: readonly string[], optional: Fields = {}): Fields {
-  if (!value || typeof value !== "object" || Array.isArray(value)) invalid(path, "an object");
-  const fields = value as Fields;
-  for (const key of Object.keys(fields)) if (!required.includes(key) && !Object.hasOwn(optional, key)) invalid(`${path}.${key}`, "absent");
-  for (const key of required) if (!Object.hasOwn(fields, key)) invalid(`${path}.${key}`, "present");
-  return fields;
+  if (!isRecord(value)) invalid(path, "an object");
+  for (const key of Object.keys(value)) if (!required.includes(key) && !Object.hasOwn(optional, key)) invalid(`${path}.${key}`, "absent");
+  for (const key of required) if (!Object.hasOwn(value, key)) invalid(`${path}.${key}`, "present");
+  return value;
 }
 
 function text(value: unknown, path: string) {

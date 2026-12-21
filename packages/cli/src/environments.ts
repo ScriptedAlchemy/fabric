@@ -6,6 +6,7 @@ import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { mainModule } from "./build-dir.ts";
 import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, guestSession, interruptedSession, recoverSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
 import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
@@ -79,7 +80,7 @@ async function worker(path: string, id: string, signal: AbortSignal) {
     await serveEnvironment(path, id, AbortSignal.any([signal, orphan.signal]),
       stop => guestSession(fabricHome(), path, record, stop), () => notify("ready"));
   } catch (error) {
-    notify(error instanceof Error ? error.message : String(error));
+    notify(errorMessage(error));
     throw error;
   } finally {
     process.removeListener("disconnect", disconnected);

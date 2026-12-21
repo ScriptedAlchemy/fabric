@@ -10,6 +10,7 @@ import {
 import type { ProviderUpdateRequest, ProviderUpdateState } from "@fabric/contract/update";
 import { PeerSessions } from "@fabric/peer";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { discoverMembership } from "./enrollment.ts";
 import { duration, fleetUpdateUsage, UsageError } from "./usage.ts";
 
@@ -108,7 +109,7 @@ async function updateProvider(sessions: PeerSessions, target: ProviderAddress, n
       if (request.kind === "start") request = { kind: "status", id };
     } catch (error) {
       // The provider restarts during its update, which ends this session.
-      lastError = error instanceof Error ? error.message : String(error);
+      lastError = errorMessage(error);
       if (request.kind === "cancel" && state === undefined) return { name, phase: "unknown", why: lastError };
     }
     if (signal.aborted && request.kind !== "cancel") continue;

@@ -13,6 +13,7 @@ import type { LinkInterface } from "@fabric/contract/transports";
 import type { SpanJob } from "@fabric/contract/span";
 import { PeerSessions } from "@fabric/peer";
 import type { PeerSession } from "@fabric/peer";
+import { errorMessage } from "@fabric/contract/wire";
 import { untilAbort } from "./abort.ts";
 
 export type { PeerJobWriter } from "@fabric/contract/peer";
@@ -47,7 +48,6 @@ export type PeerJobResult =
   | { readonly lost: string; readonly admitted: boolean }
   | { readonly cancelled: true };
 
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 type ObserveJob = (event: JobEvent) => unknown;
 
@@ -104,13 +104,13 @@ export class PeerJobClient {
     try { body = encodePeerJobStart(start); }
     catch (error) {
       // Nothing was sent, so this is a refusal the caller can act on.
-      return { refused: { status: 413, name: "TooLarge", message: message(error), host: target.id } };
+      return { refused: { status: 413, name: "TooLarge", message: errorMessage(error), host: target.id } };
     }
     let session: PeerSession;
     try { session = await this.sessions.connect(target, signal); }
     catch (error) {
       signal.throwIfAborted();
-      return { lost: `Provider ${target.id} is unreachable: ${message(error)}`, admitted: false };
+      return { lost: `Provider ${target.id} is unreachable: ${errorMessage(error)}`, admitted: false };
     }
     let streams = this.#streams.get(session);
     if (!streams) this.#streams.set(session, streams = new Map());
@@ -179,7 +179,7 @@ export class PeerJobClient {
         // A job admitted after this call was abandoned still belongs to this stream until cancelled.
         await stopBeforeAdmission();
         if (signal.aborted) throw signal.reason;
-        return { lost: `The submission got no answer: ${message(error)}`, admitted: false };
+        return { lost: `The submission got no answer: ${errorMessage(error)}`, admitted: false };
       }
       const parsed = parsePeerJobReply(reply);
       if (!parsed.ok) {
@@ -205,7 +205,7 @@ export class PeerJobClient {
         if (signal.aborted) return { cancelled: true };
         // The result is abandoned, so the provider stops the job rather than run it for nobody.
         stopJob();
-        return { lost: message(error), admitted: true };
+        return { lost: errorMessage(error), admitted: true };
       }
     } finally {
       closeInput();
@@ -238,12 +238,12 @@ export class PeerJobClient {
     try { result = await this.submit(target, { kind: "guest", id, grant, job, mountGrants: grants,
       ...(onStdin && { stdin: true }), ...(span && { span }) }, { signal, onAdmitted: admitted, onEvent: observe, ...(onStdin && { onStdin }), settle: !!span }); }
     catch (error) {
-      return { status: "unknown", provider, reason: `Submitter (${phase}): ${message(error)}` };
+      return { status: "unknown", provider, reason: `Submitter (${phase}): ${errorMessage(error)}` };
     }
     if ("refused" in result) {
       return { status: "refused", reason: { kind: "no-fit", providers: [{ name: result.refused.host, state: "ready", why: result.refused.message }] } };
     }
-    if ("cancelled" in result) return { status: "lost", provider, reason: `Submitter cancelled (${phase}): ${message(signal.reason)}` };
+    if ("cancelled" in result) return { status: "lost", provider, reason: `Submitter cancelled (${phase}): ${errorMessage(signal.reason)}` };
     if ("lost" in result) return { status: result.admitted ? "lost" : "unknown", provider, reason: `Peer stream (${phase}): ${result.lost}` };
     const { outcome } = result;
     if (outcome.status === "lost" && outcome.provider === provider) return { ...outcome, reason: `Provider reported failure (${phase}): ${outcome.reason}` };

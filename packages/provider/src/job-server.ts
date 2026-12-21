@@ -7,6 +7,7 @@ import { TLSSocket } from "node:tls";
 import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
+import { membershipResponse } from "./membership-service.ts";
 import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
@@ -414,11 +415,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   }
 
   const freeMemoryMiB = () => closing ? 0 : Math.min(freeGuestBudgetMiB(), liveMemory().headroomMiB);
-  function reply(response: ServerResponse, status: number, body: unknown) {
-    response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-    response.end(JSON.stringify(body));
-  }
-
   function admit(id: JobId, scope: JobScope, member: ProviderId,
     requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
     cpuLimit = maxJobCpus, sizedRoot = false) {
@@ -784,10 +780,10 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     if (response.headersSent) { response.end(); return; }
     const refused = refusal(error);
     if (refused.expected && request.url?.startsWith("/v1/guest-roots/")) {
-      reply(response, refused.status, { status: "refused", reason: { kind: "no-fit", providers: [
+      membershipResponse(response, refused.status, { status: "refused", reason: { kind: "no-fit", providers: [
         { name: hostName, state: "ready", why: refused.error.message },
       ] } });
-    } else reply(response, refused.status, { error: refused.error });
+    } else membershipResponse(response, refused.status, { error: refused.error });
   });
   // Node's default five-minute body timeout can cut a root upload short
   // while the admitted builder still has time left.

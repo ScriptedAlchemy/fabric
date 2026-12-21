@@ -5,13 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FleetAdmission, FleetFit } from "@fabric/client/provider-pool";
 import { privateDirectory } from "@fabric/provider/provider-identity";
-import { ownerGone, processStart } from "./jobs.ts";
+import { isSqliteBusy, ownerGone, processStart } from "./jobs.ts";
 
 const waitingLeaseMs = 5_000;
-
-function busy(error: unknown) {
-  return error instanceof Error && "errcode" in error && (Number(error.errcode) & 0xff) === 5;
-}
 
 export async function fleetAdmission(home: string, project: string): Promise<FleetAdmission & AsyncDisposable> {
   await privateDirectory(home);
@@ -34,7 +30,7 @@ export async function fleetAdmission(home: string, project: string): Promise<Fle
         throw error;
       }
     } catch (error) {
-      if (!busy(error)) throw error;
+      if (!isSqliteBusy(error)) throw error;
     }
   }
 
@@ -117,7 +113,7 @@ export async function fleetAdmission(home: string, project: string): Promise<Fle
           },
         };
       } catch (error) {
-        if (!busy(error)) throw error;
+        if (!isSqliteBusy(error)) throw error;
       }
     },
     async [Symbol.asyncDispose]() {

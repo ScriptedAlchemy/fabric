@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, globSync, lstatSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { root as checkoutRoot } from "./package-scope.mjs";
 
-export const checkoutRoot = fileURLToPath(new URL("../", import.meta.url));
+export { checkoutRoot };
 export const configuredFederationDirectory = (await buildEnvironment(checkoutRoot)).UNKERNEL_BUILD_DIR;
 export const federationDirectory = resolve(checkoutRoot, configuredFederationDirectory ?? "dist");
 export const federationStamp = ".fabric-inputs";
