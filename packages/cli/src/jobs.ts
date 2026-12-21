@@ -19,6 +19,7 @@ import type { verifyVitest } from "./vitest-report.ts";
 import { UsageError } from "./usage.ts";
 
 const logLimit = 1024 * 1024;
+const historyTimeoutMs = 5000;
 const week = 7 * 86400_000;
 
 /** fabric submit sets this in the child it forks. The child's first tracked job acknowledges it over IPC. */
@@ -169,12 +170,12 @@ export async function readHistory(home: string) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
   }
-  return jobReader(new DatabaseSync(file, { timeout: 5000, readOnly: true }));
+  return jobReader(new DatabaseSync(file, { timeout: historyTimeoutMs, readOnly: true }));
 }
 
 export async function history(home = fabricHome()) {
   await privateDirectory(home);
-  const db = new DatabaseSync(join(home, "jobs.sqlite"), { timeout: 5000 });
+  const db = new DatabaseSync(join(home, "jobs.sqlite"), { timeout: historyTimeoutMs });
   try {
     db.exec("PRAGMA secure_delete = ON");
     db.exec(`CREATE TABLE IF NOT EXISTS jobs (
@@ -241,14 +242,27 @@ export async function history(home = fabricHome()) {
       let executionFailed = false;
       let historyFailure: Error | undefined;
       const published = () => job.verification?.status === "verified" && job.verification.artifacts;
-      const buffer = Buffer.allocUnsafe(64 * 1024);
+      let buffer = Buffer.allocUnsafe(64 * 1024);
       function flush() {
         if (pending) append.run(buffer.subarray(0, pending), job.id);
         pending = 0;
       }
-      const timer = setInterval(() => {
+      // While another job owns the write lock, keep the bytes for the next tick.
+      // Clipping and final settlement still require a successful write.
+      function flushIfAvailable() {
+        if (!pending) return;
+        db.exec("PRAGMA busy_timeout = 0");
         try {
           flush();
+        } catch (error) {
+          if (!(error instanceof Error && "errcode" in error && (Number(error.errcode) & 255) === 5 /* SQLITE_BUSY */)) throw error;
+        } finally {
+          db.exec(`PRAGMA busy_timeout = ${historyTimeoutMs}`);
+        }
+      }
+      const timer = setInterval(() => {
+        try {
+          flushIfAvailable();
           if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
         } catch (error) {
           if (!signal.aborted) {
@@ -266,7 +280,15 @@ export async function history(home = fabricHome()) {
           exited(code) { exitCode = code; },
           output(bytes) {
             const take = Math.min(remaining, bytes.length);
-            if (pending + take > buffer.length) flush();
+            if (pending + take > buffer.length) {
+              flushIfAvailable();
+              if (pending) {
+                // Only a contended writer needs room for the entire retained prefix.
+                const larger = Buffer.allocUnsafe(logLimit);
+                buffer.copy(larger, 0, 0, pending);
+                buffer = larger;
+              }
+            }
             if (take && (take >= buffer.length || remaining === logLimit)) append.run(bytes.subarray(0, take), job.id);
             else if (take) {
               buffer.set(bytes.subarray(0, take), pending);

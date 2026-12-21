@@ -329,6 +329,41 @@ test("a failed cancellation poll leaves a running job unknown in history and its
   assert.deepEqual(settled, { type: "settled", id: job.id, state: "unknown", clipped: { stdout: false, stderr: false } });
 });
 
+test("a busy periodic log write preserves buffered output and still checks for cancellation", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-busy-log-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  using writer = new DatabaseSync(join(home, "jobs.sqlite"));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const block = Buffer.alloc(64 * 1024, 0xff);
+  for (const cancel of [false, true]) {
+    await store.track(spec, t.signal, async job => {
+      job.update({ state: "running" });
+      job.output(Buffer.from("first"));
+      job.output(Buffer.from(" buffered"));
+      if (cancel) store.cancel(job.id);
+      writer.exec("BEGIN IMMEDIATE");
+      try {
+        t.mock.timers.tick(200);
+        assert.equal(job.signal.aborted, cancel);
+        if (!cancel) job.output(block);
+        assert.equal(store.logs(job.id).toString(), "first");
+      } finally {
+        writer.exec("ROLLBACK");
+      }
+      if (cancel) return 1;
+      job.output(Buffer.from(" last"));
+      t.mock.timers.tick(200);
+      assert.deepEqual(store.logs(job.id), Buffer.concat([Buffer.from("first buffered"), block, Buffer.from(" last")]));
+      job.exited(0);
+      return 0;
+    });
+    const job = store.newest()!;
+    assert.equal(job.state, cancel ? "cancelled" : "succeeded");
+    if (cancel) assert.equal(store.logs(job.id).toString(), "first buffered");
+  }
+});
+
 test("a failed log flush fails the job even if the guest returns a confirmed zero", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-flush-"));
   t.after(() => rm(home, { recursive: true, force: true }));
