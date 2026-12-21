@@ -6,7 +6,6 @@ import type { GuestReceipt, ProviderId } from "@fabric/contract";
 import { jobInputWindowBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { untilAbort } from "./abort.ts";
-import { guestReceiptMismatch } from "./peer-jobs.ts";
 
 export interface SpanProvider {
   id: ProviderId;
@@ -698,8 +697,7 @@ export function startSpan(options: SpanOptions): Span {
       });
       member.ended = true;
       if ("receipt" in result) member.receipt = result.receipt;
-      if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown" ||
-        result.error.includes(guestReceiptMismatch));
+      if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown");
       else {
         try { member.frames.finish(); }
         catch (error) { return fail(member, message(error)); }
