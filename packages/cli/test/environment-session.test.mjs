@@ -147,7 +147,9 @@ test("a command losing its provider reports an unknown outcome and stop joins th
     await closing.promise;
     await command;
     assert.equal(active(path), true);
-    await assert.rejects(recoverSession(root, path, record), /still active/);
+    for (const action of ["start", "stop"]) {
+      await assert.rejects(recoverSession(root, path, record, action), /still active/);
+    }
     await assert.rejects(requestEnvironment(path, record.id, "ready", t.signal), /stopping/);
     const stop = stopSession(root, path, record, t.signal);
     await assert.rejects(requestEnvironment(path, record.id, "exec", t.signal, ["late"]), /stopping/);
@@ -225,20 +227,66 @@ test("recovery retains the owner until the provider confirms withdrawal and leav
   provider.listen(join(home, "control.sock"));
   await once(provider, "listening");
   await writeFile(owner, "another-session", { mode: 0o600 });
-  await assert.rejects(recoverSession(home, path, record), /Invalid environment session owner/);
+  for (const action of ["start", "stop"]) {
+    await assert.rejects(recoverSession(home, path, record, action), /Invalid environment session owner/);
+  }
   assert.equal(requests.length, 0);
   await writeFile(owner, record.id);
-  await assert.rejects(recoverSession(home, path, record), /retry fabric env stop work/);
+  await assert.rejects(recoverSession(home, path, record, "stop"), /retry fabric env stop work/);
   assert.equal(await interruptedSession(path, record), true);
   status = 200;
-  await recoverSession(home, path, record);
+  assert.equal(await recoverSession(home, path, record, "stop"), true);
   assert.equal(await interruptedSession(path, record), false);
   await assert.rejects(stat(socket), { code: "ENOENT" });
-  await recoverSession(home, path, record);
+  assert.equal(await recoverSession(home, path, record, "start"), false);
   assert.deepEqual(requests, Array(2).fill(["DELETE", "/exports/env-" + record.id]));
-  await writeFile(socket, "unrelated");
-  await assert.rejects(recoverSession(home, path, record), /occupied/);
-  assert.equal(await readFile(socket, "utf8"), "unrelated");
+  for (const action of ["start", "stop"]) {
+    await writeFile(socket, "unrelated");
+    await assert.rejects(recoverSession(home, path, record, action), /occupied/);
+    assert.equal(await readFile(socket, "utf8"), "unrelated");
+    await rm(socket);
+  }
+});
+
+test("startup refuses an interrupted session without a publication ID while stop still releases it", {
+  skip: unixSocketUnavailable,
+}, async t => {
+  const home = await mkdtemp("/tmp/fabric-env-publication-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const path = entryPath(home, "work");
+  const record = await createEntry(path, "environment", {}, t.signal);
+  const owner = join(path, "owner");
+  const requests = [];
+  await using provider = createServer((req, res) => {
+    requests.push([req.method, req.url, req.headers["fabric-publication-id"]]);
+    res.writeHead(200).end(JSON.stringify({ removed: true }));
+  });
+  provider.listen(join(home, "control.sock"));
+  await once(provider, "listening");
+
+  // An owner that never recorded a publication cannot prove which export to withdraw.
+  await writeFile(owner, record.id, { mode: 0o600 });
+  await assert.rejects(recoverSession(home, path, record, "start"), /without a publication ID.*fabric env stop work/);
+  assert.equal(requests.length, 0);
+  assert.equal(await interruptedSession(path, record), true);
+  assert.equal(await readFile(owner, "utf8"), record.id);
+
+  // Stop is the safe way out: it withdraws by name, releases the owner and is not refused.
+  await stopSession(home, path, record, t.signal);
+  assert.deepEqual(requests, [["DELETE", "/exports/env-" + record.id, undefined]]);
+  assert.equal(await interruptedSession(path, record), false);
+
+  // A recorded publication ID lets startup withdraw exactly that publication and carry on.
+  const publicationId = randomUUID();
+  await writeFile(owner, JSON.stringify({ id: record.id, publicationId }), { mode: 0o600 });
+  assert.equal(await recoverSession(home, path, record, "start"), true);
+  assert.deepEqual(requests.at(-1), ["DELETE", "/exports/env-" + record.id, publicationId]);
+  assert.equal(requests.length, 2);
+  assert.equal(await interruptedSession(path, record), false);
+
+  // With no owner left there is nothing to withdraw for either action.
+  for (const action of ["start", "stop"]) assert.equal(await recoverSession(home, path, record, action), false);
+  assert.equal(requests.length, 2);
 });
 
 test("startup rejects a replaced workspace before contacting a provider", async t => {
