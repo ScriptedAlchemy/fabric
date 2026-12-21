@@ -27,18 +27,7 @@ const licenses = [...notices].map(([name, dir]) => {
   if (!dir) throw new Error("Missing module source for " + name);
   return name + "\n" + readFileSync(join(dir, "LICENSE"), "utf8");
 });
-licenses.unshift(`These notices cover every @fabric/native-* package. Each package ships only
+licenses.unshift(`These Go notices cover every @fabric/native-* package. Each package ships only
 the parts built for its platform.
-
-Linux 7.3.10 and Debian busybox-static 1:1.37.0-6+b9 (GPL-2.0)
-See LICENSE-GPL-2.0.txt for the license. A package with a guest image includes
-the recipe, configuration, patches and agent sources in source/vm-image.
-https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.10.tar.xz
-https://snapshot.debian.org/package/busybox/1%3A1.37.0-6/
-
-BusyBox includes the GNU C Library (LGPL-2.1-or-later)
-Copyright Free Software Foundation, Inc.
-https://snapshot.debian.org/package/glibc/
-See source/vm-image/LGPL-2.1.txt for the license.
 `);
 writeFileSync(join(output, "NOTICES.txt"), licenses.join("\n"));

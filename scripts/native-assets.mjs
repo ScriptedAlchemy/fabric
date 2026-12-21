@@ -12,6 +12,24 @@ const imageShape = {
 };
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
+function guestNotice(image, variant) {
+  const linux = image.inputs?.find(input => input.name === "linux");
+  const busybox = image.packages?.["busybox-static"];
+  if (!linux?.version || !linux.url || !busybox) throw new Error(`Missing ${variant} image metadata for the Linux and BusyBox notice`);
+  const sourceVersion = busybox.replace(/\+b\d+$/, "");
+  return `Linux ${linux.version} and Debian busybox-static ${busybox} (GPL-2.0)
+See LICENSE-GPL-2.0.txt for the license. The recipe, configuration, patches
+and agent sources are in source/vm-image.
+${linux.url}
+https://snapshot.debian.org/package/busybox/${encodeURIComponent(sourceVersion)}/
+
+BusyBox includes the GNU C Library (LGPL-2.1-or-later)
+Copyright Free Software Foundation, Inc.
+https://snapshot.debian.org/package/glibc/
+See source/vm-image/LGPL-2.1.txt for the license.
+`;
+}
+
 export function stageNativePackage(stage, key, { buildDir, assets, sourceRoot = root }) {
   const platform = nativePlatforms[key];
   if (!platform) throw new TypeError(`Unknown native platform ${key}`);
@@ -46,6 +64,7 @@ export function stageNativePackage(stage, key, { buildDir, assets, sourceRoot = 
     files.push("native");
   }
 
+  const guestNotices = new Set();
   if (assets && platform.images.length) {
     // The kernel and BusyBox are GPL-2.0: their recipe, configuration, patches and agent sources travel with them.
     const recipe = join(sourceRoot, "native/vm-image");
@@ -62,6 +81,7 @@ export function stageNativePackage(stage, key, { buildDir, assets, sourceRoot = 
           image.kernel !== shape.kernel || image.initramfs !== "initramfs.cpio.gz") {
         throw new Error(`Expected a production ${variant} guest image`);
       }
+      guestNotices.add(guestNotice(image, variant));
       const output = join(stage, "native-vm", variant);
       mkdirSync(output, { recursive: true });
       for (const name of [image.kernel, image.initramfs]) {
@@ -77,7 +97,7 @@ export function stageNativePackage(stage, key, { buildDir, assets, sourceRoot = 
   if (assets) {
     const notices = join(assets, "NOTICES.txt");
     if (!existsSync(notices)) throw new Error("The native assets have no NOTICES.txt. Build it with scripts/build-mac-helper.mjs");
-    copyFileSync(notices, join(stage, "NOTICES.txt"));
+    writeFileSync(join(stage, "NOTICES.txt"), [...guestNotices, readFileSync(notices, "utf8")].join("\n"));
     files.push("NOTICES.txt");
   }
   return {
