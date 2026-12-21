@@ -8,7 +8,7 @@ const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8"
 const repository = "ScriptedAlchemy/fabric";
 
 test("global and project installs use the same full portable preview URL with scripts disabled", () => {
-  const url = `https://pkg.pr.new/${repository}/@fabric/cli@1b7e5cf2c27a5f4cd385329b937b2841bd7f86fa`;
+  const url = `https://pkg.pr.new/${repository}/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12`;
   const global = `npm install -g --ignore-scripts "${url}"`;
   const local = `npm install --ignore-scripts "${url}"`;
   for (const [file, expected] of Object.entries({
@@ -19,6 +19,19 @@ test("global and project installs use the same full portable preview URL with sc
     const commands = read(file).split("\n").filter(line => line.startsWith("npm install ") && line.includes("@fabric/cli"));
     assert.deepEqual(commands, expected, file);
   }
+});
+
+test("the install guides describe the pinned preview as full and do not put receipts on stderr", () => {
+  const pin = /@fabric\/cli@([0-9a-f]{40})\b/;
+  const pins = new Set(["README.md", "docs/setup.md", "docs/reference.md"].map(file => read(file).match(pin)?.[1]));
+  assert.equal(pins.size, 1, [...pins].join(" "));
+  for (const file of ["README.md", "docs/setup.md", "docs/reference.md"]) {
+    assert.doesNotMatch(read(file), /pinned (commit|preview) predates|pinned portable|portable example/i, file);
+  }
+  for (const file of ["README.md", "docs/setup.md", "docs/reference.md", "docs/operators/providers.md"]) {
+    assert.doesNotMatch(read(file), /receipts? (is |are )?(printed |written |sent )?(on|to) stderr/i, file);
+  }
+  assert.match(read("docs/operators/providers.md"), /receipt from `fabric inspect JOB --json`/);
 });
 
 test("managed setup selects the platform without a build flag or a wildcard install", () => {

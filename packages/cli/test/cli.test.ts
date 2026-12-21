@@ -273,6 +273,7 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--"], /Pass a Linux command after --/],
     [["run", "--preset", "invalid", "--", "uname"], /Unknown preset/],
     [["run", "--report-fd", "1", "--", "uname"], /descriptor of 3 or higher/],
+    [["run", "--json", "--", "uname"], /Use --json with --dry-run\. Run output goes to stdout, reports to stderr and the receipt to --report-fd\./],
     [["run", "--deadline", "5s", "--", "uname"], /--deadline applies only to --preset fleet/],
     [["run", "--cpus", "0", "--", "uname"], /--cpus needs a whole number of at least 1/],
     [["run", "--memory-mib", "32", "--", "uname"], /--memory-mib needs a whole number of at least 64/],
