@@ -3,7 +3,6 @@
 
 #include <arpa/inet.h>
 #include <endian.h>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kvm.h>
@@ -30,15 +29,11 @@ struct header { uint32_t op, page; };
 struct frame {
     struct header header;
     size_t offset;
-    bool prepared;
     struct frame *next;
 };
 
 struct fabric_coherence {
-    uint8_t *guest, *alias, *location, *backed, *zero, *tx_buffer, *rx_buffer;
-    void *lz4;
-    int (*compress)(const char *, char *, int, int);
-    int (*decompress)(const char *, char *, int, int);
+    uint8_t *guest, *alias, *location, *backed, *zero;
     size_t page, pages, bytes, primary_bytes, max_backed, backed_pages;
     uint64_t gpa;
     uint32_t slot;
@@ -47,7 +42,7 @@ struct fabric_coherence {
     struct header incoming;
     size_t received;
     struct frame *head, *tail;
-    bool local_quiet, peer_quiet, local_done, peer_done, registered, primary, read_sharing, compression;
+    bool local_quiet, peer_quiet, local_done, peer_done, registered, primary, read_sharing;
     struct fabric_coherence_stats stats;
 };
 
@@ -116,26 +111,17 @@ static bool transient(void)
 static int send_frame(struct fabric_coherence *c)
 {
     struct frame *f = c->head;
-    uint32_t packed = ntohl(f->header.op), op = packed & 255, page = ntohl(f->header.page);
+    uint32_t op = ntohl(f->header.op), page = ntohl(f->header.page);
     bool data = op == DATA || op == READ_DATA;
-    const uint8_t *source = data && c->backed[page] ? payload(c, page) : c->zero;
-    if (!f->prepared && data && c->compression) {
-        int length = c->compress((const char *)source, (char *)c->tx_buffer,
-                                 (int)c->page, (int)c->page - 1);
-        packed |= (uint32_t)length << 8;
-        f->header.op = htonl(packed);
-        f->prepared = true;
-    }
-    size_t encoded = packed >> 8;
-    size_t size = sizeof(f->header), bytes = data ? (encoded ? encoded : c->page) : 0;
+    size_t size = sizeof(f->header), bytes = data ? c->page : 0;
     struct iovec iov[2];
     size_t count = 0;
     if (f->offset < size)
         iov[count++] = (struct iovec){(uint8_t *)&f->header + f->offset, size - f->offset};
     if (data) {
+        const uint8_t *source = c->backed[page] ? payload(c, page) : c->zero;
         size_t offset = f->offset > size ? f->offset - size : 0;
-        const uint8_t *buffer = encoded ? c->tx_buffer : source;
-        iov[count++] = (struct iovec){(void *)(buffer + offset), bytes - offset};
+        iov[count++] = (struct iovec){(void *)(source + offset), bytes - offset};
     }
     struct msghdr msg = {.msg_iov = iov, .msg_iovlen = count};
     ssize_t n = sendmsg(c->stream, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
@@ -145,11 +131,7 @@ static int send_frame(struct fabric_coherence *c)
     if (!n)
         return fail(EPIPE);
     if (f->offset == size + bytes) {
-        if (data) {
-            ++c->stats.pages_sent;
-            c->stats.payload_sent += bytes;
-            c->stats.compressed_pages += encoded != 0;
-        }
+        c->stats.pages_sent += data;
         /* The receiver can only send this page back after it gets the frame.
          * This thread drops the inaccessible old copy before processing that reply. */
         if ((op == DATA || op == GRANT) && discard_backing(c, page))
@@ -216,8 +198,7 @@ static int handle_fault(struct fabric_coherence *c)
 static int receive_frame(struct fabric_coherence *c)
 {
     const size_t hsize = sizeof(c->incoming);
-    uint32_t packed = ntohl(c->incoming.op), page = ntohl(c->incoming.page);
-    size_t encoded = packed >> 8;
+    uint32_t page = ntohl(c->incoming.page);
     uint8_t *p;
     size_t len;
     if (c->received < hsize) {
@@ -226,8 +207,8 @@ static int receive_frame(struct fabric_coherence *c)
     } else {
         if (reserve_backing(c, page))
             return -1;
-        p = (encoded ? c->rx_buffer : payload(c, page)) + (c->received - hsize);
-        len = hsize + (encoded ? encoded : c->page) - c->received;
+        p = payload(c, page) + (c->received - hsize);
+        len = hsize + c->page - c->received;
     }
     ssize_t n = recv(c->stream, p, len, MSG_DONTWAIT);
     if (n < 0)
@@ -237,11 +218,7 @@ static int receive_frame(struct fabric_coherence *c)
     c->received += (size_t)n;
     if (c->received < hsize)
         return 0;
-    packed = ntohl(c->incoming.op);
-    uint32_t op = packed & 255;
-    encoded = packed >> 8;
-    if (encoded && (!c->compression || encoded >= c->page || (op != DATA && op != READ_DATA)))
-        return fail(EPROTO);
+    uint32_t op = ntohl(c->incoming.op);
     page = ntohl(c->incoming.page);
     if (op == QUIET) {
         if (page != 0 || c->peer_quiet)
@@ -293,11 +270,8 @@ static int receive_frame(struct fabric_coherence *c)
         bool reader = op == READ_DATA;
         if (c->location[page] != (reader ? WANT_READ : WANT_WRITE))
             return fail(EPROTO);
-        if (c->received < hsize + (encoded ? encoded : c->page))
+        if (c->received < hsize + c->page)
             return 0;
-        if (encoded && c->decompress((char *)c->rx_buffer, (char *)payload(c, page),
-                                     (int)encoded, (int)c->page) != (int)c->page)
-            return fail(EPROTO);
         c->location[page] = reader ? SHARED : OWNED;
         ++c->stats.pages_received;
         if (!c->local_quiet && resume_page(c, page, reader))
@@ -356,25 +330,10 @@ static void *pager_loop(void *arg)
     return NULL;
 }
 
-static void open_codec(struct fabric_coherence *c)
-{
-    const char *enable = getenv("FABRIC_KVM_LZ4");
-    if (!enable || strcmp(enable, "1") || c->page >= (1U << 24))
-        return;
-    c->lz4 = dlopen("liblz4.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!c->lz4)
-        return;
-    c->compress = dlsym(c->lz4, "LZ4_compress_default");
-    c->decompress = dlsym(c->lz4, "LZ4_decompress_safe");
-    c->tx_buffer = malloc(c->page);
-    c->rx_buffer = malloc(c->page);
-    c->compression = c->compress && c->decompress && c->tx_buffer && c->rx_buffer;
-}
-
 static int hello(struct fabric_coherence *c, bool primary)
 {
-    uint64_t local[] = {htobe64(UINT64_C(0x4b564d44534d0005)), htobe64(c->gpa),
-        htobe64(c->bytes), htobe64(c->page), htobe64(primary), htobe64(c->read_sharing | (c->compression << 1)),
+    uint64_t local[] = {htobe64(UINT64_C(0x4b564d44534d0006)), htobe64(c->gpa),
+        htobe64(c->bytes), htobe64(c->page), htobe64(primary), htobe64(c->read_sharing),
         htobe64(c->primary_bytes)};
     uint64_t other[sizeof(local) / sizeof(local[0])];
     for (size_t off = 0; off < sizeof(local);) {
@@ -394,12 +353,9 @@ static int hello(struct fabric_coherence *c, bool primary)
         off += (size_t)n;
     }
     uint64_t options = be64toh(other[5]);
-    if (options > 3)
+    if (options > 1)
         return fail(EPROTO);
-    c->read_sharing = c->read_sharing && (options & 1);
-    c->compression = c->compression && (options & 2);
-    c->stats.compression = c->compression;
-    c->stats.read_sharing = c->read_sharing;
+    c->read_sharing = c->read_sharing && options;
     local[5] = other[5];
     local[4] = htobe64(!primary);
     return memcmp(local, other, sizeof(local)) ? fail(EPROTO) : 0;
@@ -436,9 +392,6 @@ static int cleanup(struct fabric_coherence *c)
     if (c->alias != MAP_FAILED) munmap(c->alias, c->bytes);
     if (c->stop >= 0) close(c->stop);
     if (c->stream >= 0) close(c->stream);
-    free(c->tx_buffer);
-    free(c->rx_buffer);
-    if (c->lz4) dlclose(c->lz4);
     free(c->location);
     free(c->backed);
     free(c->zero);
@@ -504,9 +457,7 @@ int fabric_coherence_open(struct fabric_coherence **out, int vm, uint32_t slot,
         .mode = UFFDIO_REGISTER_MODE_MISSING | UFFDIO_REGISTER_MODE_MINOR};
     if (ioctl(c->uffd, UFFDIO_API, &uapi))
         goto error;
-    const char *exclusive = getenv("FABRIC_KVM_EXCLUSIVE");
-    c->read_sharing = (!exclusive || strcmp(exclusive, "1"))
-                   && (uapi.features & UFFD_FEATURE_WP_HUGETLBFS_SHMEM);
+    c->read_sharing = uapi.features & UFFD_FEATURE_WP_HUGETLBFS_SHMEM;
     if (c->read_sharing)
         reg.mode |= UFFDIO_REGISTER_MODE_WP;
     if (ioctl(c->uffd, UFFDIO_REGISTER, &reg))
@@ -533,12 +484,10 @@ int fabric_coherence_open(struct fabric_coherence **out, int vm, uint32_t slot,
     if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region))
         goto error;
     c->registered = true;
-    open_codec(c);
     if (hello(c, primary))
         goto error;
-    fprintf(stderr, "KVM fabric RAM: %zu-byte pages, %s, %s payloads\n",
-            c->page, c->read_sharing ? "shared readers" : "exclusive ownership",
-            c->compression ? "adaptive LZ4" : "raw");
+    fprintf(stderr, "KVM fabric RAM: %zu-byte pages, %s\n",
+            c->page, c->read_sharing ? "shared readers" : "exclusive ownership");
     int e = pthread_create(&c->thread, NULL, pager_loop, c);
     if (e) {
         errno = e;

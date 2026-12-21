@@ -1,5 +1,5 @@
 CFLAGS ?= -O2 -g -Wall -Wextra -Werror
-LDLIBS += -pthread -lfdt -ldl
+LDLIBS += -pthread -lfdt
 
 .PHONY: all check clean
 all: fabric-coherent-worker coherent-guest-probe
@@ -18,7 +18,7 @@ check: board-test pager-test
 	./pager-test
 
 pager-test: pager-test.c coherence.c coherence.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -pthread -ldl -Wl,--wrap=ioctl,--wrap=madvise,--wrap=sendmsg
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< -o $@ -pthread -Wl,--wrap=ioctl,--wrap=madvise,--wrap=sendmsg
 
 clean:
 	$(RM) fabric-coherent-worker coherent-guest-probe board-test pager-test

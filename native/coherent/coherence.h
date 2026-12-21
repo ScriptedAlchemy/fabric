@@ -8,8 +8,7 @@
 struct fabric_coherence;
 struct fabric_coherence_stats {
     uint64_t faults, requests, pages_sent, pages_received, read_grants, upgrades;
-    uint64_t compressed_pages, payload_sent, discarded_pages, peak_backed_pages;
-    bool read_sharing, compression;
+    uint64_t discarded_pages, peak_backed_pages;
     size_t page_size;
 };
 

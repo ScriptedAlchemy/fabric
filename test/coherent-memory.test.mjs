@@ -16,7 +16,7 @@ test("coherent pager releases old backing and fences a worker after truncated ow
   const executable = join(directory, "pager-test");
   const build = spawnSync("cc", [
     "-O2", "-Wall", "-Wextra", "-Werror", source, "-o", executable,
-    "-pthread", "-ldl", "-Wl,--wrap=ioctl,--wrap=madvise,--wrap=sendmsg",
+    "-pthread", "-Wl,--wrap=ioctl,--wrap=madvise,--wrap=sendmsg",
   ], { encoding: "utf8", timeout: 30_000 });
   assert.ifError(build.error);
   assert.equal(build.status, 0, build.stderr);

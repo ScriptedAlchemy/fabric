@@ -272,7 +272,7 @@ static void deliver(struct fabric_coherence pair[2], size_t from, enum operation
 {
     struct fabric_coherence *sender = &pair[from], *receiver = &pair[!from];
     struct frame *frame = sender->head;
-    assert(frame && (ntohl(frame->header.op) & 255) == op);
+    assert(frame && ntohl(frame->header.op) == op);
     while (sender->head == frame)
         assert(send_frame(sender) == 0);
     do

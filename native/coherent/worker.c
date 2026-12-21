@@ -524,6 +524,6 @@ int main(int argc, char **argv) {
                     "discarded=%llu payloadBytes=%llu peakBackingBytes=%llu\n", argv[1], stats.page_size,
             (unsigned long long)stats.faults, (unsigned long long)stats.pages_sent,
             (unsigned long long)stats.pages_received, (unsigned long long)stats.discarded_pages,
-            (unsigned long long)stats.payload_sent, (unsigned long long)(stats.peak_backed_pages * stats.page_size));
+            (unsigned long long)(stats.pages_sent * stats.page_size), (unsigned long long)(stats.peak_backed_pages * stats.page_size));
     return stop_status;
 }
