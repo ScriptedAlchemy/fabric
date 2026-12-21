@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import type { SpanMemberReceipt, SpanProvider, SpanResult } from "@fabric/client/span";
 import { decodeJsonText } from "@fabric/contract";
+import { isRecord } from "@fabric/contract/wire";
 import type { Mount, NativeVmBackend, ProviderCapabilities, WasmBackend } from "@fabric/contract";
 import { membershipWire } from "@fabric/contract/membership";
 import { spanExitCode } from "@fabric/contract/span";
@@ -85,7 +86,7 @@ export function spanOutputPath(value: string) {
 
 export function parseSpanManifest(text: string): ReadonlyMap<string, string> {
   const value = membershipWire.document(new TextEncoder().encode(text));
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object of relative output paths and SHA-256 hashes.");
+  if (!isRecord(value)) throw new Error("Expected a JSON object of relative output paths and SHA-256 hashes.");
   const entries = Object.entries(value);
   const manifest = new Map<string, string>();
   for (const [path, digest] of entries) {
@@ -298,7 +299,7 @@ type SpanPlanOptions = Pick<SpanBenchOptionsBase,
 };
 
 function canonical(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) => item !== null && typeof item === "object" && !Array.isArray(item)
+  return JSON.stringify(value, (_key, item: unknown) => isRecord(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item);
 }
 

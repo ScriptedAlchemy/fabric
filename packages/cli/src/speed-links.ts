@@ -5,7 +5,7 @@ import type { EnrolledProviderPool } from "@fabric/client/provider-pool";
 import { parseExportName, parseGuestRoot } from "@fabric/contract";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { enrolledWorkspaces } from "./shell.ts";
-import { pageWork } from "./speed-files.ts";
+import { pageReads, pageWork } from "./speed-files.ts";
 import { resourceRefusal, unmeasured } from "./speed-host.ts";
 import { wholeStream } from "./speed-socket.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";
@@ -30,7 +30,7 @@ function streamData(value: unknown, bytes: number): Transfer {
 }
 
 function pageData(value: unknown, size: number, requesters: number, bytes: number): PageRun {
-  const reads = Math.min(256, Math.max(4, Math.ceil(bytes / size / requesters)));
+  const reads = pageReads(bytes, size, requesters);
   if (!isRecord(value) || !positive(value.ms) || value.size !== size || value.requesters !== requesters || value.reads !== reads) {
     throw new Error("Invalid page-fetch timing or request count");
   }

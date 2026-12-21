@@ -31,13 +31,8 @@ function customSection(bytes: Uint8Array | ArrayBuffer, wanted: string) {
  * available as bytes or a compiled module.
  */
 export function kernelCpuLimit(kernel: unknown) {
-  let section;
-  if (kernel instanceof WebAssembly.Module) {
-    const [found] = WebAssembly.Module.customSections(kernel, "unkernel.smp-cpus");
-    section = found && new Uint8Array(found);
-  } else if (kernel instanceof Uint8Array || kernel instanceof ArrayBuffer) {
-    section = customSection(kernel, "unkernel.smp-cpus");
-  } else return undefined;
+  if (!(kernel instanceof WebAssembly.Module || kernel instanceof Uint8Array || kernel instanceof ArrayBuffer)) return undefined;
+  const section = sectionOf(kernel, "unkernel.smp-cpus");
   if (!section) return stockSmpCpus;
   if (section.byteLength !== 4) throw new Error("Invalid SMP CPU limit in kernel bundle");
   return new DataView(section.buffer, section.byteOffset, 4).getUint32(0, true);

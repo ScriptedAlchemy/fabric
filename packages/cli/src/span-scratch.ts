@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { decodeJsonText, parseExportName } from "@fabric/contract";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { validPublicationId, withdrawExport } from "./share.ts";
 import { stagingDirectory, stagingPath } from "./staging.ts";
 import { UsageError } from "./usage.ts";
@@ -175,7 +175,7 @@ export async function cleanSpanScratch(home: string, dryRun: boolean, options: C
       if (!dryRun) await releaseSpanScratch(home, scratch, signal);
       actions.push({ path, action: dryRun ? "would remove" : "removed" });
     } catch (error) {
-      actions.push({ path, action: "skipped", reason: error instanceof Error ? error.message : String(error) });
+      actions.push({ path, action: "skipped", reason: errorMessage(error) });
     }
   }
   return actions;

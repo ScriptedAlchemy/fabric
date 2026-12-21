@@ -8,7 +8,7 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { decodeJsonText } from "@fabric/contract";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { privateWrite } from "@fabric/provider/provider-identity";
 import { validPublicationId, withdrawExport } from "./share.ts";
 import { discoverMembership } from "./enrollment.ts";
@@ -29,7 +29,6 @@ import { namedReadyProvider } from "./provider-names.ts";
 
 const maxCommandBytes = 1024 * 1024;
 const maxOutputBytes = 65536;
-const errText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function sessionOwner(path: string, record: EnvironmentRecord) {
   const file = join(path, "owner");
@@ -86,7 +85,7 @@ async function withdrawWorkspace(home: string, path: string, record: Environment
     }
     await unlink(file);
   } catch (error) {
-    throw new Error(`Could not finish session cleanup for ${record.name}. ${errText(error)} Check the provider at ${home} and retry fabric env stop ${record.name}.`, { cause: error });
+    throw new Error(`Could not finish session cleanup for ${record.name}. ${errorMessage(error)} Check the provider at ${home} and retry fabric env stop ${record.name}.`, { cause: error });
   }
 }
 
@@ -168,7 +167,7 @@ export async function guestSession(home: string, path: string, record: Environme
     const session = { id: record.id, publicationId: randomUUID(), providers: chosen.map(view => view.capabilities.name) };
     await privateWrite(owner, JSON.stringify(session), true);
     const publication = await projectExport(home, { directory: workspace, providers, name, publicationId: session.publicationId, signal }).catch(error => {
-      throw new Error(`Could not publish the workspace for ${record.name}. ${errText(error)} Run fabric env stop ${record.name} before retrying.`, { cause: error });
+      throw new Error(`Could not publish the workspace for ${record.name}. ${errorMessage(error)} Run fabric env stop ${record.name} before retrying.`, { cause: error });
     });
     resources.defer(() => withdrawWorkspace(home, path, record, () => publication[Symbol.asyncDispose]()));
     signal.throwIfAborted();
@@ -311,7 +310,7 @@ async function runShell(shell: EnvironmentShell, session: Session, record: Envir
           record.autoForward ? (guest, local) => shell.autoForward(guest, local) : undefined);
       } catch (error) {
         runSignal.throwIfAborted();
-        const message = errText(error);
+        const message = errorMessage(error);
         await stderr(Buffer.from(`fabric: ${message}\n`));
         return commandReceipt({ exitCode: null, signal: null, error: message, neverStarted: true, stdout: "", stderr: "",
           truncated: { stdout: false, stderr: false }, processes: [] }, session.provider);
@@ -430,11 +429,11 @@ export async function serveEnvironment(path: string, identity: string, signal: A
         await runRequest(req, res, session, stop.signal, record);
       } catch (error) {
         if (res.headersSent) res.destroy();
-        else res.writeHead(400).end(errText(error));
+        else res.writeHead(400).end(errorMessage(error));
       }
     } catch (error) {
       if (res.headersSent) res.destroy();
-      else res.writeHead(400).end(errText(error));
+      else res.writeHead(400).end(errorMessage(error));
     }
   });
   const connections = new Set<Socket>();
@@ -463,7 +462,7 @@ export async function serveEnvironment(path: string, identity: string, signal: A
     // During provider loss, a concurrent stop can still join the cleanup and learn its outcome.
     try {
       await session.close().finally(() => shellRun);
-    } catch (error) { stopResponse?.writeHead(500).end(errText(error)); throw error; }
+    } catch (error) { stopResponse?.writeHead(500).end(errorMessage(error)); throw error; }
     finally {
       const closed = new Promise<void>(accept => server.close(() => accept()));
       dropClients();
@@ -537,9 +536,9 @@ export async function requestEnvironment(path: string, identity: string, action:
     if (isDetach()) return detached();
     signal.throwIfAborted();
     if (error instanceof EnvironmentOutcomeUnknown) throw error;
-    if (command && refused) throw new EnvironmentRefused(errText(error), { cause: error });
+    if (command && refused) throw new EnvironmentRefused(errorMessage(error), { cause: error });
     if (command && sent) {
-      throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${errText(error)}). Check for side effects before retrying.`, { cause: error });
+      throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${errorMessage(error)}). Check for side effects before retrying.`, { cause: error });
     }
     if (action !== "stop" && disconnected(error)) {
       throw new Error("The guest session is unavailable. Check fabric env list and stop any interrupted session before restarting.", { cause: error });

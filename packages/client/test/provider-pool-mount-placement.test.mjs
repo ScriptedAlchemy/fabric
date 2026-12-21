@@ -2,6 +2,7 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,11 +15,12 @@ const stopped = { message: /stopped at the first grant/ };
 const mounted = (fields = {}) => ({ isolation: "guest", where: { kind: "any" }, command: "/bin/true", args: [], cpus: 1, memoryMiB: 512,
   mounts: [{ export: "fixtures", at: "/work", mode: "ro" }], ...fields });
 
-async function exporter(t, name, exports) {
+async function exporter(t, name, exports, grant) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-mount-placement-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const key = await providerIdentity(join(directory, "identity"));
   const server = createServer({ key: key.key, cert: key.cert, minVersion: "TLSv1.3" }, (request, response) => {
+    if (request.url === "/v1/files/grants" && grant) return grant(response);
     const found = request.url === "/v1/files/exports";
     response.writeHead(found ? 200 : 404, { "content-type": "application/json" });
     response.end(JSON.stringify(found ? { exports } : { error: "not found" }));
@@ -30,7 +32,7 @@ async function exporter(t, name, exports) {
   const view = { state: "ready",
     capabilities: { ...providerCapabilities, id: key.id, name, backends: [...providerCapabilities.backends, nativeBackend], unavailable: [] },
     offer: { ...offer, provider: key.id, roots: { cached: [digest], stagingBytes: 1 << 20 } } };
-  return { address, view };
+  return { address, view, key };
 }
 
 function registryWith(ready, unreachable) {
@@ -64,6 +66,76 @@ async function pool(t, registry) {
 }
 
 const unreachable = `SHA256:${"a".repeat(64)}`;
+
+function localPool(ready, self = ready.address) {
+  const { registry } = registryWith(ready, unreachable);
+  return new EnrolledProviderPool(registry, { grant: async () => "unused" }, ready.key, self);
+}
+
+test("a reset during TLS setup leaves a mount job queued at its original deadline", async t => {
+  const ready = await exporter(t, "runner", []);
+  const reset = createTcpServer(socket => socket.once("data", () => socket.resetAndDestroy()));
+  reset.listen(0, "127.0.0.1");
+  await once(reset, "listening");
+  t.after(() => reset.close());
+  const self = { id: ready.key.id, url: `https://127.0.0.1:${reset.address().port}` };
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const deadlineMs = 60_000;
+  const turns = [];
+  const admission = {
+    select(_job, _targets, _fits, place) {
+      return { placement: place(new Set()), async release(admitted) {
+        turns.push(admitted);
+        now = deadlineMs;
+      } };
+    },
+  };
+  const fleet = localPool(ready, self);
+  const job = mounted();
+  job.mounts.push({ export: "metadata", at: "/meta", mode: "ro" });
+  const [result] = await fleet.schedule([job], { localExports: new Set(["fixtures", "metadata"]), deadlineMs, admission });
+  assert.equal(result.outcome.status, "queued", JSON.stringify(result));
+  assert.deepEqual(turns, [false]);
+  assert.deepEqual(result.refusals, [{ provider: ready.key.id, name: "runner", state: "pre-dispatch",
+    why: "Connection reset while requesting mount grants (ECONNRESET)" }]);
+});
+
+test("cancelling a retry after a truncated grant reply closes the request without submitting a guest", async t => {
+  const stop = new AbortController();
+  const closed = Promise.withResolvers();
+  let requests = 0;
+  const ready = await exporter(t, "runner", [], response => {
+    if (++requests === 1) return response.write("{", () => response.destroy());
+    response.once("close", closed.resolve);
+    stop.abort(new Error("cancelled during grant retry"));
+  });
+  const fleet = localPool(ready);
+  const settled = [];
+  await assert.rejects(fleet.schedule([mounted()], { localExports: new Set(["fixtures"]), signal: stop.signal,
+    onSettled: result => settled.push(result) }), error => error === stop.signal.reason);
+  await closed.promise;
+  assert.equal(requests, 2);
+  assert.deepEqual(settled, []);
+});
+
+for (const truncated of [false, true]) {
+  test(`a grant refusal stays terminal with ${truncated ? "a reset during its body" : "a reset in its message"}`, async t => {
+    let requests = 0;
+    const ready = await exporter(t, "runner", [], response => {
+      if (++requests > 1) return response.writeHead(403).end('{"error":"unexpected retry"}');
+      response.writeHead(403);
+      if (truncated) response.write("{", () => response.destroy());
+      else response.end('{"error":"read ECONNRESET"}');
+    });
+    const fleet = localPool(ready);
+    const [result] = await fleet.schedule([mounted()], { localExports: new Set(["fixtures"]) });
+    assert.equal(requests, 1);
+    assert.deepEqual(result.outcome, { status: "refused", reason: { kind: "mount-denied", export: "fixtures",
+      why: truncated ? "The exporter answered HTTP 403" : "read ECONNRESET" } });
+    assert.deepEqual(result.refusals, []);
+  });
+}
 
 test("a mounted job is placed on the ready exporter while an unrelated provider's probe is still unanswered", async t => {
   const ready = await exporter(t, "b", [{ name: "fixtures", mode: "ro", allow: { kind: "enrolled" } }]);

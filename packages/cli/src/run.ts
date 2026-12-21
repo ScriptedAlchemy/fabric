@@ -12,6 +12,7 @@ import type { PeerJobWriter } from "@fabric/contract/peer";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
+import { errorMessage } from "@fabric/contract/wire";
 import type { RunPlan } from "./sdk-task-plan.ts";
 import { fleetSources } from "./fleet-config.ts";
 import type { FleetSource } from "./fleet-config.ts";
@@ -82,7 +83,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   try {
     flags = parseArgs({ args: options, options: runOptions }).values;
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    throw new UsageError(errorMessage(error));
   }
   if (flags.help) return { help: true } as const;
   if (flags["check-providers"] && !flags["dry-run"]) throw new UsageError("--check-providers requires --dry-run.");
@@ -174,7 +175,7 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
       localMounts.push({ host: parts[1]!, guest: parts[2]!, readOnly: parts[3] === "ro" });
     } else {
       try { mounts.push(parseMountArgument(argument)); }
-      catch (error) { throw new UsageError(error instanceof Error ? error.message : String(error)); }
+      catch (error) { throw new UsageError(errorMessage(error)); }
     }
   }
   if (localMounts.length && preset !== "local") {
@@ -534,7 +535,7 @@ export function runReporter(fd: number) {
         line();
         return status;
       } catch (error) {
-        if (!cancelled.aborted) this.report(`fabric: ${error instanceof Error ? error.message : String(error)}`);
+        if (!cancelled.aborted) this.report(`fabric: ${errorMessage(error)}`);
         line();
         if (cancelled.aborted) throw error;
         return error instanceof UsageError || error instanceof RootArchiveError ? 2 : 1;
@@ -551,7 +552,7 @@ async function checkProviderNames(names: readonly string[], sources: readonly Fl
       ? (await (await import("./fleet-selection.ts")).fleetMembers(sources)).providers.map(member => member.view)
       : (await (await import("./enrollment.ts")).discoverMembership()).registry.list();
   } catch (error) {
-    console.error(`fabric: could not check provider ${names.join(", ")} before launch. ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`fabric: could not check provider ${names.join(", ")} before launch. ${errorMessage(error)}`);
     return;
   }
   const { namedReadyProvider } = await import("./provider-names.ts");
@@ -653,7 +654,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
     if (options.inputs.length) staged = await (await import("./job-inputs.ts")).stageInputs(home, job.id, options.inputs, signal);
     for (const { name, bytes, sha256 } of staged?.inputs ?? []) report(`fabric: input ${jobInputPath(name)} · ${bytes} bytes · sha256 ${sha256}`);
     const { id } = preset === "fleet" ? { id: undefined } : await (await import("@fabric/provider/provider-identity")).providerIdentity().catch(error => {
-      throw new Error(`Could not initialize Fabric provider identity. ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new Error(`Could not initialize Fabric provider identity. ${errorMessage(error)}`, { cause: error });
     });
     signal.throwIfAborted();
     if (preset === "fleet") {
@@ -728,7 +729,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
     job.signal.throwIfAborted();
     error = stdioError.signal.reason ?? error;
     const timedOut = error instanceof Error && error.name === "TimeoutError";
-    let problem = error instanceof Error ? error.message : String(error);
+    let problem = errorMessage(error);
     if (timedOut) {
       problem = requested.timeoutMs !== undefined
         ? `The command exceeded its ${durationText(requested.timeoutMs)} timeout. Pass --timeout to allow longer.`

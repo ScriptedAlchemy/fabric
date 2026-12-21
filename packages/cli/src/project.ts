@@ -8,7 +8,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { publishExport, withdrawExport } from "./share.ts";
 import { UsageError } from "./usage.ts";
 
-function contains(parent: string, child: string) {
+export function contains(parent: string, child: string) {
   const path = relative(parent, child);
   return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
 }

@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { discoveredWorkspace } from "@fabric/client/discovered-workspace";
 import type { ProcessReceipt, ProviderId } from "@fabric/contract";
 import { providerIdentity } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { discoverMembership } from "./enrollment.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { reportDescriptor, shellUsage, UsageError } from "./usage.ts";
@@ -61,7 +62,7 @@ export async function shellCommand(args: string[]) {
       help: { type: "boolean", short: "h" },
     } }));
   } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
+    throw new UsageError(errorMessage(error));
   }
   if (values.help) {
     console.log(`Usage\n${shellUsage}`);
@@ -83,7 +84,7 @@ export async function shellCommand(args: string[]) {
   let outputFailed = false;
   let cwd = resolve(values.cwd), foreground: AbortController | undefined, nextId = 0, status = 0;
 
-  const diagnostic = (error: unknown) => process.stderr.write(`fabric: ${error instanceof Error ? error.message : String(error)}\n`);
+  const diagnostic = (error: unknown) => process.stderr.write(`fabric: ${errorMessage(error)}\n`);
   const interrupt = () => foreground?.abort();
   const terminate = () => { stop.abort(); rl.close(); };
   const roots = () => [...registry.owners().keys()].sort();

@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { stat } from "node:fs/promises";
+import { errorMessage } from "@fabric/contract/wire";
 import { rootArchiveArchitecture } from "./root-architecture.ts";
 
 const [, , archive, directory, mode] = process.argv;
@@ -21,5 +22,5 @@ if (mode === "cache" && directory) {
     process.send({ architecture, bytes: info.size });
   }
 } catch (error) {
-  process.send({ error: error instanceof Error ? error.message : String(error) });
+  process.send({ error: errorMessage(error) });
 }

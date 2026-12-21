@@ -13,6 +13,7 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import { invalidateTransportSelection, selectTransports, sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { LinkInterface, TransportCandidate, TransportProbe } from "@fabric/contract/transports";
 import { peerOperation } from "@fabric/contract/peer";
+import { errorMessage } from "@fabric/contract/wire";
 import { cancellable, peerCommands } from "./commands.ts";
 import { PeerFrames } from "./frames.ts";
 import type { PeerCommandHeader, PeerReply } from "./frames.ts";
@@ -268,7 +269,7 @@ export class PeerSessions {
         }
         if (error instanceof SessionRefusal) throw error;
         failure = error;
-        if (candidate.kind === "rocev2") fallback ??= `${candidate.local} to ${candidate.remote}: ${error instanceof Error ? error.message : String(error)}`;
+        if (candidate.kind === "rocev2") fallback ??= `${candidate.local} to ${candidate.remote}: ${errorMessage(error)}`;
         invalidateTransportSelection(links, peer, candidate.kind);
       }
     }

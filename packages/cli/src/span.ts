@@ -11,6 +11,7 @@ import { guestPlatform } from "@fabric/contract";
 import type { GuestArchitecture, GuestJob, GuestNetwork, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { maxGrantTtlMs, nativeVmMinimumMiB } from "@fabric/contract/membership";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import { describe, openFleet, prepareFleetGuest, remainingAdmissionMs, recordSpanResult, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
 import type { Fleet } from "./fleet.ts";
 import { assertMembersBoot, eligibleMembers, memberBootRefusal, runsNativeSpan } from "./placement.ts";
@@ -205,7 +206,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
       // Named sessions release both exports under their runtime lock.
       if (!scratchOwner) await releaseSpanScratch(home, scratch);
     } catch (error) {
-      return `could not remove the span's scratch directory ${tmp}: ${error instanceof Error ? error.message : String(error)}`;
+      return `could not remove the span's scratch directory ${tmp}: ${errorMessage(error)}`;
     } finally { response?.destroy(); }
   };
   try {
@@ -223,7 +224,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     const seedSignal = AbortSignal.any([io.signal, stopSeed.signal]);
     const seed = publishSpanSeed(shared, join(tmp, "staging"), seedSignal).catch(error => {
       if (seedSignal.aborted) return;
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = errorMessage(error);
       stopSpan.abort(new Error(`Could not initialize the span's shared directories. ${detail}`, { cause: error }));
     });
     // Released once, when every member job has settled, whether the span closed, failed or was cancelled, and

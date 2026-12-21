@@ -84,7 +84,7 @@ test("concurrent CPU-light guest jobs reserve aggregate RAM before acceptance", 
   assert.equal(provider.server.reservedMemoryMiB(), 0);
 });
 
-test("live headroom reserves startup working sets and refreshes before the next admission", { timeout: 10_000 }, async t => {
+test("live headroom reserves full declarations and refreshes before the next admission", { timeout: 10_000 }, async t => {
   const allDone = Promise.withResolvers();
   const floor = 1024;
   let available = floor + 256 + 64;
@@ -96,7 +96,8 @@ test("live headroom reserves startup working sets and refreshes before the next 
     startGuest: async ({ command }) => { ran.push(command); await allDone.promise; return {}; },
   });
   assert.equal((await provider.view()).offer.freeMemoryMiB, 320);
-  const first = await provider.submit({ command: "big", memoryMiB: 1990 });
+  assert.equal((await provider.submit({ command: "too-big", memoryMiB: 1990 })).status, 429);
+  const first = await provider.submit({ command: "big", memoryMiB: 256 });
   assert.equal(first.status, 200);
   const small = await provider.submit({ command: "small", memoryMiB: 64 });
   assert.equal(small.status, 200);
@@ -150,9 +151,9 @@ test("live headroom allows 24 lightweight guests to fill all 24 cores", { timeou
     cleanup: () => stop.resolve(),
     startGuest: async () => { await stop.promise; return {}; },
   });
-  const jobs = await Promise.all(Array.from({ length: 24 }, () => provider.submit({ memoryMiB: 1990 })));
+  const jobs = await Promise.all(Array.from({ length: 24 }, () => provider.submit({ memoryMiB: 256 })));
   assert.ok(jobs.every(job => job.status === 200));
-  assert.equal(provider.server.reservedMemoryMiB(), 47_760);
+  assert.equal(provider.server.reservedMemoryMiB(), 6144);
   const { offer } = await provider.view();
   assert.deepEqual([offer.freeCores, offer.freeSlots, offer.freeMemoryMiB], [0, 0, 0]);
   stop.resolve();
@@ -205,15 +206,16 @@ test("typed membership offers carry finite guest RAM and fleet placement honors 
   const { capabilities, offer } = await provider.view();
   assert.equal(parseOffer(offer).ok, true);
   assert.equal(offer.freeGuestBudgetMiB, 4096);
-  // Live headroom bounds each guest's working set; the declared budget bounds its requested RAM.
-  const ready = { state: "ready", capabilities, offer: { ...offer, freeMemoryMiB: 256, freeGuestBudgetMiB: 1024 } };
+  const ready = { state: "ready", capabilities, offer: { ...offer, freeMemoryMiB: 1024, freeGuestBudgetMiB: 4096 } };
   const job = { isolation: "guest", where: { kind: "any" }, command: "true", cpus: 1 };
   assert.equal(placeFleetJob({ ...job, memoryMiB: 1024 }, [ready]).memoryMiB, 1024);
   assert.equal(placeFleetJob({ ...job, memoryMiB: 2048 }, [ready]), undefined);
   assert.equal(placeFleetJob({ ...job, memoryMiB: 1024 }, [ready], [
-    { provider: capabilities.id, cpus: 1, memoryMiB: 1 },
+    { provider: capabilities.id, cpus: 1, memoryMiB: 512 },
   ]), undefined);
-  assert.equal(placeFleetJob({ ...job, memoryMiB: 512 }, [{ ...ready, offer: { ...ready.offer, freeMemoryMiB: 255 } }]), undefined);
+  const pinned = { ...job, memoryMiB: 768, where: { kind: "provider", id: capabilities.id } };
+  assert.equal(placeFleetJob(pinned, [ready], [{ provider: capabilities.id, cpus: 1, memoryMiB: 512 }]), undefined);
+  assert.equal(placeFleetJob({ ...job, memoryMiB: 512 }, [{ ...ready, offer: { ...ready.offer, freeMemoryMiB: 511 } }]), undefined);
   for (const freeMemoryMiB of [null, "2048", NaN, Infinity, -1, 2048.5]) {
     assert.equal(parseOffer({ ...offer, freeMemoryMiB }).ok, false);
   }
@@ -397,4 +399,75 @@ test("an unbooted sized root holds its full headroom across submitters", async t
   done.resolve();
   await events(first);
   await released(provider.server, 24576);
+});
+
+test("GPU capacity constrains pinned and automatic offers and stale requests before dispatch", async t => {
+  t.mock.method(os, "totalmem", () => 124544 * 1048576);
+  t.mock.method(process, "constrainedMemory", () => 0);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  let protectedMiB = 0, current = 0;
+  const log = [];
+  const provider = await providerFixture(t, {
+    limits: { memoryFloorMiB: 6228, maxMemoryMiB: 82000, memoryBudgetMiB: 82000 },
+    readAvailableMemoryMiB: () => 115000, protectedMemoryMiB: () => ({ current, peak: protectedMiB }),
+    admissionLog: line => log.push(line),
+    guestBackends: [{ kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) }],
+    startGuest: () => assert.fail("overcommitted guest started"),
+  });
+  const stale = { state: "ready", ...await provider.view() };
+  const job = { isolation: "guest", command: "true", cpus: 1, memoryMiB: 73808, where: { kind: "any" } };
+  assert.ok(placeFleetJob(job, [stale]));
+  protectedMiB = 102400;
+  current = 102400;
+  const guarded = { state: "ready", ...await provider.view() };
+  assert.equal(guarded.offer.freeGuestBudgetMiB, 15916);
+  current = 0;
+  assert.equal((await provider.view()).offer.freeGuestBudgetMiB, 6372);
+  assert.equal(placeFleetJob(job, [guarded]), undefined);
+  const pinned = { ...job, where: { kind: "provider", id: guarded.capabilities.id } };
+  assert.equal(placeFleetJob(pinned, [guarded]), undefined);
+  const refused = await provider.submit(pinned);
+  assert.equal(refused.status, 429);
+  assert.match(refused.refusal.message, /102400 MiB protected/);
+  assert.match(log[0], /refused requested=73808MiB.*protected=102400MiB/);
+});
+
+test("concurrent guests retain uncommitted growth after boot and pressure leaves the running job intact", async t => {
+  const done = Promise.withResolvers(), booted = Promise.withResolvers();
+  let available = 1792, resident = 0, pressure;
+  const provider = await providerFixture(t, {
+    limits: { memoryFloorMiB: 256, maxMemoryMiB: 2048, memoryBudgetMiB: 4096 },
+    readAvailableMemoryMiB: () => available,
+    admissionRefusal: () => pressure,
+    cleanup: () => done.resolve(),
+    startGuest: async (_, context) => {
+      context.onResidentMemory(() => resident);
+      await context.onEvent({ type: "booted", backend: "wasm" });
+      booted.resolve();
+      await done.promise;
+      return {};
+    },
+  });
+  const replies = await Promise.all([provider.submit({ memoryMiB: 1024 }), provider.submit({ memoryMiB: 1024 })]);
+  assert.deepEqual(replies.map(r => r.status).sort(), [200, 429]);
+  await booted.promise;
+  const { offer } = await provider.view();
+  assert.equal(offer.freeGuestBudgetMiB, 3072);
+  assert.equal(offer.freeMemoryMiB, 512);
+  available -= 384;
+  resident = 384;
+  assert.equal((await provider.view()).offer.freeMemoryMiB, 512);
+  available -= 256;
+  assert.equal((await provider.submit({ memoryMiB: 512 })).status, 429);
+  pressure = "sustained CPU load";
+  const paused = await provider.view();
+  assert.equal(paused.offer.freeSlots, 0);
+  assert.equal(paused.capabilities.unavailable[0].why, pressure);
+  assert.equal((await provider.submit({ memoryMiB: 64 })).refusal.message, pressure);
+  assert.equal(provider.server.reservedMemoryMiB(), 1024);
+  pressure = undefined;
+  done.resolve();
+  assert.equal((await events(replies.find(r => r.status === 200))).at(-1).status, "done");
+  assert.equal(provider.server.reservedMemoryMiB(), 0);
 });

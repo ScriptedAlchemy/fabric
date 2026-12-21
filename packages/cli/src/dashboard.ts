@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { errorMessage } from "@fabric/contract/wire";
 import type { Control } from "./exposes/control.ts";
 import { manifestUrl } from "./build-dir.ts";
 import { dashboardPage, dashboardScript, dashboardStyle } from "./dashboard-page.ts";
@@ -55,7 +56,7 @@ export async function serveDashboard(control: Control) {
         res.writeHead(502).end(JSON.stringify({ error: "Peer activity is unavailable." }));
         return;
       }
-      res.writeHead(502).end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      res.writeHead(502).end(JSON.stringify({ error: errorMessage(error) }));
     }
   });
   server.listen(0, "127.0.0.1");

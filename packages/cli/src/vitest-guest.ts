@@ -1,13 +1,10 @@
 import { createHash } from "node:crypto";
+import { shellQuote } from "./shell-quote.ts";
 import type { Shard } from "./vitest-plan.ts";
 
 export function vitestCommand(command: readonly string[]): boolean {
   const offset = command[0] === "corepack" ? 1 : 0;
   return command.length === offset + 2 && command[offset] === "pnpm" && command[offset + 1] === "test";
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 const stayLocal = `unset FABRIC_SPAN_TARGET FABRIC_SPAN_COST

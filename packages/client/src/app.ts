@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { errorMessage } from "@fabric/contract/wire";
 import { browserMachine } from "./browser.ts";
 import { mountGuestCommand } from "./guest-command.ts";
 
@@ -29,7 +30,7 @@ async function identify(source: string | FileList) {
     if (result.exitCode !== 0) throw new Error(result.stderr);
     status.value = result.stdout.trim();
   } catch (error) {
-    status.value = error instanceof Error ? error.message : String(error);
+    status.value = errorMessage(error);
   } finally {
     for (const input of controls) input.disabled = false;
   }

@@ -448,13 +448,17 @@ export async function cachedRootSource(archive: string, cacheDir: string) {
   if (pin) return { ...pin, root: root.value, builder };
 }
 
+function unreadableArchive(archive: string, error: unknown) {
+  return new RootArchiveError(`Cannot read the root archive ${archive}: ${String(field(error, "code") ?? error)}`);
+}
+
 /**
  * Inspect the archive before placement so a provider can reserve the exact staging footprint. With `digestDir`, the
  * result is kept for the archive's real path, file identity, link count, size and timestamps, and a later call for the
  * same version returns it without reading the archive. Any other version, such as a replaced or rewritten file, is read again.
  */
 export async function inspectRootArchive(path: string, signal?: AbortSignal, digestDir?: string) {
-  const unreadable = (error: unknown) => new RootArchiveError(`Cannot read the root archive ${path}: ${String(field(error, "code") ?? error)}`);
+  const unreadable = (error: unknown) => unreadableArchive(path, error);
   const source = await realpath(path).catch(error => { throw unreadable(error); });
   const info = await stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
   if (!info.isFile()) throw new RootArchiveError(`${path} is not a regular file. A root is an uncompressed tar archive.`);
@@ -577,7 +581,7 @@ function rootAt(value: unknown, info: BigIntStats) {
  * reading the archive. Dispose the returned lease after every consumer has finished using its image.
  */
 export async function prepareRoot(archive: string, options: PrepareRootOptions): Promise<PreparedRoot> {
-  const unreadable = (error: unknown) => new RootArchiveError(`Cannot read the root archive ${archive}: ${String(field(error, "code") ?? error)}`);
+  const unreadable = (error: unknown) => unreadableArchive(archive, error);
   const source = await realpath(archive).catch(error => { throw unreadable(error); });
   const facts = () => stat(source, { bigint: true }).catch(error => { throw unreadable(error); });
   const info = await facts();

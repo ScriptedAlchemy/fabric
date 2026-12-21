@@ -8,7 +8,7 @@ import { getSystemErrorName } from "node:util";
 import { parseExportName, parseExportSnapshot, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
 import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
-import { field } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { NativeFileLocks } from "@fabric/peer/native";
 import type { PeerCommandHeader, PeerReply } from "@fabric/peer/frames";
@@ -161,6 +161,8 @@ function json(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   response.end(JSON.stringify(body));
 }
+
+const codedError = (message: string, code: string) => Object.assign(new Error(message), { code });
 
 /**
  * How long closing a job's own-provider mount waits for filesystem calls still running before it returns, so a call
@@ -331,7 +333,7 @@ export async function createFileExports(options: {
         binding.endNative = () => native.retireMount(stream);
       } catch (error) {
         const errno = field(error, "errno");
-        if (typeof errno === "number" && errno > 0) throw Object.assign(new Error(String(field(error, "message"))), { code: getSystemErrorName(-errno) });
+        if (typeof errno === "number" && errno > 0) throw codedError(String(field(error, "message")), getSystemErrorName(-errno));
         throw error;
       } finally { await descriptor.close(); }
     }
@@ -352,7 +354,7 @@ export async function createFileExports(options: {
             try { descriptor = native.metadata(stream, handle, true); break; }
             catch (error) {
               const errno = field(error, "errno");
-              if (errno === 9) throw Object.assign(new Error("Unknown or expired file handle"), { code: "EBADF" });
+              if (errno === 9) throw codedError("Unknown or expired file handle", "EBADF");
               if (errno !== 11) throw error;
             }
             await delay(1);
@@ -463,7 +465,7 @@ export async function createFileExports(options: {
         if (operation === peerOperation.path) {
           let command;
           try { command = decodePeerPath(body); }
-          catch (error) { throw Object.assign(new Error(String(error)), { code: "EINVAL" }); }
+          catch (error) { throw codedError(String(error), "EINVAL"); }
           current.admit?.();
           return encodePeerPathResult(command.op, await entry.execute(command, access));
         }
@@ -523,7 +525,7 @@ export async function createFileExports(options: {
       await entry.close();
       if (entry.releaseFailure) throw entry.releaseFailure.reason;
     }).then(drain.resolve, error => {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       drain.reject(new MembershipError(500, `Could not retire export ${name}: ${message}`));
     });
     // A failed drain leaves the name reserved and matching retries see the same failure.

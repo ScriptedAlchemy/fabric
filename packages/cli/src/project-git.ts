@@ -1,8 +1,8 @@
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { posix, relative, resolve, sep } from "node:path";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { canonicalPath, directoriesOverlap } from "./project.ts";
+import { canonicalPath, contains, directoriesOverlap } from "./project.ts";
 import { UsageError } from "./usage.ts";
 
 /** A host directory Git needs outside the project, mounted read-only where Git looks for it from /workspace. */
@@ -21,11 +21,6 @@ const spanShared = ["/tmp", "/var/tmp", "/root"];
 
 const guestPath = (from: string, path: string): `/${string}` => `/${posix.resolve(from, path).slice(1)}`;
 const under = (parent: string, child: string) => child === parent || child.startsWith(parent === "/" ? "/" : parent + "/");
-
-function within(parent: string, child: string) {
-  const path = relative(parent, child);
-  return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
-}
 
 async function gitFile(path: string) {
   try { return await readFile(path, "utf8"); }
@@ -82,7 +77,7 @@ export async function projectGitDirectories(project: string): Promise<ProjectGit
       refuse(project, `Git directory ${guest} overlaps a path the guest reserves`);
     }
     if (directoriesOverlap(host, project)) refuse(project, `Git directory ${host} overlaps the project`);
-    if (within(host, user) || directoriesOverlap(host, state)) {
+    if (contains(host, user) || directoriesOverlap(host, state)) {
       refuse(project, `Git directory ${host} contains your home directory or overlaps Fabric state`);
     }
   }

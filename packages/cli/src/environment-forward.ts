@@ -2,7 +2,7 @@ import { addAbortListener, once } from "node:events";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { decodeJsonText } from "@fabric/contract";
-import { isRecord } from "@fabric/contract/wire";
+import { errorMessage, isRecord } from "@fabric/contract/wire";
 import { UsageError } from "./usage.ts";
 
 export type PortForward = { local: number; guest: number };
@@ -323,7 +323,7 @@ export async function shellForward(forwards: readonly PortForward[], send: (out:
     } catch (error) {
       await close();
       signal.throwIfAborted();
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       throw new Error(
         isRecord(error) && error.code === "EADDRINUSE" ? `Cannot forward 127.0.0.1:${local} to guest port ${guest}. The local port is already in use.`
           : `Cannot forward 127.0.0.1:${local} to guest port ${guest} (${message}).`,

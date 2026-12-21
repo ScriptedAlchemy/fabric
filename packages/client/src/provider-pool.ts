@@ -10,10 +10,10 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { guestPlatform, guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
 import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
-import { guestWorkingSetMiB, membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
+import { membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { declaredLinks, transportCandidates } from "@fabric/contract/transports";
-import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
+import { membershipReply, pinnedRequest, PinnedRequestDispatched } from "@fabric/contract/membership-tls";
 import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import { providerIdentity, requestTimedOut } from "./discovery-registry.ts";
@@ -24,13 +24,13 @@ import type { RootRdmaOffer } from "@fabric/contract";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
+import { errorMessage } from "@fabric/contract/wire";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
   provider: ProviderId;
   cpus: number;
   memoryMiB: number;
-  headroomMiB?: number;
   accepted: boolean;
   preparingRoot?: boolean;
 }
@@ -81,7 +81,6 @@ interface Exporter {
 }
 
 const ready = (view: ProviderView): view is ReadyProviderView => view.state === "ready";
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** A membership or exporter request that failed, or a mount no exporter grants. A promise caller receives `cause`. */
 class Unavailable extends Data.TaggedError("Unavailable")<{ readonly cause: unknown }> {}
@@ -189,22 +188,21 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
       return waiting(`Root staging needs ${bytes} bytes of disk space, with ${roots.stagingBytes} available for staging`);
     }
     if (offer.freeCores < guestRootBuilder.cpus || offer.freeGuestBudgetMiB < guestRootBuilder.memoryMiB ||
-        offer.freeMemoryMiB < guestWorkingSetMiB(guestRootBuilder.memoryMiB)) {
+        offer.freeMemoryMiB < guestRootBuilder.memoryMiB) {
       return waiting("The root image builder needs two free vCPUs and 2048 MiB of guest RAM");
     }
   }
-  const workingSet = guestWorkingSetMiB(memoryMiB, rooted && job.memoryMiB !== undefined);
   if (memoryMiB > offer.freeGuestBudgetMiB) {
     return waiting(`${Math.max(0, offer.freeGuestBudgetMiB)} MiB unreserved in the declared guest RAM budget`);
   }
   const short = [
     offer.freeSlots < 1 && "0 free slots",
     cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
-    workingSet > offer.freeMemoryMiB &&
-      `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${workingSet} MiB`,
+    memoryMiB > offer.freeMemoryMiB &&
+      `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${memoryMiB} MiB`,
   ].filter(reason => typeof reason === "string");
   if (short.length) return waiting(short.join(", "));
-  return { verdict: "available" as const, backend, cpus, memoryMiB, headroomMiB: workingSet, why: undefined };
+  return { verdict: "available" as const, backend, cpus, memoryMiB, why: undefined };
 }
 
 export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs: boolean) {
@@ -217,7 +215,7 @@ export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs:
   const { backend, verdict, why } = result;
   const availableJobs = countJobs && !job.root && !job.needsRoot
     ? verdict === "waiting" ? 0 : Math.floor(Math.min(offer.freeSlots, offer.freeCores / result.cpus,
-      offer.freeGuestBudgetMiB / result.memoryMiB, offer.freeMemoryMiB / result.headroomMiB))
+      offer.freeGuestBudgetMiB / result.memoryMiB, offer.freeMemoryMiB / result.memoryMiB))
     : undefined;
   return {
     verdict, ...(why !== undefined && { why }),
@@ -230,7 +228,7 @@ export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs:
 
 /** Planning needs only the placement fields. Execution can pass the complete job. */
 export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where">), providers: readonly ReadyProviderView[],
-  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot" | "headroomMiB">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
+  reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
   const ranked = providers.flatMap(view => {
     const { id } = view.capabilities;
@@ -240,14 +238,14 @@ export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where"
     const offer = reservations.reduce((offer, job) => {
       const freeGuestBudgetMiB = offer.freeGuestBudgetMiB - job.memoryMiB;
       return { ...offer, freeSlots: offer.freeSlots - 1, freeCores: offer.freeCores - job.cpus,
-        freeMemoryMiB: Math.min(freeGuestBudgetMiB, offer.freeMemoryMiB - (job.headroomMiB ?? guestWorkingSetMiB(job.memoryMiB))),
+        freeMemoryMiB: Math.min(freeGuestBudgetMiB, offer.freeMemoryMiB - job.memoryMiB),
         freeGuestBudgetMiB,
       };
     }, view.offer);
     const resources = fit(job, view, offer, imageOnly);
     if (resources.verdict !== "available") return [];
-    const { cpus, memoryMiB, headroomMiB } = resources;
-    return [{ view, offer, cpus, memoryMiB, headroomMiB }];
+    const { cpus, memoryMiB } = resources;
+    return [{ view, offer, cpus, memoryMiB }];
   }).sort((a, b) => Number(holdsRoot(job, b.offer)) - Number(holdsRoot(job, a.offer)) ||
     b.offer.freeSlots - a.offer.freeSlots || b.offer.freeCores - a.offer.freeCores ||
     b.offer.freeMemoryMiB - a.offer.freeMemoryMiB || a.view.capabilities.id.localeCompare(b.view.capabilities.id));
@@ -302,7 +300,7 @@ export class EnrolledProviderPool {
       const key = this.#key;
       const targets = !names.length ? [] : this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
       return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
-        Effect.catch(error => message(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
+        Effect.catch(error => errorMessage(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
         Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow, snapshot: item.snapshot }))),
       ), { concurrency: "unbounded" }).pipe(Effect.map(published => {
         const found = Map.groupBy(published.flat(), exporter => exporter.name);
@@ -338,7 +336,7 @@ export class EnrolledProviderPool {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
     const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
-      Effect.match({ onSuccess: found => found.exports, onFailure: error => message(error.cause) }),
+      Effect.match({ onSuccess: found => found.exports, onFailure: error => errorMessage(error.cause) }),
     );
     return Effect.map(published, exports => {
       const known = new Map(this.registry.list().map(view => {
@@ -402,7 +400,7 @@ export class EnrolledProviderPool {
       let bytes;
       try { bytes = encodePeerJobStart({ kind: "guest", id: spanJob ?? placeholderJob, grant: "x".repeat(43), job: sized, mountGrants: [],
         ...(onStdin && { stdin: true }), ...(span && { span }) }).byteLength; }
-      catch (error) { throw new TypeError(`Job ${index + 1}: ${error instanceof Error ? error.message : String(error)}`); }
+      catch (error) { throw new TypeError(`Job ${index + 1}: ${errorMessage(error)}`); }
       if (bytes + (value.mounts?.length ?? 0) * mountGrantAllowance > peerBulkBytes) {
         throw new TypeError(`Job ${index + 1}: A peer job submission takes at most 1 MiB with its mount grants`);
       }
@@ -469,7 +467,7 @@ export class EnrolledProviderPool {
       const target = self.registry.target(provider.id);
       if (!target) return retry("pre-dispatch", "Provider is no longer ready");
       const grant = yield* Effect.result(beforeDeadline(request(stop => self.#client.grant(provider.id, "guest-jobs", stop))));
-      if (Result.isFailure(grant)) return retry("pre-dispatch", message(grant.failure.cause));
+      if (Result.isFailure(grant)) return retry("pre-dispatch", errorMessage(grant.failure.cause));
       if (Option.isNone(grant.success) || remaining() <= 0) return park();
       const token = grant.success.value;
       if (self.registry.target(provider.id)?.url !== target.url) return retry("pre-dispatch", "Provider address changed before dispatch");
@@ -486,10 +484,16 @@ export class EnrolledProviderPool {
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
           const error = granted.failure.cause;
+          const description = requested.length === 1 ? `a grant for ${named.export}` : "mount grants";
           if (requestTimedOut(error)) {
-            return retry("pre-dispatch", `Timed out requesting a grant for ${named.export}`);
+            return retry("pre-dispatch", `Timed out requesting ${description}`);
           }
-          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: message(error) } });
+          // The exporter may have received the grant request. No guest has been submitted yet.
+          const cause = error instanceof PinnedRequestDispatched ? error.cause : error;
+          if (cause instanceof Error && "code" in cause && cause.code === "ECONNRESET") {
+            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
+          }
+          return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: errorMessage(error) } });
         }
         if (Option.isNone(granted.success)) return park();
         grants = granted.success.value;
@@ -505,7 +509,7 @@ export class EnrolledProviderPool {
         })));
         const refuseRoot = (why: string) => finish({ status: "refused",
           reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
-        if (Result.isFailure(staged)) return refuseRoot(message(staged.failure.cause));
+        if (Result.isFailure(staged)) return refuseRoot(errorMessage(staged.failure.cause));
         if (Option.isNone(staged.success)) {
           return finish({ status: "queued", reason: [{ provider: provider.id, name: provider.name, state: "root staging",
             why: "Queue deadline elapsed during root preparation" }] });
@@ -524,7 +528,7 @@ export class EnrolledProviderPool {
       if (maxSpanResources && work.ceiling) {
         const size = yield* Effect.result(beforeDeadline(request(maxSpanResources)));
         if (Result.isFailure(size) || self.registry.target(provider.id)?.url !== target.url) {
-          const why = Result.isFailure(size) ? message(size.failure.cause) : "Provider address changed before dispatch";
+          const why = Result.isFailure(size) ? errorMessage(size.failure.cause) : "Provider address changed before dispatch";
           return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
         }
         if (Option.isNone(size.success) || remaining() <= 0) return park();
@@ -588,7 +592,7 @@ export class EnrolledProviderPool {
         if (pending.size) {
           const observed = new Set([...reserved].filter(job => job.accepted));
           const probe = yield* beforeDeadline(Effect.match(request(() => self.registry.refresh({ waitForUnreachable: false })), {
-            onSuccess: () => undefined, onFailure: error => message(error.cause) }));
+            onSuccess: () => undefined, onFailure: error => errorMessage(error.cause) }));
           if (Option.isSome(probe)) probeFailure = probe.value;
           if (Option.isSome(probe) && probe.value === undefined) {
             const offers = views().filter(ready);
@@ -619,8 +623,8 @@ export class EnrolledProviderPool {
               })();
               const placement = admission ? turn?.placement : place(coolingDown);
               if (!placement) continue;
-              const { view, offer, cpus, memoryMiB, headroomMiB } = placement;
-              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, headroomMiB, accepted: false,
+              const { view, offer, cpus, memoryMiB } = placement;
+              const reservation = { provider: view.capabilities.id, cpus, memoryMiB, accepted: false,
                 preparingRoot: work.job.root !== undefined && !holdsRoot(work.job, offer) };
               pending.delete(index);
               reservations.push(reservation);

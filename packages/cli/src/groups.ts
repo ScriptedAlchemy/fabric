@@ -8,6 +8,7 @@ import { decodeJsonText, parseExportName, parseJob, parseSha256, parseWorkspaceC
 import type { Mount, ProviderId, ReadyProviderView, Sha256 } from "@fabric/contract";
 import { maxGrantTtlMs, nativeVmMinimumMiB } from "@fabric/contract/membership";
 import type { ScheduledJob } from "@fabric/client/provider-pool";
+import { errorMessage, isRecord } from "@fabric/contract/wire";
 import { attachImage, describe, openFleet } from "./fleet.ts";
 import { bundleNames, verifyGroupChanges } from "./group-changes.ts";
 import type { Fleet } from "./fleet.ts";
@@ -44,15 +45,14 @@ export interface GroupResult extends Omit<ScheduledJob, "index"> {
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const explain = (error: unknown) => error instanceof Error ? error.message : String(error);
 const errorCode = (error: unknown) => error instanceof Error && "code" in error ? error.code : undefined;
 
 function fields(value: unknown, allowed: readonly string[], at: string) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new UsageError(`${at} needs an object.`);
+  if (!isRecord(value)) throw new UsageError(`${at} needs an object.`);
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) throw new UsageError(`${at} has an unknown field ${JSON.stringify(key)}.`);
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 
 function outputDirectories(paths: Iterable<string>) {
@@ -322,7 +322,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
     const { index, ...job } = scheduled;
     const group = plan.groups[index]!;
     const { outcome } = job;
-    const cleanup = await withdraw(index).then(() => undefined, error => `Could not withdraw /out. ${explain(error)}`);
+    const cleanup = await withdraw(index).then(() => undefined, error => `Could not withdraw /out. ${errorMessage(error)}`);
     if (outcome.status !== "done" || outcome.exitCode !== 0 || cleanup !== undefined) {
       return { id: group.id, ...job, error: [outcome.status === "done" && outcome.exitCode === 0 ? undefined :
         describe(scheduled), cleanup].filter(Boolean).join(". ") };
@@ -341,7 +341,7 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
       await verifier?.ready(group.id, directory, outputs);
       return { id: group.id, ...job, outputs, ...(changes && { changeCount: changes.length }) };
     } catch (error) {
-      return { id: group.id, ...job, error: explain(error) };
+      return { id: group.id, ...job, error: errorMessage(error) };
     }
   }
   function onSettled(job: ScheduledJob) {
@@ -382,11 +382,11 @@ async function runGroups(plan: GroupPlan, { signal, image, out, deadlineMs, work
     }
   } catch (error) {
     signal.throwIfAborted();
-    failure = explain(error);
+    failure = errorMessage(error);
   } finally {
     await Promise.allSettled([...checks.values(), ...Array.from(exports.keys(), withdraw)]);
     if (!published) await removeStage(stage).catch(error => {
-      failure = [failure, `Could not remove groups staging directory ${stage}. ${explain(error)}`].filter(Boolean).join(". ");
+      failure = [failure, `Could not remove groups staging directory ${stage}. ${errorMessage(error)}`].filter(Boolean).join(". ");
     });
   }
   return report(failure);

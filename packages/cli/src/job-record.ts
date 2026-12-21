@@ -1,4 +1,5 @@
 import { decodeJsonText } from "@fabric/contract";
+import { isRecord } from "@fabric/contract/wire";
 
 /** The job states a settled record can carry. A settled job never reports starting, admitted, running or cancelling. */
 export const settledStates = ["succeeded", "failed", "refused", "cancelled", "unknown", "lost", "killed", "queued", "detached"] as const;
@@ -40,8 +41,8 @@ function exactKeys(value: object, required: readonly string[], optional: readonl
 }
 
 function object(value: unknown, what: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) invalid(`${what} is not an object`);
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) invalid(`${what} is not an object`);
+  return value;
 }
 
 function text(value: unknown, what: string) {

@@ -1,8 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { root as checkout } from "./package-scope.mjs";
 
-const checkout = fileURLToPath(new URL("../", import.meta.url));
 const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 
 export function checkInstalledDependencies(root = checkout) {
