@@ -7,13 +7,13 @@ UMask=0077
 WorkingDirectory=%h/.local/share/fabric-ci
 EnvironmentFile=%h/.config/fabric-ci.env
 EnvironmentFile=%h/.local/share/fabric-ci/%i.env
-ExecStartPre=/usr/bin/systemctl --user is-active --quiet fabric.service
+ExecStartPre=/bin/sh -c '/usr/bin/systemctl --user is-active --quiet fabric.service || { sleep 55; exit 1; }'
 ExecStart=/usr/bin/flock --nonblock --no-fork %h/.local/share/fabric-ci/%i %h/.local/share/fabric-ci/submit.sh %h/.local/share/fabric-ci/%i ${IMAGE} ${PLATFORM}
 KillMode=control-group
 KillSignal=SIGINT
 TimeoutStopSec=90
 Restart=always
-RestartSec=60
+RestartSec=5
 
 [Install]
 WantedBy=default.target
