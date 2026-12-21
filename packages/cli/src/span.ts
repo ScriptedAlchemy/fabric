@@ -256,8 +256,9 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       });
       const { outcome } = job;
       if (outcome.status === "done" && outcome.exitCode === 0 && outcome.receipt.kind === "guest") return { receipt: outcome.receipt };
-      // A lost or unknown member is an uncertain guest, not a confirmed exit, so Span must not read it as a drain warning.
-      return { error: describe(job), ...(outcome.status === "lost" || outcome.status === "unknown") && { outcome: outcome.status } };
+      // Losing a member during drain invalidates even a successful root exit.
+      const error = describe(job);
+      return outcome.status === "lost" || outcome.status === "unknown" ? { error, outcome: outcome.status } : { error };
     },
   });
 }
