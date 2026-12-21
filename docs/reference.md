@@ -79,7 +79,7 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 Install the preview in a Node project with Node.js 24.20 or newer.
 
 ```sh
-npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@e53c1179e8059321974c38708cf9f3bb22c66399"
 npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```

@@ -256,7 +256,6 @@ test("Rstest finds a kernel named only by .env, lets the shell override it and r
     assert.notEqual(skip, missing);
     assert.equal(process.env.UNKERNEL_KERNEL_FILE, shell);
   `));
-  // A shell value wins over .env in both directions.
   passed(present.configured({ UNKERNEL_KERNEL_FILE: "nowhere/kernel.wasm" }, `assert.equal(skip, missing);`));
   const absent = rstestCheckout(t, { ".env": named("nowhere/kernel.wasm") });
   passed(absent.configured({}, `assert.equal(skip, missing);`));
@@ -264,7 +263,6 @@ test("Rstest finds a kernel named only by .env, lets the shell override it and r
   const none = rstestCheckout(t);
   rmSync(join(none.root, "build"), { recursive: true });
   passed(none.configured({}, `assert.equal(skip, missing);`));
-  // The default kernel and a mode-specific .env file keep Rsbuild's precedence.
   const mode = rstestCheckout(t, { ".env": named("nowhere/kernel.wasm"), ".env.production": named("elsewhere/kernel.wasm") });
   passed(mode.configured({}, `assert.notEqual(skip, missing);`));
 });

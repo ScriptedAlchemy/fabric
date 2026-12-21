@@ -8,7 +8,7 @@ const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8"
 const repository = "ScriptedAlchemy/fabric";
 
 test("global and project installs pin the same preview with scripts disabled", () => {
-  const url = `https://pkg.pr.new/${repository}/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12`;
+  const url = `https://pkg.pr.new/${repository}/@fabric/cli@e53c1179e8059321974c38708cf9f3bb22c66399`;
   const global = `npm install -g --ignore-scripts "${url}"`;
   const local = `npm install --ignore-scripts "${url}"`;
   for (const [file, expected] of Object.entries({

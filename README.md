@@ -9,7 +9,7 @@
 On macOS or Linux with Node.js 24.20 or newer, install this preview in one command.
 
 ```sh
-npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@e53c1179e8059321974c38708cf9f3bb22c66399"
 ```
 
 Check the installation and run Linux without sharing any files.
@@ -328,7 +328,7 @@ Span demo passed on native-vm guests.
 The [setup guide](docs/setup.md) covers global and managed installs, updates and native VM support. To use the preview in one Node project, omit `-g`.
 
 ```sh
-npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
+npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@e53c1179e8059321974c38708cf9f3bb22c66399"
 npx fabric doctor
 npx fabric run --preset portable --no-project -- uname -sm
 ```

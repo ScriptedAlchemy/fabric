@@ -14,7 +14,6 @@ const executablePath = process.env.CHROMIUM_EXECUTABLE;
 const globalSetup = "./test/rstest/setup-federation.mjs";
 
 export default defineConfig(async () => {
-  // The build reads UNKERNEL_KERNEL_FILE from .env files as well as the shell, so decide with the shared resolver.
   const hasKernel = existsSync((await buildConfiguration()).kernelFile);
   const buildDirectory = join(tmpdir(), `fabric-rstest-${randomUUID()}`);
   const buildSource = { define: { __FABRIC_RSTEST_DIRECTORY__: JSON.stringify(buildDirectory) } };

@@ -5,7 +5,7 @@
 On macOS or Linux with Node.js 24.20 or newer, install this preview.
 
 ```sh
-npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"
+npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@e53c1179e8059321974c38708cf9f3bb22c66399"
 fabric doctor
 fabric run --preset portable --no-project -- uname -sm
 fabric explain last

@@ -264,19 +264,16 @@ test("startup refuses an interrupted session without a publication ID while stop
   provider.listen(join(home, "control.sock"));
   await once(provider, "listening");
 
-  // An owner that never recorded a publication cannot prove which export to withdraw.
   await writeFile(owner, record.id, { mode: 0o600 });
   await assert.rejects(recoverSession(home, path, record, "start"), /without a publication ID.*fabric env stop work/);
   assert.equal(requests.length, 0);
   assert.equal(await interruptedSession(path, record), true);
   assert.equal(await readFile(owner, "utf8"), record.id);
 
-  // Stop is the safe way out: it withdraws by name, releases the owner and is not refused.
   await stopSession(home, path, record, t.signal);
   assert.deepEqual(requests, [["DELETE", "/exports/env-" + record.id, undefined]]);
   assert.equal(await interruptedSession(path, record), false);
 
-  // A recorded publication ID lets startup withdraw exactly that publication and carry on.
   const publicationId = randomUUID();
   await writeFile(owner, JSON.stringify({ id: record.id, publicationId }), { mode: 0o600 });
   assert.equal(await recoverSession(home, path, record, "start"), true);
@@ -284,7 +281,6 @@ test("startup refuses an interrupted session without a publication ID while stop
   assert.equal(requests.length, 2);
   assert.equal(await interruptedSession(path, record), false);
 
-  // With no owner left there is nothing to withdraw for either action.
   for (const action of ["start", "stop"]) assert.equal(await recoverSession(home, path, record, action), false);
   assert.equal(requests.length, 2);
 });
