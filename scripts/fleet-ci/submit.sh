@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+backoff=55
+stopping=
+trap 'stopping=1' INT TERM
+trap 'if (( $? != 0 )) && [[ -z $stopping ]]; then sleep "$backoff" || true; fi' EXIT
 registration=${1:?Pass the private directory of a stopped repository runner}
 image=${2:?Pass the trusted runner image ID}
 [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Expected a Docker image ID" >&2; exit 2; }

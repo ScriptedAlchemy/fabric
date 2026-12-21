@@ -1,8 +1,9 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -252,6 +253,38 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(fleet, /needs\.mac-helper\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 
+const submitScript = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
+const pilotUnit = readFileSync(new URL("../scripts/fleet-ci/fabric-pr@.service", import.meta.url), "utf8");
+const submitBackoff = Number(/^backoff=(\d+)$/m.exec(readFileSync(submitScript, "utf8"))?.[1]);
+const stubSleep = root => writeFileSync(join(root, "sleep"), '#!/bin/sh\necho "$1" >> sleeps\n', { mode: 0o700 });
+const sleeps = root => existsSync(join(root, "sleeps")) ? readFileSync(join(root, "sleeps"), "utf8").trim().split("\n").map(Number) : [];
+const registrationFixture = t => {
+  const root = mkdtempSync(join(tmpdir(), "fabric-pilot-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const file of [".runner", ".credentials", ".credentials_rsaparams"]) writeFileSync(join(root, file), "fixture");
+  stubSleep(root);
+  return root;
+};
+const submitIn = (root, env = {}) => spawnSync("bash", [submitScript, root, "sha256:" + "c".repeat(64)], {
+  cwd: root, env: { PATH: root + ":" + process.env.PATH, ...env }, encoding: "utf8",
+});
+const receipt = 'fabric: receipt {"kind":"guest"}';
+const exitLine = status => `fabric: exit ${status} · seed native-vm · 1.2 s · fabric explain 1a2b3c4d`;
+
+test("the pilot unit restarts within seconds and leaves the failure pause to the submitter", () => {
+  const seconds = Number(/^RestartSec=(\d+)$/m.exec(pilotUnit)?.[1]);
+  assert.ok(seconds >= 1 && seconds <= 10, "a clean exit restarts within seconds");
+  assert.match(pilotUnit, /^Restart=always$/m);
+  assert.match(pilotUnit, /^ExecStart=\/usr\/bin\/flock --nonblock --no-fork /m);
+  assert.match(pilotUnit, /^KillMode=control-group$/m);
+  assert.match(pilotUnit, /^KillSignal=SIGINT$/m);
+  assert.match(pilotUnit, /^TimeoutStopSec=90$/m);
+  assert.equal(seconds + submitBackoff, 60);
+  const pre = /^ExecStartPre=\/bin\/sh -c '(.*)'$/m.exec(pilotUnit)?.[1] ?? assert.fail(pilotUnit);
+  assert.equal(seconds + Number(/\{ sleep (\d+); exit 1; \}$/.exec(pre)?.[1]), 60);
+  assert.match(pre, /^\/usr\/bin\/systemctl --user is-active --quiet fabric\.service \|\| /);
+});
+
 test("the runner submits only the registration to a native Linux guest", t => {
   const root = mkdtempSync(join(tmpdir(), "fabric-ci-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -259,6 +292,7 @@ test("the runner submits only the registration to a native Linux guest", t => {
     writeFileSync(join(root, name), "fixture");
   }
   writeFileSync(join(root, "fabric"), '#!/bin/sh\nprintf "%s\\n" "$@" > args\ntar -tf -\n', { mode: 0o700 });
+  stubSleep(root);
   const submit = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
   const result = spawnSync("bash", [submit, root, "sha256:" + "a".repeat(64)], {
     cwd: root, env: { PATH: root + ":" + process.env.PATH }, encoding: "utf8",
@@ -273,7 +307,9 @@ test("the runner submits only the registration to a native Linux guest", t => {
   });
   assert.equal(submitFor("amd64").status, 0);
   assert.match(readFileSync(join(root, "args"), "utf8"), /^linux\/amd64$/m);
+  assert.equal(existsSync(join(root, "sleeps")), false, "a clean exit restarts without a pause");
   assert.equal(submitFor("unsupported").status, 2);
+  assert.deepEqual(sleeps(root), [submitBackoff]);
   assert.equal(args[args.indexOf("--requires") + 1], "native,host=linux");
   assert.equal(args[args.indexOf("--image") + 1], "sha256:" + "a".repeat(64));
   assert.equal(args[args.indexOf("--network") + 1], "direct");
@@ -284,9 +320,7 @@ test("the runner submits only the registration to a native Linux guest", t => {
 });
 
 test("a lost listener holds its registration across restarts until the guest lifetime has elapsed", t => {
-  const root = mkdtempSync(join(tmpdir(), "fabric-hold-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const file of [".runner", ".credentials", ".credentials_rsaparams"]) writeFileSync(join(root, file), "fixture");
+  const root = registrationFixture(t);
   writeFileSync(join(root, "fabric"), `#!/bin/sh
 cat >/dev/null
 echo run >> calls
@@ -294,10 +328,7 @@ echo "fabric: exit 0 · untrusted guest output" >&2
 echo "fabric: $OUTCOME · listener" >&3
 exit 1
 `, { mode: 0o700 });
-  const submit = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
-  const run = outcome => spawnSync("bash", [submit, root, "sha256:" + "b".repeat(64)], {
-    cwd: root, env: { PATH: root + ":" + process.env.PATH, OUTCOME: outcome }, encoding: "utf8",
-  });
+  const run = outcome => submitIn(root, { OUTCOME: outcome });
   const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").length;
   for (const outcome of ["refused", "queued", "exit 1", "lost"]) assert.equal(run(outcome).status, 1);
   assert.equal(calls(), 4);
@@ -309,6 +340,74 @@ exit 1
   assert.equal(calls(), 5);
   assert.match(run("exit 1").stderr, /exit unconfirmed/);
   assert.equal(calls(), 5);
+  assert.deepEqual(sleeps(root), Array(8).fill(submitBackoff));
+});
+
+test("a clean listener exit restarts at once and leaves nothing to hold", t => {
+  const root = registrationFixture(t);
+  writeFileSync(join(root, "fabric"), `#!/bin/sh
+cat >/dev/null
+echo run >> calls
+echo '${receipt}' >&3
+echo '${exitLine(0)}' >&3
+`, { mode: 0o700 });
+  for (const run of [1, 2, 3]) {
+    const result = submitIn(root);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(root, "calls"), "utf8").trim().split("\n").length, run);
+  }
+  assert.deepEqual(sleeps(root), []);
+  assert.equal(existsSync(join(root, ".fabric-report")), false);
+  assert.equal(existsSync(join(root, ".fabric-hold")), false);
+  assert.equal(readFileSync(join(root, ".runner"), "utf8"), "fixture");
+});
+
+test("a report ends with the exit line after the receipt, and only a final exit line is trusted", t => {
+  const root = registrationFixture(t);
+  writeFileSync(join(root, "fabric"), `#!/bin/sh
+cat >/dev/null
+echo run >> calls
+echo '${receipt}' >&3
+[ -z "$EXIT_LINE" ] || echo "$EXIT_LINE" >&3
+exit "\${STATUS:-1}"
+`, { mode: 0o700 });
+  const calls = () => readFileSync(join(root, "calls"), "utf8").trim().split("\n").length;
+  const confirmed = submitIn(root, { EXIT_LINE: exitLine(7), STATUS: "7" });
+  assert.equal(confirmed.status, 7);
+  assert.match(confirmed.stderr, /fabric: receipt /);
+  assert.equal(existsSync(join(root, ".fabric-report")), false);
+  assert.equal(submitIn(root, { EXIT_LINE: exitLine(7), STATUS: "7" }).status, 7);
+  assert.equal(calls(), 2);
+  assert.equal(submitIn(root).status, 1);
+  assert.equal(readFileSync(join(root, ".fabric-report"), "utf8"), receipt + "\n");
+  assert.match(submitIn(root).stderr, /exit unconfirmed/);
+  assert.equal(calls(), 3);
+  assert.deepEqual(sleeps(root), Array(4).fill(submitBackoff));
+});
+
+test("an explicit stop ends the submission without the failure pause", async t => {
+  const root = registrationFixture(t);
+  writeFileSync(join(root, "fabric"), `#!/bin/sh
+trap 'echo "${exitLine(130)}" >&3; exit 130' INT
+cat >/dev/null
+/bin/sh -c 'echo started >&2; exec /bin/sleep 600'
+`, { mode: 0o700 });
+  const child = spawn("bash", [submitScript, root, "sha256:" + "d".repeat(64)], {
+    cwd: root, env: { PATH: root + ":" + process.env.PATH }, detached: true, stdio: ["ignore", "ignore", "pipe"],
+  });
+  t.after(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} });
+  let stderr = "";
+  const started = new Promise(resolve => child.stderr.on("data", chunk => {
+    stderr += chunk;
+    if (stderr.includes("started\n")) resolve();
+  }));
+  const closed = once(child, "close");
+  await Promise.race([started, closed.then(() => assert.fail(stderr || "listener exited before startup"))]);
+  process.kill(-child.pid, "SIGINT");
+  const [code] = await closed;
+  assert.equal(code, 130);
+  assert.deepEqual(sleeps(root), []);
+  assert.equal(existsSync(join(root, ".fabric-report")), false, "the exit the guest reported is confirmed");
 });
 
 test("the PR image check accepts each production variant and rejects damaged or stale artifacts", t => {

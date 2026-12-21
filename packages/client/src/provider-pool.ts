@@ -334,7 +334,7 @@ export class EnrolledProviderPool {
    */
   #mountPlacement(jobs: readonly GuestJob[], candidates: () => readonly ReadyProviderView[]) {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
-    const published = request(() => this.registry.refresh()).pipe(
+    const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
       Effect.match({ onSuccess: found => found.exports, onFailure: error => message(error.cause) }),
     );

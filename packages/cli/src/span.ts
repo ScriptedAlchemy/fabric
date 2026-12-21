@@ -256,7 +256,9 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       });
       const { outcome } = job;
       if (outcome.status === "done" && outcome.exitCode === 0 && outcome.receipt.kind === "guest") return { receipt: outcome.receipt };
-      return { error: describe(job) };
+      const error = describe(job);
+      const uncertain = outcome.status === "lost" || outcome.status === "unknown";
+      return uncertain ? { error, outcome: outcome.status } : { error };
     },
   });
 }
