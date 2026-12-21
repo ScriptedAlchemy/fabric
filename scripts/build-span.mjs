@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { federationDirectory } from "./federation-inputs.mjs";
@@ -21,13 +21,13 @@ export function spanBuildUnavailable() {
   return toolchain() ? undefined : "needs Go or Docker on Linux";
 }
 
-function dockerGo(args, { out, encoding }) {
+function dockerGo(args, { out, encoding, arch = "arm64" }) {
   const recipe = readFileSync(join(root, "native/vm-image/Dockerfile"), "utf8");
   const image = /^ARG GO_IMAGE=(\S+)$/m.exec(recipe)?.[1];
   if (!image) throw new Error("The native VM recipe does not pin GO_IMAGE.");
   const name = `${process.env.FABRIC_SPAN_CONTAINER_PREFIX ?? "fabric-span"}-${randomUUID()}`;
   const env = ["--env", "GOFLAGS=", "--env", "GOTOOLCHAIN=local", "--env", "GOCACHE=/tmp/go-cache", "--env", "CGO_ENABLED=0"];
-  const build = out ? ["--volume", `${out}:/output`, "--env", "GOOS=linux", "--env", "GOARCH=arm64"] : [];
+  const build = out ? ["--volume", `${out}:/output`, "--env", "GOOS=linux", "--env", `GOARCH=${arch}`] : [];
   const command = out ? ["sh", "-ec", 'go "$@"; go env GOVERSION', "span-go", ...args] : ["go", ...args];
   return execFileSync("docker", ["run", "--rm", "--name", name, "--network", "none",
     "--user", `${process.getuid()}:${process.getgid()}`, "--volume", `${source}:/src:ro`, "--workdir", "/src",
@@ -41,14 +41,14 @@ export function testSpanGo() {
   return execFileSync(go, ["test", "./..."], { cwd: source, env: agentEnv, encoding: "utf8" });
 }
 
-/** Build the package at `pkg`, relative to native/span, as a static Linux ARM64 program at `out/name`. */
-function goBuild(pkg, out, name, tags = []) {
+/** Build the package at `pkg`, relative to native/span, as a static Linux program at `out/name`. */
+function goBuild(pkg, out, name, { tags = [], arch = "arm64" } = {}) {
   const tool = toolchain();
   if (!tool) throw new Error(spanBuildUnavailable());
   const flags = ["build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", ...tags.map(tag => `-tags=${tag}`)];
   mkdirSync(out, { recursive: true });
-  if (tool === "docker") return dockerGo([...flags, "-o", `/output/${name}`, pkg], { out, encoding: "utf8" }).trim();
-  const env = { ...agentEnv, CGO_ENABLED: "0", GOOS: "linux", GOARCH: "arm64" };
+  if (tool === "docker") return dockerGo([...flags, "-o", `/output/${name}`, pkg], { out, arch, encoding: "utf8" }).trim();
+  const env = { ...agentEnv, CGO_ENABLED: "0", GOOS: "linux", GOARCH: arch };
   execFileSync(go, [...flags, "-o", join(out, name), pkg], { cwd: source, env, stdio: "inherit" });
   return execFileSync(go, ["env", "GOVERSION"], { env, encoding: "utf8" }).trim();
 }
@@ -65,15 +65,20 @@ function buildShimNative(out, name, sourceFiles, compiler, args = []) {
   return target;
 }
 
-function buildShimDocker(out, name, sourceFiles) {
+// Guest architectures by container name, with the names each C toolchain uses.
+const shimTargets = {
+  arm64: { node: "arm64", triple: "aarch64-linux-gnu", zig: "aarch64-linux-musl", packages: "gcc-aarch64-linux-gnu libc6-dev-arm64-cross" },
+  amd64: { node: "x64", triple: "x86_64-linux-gnu", zig: "x86_64-linux-musl", packages: "gcc-x86-64-linux-gnu libc6-dev-amd64-cross" },
+};
+
+function buildShimDocker(out, name, sourceFiles, target) {
   const recipe = readFileSync(join(root, "native/vm-image/Dockerfile"), "utf8");
   const image = /^ARG DEBIAN_IMAGE=(\S+)$/m.exec(recipe)?.[1];
   if (!image) throw new Error("The native VM recipe does not pin DEBIAN_IMAGE.");
   mkdirSync(out, { recursive: true });
-  const target = join(out, name);
-  const nativeArm64 = process.arch === "arm64";
-  const compiler = nativeArm64 ? "cc" : "aarch64-linux-gnu-gcc";
-  const packages = nativeArm64 ? "gcc libc6-dev" : "gcc-aarch64-linux-gnu libc6-dev-arm64-cross";
+  const native = process.arch === target.node;
+  const compiler = native ? "cc" : `${target.triple}-gcc`;
+  const packages = native ? "gcc libc6-dev" : target.packages;
   const command = [
     "sh", "-ec",
     `apt-get update && apt-get install -y --no-install-recommends ${packages} && ` +
@@ -82,25 +87,21 @@ function buildShimDocker(out, name, sourceFiles) {
   ];
   execFileSync("docker", ["run", "--rm", "--network", "host",
     "--volume", `${source}:/src:ro`, "--volume", `${out}:/out`, image, ...command], { stdio: "inherit" });
-  return target;
+  return join(out, name);
 }
 
-function buildShim(out, name, sourceFiles) {
-  const configured = process.env.FABRIC_SPAN_SHIM_CC;
-  if (configured && compilerWorks(configured)) return buildShimNative(out, name, sourceFiles, configured);
-  if (process.platform === "linux" && process.arch === "arm64" && compilerWorks("cc")) {
-    return buildShimNative(out, name, sourceFiles, "cc");
-  }
-  if (compilerWorks("aarch64-linux-gnu-gcc")) {
-    return buildShimNative(out, name, sourceFiles, "aarch64-linux-gnu-gcc");
-  }
-  if (spawnSync("zig", ["version"]).status === 0) {
-    return buildShimNative(out, name, sourceFiles, "zig", ["cc", "-target", "aarch64-linux-musl"]);
-  }
+/** How this host can build a static C program for `arch`, or undefined when it cannot. */
+function shimBuilder(arch) {
+  const target = shimTargets[arch];
+  const configured = arch === "arm64" ? process.env.FABRIC_SPAN_SHIM_CC : process.env.FABRIC_SPAN_SHIM_CC_AMD64;
+  const native = (compiler, args) => (out, name, files) => buildShimNative(out, name, files, compiler, args);
+  if (configured && compilerWorks(configured)) return native(configured);
+  if (process.platform === "linux" && process.arch === target.node && compilerWorks("cc")) return native("cc");
+  if (compilerWorks(`${target.triple}-gcc`)) return native(`${target.triple}-gcc`);
+  if (spawnSync("zig", ["version"]).status === 0) return native("zig", ["cc", "-target", target.zig]);
   if (spawnSync("docker", ["version", "--format", "{{.Server.Version}}"]).status === 0) {
-    return buildShimDocker(out, name, sourceFiles);
+    return (out, name, files) => buildShimDocker(out, name, files, target);
   }
-  throw new Error("needs aarch64-linux-gnu-gcc, Docker or Zig to build the static Span shims");
 }
 
 export function buildMapwrite(out) {
@@ -115,33 +116,50 @@ export function buildLockProof(out) {
 }
 
 /** Build the agent with the proof's test-only roles, hub-local, wait-status and spawn-loop, into `out/span-proof`. */
-export function buildSpanProof(out) {
-  goBuild(".", out, "span-proof", ["spanproof"]);
+export function buildSpanProof(out, arch = "arm64") {
+  goBuild(".", out, "span-proof", { tags: ["spanproof"], arch });
   return join(out, "span-proof");
 }
 
-/** Build the span agent and the mixed benchmark's helper as static Linux ARM64 programs for Wasm and native ARM64 guests. */
-function buildSpan(dist) {
-  const out = join(dist, "span/linux-arm64");
+function buildAgent(dist, arch, buildShim) {
+  const directory = `linux-${arch}`;
+  const out = join(dist, "span", directory);
   const shimOut = join(source, "shim");
-  const stub = buildShim(shimOut, "stub.bin", ["protocol.c", "stub.c"]);
-  const start = buildShim(shimOut, "start.bin", ["protocol.c", "start.c"]);
-  const artifacts = Object.fromEntries([["fabric-span", "."], ["mix-work", "./mix-work"]].map(([name, pkg]) => {
-    const tags = name === "fabric-span" ? ["span_shim"] : [];
-    const version = goBuild(pkg, out, name, tags);
+  const stub = buildShim(shimOut, `stub-${arch}.bin`, ["protocol.c", "stub.c"]);
+  const start = buildShim(shimOut, `start-${arch}.bin`, ["protocol.c", "start.c"]);
+  const programs = [["fabric-span", ".", ["span_shim"]], ...(arch === "arm64" ? [["mix-work", "./mix-work", []]] : [])];
+  const artifacts = Object.fromEntries(programs.map(([name, pkg, tags]) => {
+    const version = goBuild(pkg, out, name, { tags, arch });
     const sha256 = createHash("sha256").update(readFileSync(join(out, name))).digest("hex");
-    const file = `linux-arm64/${name}`;
+    const file = `${directory}/${name}`;
     console.log(`span/${file} ${sha256} ${version}`);
     return [name, { file, sha256, go: version }];
   }));
   for (const [name, path] of [["span-stub", stub], ["span-start", start]]) {
     const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
-    const file = `linux-arm64/${name}`;
+    const file = `${directory}/${name}`;
     copyFileSync(path, join(out, name));
     console.log(`span/${file} ${sha256} static-c`);
     artifacts[name] = { file, sha256, kind: "static-c" };
   }
-  writeFileSync(join(dist, "span/manifest.json"), JSON.stringify({ "linux-arm64": artifacts }, null, 2) + "\n");
+  return artifacts;
+}
+
+/**
+ * Build the span agent for each guest architecture, and the mixed benchmark's helper for ARM64. Wasm guests run the
+ * ARM64 agent, so it is required. A host that cannot link AMD64 programs leaves that agent out of the manifest.
+ */
+function buildSpan(dist) {
+  const arm64 = shimBuilder("arm64");
+  if (!arm64) throw new Error("needs aarch64-linux-gnu-gcc, Docker or Zig to build the static Span shims");
+  const manifest = { "linux-arm64": buildAgent(dist, "arm64", arm64) };
+  const amd64 = shimBuilder("amd64");
+  if (amd64) manifest["linux-amd64"] = buildAgent(dist, "amd64", amd64);
+  else {
+    rmSync(join(dist, "span/linux-amd64"), { recursive: true, force: true });
+    console.warn("Skipped the linux/amd64 span agent. It needs x86_64-linux-gnu-gcc, Docker or Zig.");
+  }
+  writeFileSync(join(dist, "span/manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

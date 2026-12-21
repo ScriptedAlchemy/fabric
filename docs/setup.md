@@ -220,9 +220,10 @@ Check that the run's exit line says `native-vm`. The local preset can fall back 
 For a source checkout, [build the image](reference.md#native-linux-images-and-jobs).
 
 One fabric can hold ARM64 and x86-64 providers. An x86-64 provider runs one-shot
-native jobs, such as `fabric on x64 -- uname -m`. `fabric dev`, other
-environments and native Span members need an ARM64 provider. On an x86-64
-provider, an environment without an image runs in the Wasm guest.
+native jobs, such as `fabric on x64 -- uname -m`, and `linux/amd64`
+[Spans](span.md) and SDK sessions. `fabric dev` and other environments need an
+ARM64 provider for a native guest. On an x86-64 provider, an environment
+without an image runs in the Wasm guest.
 [Requirement terms](placement.md#requirement-terms) select a provider by
 architecture.
 

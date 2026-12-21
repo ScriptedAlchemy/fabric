@@ -193,7 +193,12 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
   if (packages.includes("cli")) {
     requireFile(join(root, "packages/cli", cliBundle), "Run npm run build first.");
     requireFile(join(root, "packages/cli", sessionHost), "Run npm run build first.");
-    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/fabric-span", "span/linux-arm64/mix-work", "span/linux-arm64/span-stub", "span/linux-arm64/span-start", "span/manifest.json", "bazel/manifest.json", "bazel/darwin-arm64", "bazel/darwin-x64", "bazel/linux-arm64", "bazel/linux-x64"]) requireFile(join(buildDir, file), "Run npm run build first.");
+    for (const file of ["node/mf-manifest.json", "web/mf-manifest.json", "client/index.html", "span/linux-arm64/mix-work", "span/manifest.json", "bazel/manifest.json", "bazel/darwin-arm64", "bazel/darwin-x64", "bazel/linux-arm64", "bazel/linux-x64"]) requireFile(join(buildDir, file), "Run npm run build first.");
+    // A host without an AMD64 C toolchain packs only the ARM64 agent. A preview must carry both.
+    const span = JSON.parse(readFileSync(join(buildDir, "span/manifest.json"), "utf8"));
+    for (const platform of ["linux-arm64", ...(preview || span["linux-amd64"] ? ["linux-amd64"] : [])]) {
+      for (const name of ["fabric-span", "span-stub", "span-start"]) requireFile(join(buildDir, "span", platform, name), "Run npm run build first.");
+    }
   }
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "fabric-pack-"));
