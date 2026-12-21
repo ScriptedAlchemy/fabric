@@ -76,6 +76,7 @@ function scripted(t, cpus, options) {
       raw: bytes => io.stdout(bytes),
       admit: () => io.admitted(),
       stageRoot: () => io.stagingRoot?.(),
+      prepared: () => io.prepared?.(),
       boot: () => io.booted({ kind: "wasm", wasmKernel: "a".repeat(64), cost: "emulated", jit: true }),
       stderr: bytes => io.stderr(bytes),
       async exit(id, fields) {
@@ -564,12 +565,14 @@ test("span startup failure reports only the failed member's fragmented stderr", 
 
 test("a startup timeout names each pending member's stage, the elapsed time and how to raise the deadline", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { members, span } = scripted(t, { alpha: 1, beta: 1, gamma: 1, delta: 1, epsilon: 1 },
+  const { members, span } = scripted(t, { alpha: 1, beta: 1, gamma: 1, delta: 1, epsilon: 1, zeta: 1 },
     { session: true, startupMs: 90_000, startupHint: "Pass --deadline DURATION to allow longer." });
-  const [alpha, beta, gamma, delta, epsilon] = members.values();
+  const [alpha, beta, gamma, delta, epsilon, zeta] = members.values();
   await alpha.hello();
   beta.admit();
   gamma.stageRoot();
+  zeta.stageRoot();
+  zeta.prepared();
   delta.admit();
   delta.boot();
   epsilon.admit();
@@ -579,11 +582,12 @@ test("a startup timeout names each pending member's stage, the elapsed time and 
   t.mock.timers.tick(90_000);
   const { error } = await ready;
   const member = (name, linux = name) => `member ${linux} on provider ${name} \\(${members.get(name).provider.id}\\)`;
-  assert.match(error, /^Span timed out after \d+\.\d s of its 90\.0 s startup deadline\. 4 of 5 members are not ready\. /);
+  assert.match(error, /^Span timed out after \d+\.\d s of its 90\.0 s startup deadline\. 5 of 6 members are not ready\. /);
   assert.match(error, new RegExp(`${member("beta")}: admitted, booting \\(admitted at \\d+\\.\\d s\\)\\.`));
   assert.match(error, new RegExp(`${member("gamma")}: staging its root \\(root staging began at \\d+\\.\\d s\\)\\.`));
   assert.match(error, new RegExp(`${member("delta")}: booted, waiting for hello \\(admitted at \\d+\\.\\d s, booted at \\d+\\.\\d s\\)\\.`));
   assert.match(error, new RegExp(`${member("epsilon", "epsilon-linux")}: waiting for provider links after hello`));
+  assert.match(error, new RegExp(`${member("zeta")}: waiting for admission`));
   assert.doesNotMatch(error, /member alpha-linux/);
   assert.match(error, /Pass --deadline DURATION to allow longer\.$/);
   await span.close().catch(() => {});

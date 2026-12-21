@@ -98,6 +98,7 @@ interface Member {
   backend?: GuestReceipt["backend"];
   ended: boolean;
   rootStagingMs?: number;
+  prepared?: true;
   admissionMs?: number;
   bootedMs?: number;
   deliveryAt?: number;
@@ -156,6 +157,7 @@ export type SpanSubmit = (provider: SpanProvider, io: {
   agent: Uint8Array;
   /** The provider is staging the member's root before admission. */
   stagingRoot?(): void;
+  prepared?(): void;
   admitted(): void;
   booted(backend: GuestReceipt["backend"]): void;
   onStdin(writer: PeerJobWriter): void;
@@ -230,7 +232,7 @@ function startupStage(member: Member) {
   const stage = member.hello ? "waiting for provider links after hello"
     : member.bootedMs !== undefined ? "booted, waiting for hello"
     : member.admissionMs !== undefined ? "admitted, booting"
-    : member.rootStagingMs !== undefined ? "staging its root"
+    : member.rootStagingMs !== undefined && !member.prepared ? "staging its root"
     : "waiting for admission";
   return passed.length ? `${stage} (${passed.join(", ")})` : stage;
 }
@@ -657,7 +659,8 @@ export function startSpan(options: SpanOptions): Span {
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
         signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength },
-        stagingRoot() { member.rootStagingMs ??= now() - submittedAt; },
+        stagingRoot() { delete member.prepared; member.rootStagingMs ??= now() - submittedAt; },
+        prepared() { member.prepared = true; },
         admitted() { member.admissionMs = now() - submittedAt; },
         booted(backend) { member.backend = backend; member.bootedMs = now() - submittedAt; },
         onStdin(writer) {

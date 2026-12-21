@@ -1,7 +1,7 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const boundary = new URL("./support/span-resources-pool.mjs", import.meta.url).href;
 const { fixture } = await import(boundary);
-let spanCommand;
+let spanCommand, EnrolledProviderPool, PeerJobClient;
 test.before(async t => {
   const buildDir = await mkdtemp(join(tmpdir(), "fsr-build-"));
   t.after(() => rm(buildDir, { recursive: true, force: true }));
@@ -23,11 +23,16 @@ test.before(async t => {
   await writeFile(join(agent, "fabric-span"), "test agent");
   const env = t.mock.property(process, "env", { ...process.env, UNKERNEL_BUILD_DIR: buildDir });
   const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith("/client/src/provider-pool.ts") &&
+        ["./file-grants.ts", "./guest-root-upload.ts"].includes(specifier)) return { url: boundary, shortCircuit: true };
     return context.parentURL?.endsWith("/cli/src/fleet.ts") && specifier === "./enrollment.ts"
       ? { url: boundary, shortCircuit: true } : next(specifier, context);
   } });
-  try { ({ spanCommand } = await import("../src/span.ts")); }
-  finally { hooks.deregister(); env.mock.restore(); }
+  try {
+    ({ spanCommand } = await import("../src/span.ts"));
+    ({ EnrolledProviderPool } = await import("@fabric/client/provider-pool"));
+    ({ PeerJobClient } = await import("@fabric/client/peer-jobs"));
+  } finally { hooks.deregister(); env.mock.restore(); }
 });
 
 function provider(name, digit, limits, resources) {
@@ -57,11 +62,11 @@ async function refuses(flags, message) {
   });
 }
 
-test("Span submits each provider's maximum native size and keeps fixed sizes uniform", { skip: unixSocketUnavailable }, async t => {
+async function spanHome(t) {
   const home = await mkdtemp(join(tmpdir(), "fsr-home-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   t.mock.property(process, "env", { ...process.env, FABRIC_HOME: home });
-  await using server = createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     if (request.method === "DELETE") return response.end(JSON.stringify({ removed: true }));
     const body = await Array.fromAsync(request);
     const { name, directory, mode, allow } = JSON.parse(Buffer.concat(body).toString());
@@ -69,9 +74,15 @@ test("Span submits each provider's maximum native size and keeps fixed sizes uni
   });
   server.listen(join(home, "control.sock"));
   await once(server, "listening");
-  await using report = await open(join(home, "report"), "w");
+  t.after(() => server[Symbol.asyncDispose]());
   const root = join(home, "root.tar");
   await writeFile(root, tar([{ path: "file", data: "test root" }]));
+  return { home, root };
+}
+
+test("Span submits each provider's maximum native size and keeps fixed sizes uniform", { skip: unixSocketUnavailable }, async t => {
+  const { home, root } = await spanHome(t);
+  await using report = await open(join(home, "report"), "w");
   const x86 = provider("x86", "3", {}, {});
   x86.capabilities.architecture = "amd64";
   const blocked = provider("blocked", "4", {}, {});
@@ -125,4 +136,131 @@ test("--max-resources refuses the whole span if a selected provider cannot suppl
     await refuses(flags, message);
     assert.equal(schedule.mock.callCount(), 0);
   }
+});
+
+// Keep the CLI, pool queue and Span cancellation path real. Only the provider calls are scripted.
+async function contention(t) {
+  const { home, root } = await spanHome(t);
+  const views = structuredClone([small, large]);
+  for (const view of views) view.offer.roots = { cached: [], stagingBytes: 1 << 30 };
+  const registry = {
+    async refresh() {},
+    list: () => views,
+    target: id => ({ id, url: "https://provider.invalid" }),
+  };
+  fixture.pool = new EnrolledProviderPool(registry, { async grant() { return "grant"; } }, {}, small.capabilities);
+  fixture.stage = async () => ({ status: "ready" });
+  fixture.submit = async () => assert.fail("unexpected submission");
+  const jobs = [];
+  t.mock.method(PeerJobClient.prototype, "runGuest", async (target, _grant, job, signal, event, { span }) => {
+    jobs.push(job);
+    return fixture.submit(target.id, signal, event, span);
+  });
+  const launch = async (name, flags, members = selected) => {
+    const path = join(home, name);
+    await using report = await open(path, "w");
+    const code = await spanCommand([...members, "--max-resources", ...flags, "--report-fd", String(report.fd), "--", "true"],
+      () => assert.fail("unexpected help"));
+    assert.equal(code, 1);
+    return readFile(path, "utf8");
+  };
+  return { views, jobs, registry, launch, root };
+}
+
+test("--max-resources waits for every root and sizes from the final offers within the original limits", { skip: unixSocketUnavailable }, async t => {
+  const { views, jobs, registry, launch, root } = await contention(t);
+  // Selection saw 8 GiB. Placement after local archive preparation sees only 4 GiB.
+  registry.refresh = async options => {
+    if (options) views[0].offer.freeGuestBudgetMiB = 4096;
+  };
+  const staged = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const staging = new Set();
+  fixture.stage = async id => {
+    staging.add(id);
+    if (staging.size === 2) staged.resolve();
+    if (id === small.capabilities.id) await release.promise;
+    return { status: "ready" };
+  };
+  fixture.submit = async id => ({ status: "unknown", provider: id, reason: "stop after dispatch" });
+  const done = launch("report", ["--root", root]);
+  await Promise.race([staged.promise, done.then(report => assert.fail(report))]);
+  await new Promise(resolve => setImmediate(resolve));
+  const early = jobs.length;
+  registry.refresh = async () => {
+    Object.assign(views[0].offer, { freeCores: 3, freeGuestBudgetMiB: 3072 });
+    Object.assign(views[1].offer, { freeCores: 30, freeMemoryMiB: 11_468 });
+  };
+  release.resolve();
+  assert.match(await done, /stop after dispatch/);
+  assert.equal(early, 0);
+  assert.deepEqual(jobs.map(job => [job.where.id, job.cpus, job.memoryMiB]).sort(),
+    [[small.capabilities.id, 3, 3072], [large.capabilities.id, 22, 11_468]]);
+});
+
+test("competing Spans using --max-resources release their accepted guests after a partial refusal", { skip: unixSocketUnavailable }, async t => {
+  const { jobs, launch } = await contention(t);
+  const held = new Map();
+  const released = [];
+  const both = Promise.withResolvers();
+  const admitted = new Set();
+  fixture.submit = async (id, signal, event, span) => {
+    const run = span.jobs[0].job;
+    if (!held.has(run)) held.set(run, held.size ? large.capabilities.id : small.capabilities.id);
+    if (held.get(run) === id) {
+      await event({ type: "accepted" });
+      admitted.add(id);
+      if (admitted.size === 2) both.resolve();
+      if (!signal.aborted) await once(signal, "abort");
+      released.push(id);
+      return { status: "lost", provider: id, reason: "cancelled" };
+    }
+    await both.promise;
+    if (jobs.length > 4) return { status: "unknown", provider: id, reason: "unexpected retry" };
+    return { status: "refused", reason: { kind: "no-fit", providers: [{ name: id, why: "busy with competing Span" }] } };
+  };
+  const reports = await Promise.all(["first", "second"].map(name => launch(name, ["--backend", "native-vm"])));
+  assert.equal(jobs.length, 4);
+  assert.deepEqual(released.sort(), [small.capabilities.id, large.capabilities.id]);
+  for (const report of reports) assert.match(report, /busy with competing Span/);
+});
+
+test("a selected member losing its last core during preparation prevents all guest submissions", { skip: unixSocketUnavailable }, async t => {
+  const { jobs, launch, registry, views, root } = await contention(t);
+  let prepared = 0;
+  fixture.stage = async () => {
+    if (++prepared === 2) registry.refresh = async () => { views[0].offer.freeCores = 0; };
+    return { status: "ready" };
+  };
+  const report = await launch("report", ["--root", root]);
+  assert.equal(jobs.length, 0);
+  assert.match(report, /small needs at least one free core/);
+});
+
+test("failed root staging cancels the other member before admission", { skip: unixSocketUnavailable }, async t => {
+  const { jobs, launch, root } = await contention(t);
+  const ready = Promise.withResolvers();
+  fixture.stage = async id => {
+    if (id === large.capabilities.id) {
+      ready.resolve();
+      return { status: "ready" };
+    }
+    await ready.promise;
+    return { status: "failed", reason: "root unavailable" };
+  };
+  assert.match(await launch("report", ["--root", root]), /root unavailable/);
+  assert.equal(jobs.length, 0);
+});
+
+test("a lone --max-resources member can retry a confirmed refusal with a smaller live offer", { skip: unixSocketUnavailable }, async t => {
+  const { jobs, launch, views } = await contention(t);
+  fixture.submit = async id => {
+    if (jobs.length === 1) {
+      views[0].offer.freeMemoryMiB = 4096;
+      return { status: "refused", reason: { kind: "no-fit", providers: [{ name: "small", why: "busy" }] } };
+    }
+    return { status: "lost", provider: id, reason: "lost after admission" };
+  };
+  assert.match(await launch("report", ["--backend", "native-vm"], ["--provider", "small"]), /lost after admission/);
+  assert.deepEqual(jobs.map(job => job.memoryMiB), [8192, 4096]);
 });
