@@ -196,12 +196,14 @@ func runStart() int {
 		if l.Hard != nil {
 			limit.Max = *l.Hard
 		}
+		// Go may raise its own soft file limit at startup. Even if the requested
+		// value matches, Setrlimit tells syscall.Exec to keep it on exec.
 		var now syscall.Rlimit
-		if syscall.Getrlimit(l.Resource, &now) == nil && now == limit {
+		if l.Resource != syscall.RLIMIT_NOFILE && syscall.Getrlimit(l.Resource, &now) == nil && now == limit {
 			continue
 		}
-		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRLIMIT64, 0, uintptr(l.Resource), uintptr(unsafe.Pointer(&limit)), 0, 0, 0); e != 0 {
-			return fail(e)
+		if err := syscall.Setrlimit(l.Resource, &limit); err != nil {
+			return fail(err)
 		}
 	}
 	if s.Umask != nil {
