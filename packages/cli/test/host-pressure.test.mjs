@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { computeMemoryMiB, gpuReservation, hasGb10, hostPressure } from "../src/host-pressure.ts";
+import { computeMemoryMiB, gpuReservation, hasGb10, hostPressure, readPressure } from "../src/host-pressure.ts";
 
 async function directory(t) {
   const dir = await mkdtemp(join(tmpdir(), "fabric-pressure-"));
@@ -86,4 +86,38 @@ test("PSI, sustained swap-out and CPU saturation pause admission until ten healt
   for (let i = 0; i < 12; i++) assert.match(sample(10, { stalled: 6 }), /PSI/);
   for (let i = 0; i < 10; i++) sample(10, { stalled: 0 });
   assert.equal(sample(10, {}), undefined);
+});
+
+test("macOS samples native pressure and swap-outs independently of GPU hardware", async () => {
+  const counters = await readPressure("darwin", async (command, args) => {
+    if (command === "/usr/sbin/sysctl") {
+      assert.deepEqual(args, ["-n", "kern.memorystatus_vm_pressure_level"]);
+      return "2\n";
+    }
+    assert.equal(command, "/usr/bin/vm_stat");
+    return "Swapins:  222.\nSwapouts:         123456.\n";
+  });
+  assert.deepEqual(counters, { level: 2, swapOut: 123456 });
+  const sample = hostPressure();
+  assert.match(sample(10, counters), /warning/);
+  assert.match(sample(10, { level: 4 }), /critical/);
+  for (let i = 0; i < 9; i++) assert.match(sample(10, { level: 1 }), /critical/);
+  assert.equal(sample(10, { level: 1 }), undefined);
+});
+
+test("CPU saturation still pauses a provider without platform pressure counters", async () => {
+  const counters = await readPressure("freebsd");
+  const sample = hostPressure();
+  for (let i = 0; i < 4; i++) assert.equal(sample(99, counters), undefined);
+  assert.match(sample(99, counters), /CPU/);
+});
+
+test("ordinary Linux providers read PSI and swap activity even without an NVIDIA driver", async () => {
+  const counters = await readPressure("linux", async path => {
+    if (path === "/proc/pressure/memory") return "some avg10=12.26 avg60=5.82 avg300=1.20 total=12345\n";
+    assert.equal(path, "/proc/vmstat");
+    return "pswpin 6543\npswpout 9876\n";
+  });
+  assert.deepEqual(counters, { stalled: 12.26, swapOut: 9876 });
+  assert.match(hostPressure()(0, counters), /PSI/);
 });

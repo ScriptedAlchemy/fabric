@@ -1,4 +1,4 @@
-import { gpuReservation, hasGb10, hostPressure, linuxPressure } from "./host-pressure.ts";
+import { gpuReservation, hasGb10, hostPressure, readPressure } from "./host-pressure.ts";
 import { hostCpuSampler } from "./host-cpu.ts";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -556,17 +556,21 @@ async function launch({ command, args, home }: Launch) {
     const gpu = process.platform === "linux" && process.arch === "arm64" && hasGb10() ? gpuReservation(home) : undefined;
     const pressure = hostPressure();
     let pressureReason: string | undefined;
-    function sampleLoad() {
-      const cpu = sampleCpu();
-      if (!gpu) return;
-      const next = pressure(cpu, linuxPressure());
-      if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
-      pressureReason = next;
+    let sampling = false;
+    async function sampleLoad() {
+      if (sampling) return;
+      sampling = true;
+      try {
+        const next = pressure(sampleCpu(), await readPressure());
+        if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
+        pressureReason = next;
+      } finally {
+        sampling = false;
+      }
     }
-    if (gpu) await gpu.refresh();
+    await Promise.all([gpu?.refresh(), sampleLoad()]);
     using gpuInterval = gpu && setInterval(() => void gpu.refresh(), 5000).unref();
-    sampleLoad();
-    using cpuInterval = setInterval(sampleLoad, 1000).unref();
+    using cpuInterval = setInterval(() => void sampleLoad(), 1000).unref();
     const membership = computeMembership({
       id, authority, ...(localScopes && { localScopes }), verify, address: () => address,
       capabilities() {

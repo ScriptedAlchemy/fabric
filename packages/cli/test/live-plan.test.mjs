@@ -105,7 +105,10 @@ test("a checked plan counts matching guests against the provider's live reservat
 
 test("live headroom limits the estimate independently of CPU load", () => {
   const options = { request: { size: { cpus: 4, memoryMiB: 512 } }, names: [] };
-  const available = only(member({}, { freeCores: 20, freeSlots: 20, freeMemoryMiB: 500, hostCpuPercent: 100 }), options);
+  const waiting = only(member({}, { freeCores: 20, freeSlots: 20, freeMemoryMiB: 500, hostCpuPercent: 0 }), options);
+  assert.equal(waiting.verdict, "waiting");
+  assert.equal(waiting.availableJobs, 0);
+  const available = only(member({}, { freeCores: 20, freeSlots: 20, freeMemoryMiB: 1023, hostCpuPercent: 100 }), options);
   assert.equal(available.verdict, "available");
   assert.equal(available.availableJobs, 1);
 });

@@ -56,10 +56,6 @@ export function wasmCpuStateRefusal(cpus: number, memoryMiB: number) {
   return `A ${cpus}-vCPU Wasm guest needs ${cpus * wasmCpuStateMiB} MiB for CPU state alone plus a ${wasmGuestReserveMiB} MiB Linux reserve (at least ${cpus * wasmCpuStateMiB + wasmGuestReserveMiB} MiB total); ${memoryMiB} MiB leaves room for at most ${wasmCpuStateLimit(memoryMiB)} vCPUs`;
 }
 
-export function guestWorkingSetMiB(declaredMiB: number, sizedRoot = false) {
-  return sizedRoot ? declaredMiB : Math.min(256, declaredMiB);
-}
-
 function invalid(field: string): never {
   throw new TypeError(`Invalid membership field ${field}`);
 }

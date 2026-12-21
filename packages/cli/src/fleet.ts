@@ -370,7 +370,7 @@ export function spanGuest(request: GuestRequest, selected: readonly ReadyProvide
       throw new UsageError(`Span requested ${requestedMemory} MiB per guest. Provider ${name} allows at most ${limits.maxGuestMemoryMiB} MiB.`);
     }
   }
-  // An omitted root size uses the provider default and its startup working set.
+  // An omitted root size uses the provider default.
   if (rooted) return request;
   return { ...request, size: spanMemberSize(request.size, selected, false) };
 }

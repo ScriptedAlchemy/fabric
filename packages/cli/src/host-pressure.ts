@@ -4,20 +4,34 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { privateWrite } from "@fabric/provider/provider-identity";
 
-function readCounter(path: string, pattern: RegExp) {
+interface PressureSample {
+  stalled?: number | undefined;
+  swapOut?: number | undefined;
+  level?: number | undefined;
+}
+
+async function readCounter(path: string, args?: string[]) {
   try {
-    const value = pattern.exec(readFileSync(path, "utf8"))?.[1];
-    return value === undefined ? undefined : Number(value);
+    if (!args) return readFileSync(path, "utf8");
+    return (await promisify(execFile)(path, args, { timeout: 750 })).stdout;
   } catch {
-    return undefined;
+    return "";
   }
 }
 
-export function linuxPressure() {
-  return {
-    stalled: readCounter("/proc/pressure/memory", /^some avg10=([\d.]+)/m),
-    swapOut: readCounter("/proc/vmstat", /^pswpout (\d+)$/m),
-  };
+export async function readPressure(platform = process.platform, read = readCounter): Promise<PressureSample> {
+  if (platform === "linux") {
+    const stalled = /^some avg10=([\d.]+)/m.exec(await read("/proc/pressure/memory"))?.[1];
+    const swapOut = /^pswpout (\d+)$/m.exec(await read("/proc/vmstat"))?.[1];
+    return { stalled: stalled === undefined ? undefined : Number(stalled), swapOut: swapOut === undefined ? undefined : Number(swapOut) };
+  }
+  if (platform !== "darwin") return {};
+  const [pressure, stats] = await Promise.all([
+    read("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"]),
+    read("/usr/bin/vm_stat", []),
+  ]);
+  const swapOut = /^Swapouts:\s+(\d+)\./m.exec(stats)?.[1];
+  return { level: pressure.trim() ? Number(pressure) : undefined, swapOut: swapOut === undefined ? undefined : Number(swapOut) };
 }
 
 /** Sample once per second, independently of how often clients ask for offers. */
@@ -25,11 +39,12 @@ export function hostPressure() {
   let previous: number | undefined;
   let saturated = 0, swapping = 0, healthy = 0;
   let reason: string | undefined;
-  return (cpu: number | undefined, { stalled, swapOut }: Partial<ReturnType<typeof linuxPressure>>) => {
+  return (cpu: number | undefined, { stalled, swapOut, level }: PressureSample) => {
     saturated = cpu !== undefined && cpu >= 95 ? saturated + 1 : 0;
     swapping = swapOut !== undefined && previous !== undefined && swapOut - previous >= 1024 ? swapping + 1 : 0;
     previous = swapOut;
-    const busy = stalled !== undefined && stalled >= 10 ? `memory pressure (PSI some avg10 ${stalled}%)`
+    const busy = level !== undefined && level >= 2 ? `macOS memory pressure (${level >= 4 ? "critical" : "warning"})`
+      : stalled !== undefined && stalled >= 10 ? `memory pressure (PSI some avg10 ${stalled}%)`
       : swapping >= 2 ? "sustained swap-out" : saturated >= 5 ? `sustained CPU load (${cpu}%)` : undefined;
     if (busy) reason = busy;
     healthy = busy || saturated || swapping || (stalled ?? 0) >= 5 ? 0 : healthy + 1;
