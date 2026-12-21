@@ -171,11 +171,21 @@ func runHubLocal(args []string) int {
 				case Credit:
 					if v.ID == rootID {
 						rootStdin.grant(v.Bytes)
+					} else if v.FD == 0 && hm != members[0] {
+						members[0].to.push(f)
 					} else {
 						toOwner(f)
 					}
-				case Signal, Closed:
+				case InEnd:
+					if hm == members[0] {
+						toOwner(f)
+					} else {
+						members[0].to.push(f)
+					}
+				case In, Signal, Closed:
 					toOwner(f)
+				case OutEnd:
+					members[0].to.push(f)
 				case Out:
 					if v.ID == rootID {
 						out := os.Stdout

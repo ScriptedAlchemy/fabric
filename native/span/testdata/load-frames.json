@@ -663,5 +663,73 @@
   "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"null-device\",\"supervise\":true,\"target\":\"b\"}",
   "accept": false,
   "why": "a root command has no target"
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"stream\",\"sockets\":1.0}",
+  "accept": true,
+  "frame": {
+   "t": "spawn",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "root": "fedcba98-7654-3210-0123-456789abcdef",
+   "path": "/x",
+   "argv": [
+    "x"
+   ],
+   "env": [],
+   "cwd": "/",
+   "stdin": "stream",
+   "sockets": 1
+  }
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"stream\",\"sockets\":1e0}",
+  "accept": true,
+  "frame": {
+   "t": "spawn",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "root": "fedcba98-7654-3210-0123-456789abcdef",
+   "path": "/x",
+   "argv": [
+    "x"
+   ],
+   "env": [],
+   "cwd": "/",
+   "stdin": "stream",
+   "sockets": 1
+  }
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"stream\",\"sockets\":0}",
+  "accept": false,
+  "why": "a present mask selects at least one socket"
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"stream\",\"sockets\":8}",
+  "accept": false,
+  "why": "unknown descriptor bit"
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"stream\",\"sockets\":2}",
+  "accept": false,
+  "why": "streamed stdin requires its socket bit"
+ },
+ {
+  "line": "{\"t\":\"spawn\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"root\":\"fedcba98-7654-3210-0123-456789abcdef\",\"path\":\"/x\",\"argv\":[\"x\"],\"env\":[],\"cwd\":\"/\",\"stdin\":\"stream\",\"sockets\":1,\"sockets\":1}",
+  "accept": false,
+  "why": "socket mask is repeated"
+ },
+ {
+  "line": "{\"t\":\"out-end\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"fd\":1}",
+  "accept": true,
+  "frame": {
+   "t": "out-end",
+   "id": "00112233-4455-6677-8899-aabbccddeeff",
+   "fd": 1
+  }
+ },
+ {
+  "line": "{\"t\":\"out-end\",\"id\":\"00112233-4455-6677-8899-aabbccddeeff\",\"fd\":0}",
+  "accept": false,
+  "why": "stdin has its own end frame"
  }
 ]

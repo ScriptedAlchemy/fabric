@@ -286,7 +286,7 @@ func (s *supervisor) drop(r *redirect) {
 		s.heavyRemote--
 	}
 	if r.probe {
-		s.costs.probing = false
+		s.costs.probeFamily = 0
 	}
 }
 
@@ -346,7 +346,7 @@ func (m *member) startSupervised(st *starting) {
 	}
 	ours, theirs := os.NewFile(uintptr(pair[0]), "launch"), os.NewFile(uintptr(pair[1]), "launch")
 	defer ours.Close()
-	fds, err := newPipes(sp.Stdin)
+	fds, err := newPipes(sp.Stdin, 0)
 	if err != nil {
 		theirs.Close()
 		m.startFailed(st, err)
@@ -666,12 +666,29 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 		}
 	}
 	facts.StdinTTY = stdinIsTerminal(tid)
-	facts.InheritsDescriptor = inheritsDescriptor(tid)
-	facts.StdioPipe = s.stdioPipe(tid, root)
+	facts.InheritsDescriptor = inheritsDescriptor(tid) ||
+		slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "NODE_CHANNEL_FD=") })
+	if reason := facts.blocked(); reason != "" {
+		return local(reason)
+	}
+	var targets [3]string
+	fdPath := "/proc/" + strconv.Itoa(tid) + "/fd/"
+	for fd := range targets {
+		targets[fd], err = os.Readlink(fdPath + strconv.Itoa(fd))
+		if err != nil {
+			return local(ReasonUnreadable)
+		}
+	}
+	sockets := relayableSocketStdio(tid, targets)
+	facts.SocketStdio = sockets != 0
+	facts.StdioPipe, facts.Blocked = s.stdioRestrictions(root, targets, sockets)
 	if reason := facts.blocked(); reason != "" {
 		return local(reason)
 	}
 	stdin := placedStdin(tid)
+	if sockets&1 != 0 {
+		stdin = StdinStream
+	}
 	if stdin == "" {
 		return local(ReasonStdin)
 	}
@@ -732,6 +749,7 @@ func (s *supervisor) decide(listener int, n *seccompNotif, tid int, root string)
 	r.spawn = creds
 	r.spawn.Path, r.spawn.Argv, r.spawn.Env, r.spawn.Cwd = program, argv, env, cwd
 	r.spawn.Stdin = stdin
+	r.spawn.Sockets = sockets
 	r.spawn.Root = root
 	if facts.Pin == PinRemote {
 		r.spawn.Target = target
@@ -853,22 +871,27 @@ func execFamily(seed maphash.Seed, file string, mem *execMemory, argvAddr uint64
 	return hashExecFamily(seed, file, kind, argv)
 }
 
-// stdioPipe reports whether fd 1 or 2 of a task is a pipe or socket the root command was not started with.
-func (s *supervisor) stdioPipe(tid int, root string) bool {
-	dir := "/proc/" + strconv.Itoa(tid) + "/fd/"
+// stdioRestrictions distinguishes a pipeline from a socket whose endpoint cannot be recreated.
+func (s *supervisor) stdioRestrictions(root string, targets [3]string, sockets int) (pipeline bool, blocked Reason) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	identities := s.rootStdio[root]
 	for fd := 1; fd <= 2; fd++ {
-		target, err := os.Readlink(dir + strconv.Itoa(fd))
-		if err != nil || !(strings.HasPrefix(target, "pipe:") || strings.HasPrefix(target, "socket:")) {
+		if sockets&(1<<fd) != 0 {
 			continue
 		}
-		s.m.mu.Lock()
-		_, rootOwned := s.rootStdio[root][target]
-		s.m.mu.Unlock()
-		if !rootOwned {
-			return true
+		target := targets[fd]
+		socket := strings.HasPrefix(target, "socket:")
+		if !socket && !strings.HasPrefix(target, "pipe:") {
+			continue
 		}
+		_, rootOwned := identities[target]
+		if socket && !rootOwned {
+			return false, ReasonPipeline
+		}
+		pipeline = pipeline || !rootOwned
 	}
-	return false
+	return pipeline, ""
 }
 
 func hasScratchArgument(tid int, args []string) bool {
@@ -1009,7 +1032,7 @@ type stubLink struct {
 
 func (l *stubLink) deliver(f Frame) {
 	switch v := f.(type) {
-	case Out:
+	case Out, OutEnd, Credit, InEnd:
 		l.toStub.push(f)
 	case Stats:
 		l.s.m.mu.Lock()
@@ -1038,7 +1061,7 @@ func (l *stubLink) deliver(f Frame) {
 				l.s.heavyRemote--
 			}
 			if l.probe {
-				l.s.costs.probing = false
+				l.s.costs.probeFamily = 0
 			}
 			if v.Status != nil && *v.Status == 0 && !l.statsAt.IsZero() {
 				millis := func(ms float64) time.Duration {
@@ -1087,6 +1110,10 @@ func (s *supervisor) serveStub(conn *net.UnixConn) {
 	}()
 	err := frameReader(conn, func(f Frame) {
 		switch v := f.(type) {
+		case In, InEnd:
+			if r.spawn.Stdin == StdinStream && frameID(f) == link.id {
+				m.toHub.push(f)
+			}
 		case Signal:
 			m.toHub.push(Signal{ID: link.id, Signal: v.Signal})
 		case Credit:

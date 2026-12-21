@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { JobId, JobTransfer, ProviderId } from "@fabric/contract";
+import type { JobId, JobTransfer, ProviderId, SpanStreamBytes } from "@fabric/contract";
 import { peerBulkBytes, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
 import { encodeSpanPeerOpen, parseSpanPeerOpen, SpanFrameReader, spanControlBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
@@ -17,12 +17,13 @@ const unknownJob = 2;
 const invalidLink = 22;
 const routeRefused = "The Span provider has no free process stream windows";
 
-const bytes = () => ({ stdout: 0, stderr: 0, credit: 0 });
-type ByteCounts = ReturnType<typeof bytes>;
+type ByteCounts = { -readonly [K in keyof SpanStreamBytes]: SpanStreamBytes[K] };
+const bytes = (): ByteCounts => ({ stdout: 0, stderr: 0, credit: 0 });
 
 function count(totals: ByteCounts, frame: SpanFrame) {
+  if (frame.t === "in") totals.stdin = (totals.stdin ?? 0) + frame.data.length;
   if (frame.t === "out") totals[frame.fd === 1 ? "stdout" : "stderr"] += frame.data.length;
-  if (frame.t === "credit") totals.credit += frame.bytes;
+  if (frame.t === "credit" && frame.fd !== 0) totals.credit += frame.bytes;
 }
 
 interface Budget {
@@ -108,9 +109,11 @@ class FrameQueue {
 
 type Route = {
   readonly pair: Pair;
+  readonly sockets: number;
   refused?: true;
   readonly window: [number, number, number];
   readonly closed: [boolean, boolean, boolean];
+  readonly ended: [boolean, boolean, boolean];
   stubDone?: true;
   sealed?: true;
   terminal?: true;
@@ -122,22 +125,36 @@ type Route = {
 
 type PendingSpawn = { spawn: SpanSpawn; size: number; frames: SpanAgentFrame[]; gone?: true };
 
-function route(pair: Pair): Route {
-  return { pair, window: [0, spanWindowBytes, spanWindowBytes], closed: [false, false, false] };
+function route(pair: Pair, sockets: number): Route {
+  return { pair, sockets, window: [0, spanWindowBytes, spanWindowBytes], closed: [false, false, false], ended: [false, false, false] };
 }
 
 function hasUncreditedOutput(route: Route) {
   return ([1, 2] as const).some(fd => !route.closed[fd] && route.window[fd] < spanWindowBytes);
 }
 
-function streamFrame(route: Route, frame: Extract<SpanAgentFrame, { t: "out" | "credit" | "closed" }>) {
-  const { fd } = frame;
-  if (fd === 0) throw new Error("A placed Span process has no streamed stdin");
+type StreamFrame = Extract<SpanAgentFrame, { t: "in" | "in-end" | "out" | "out-end" | "credit" | "closed" }>;
+
+function streamFrame(route: Route, frame: StreamFrame, fromTarget: boolean) {
+  const fd = "fd" in frame ? frame.fd : 0;
+  if (fd === 0 && !(route.sockets & 1)) throw new Error("A placed Span process has no streamed stdin");
+  const targetStream = frame.t === "out" || frame.t === "out-end" || frame.t === "credit" && fd === 0;
+  // Input EOF and input receiver closure share a frame and are distinguished by direction.
+  if (frame.t !== "in-end" && fromTarget !== targetStream) {
+    throw new Error("Invalid placed Span stream direction");
+  }
   if (frame.t === "closed") route.closed[fd] = true;
-  if (frame.t === "out") {
-    if (frame.data.length > route.window[fd]) throw new Error("Placed output exceeded its Span credit");
+  if (frame.t === "in-end" || frame.t === "out-end") {
+    if (!(route.sockets & (1 << fd))) throw new Error("Invalid placed Span stream end");
+    const flags = frame.t === "in-end" && fromTarget ? route.closed : route.ended;
+    if (flags[fd]) throw new Error("Duplicate placed Span stream end");
+    flags[fd] = true;
+  }
+  if (frame.t === "out" || frame.t === "in") {
+    if (route.ended[fd]) throw new Error("Placed Span stream sent data after EOF");
+    if (frame.data.length > route.window[fd]) throw new Error("Placed " + (fd ? "output" : "input") + " exceeded its Span credit");
     route.window[fd] -= frame.data.length;
-    route.wrote = true;
+    if (fromTarget) route.wrote = true;
   }
   if (frame.t === "credit") {
     if (route.closed[fd] || frame.bytes > spanWindowBytes - route.window[fd]) throw new Error("Invalid placed Span credit");
@@ -206,10 +223,8 @@ class Pair {
   }
 
   send(frame: SpanFrame, delivered?: () => void) {
-    if (frame.t === "out" || frame.t === "credit") {
-      const field = frame.t === "credit" ? "credit" : frame.fd === 1 ? "stdout" : "stderr";
-      const amount = frame.t === "credit" ? frame.bytes : frame.data.length;
-      this.#writer.push(frame, () => { this.sent[field] += amount; });
+    if (frame.t === "in" || frame.t === "out" || frame.t === "credit") {
+      this.#writer.push(frame, () => count(this.sent, frame));
     } else this.#writer.push(frame, delivered);
   }
 
@@ -387,10 +402,10 @@ class SpanStreams {
     this.#pending.clear();
   }
 
-  #addRoute(id: string, pair: Pair) {
+  #addRoute(id: string, pair: Pair, sockets = 0) {
     if (this.#routes.has(id)) throw new Error("Duplicate placed process");
     if (this.#routes.size >= maxRoutes) throw new Error("Span peer exceeded the per-job route limit");
-    const placed = route(pair);
+    const placed = route(pair, sockets);
     if (this.#budget.routes < maxRoutes) this.#budget.routes++;
     else placed.refused = true;
     this.#routes.set(id, placed);
@@ -426,7 +441,7 @@ class SpanStreams {
         const pending = this.#takeSpawn(frame.id);
         const pair = this.#pairs.get(frame.provider);
         if (!pending || !pair) throw new Error("Invalid Span placement");
-        const placed = this.#addRoute(frame.id, pair);
+        const placed = this.#addRoute(frame.id, pair, pending.spawn.sockets ?? 0);
         if (pending.gone) placed.stubDone = true;
         const root = pending.spawn.root!;
         pair.roots.add(root);
@@ -491,7 +506,7 @@ class SpanStreams {
   }
 
   #returnToTarget(placed: Route, frame: SpanAgentFrame) {
-    if (frame.t === "credit" || frame.t === "closed") streamFrame(placed, frame);
+    if (frame.t === "in" || frame.t === "in-end" || frame.t === "credit" || frame.t === "closed") streamFrame(placed, frame, false);
     else if (frame.t !== "signal") throw new Error("Invalid Span stub frame");
     if (frame.t === "signal" && frame.signal === 9) placed.killed = true;
     placed.pair.send(frame);
@@ -539,10 +554,10 @@ class SpanStreams {
         }
         return;
       }
-      if (frame.t === "signal" || frame.t === "closed" || frame.t === "credit" && frame.fd !== 0) {
+      if (frame.t === "in" || frame.t === "in-end" || frame.t === "signal" || frame.t === "closed" || frame.t === "credit" && frame.fd !== 0) {
         if (placed) this.#returnToTarget(placed, frame);
         else if (pending) {
-          if (pending.frames.length >= 64 || frame.t === "credit") throw new Error("Invalid Span stub frames before placement");
+          if (pending.frames.length >= 64 || frame.t === "credit" || frame.t === "in" || frame.t === "in-end") throw new Error("Invalid Span stub frames before placement");
           pending.frames.push(frame);
         }
         return;
@@ -556,8 +571,8 @@ class SpanStreams {
       this.#exitAfterOutput(placed, placed.killed ? frame : { t: "exit", id: frame.id, error: routeRefused, neverStarted: true });
       return;
     }
-    if (frame.t === "out") {
-      streamFrame(placed, frame);
+    if (frame.t === "out" || frame.t === "out-end" || frame.t === "credit" || frame.t === "in-end") {
+      streamFrame(placed, frame, true);
       if (!placed.pair.inputEnded) placed.pair.send(frame);
     } else if (frame.t === "stats") {
       if (placed.stats) throw new Error("Duplicate placed process stats");
@@ -590,15 +605,15 @@ class SpanStreams {
       const placed = this.#routes.get(frame.id);
       if (!placed || placed.pair !== pair || placed.sealed) throw new Error("Span link output names an invalid route");
       if (frame.t === "seal") { placed.sealed = true; return; }
-      if (frame.t !== "out") throw new Error("Invalid Span link output direction");
-      streamFrame(placed, frame);
-      if (!placed.stubDone && !placed.closed[frame.fd]) this.#guest.push(frame);
+      if (frame.t !== "out" && frame.t !== "out-end" && frame.t !== "credit" && frame.t !== "in-end") throw new Error("Invalid Span link output direction");
+      streamFrame(placed, frame, true);
+      if (!placed.stubDone && (frame.t !== "out" || !placed.closed[frame.fd])) this.#guest.push(frame);
       return;
     }
     if (frame.t === "skip" || frame.t === "spawn" && !frame.supervise && frame.root) {
       const root = frame.root!;
       pair.roots.add(root);
-      const placed = this.#addRoute(frame.id, pair);
+      const placed = this.#addRoute(frame.id, pair, frame.t === "spawn" ? frame.sockets : 0);
       if (frame.t === "skip" || pair.killedRoots.has(root)) placed.killed = true;
       this.#guest.push(placed.refused || placed.killed ? { t: "skip", id: frame.id, root } : frame);
       return;
@@ -615,8 +630,8 @@ class SpanStreams {
     }
     if (frame.t === "retire" && placed.terminal) {
       this.#removeRoute(frame.id);
-    } else if (frame.t === "credit" || frame.t === "closed" || frame.t === "signal") {
-      if (frame.t !== "signal") streamFrame(placed, frame);
+    } else if (frame.t === "in" || frame.t === "in-end" || frame.t === "credit" || frame.t === "closed" || frame.t === "signal") {
+      if (frame.t !== "signal") streamFrame(placed, frame, false);
       else if (frame.signal === 9) placed.killed = true;
       if (!placed.terminal) this.#guest.push(frame);
     } else throw new Error("Invalid Span link control direction");

@@ -81,22 +81,25 @@ total vCPUs 40
 
 ## Where a process runs
 
-Span decides when a process calls `exec`. A process stays in the guest where it started, with all its threads and the children that share its pipes.
+Span decides when a process calls `exec`. A placed process and its threads execute in one guest. The parent waits and signals through a stub with the original child PID.
 
 Span applies the first row that matches:
 
 | The exec | Runs |
 | --- | --- |
-| Inherits a descriptor above 2 that lacks close-on-exec, or has a stdin that is not `/dev/null` or a pipe already at end of file | In the guest of its parent |
+| Inherits a descriptor above 2 that lacks close-on-exec, or has a stdin other than `/dev/null`, a pipe at EOF, or an anonymous subprocess socketpair | In the guest of its parent |
 | Names `/dev/shm` in its path, arguments, environment or working directory | In the guest of its parent |
 | Runs a native member’s `/span-local` executable, even through a symlink, or names that directory in its path, arguments, environment or working directory | In the guest of its parent |
+| Uses a named or otherwise unrepresentable socket for output or inherits a Node IPC channel | In the guest of its parent |
 | Has `FABRIC_SPAN=local` in its environment | In the guest of its parent |
 | Has `FABRIC_SPAN=remote` in its environment | In another guest |
 | Writes to a pipe its parent made | In the guest of its parent |
 | Starts while the origin has a free vCPU | On the origin |
 | Starts while the origin is full and another guest has room | In the other guest, when the expected CPU time exceeds the cost of starting it there |
 
-The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span cannot move them, and it still counts them: the origin counts the runnable tasks its guest kernel shows, so it sees `rustc` workers and test-runner workers it does not track. Two heavy commands that start in the same millisecond have not loaded the origin yet, and both stay there unless you declare them.
+Node's ordinary `child_process.spawn()` pipes use anonymous socketpairs on Linux. Span relays stdin toward the child and stdout and stderr toward the parent, with independent credit and EOF on each stream. While Span measures an unknown command, other subprocesses in the same command family can use idle peer CPUs. The parent receives the exit code or signal and can cancel a detached process group while sibling checks continue. Span forwards supported signals from the stub to the remote process group, including a signal addressed to the stub PID.
+
+Node's `fork()` IPC channel and Cargo's jobserver descriptors keep those children beside their parent. Span includes those workers when it reads the origin kernel's runnable task count. The original parent and PID are visible to the caller through the stub. The remote program sees the executing guest's physical PID and ancestry through procfs. The stub reports status once the output descriptors finish, including when a descendant holds them open.
 
 Three environment variables change placement:
 

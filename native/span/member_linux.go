@@ -157,7 +157,7 @@ func (m *member) handle(f Frame) {
 		m.mu.Unlock()
 		sig := int(syscall.SIGKILL)
 		m.toHub.push(Exit{ID: v.ID, Signal: &sig})
-	case In, InEnd, Signal, Out, Exit, Stats, Credit, Closed:
+	case In, InEnd, Signal, Out, OutEnd, Exit, Stats, Credit, Closed:
 		m.mu.Lock()
 		r := m.routes[frameID(f)]
 		m.mu.Unlock()
@@ -215,6 +215,8 @@ func frameID(f Frame) string {
 	case InEnd:
 		return v.ID
 	case Out:
+		return v.ID
+	case OutEnd:
 		return v.ID
 	case Signal:
 		return v.ID
@@ -331,9 +333,25 @@ func (p *proc) deliver(f Frame) {
 
 type pipes struct{ child, parent [3]*os.File }
 
-func newPipes(stdin StdinMode) (*pipes, error) {
+func newPipes(stdin StdinMode, sockets int) (*pipes, error) {
 	p := &pipes{}
 	for i := range 3 {
+		if sockets&(1<<i) != 0 {
+			pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+			if err != nil {
+				p.closeAll()
+				return nil, err
+			}
+			if err = syscall.SetNonblock(pair[0], true); err != nil {
+				syscall.Close(pair[0])
+				syscall.Close(pair[1])
+				p.closeAll()
+				return nil, err
+			}
+			p.parent[i] = os.NewFile(uintptr(pair[0]), "span-stream")
+			p.child[i] = os.NewFile(uintptr(pair[1]), "stdio")
+			continue
+		}
 		if i == 0 && stdin == StdinNull {
 			var err error
 			p.child[0], err = os.Open(os.DevNull)
@@ -425,7 +443,7 @@ func (m *member) startPlain(st *starting) {
 			return
 		}
 	}
-	fds, err := newPipes(s.Stdin)
+	fds, err := newPipes(s.Stdin, s.Sockets)
 	if err != nil {
 		m.startFailed(st, err)
 		return
@@ -474,9 +492,15 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 	id := s.ID
 	p := &proc{m: m, id: id, root: rootOf(s), cgroup: cgroup, pid: process.Pid, out: [3]*allowance{nil, newAllowance(), newAllowance()},
 		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}}
+	socketInput := s.Sockets&1 != 0
+	var inputDone chan struct{}
 	if fds.parent[0] != nil {
 		p.stdin = newOutbox[[]byte]()
-		go m.writeInput(p, fds.parent[0])
+		inputDone = make(chan struct{})
+		go func() {
+			defer close(inputDone)
+			m.writeInput(p, fds.parent[0], socketInput)
+		}()
 	}
 	m.mu.Lock()
 	m.procs[p] = struct{}{}
@@ -490,6 +514,9 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 		go func() {
 			defer outputs.Done()
 			pump(fds.parent[fd], p.out[fd], func(b []byte) { m.toHub.push(Out{ID: id, FD: fd, Data: b}) })
+			if s.Sockets&(1<<fd) != 0 {
+				m.toHub.push(OutEnd{ID: id, FD: fd})
+			}
 		}()
 	}
 	go func() {
@@ -499,6 +526,10 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 		outputs.Wait()
 		if p.stdin != nil {
 			p.stdin.close()
+			if socketInput {
+				fds.parent[0].Close()
+				<-inputDone
+			}
 		}
 		m.mu.Lock()
 		delete(m.routes, id)
@@ -520,14 +551,22 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 	}()
 }
 
-func (m *member) writeInput(p *proc, stdin *os.File) {
+func (m *member) writeInput(p *proc, stdin *os.File, placed bool) {
 	defer stdin.Close()
+	if placed {
+		defer p.stdin.close()
+		m.toHub.push(Credit{ID: p.id, FD: 0, Bytes: initialCredit})
+	}
 	failed := false
 	p.stdin.drain(func(batch [][]byte) error {
 		for _, b := range batch {
 			if !failed {
 				_, err := stdin.Write(b)
 				failed = err != nil
+				if failed && placed {
+					m.toHub.push(InEnd{ID: p.id})
+					return err
+				}
 			}
 			// Bytes a process that closed its stdin will never read are dropped, and granted again all the same.
 			if len(b) > 0 {

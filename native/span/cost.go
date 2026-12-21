@@ -131,7 +131,7 @@ type placementCosts struct {
 	families           map[uint64]familyCost
 	setup, deviation   time.Duration
 	attempt, nextProbe uint64
-	probing            bool
+	probeFamily        uint64 // zero when no measurement is in flight
 }
 
 const maxCostFamilies = 256
@@ -168,8 +168,14 @@ func (p *placementCosts) decide(f ExecFacts, family uint64, hint costHint, first
 		}
 		_, known := f.Cost.estimate()
 		due := hint.cpu == 0 && c.declines >= declinesBetweenReprobes
-		if (!known || f.Cost.setup <= 0 || due) && !p.probing && p.attempt >= p.nextProbe {
+		if (!known || f.Cost.setup <= 0 || due) && p.probeFamily == 0 && p.attempt >= p.nextProbe {
 			return Decision{Remote, ReasonBusy}, true
+		}
+		// Independent subprocesses with their own stdio can form a burst from
+		// one parent. A child may wait for its siblings before exiting, so a
+		// single in-flight measurement cannot gate spare remote CPUs.
+		if f.SocketStdio && !known && p.probeFamily == family {
+			return Decision{Remote, ReasonBusy}, false
 		}
 	}
 	if f.Cost.warm {
@@ -179,7 +185,7 @@ func (p *placementCosts) decide(f ExecFacts, family uint64, hint costHint, first
 }
 
 func (p *placementCosts) startProbe(family uint64) {
-	p.probing = true
+	p.probeFamily = family
 	p.nextProbe = p.attempt + attemptsBetweenProbes
 	if _, found := p.families[family]; found {
 		p.update(family, func(c *familyCost) { c.declines, c.warm = 0, false })

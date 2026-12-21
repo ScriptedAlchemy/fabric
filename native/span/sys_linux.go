@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -319,6 +320,70 @@ func drainedPipe(tid, fd int) bool {
 // process's input or sharing a file offset. A pipe with data, a pipe with a writer, and a regular file stay local.
 func placedStdin(tid int) StdinMode {
 	return placedInputFD(tid, 0)
+}
+
+// relayableSocketStdio recognizes the anonymous stream socket pairs used for subprocess
+// pipes. The peer credential ties the pair to this process's parent. Named
+// sockets and inherited connection sockets keep their original kernel.
+func relayableSocketStdio(tid int, targets [3]string) int {
+	if !useStaticStartShim() || !slices.ContainsFunc(targets[:], func(target string) bool {
+		return strings.HasPrefix(target, "socket:")
+	}) {
+		return 0
+	}
+	parent, err := taskStatusField(tid, "PPid")
+	if err != nil || parent <= 0 {
+		return 0
+	}
+	pidfd, err := pidfdOpen(tid, pidfdThread)
+	if err != nil {
+		return 0
+	}
+	defer syscall.Close(pidfd)
+	var sockets int
+	names := make(map[string]bool, 3)
+	for fd, name := range targets {
+		if !strings.HasPrefix(name, "socket:") {
+			continue
+		}
+		if names[name] {
+			return 0 // Duplicated fds must keep a single shared file description.
+		}
+		names[name] = true
+		dup, _, errno := syscall.Syscall(sysPidfdGetfd, uintptr(pidfd), uintptr(fd), 0)
+		if errno == 0 {
+			if parentSocket(int(dup), parent) {
+				sockets |= 1 << fd
+			}
+			syscall.Close(int(dup))
+		}
+	}
+	return sockets
+}
+
+func parentSocket(fd, parent int) bool {
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
+	if errno != 0 || flags != syscall.O_RDWR {
+		return false
+	}
+	kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
+	if err != nil || kind != syscall.SOCK_STREAM {
+		return false
+	}
+	if !unnamedUnixAddress(fd, syscall.SYS_GETSOCKNAME) || !unnamedUnixAddress(fd, syscall.SYS_GETPEERNAME) {
+		return false
+	}
+	cred, err := syscall.GetsockoptUcred(fd, syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	return err == nil && int(cred.Pid) == parent
+}
+
+func unnamedUnixAddress(fd int, call uintptr) bool {
+	var addr syscall.RawSockaddrUnix
+	size := uint32(unsafe.Sizeof(addr))
+	_, _, errno := syscall.Syscall(call, uintptr(fd), uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&size)))
+	// A Linux unnamed Unix address consists of sa_family_t alone. A leading
+	// NUL with a longer address instead identifies an abstract socket.
+	return errno == 0 && addr.Family == syscall.AF_UNIX && size == uint32(unsafe.Offsetof(addr.Path))
 }
 
 func placedInputFD(tid, fd int) StdinMode {

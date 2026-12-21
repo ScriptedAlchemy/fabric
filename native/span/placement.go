@@ -104,6 +104,7 @@ type ExecFacts struct {
 	StdinTTY             bool
 	InheritsDescriptor   bool
 	StdioPipe            bool // fd 1 or 2 is a pipe or socket other than the root command's own
+	SocketStdio          bool // the parent gave this subprocess its own relayable socketpair
 	Preference           Preference
 	Pin                  Pin
 	CPUs                 int  // vCPUs the origin member offers

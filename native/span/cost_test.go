@@ -75,7 +75,7 @@ func TestPlacementCostObservations(t *testing.T) {
 	if probes(unknown) {
 		t.Fatal("a probe is already outstanding")
 	}
-	p.probing = false
+	p.probeFamily = 0
 	if probes(unknown) {
 		t.Fatal("another probe is too soon")
 	}
@@ -131,18 +131,20 @@ func TestPlaceColdBurst(t *testing.T) {
 		name                  string
 		remote                int
 		hint                  string
+		sockets               bool
 		wantLocal, wantRemote int
 	}{
-		{"two peers, a hint below the cold floor", 10, "cpu:5s", 27, 53},
-		{"one peer", 5, "cpu:1s", 40, 40},
-		{"short CPU", 10, "cpu:1ms", 79, 1},
-		{"unknown", 10, "", 79, 1},
-		{"shared data", 10, "io", 80, 0},
+		{"two peers, a hint below the cold floor", 10, "cpu:5s", false, 27, 53},
+		{"one peer", 5, "cpu:1s", false, 40, 40},
+		{"short CPU", 10, "cpu:1ms", false, 79, 1},
+		{"unknown", 10, "", false, 79, 1},
+		{"unknown independent subprocesses", 10, "", true, 70, 10},
+		{"shared data", 10, "io", false, 80, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			const family = 1
 			var p placementCosts
-			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: c.remote}
+			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: c.remote, SocketStdio: c.sockets}
 			hint := costHintFromEnv([]string{"FABRIC_SPAN_COST=" + c.hint})
 			reasons := make(map[Reason]int)
 			// All execs arrive before the first remote exit supplies a setup sample.
@@ -167,6 +169,18 @@ func TestPlaceColdBurst(t *testing.T) {
 				t.Fatalf("got %d local and %d remote, want %d and %d: %v", f.Running, f.RemoteRunning, c.wantLocal, c.wantRemote, reasons)
 			}
 		})
+	}
+}
+
+func TestSocketStdioBurstUsesOnlyTheFamilyBeingMeasured(t *testing.T) {
+	var p placementCosts
+	facts := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 1, Running: 1, RemoteCapacity: 4, SocketStdio: true}
+	p.startProbe(1)
+	if d, probe := p.decide(facts, 1, costHint{}, true); d.Where != Remote || probe {
+		t.Fatalf("a sibling can use an idle peer without a second probe: %+v (%v)", d, probe)
+	}
+	if d, probe := p.decide(facts, 2, costHint{}, true); d.Where != Local || probe {
+		t.Fatalf("an unrelated family waits for its own probe: %+v (%v)", d, probe)
 	}
 }
 
