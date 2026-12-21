@@ -138,6 +138,24 @@ Span shares the mounted exports and supplies each member with private directorie
 - Ordinary reads and writes on a live export reach its owner. Keep file-heavy work near the files. Guests can cache mapped pages and read-only snapshots.
 - `--ttl` on `fabric share` sets how long a guest has to bind its mount after the grant is issued. The default is 10 minutes. Once mounted, the directory stays available until the member job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 
+### Put shared files on a data volume
+
+The machine that opens the span holds `/tmp`, `/var/tmp`, the home directory and an SDK session's workspace under `FABRIC_HOME/staging/span`. To keep them on another local disk, link `FABRIC_HOME/span-scratch` to a private directory there:
+
+```sh
+mkdir -p -m 700 /Volumes/data/fabric/span-scratch
+ln -s /Volumes/data/fabric/span-scratch ~/.fabric/span-scratch
+```
+
+- New spans use the link at once. The provider needs no restart, and spans that are already open stay where they started.
+- `fabric clean` and the automatic sweep check both locations for scratch whose owner died.
+- The directory must belong to you and be writable only by you. On Linux it must be on a [verified disk](reference.md#work-disks).
+- If the link points at a directory that is missing, such as an unmounted volume, new spans fail and name the link. They do not fall back to the home's disk.
+- Before you change or remove the link, close the spans that use it and run `fabric clean`. Fabric does not remove scratch from a directory it no longer points at.
+- `fabric storage` lists the linked directory and its size. The other parts of `FABRIC_HOME/staging` stay in the home.
+
+This moves files. It does not shorten the network round trip a remote member pays for each small write.
+
 ## A shell in a span
 
 Pass `--stdin` with `sh` as the command. The shell runs in the origin guest. This session used the image and mount from [a day with Fabric](day-to-day.md):

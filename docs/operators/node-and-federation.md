@@ -72,7 +72,7 @@ const ci = await span.import(CI, { release: pin.artifactManifest });
 
 Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in the form `{ publisher, artifactManifest }`. Relative directory paths resolve against `createFabric({ project })`, which defaults to the caller's working directory. Omit a digest's directory entry to fetch its pinned bytes from a ready enrolled provider that publishes it with `--publish-release DIR`. Fabric checks the pin and staged files before the guest adopts the release through its verified loader.
 
-`resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. For a prepared filesystem, pass `root: "/path/to/root.tar"` and `platform: "linux/arm64"` in place of `image`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
+`resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. For a prepared filesystem, pass `root: "/path/to/root.tar"` and `platform: "linux/arm64"` in place of `image`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. Without either, the host starts on the submitting machine’s own provider when it is a member, because that provider exports the session workspace. Otherwise it starts on the first member by name. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
 
 An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). The two-host coherent guest in [PR #73](https://github.com/ScriptedAlchemy/fabric/pull/73) is a separate backend and is intended to run behind this same session API later.
 
@@ -82,11 +82,22 @@ Build the release as a Node Module Federation remote with the container name `RE
 
 ### Session workspace storage
 
-Fabric serves `span.workspace` to each member over 9P from `FABRIC_HOME/staging/span` on the submitting host. Native guests keep their private work disks and cached root images in separate locations. The December 21, 2026 TraceDecay smoke imported its verified application into a two-member Span and started a Git fetch. The temporary pack on the shared workspace grew from about 28 MiB to 97 MiB over roughly two minutes, and the fetch was still in progress at the second sample. The shared export was on the submitting Mac's internal volume. The guest work disk and the prepared root archive used BigSSD.
+Fabric serves `span.workspace` to each member over 9P from the submitting host. The files live under `FABRIC_HOME/staging/span` unless you [place Span scratch on a data volume](../span.md#put-shared-files-on-a-data-volume). Native guests keep their private work disks and cached root images in separate locations.
 
-Keep shared storage for files that members need to exchange. Native Span already provides `/span-local` on each member's work disk. A capability that keeps Git data or build intermediates there keeps subprocesses that reference those paths on that member. [Span storage and lifetime](../span.md#files)
+The volume rarely limits small writes. A program that writes 4 KiB at a time waits for the export owner after each write, so the network round trip sets its speed. On December 21, 2026 a TraceDecay session started on a MacBook on Wi-Fi while a Mac Studio exported the workspace. `git fetch` wrote its pack in 4 KiB steps at about 0.55 MiB/s. The ping between the two averaged 4.6 ms.
 
-Fabric can extend its storage placement policy to put large shared session scratch on the designated data volume. It can also offer an origin-local workspace for metadata-heavy operations such as Git fetch and checkout, with explicit publication for outputs peers need. Distributed build steps can use a verified read-only source snapshot with each member's writable files on its own disk. Evaluate the shared and local paths with the same inputs, record full fetch and checkout durations separately, and verify useful work on both physical hosts for distributed runs.
+A native guest on the busy Mac Studio reproduced that rate with `dd` when each export operation was delayed by 5 ms. One run per row, with the export on the external volume:
+
+| Added delay | 4 KiB writes | 1 MiB writes |
+| --- | --- | --- |
+| None | 7.58 MiB/s | 178 MiB/s |
+| 5 ms | 0.60 MiB/s | 9.33 MiB/s |
+
+This is a simulated delay on one machine. It does not measure a complete fetch or checkout, or a second host.
+
+- Leave `origin` unset, or name the submitting machine’s provider, so a fetch into `span.workspace` stays beside the export.
+- When the origin must be another machine, fetch into a directory under `/span-local` and copy the finished pack or bundle into `span.workspace` with large writes. Processes that name `/span-local` paths stay on that member. [Span storage and lifetime](../span.md#files)
+- Keep shared storage for files that members exchange.
 
 ## Add Fabric to your own Module Federation host
 
