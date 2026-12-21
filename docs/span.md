@@ -35,20 +35,24 @@ fabric span --cpus 20 --memory-mib 16384 -- nproc
 20
 ```
 
-On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span from a 12 GB image](day-to-day.md#build-one-project) boots as fast once both machines hold the image. `--cpus` and `--memory-mib` size each guest, not the span.
+On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span from a 12 GB image](day-to-day.md#build-one-project) boots as fast once both machines hold the image. `--cpus` and `--memory-mib` size each guest, not the span. Without them, each member gets 1 vCPU and 2048 MiB. If a selected provider allows less RAM per guest, every member gets that amount. With `--image` or `--root`, only that provider's member does.
 
 | Flag | Does |
 | --- | --- |
 | `--provider NAME` | Picks a machine. Repeat it for each member. |
 | `--origin NAME` | Picks the guest where the command starts |
 | `--image REF`, `--root FILE.tar` | Boots every guest from your Docker image or root archive |
+| `--platform linux/ARCH` | Picks the platform of `--image` or `--root` when the ready providers run more than one |
+| `--backend wasm\|native-vm` | Pins every member to one backend. Without it, each provider chooses. |
 | `--max-resources` | Sizes each native guest from its provider's live CPU and RAM offer |
 | `--mount NAME:/path` | Mounts a `fabric share` export in every guest |
 | `--cwd PATH`, `--env KEY=VALUE` | Sets the command's directory and environment |
 | `--network isolated\|direct` | Sets networking for every member. Defaults to `isolated`. |
 | `--stdin` | Forwards your terminal's input to the command |
 | `--record FILE` | Writes one JSON line for the root and one for each process placed on another member |
+| `--deadline DURATION` | Bounds startup, including admission and a hello from every member. Defaults to 60 seconds, or 15 minutes with `--image` or `--root`. |
 | `--report-fd FD` | Writes the warnings, the JSON receipt and the exit line to an open descriptor of 3 or higher |
+| `--record-fd FD` | Writes two JSON lines for programs. The first registers the job ID. The second gives its outcome. |
 
 Use `--max-resources` with `--backend native-vm`, `--image` or `--root` in place of `--cpus` and `--memory-mib`. Each guest gets the free cores up to its provider's per-guest CPU limit. Its RAM is the smallest of the available host headroom, remaining guest RAM budget and per-guest RAM limit. Every selected provider must have an offer large enough to boot a native Span guest. The scheduler checks the requested sizes again at admission.
 
@@ -83,7 +87,7 @@ Span applies the first row that matches:
 
 | The exec | Runs |
 | --- | --- |
-| Inherits a descriptor above 2 or a live stdin | In the guest of its parent |
+| Inherits a descriptor above 2 that lacks close-on-exec, or has a stdin that is not `/dev/null` or a pipe already at end of file | In the guest of its parent |
 | Names `/dev/shm` in its path, arguments, environment or working directory | In the guest of its parent |
 | Runs a native member’s `/span-local` executable, even through a symlink, or names that directory in its path, arguments, environment or working directory | In the guest of its parent |
 | Has `FABRIC_SPAN=local` in its environment | In the guest of its parent |
@@ -94,11 +98,13 @@ Span applies the first row that matches:
 
 The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span cannot move them, and it still counts them: the origin counts the runnable tasks its guest kernel shows, so it sees `rustc` workers and test-runner workers it does not track. Two heavy commands that start in the same millisecond have not loaded the origin yet, and both stay there unless you declare them.
 
-Two environment variables change placement:
+Three environment variables change placement:
 
 - `FABRIC_SPAN=remote COMMAND` sends that command to another guest. Its workers run there too. Export the variable only in the command you want to send, because every exec on the origin that inherits it goes to the other guest.
 - `FABRIC_SPAN_COST=cpu:5s COMMAND` tells Span the command needs about 5 seconds of CPU. Span uses it as the CPU estimate when the origin is full, and places a burst of them without probing one first.
-- `FABRIC_SPAN_COST=cpu:10m COMMAND` with 15 seconds or more declares a heavy job. Mark each heavy command in a script with the same hint and name no machine. Span puts each declared job on the guest with the smaller share of declared jobs per CPU, the origin first on a tie, and so the first goes to the origin and the second to another guest. A declared job lasts as long as the process that declared it. Its children inherit the hint and are placed by the ordinary rules. Below 15 seconds the hint is an estimate only.
+- `FABRIC_SPAN_COST=cpu:10m COMMAND` declares a heavy job when the hint is at least 100 times Span's measured cost of starting a process on another guest. The threshold is 15 seconds until a remote process has exited and measured that cost. It is lower afterwards. Mark each heavy command in a script with the same hint and name no machine. Span puts each declared job on the guest with the smaller share of declared jobs per CPU, the origin first on a tie, and so the first goes to the origin and the second to another guest. A declared job lasts as long as the process that declared it. Its children inherit the hint and are placed by the ordinary rules. A hint below the threshold is only a CPU estimate. Span ignores a hint above 1 hour.
+- `FABRIC_SPAN_COST=io COMMAND` keeps the command in its parent's guest under any load. `FABRIC_SPAN=remote` and `FABRIC_SPAN_TARGET` still move it.
+- `FABRIC_SPAN_TARGET=NAME COMMAND </dev/null` runs that command on the one member named NAME. Use it only when the command must run on that machine. It does not balance load. The exec fails when NAME matches no single member or the command cannot leave the origin, as with a live stdin. [Details](../native/span/README.md#pinning-a-process-to-a-member)
 
 The [agent notes](../native/span/README.md#placement-rule) list every case.
 
@@ -200,7 +206,7 @@ The program had to call the migration library, so an unmodified compiler or Node
 | Check | How |
 | --- | --- |
 | Both machines have the same Fabric build | [Build from source](reference.md#build-from-source) |
-| Both machines have the native VM image | `scripts/build-native-vm-image.sh arm64` |
+| Both machines have the native VM image, unless you pin `--backend wasm` | `scripts/build-native-vm-image.sh arm64` |
 | Both providers are running | `fabric up` on the first and `fabric join` on the second. [Providers](operators/providers.md) |
 | You run `fabric span` beside a provider | Use the same user and `FABRIC_HOME` as that provider |
 

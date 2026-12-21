@@ -225,8 +225,10 @@ A build tool's own workers do not spread. Cargo's `rustc` processes and a test r
 | --- | --- | --- |
 | Jobs that must not see each other's files, such as two builds that write `dist/` | [`fabric groups`](operators/groups.md) | Each job gets a private copy of the checkout on fast guest storage |
 | A list of independent shell commands | [`fabric batch`](operators/fleet-jobs.md) | Each line gets a fresh guest on a machine with room |
-| Browser tests that need a private `/tmp` | [`fabric groups`](operators/groups.md) or [`fabric run`](operators/images-and-roots.md) | Chromium needs sockets, which every shared directory in a span refuses, and these guests keep `/tmp` on their own disk |
-| Commands that need the network | [`fabric shell`](operators/workspace-shell.md) | It runs host processes in the machine that owns the worktree |
+| Browser tests that need a private `/tmp` | [`fabric groups`](operators/groups.md) or [`fabric run`](operators/images-and-roots.md) | Each group and each single guest keeps `/tmp` on its own disk. In a native Span, set `TMPDIR` for the browser alone to a directory under `/span-local`. |
+| Commands that need the host's own network, VPN or tools | [`fabric shell`](operators/workspace-shell.md) | It runs host processes in the machine that owns the worktree |
+
+For a guest with outbound access, use `--network direct` on `fabric run` or `fabric span`. Each provider needs `--allow-guest-network`.
 
 On December 12, a [Groups run](../demos/cluster/results/developer-mix-2026-12-12.json) built Rspack, ran the T3 Code suite and rendered 89 documents in Chromium in three guests. The Rspack job took 133 seconds with T3 Code on a second machine and 208 seconds with all three on one. That is one pair of runs under changing load.
 

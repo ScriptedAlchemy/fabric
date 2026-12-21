@@ -489,6 +489,14 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
   assert.deepEqual(await fabric.plan("echo", [], { project: false, placement: "portable" }), { program: "echo", mode: "portable",
     placement: "portable", reason: "Running on this machine in a Linux guest.", filesystem: "stock Linux", files: [], network: "isolated",
     access: "none", platform: "linux/arm64", verification: "unchecked", requested: {}, tracked: true });
+  await writeFile(join(project, "prompt.txt"), "hello");
+  const fed = { project: false, placement: "portable", inputs: { prompt: "prompt.txt", model: join(project, "prompt.txt") } } as const;
+  assert.deepEqual((await fabric.plan("cat", [], fed)).files, [
+    { source: join(project, "prompt.txt"), at: "/fabric/inputs/prompt", mode: "ro" },
+    { source: join(project, "prompt.txt"), at: "/fabric/inputs/model", mode: "ro" },
+  ]);
+  await assert.rejects(fabric.plan("cat", [], { ...fed, inputs: { prompt: "absent.txt" } }), /--input found no file at /);
+  await assert.rejects(fabric.plan("cat", [], { ...fed, placement: "distributed" }), /--input reaches one guest/);
   await assert.rejects(fabric.plan("echo", [], { placement: "portable", memoryMiB: 0 }), /--memory-mib needs a whole number/);
   assert.throws(() => fabric.plan("echo", ["a\0"]), TypeError);
   const reason = new Error("No plan");

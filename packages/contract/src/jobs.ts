@@ -1,6 +1,6 @@
 import { guestRootAt } from "./guest-root.ts";
 import { jobTransfersAt } from "./transfer.ts";
-import { absolutePathAt, exportNameAt, exportSnapshotAt, guestArchitectureAt, guestPlatform, jobIdAt, parseGuestPlatform, providerIdAt, sha256At,
+import { absolutePathAt, exportNameAt, exportSnapshotAt, guestArchitectureAt, guestPlatform, jobIdAt, jobInputNameAt, parseGuestPlatform, providerIdAt, sha256At,
   workspaceNameAt, workspacePathAt } from "./identifiers.ts";
 import {
   arrayAt,
@@ -30,6 +30,7 @@ import type {
   GuestJobInit,
   GuestReceipt,
   Job,
+  JobInput,
   JobStatusEvent,
   JobOutcome,
   Mount,
@@ -190,6 +191,45 @@ function mountsAt(value: unknown, path: string): ParseResult<Mount[]> {
     parsed.push(result.value);
   }
   return ok(parsed);
+}
+
+/** Where a guest finds its job's named inputs, one file for each name. */
+export const jobInputsAt = "/fabric/inputs";
+export const jobInputPath = (name: string) => `${jobInputsAt}/${name}`;
+/** A job that needs more files than this mounts a directory export instead. */
+export const maxJobInputs = 256;
+
+function jobInputsListAt(value: unknown, path: string): ParseResult<JobInput[]> {
+  const inputs = arrayAt(value, path);
+  if (!inputs.ok) return inputs;
+  if (inputs.value.length < 1 || inputs.value.length > maxJobInputs) {
+    return fail(path, "invalid-value", `Expected 1 to ${maxJobInputs} inputs.`);
+  }
+  const parsed: JobInput[] = [];
+  // Compared without case, because a case-insensitive filesystem would stage two such names as one file.
+  const names = new Set<string>();
+  for (const [index, input] of inputs.value.entries()) {
+    const at = child(path, index);
+    const record = recordAt(input, at);
+    if (!record.ok) return record;
+    const unexpected = onlyFields(record.value, ["name", "bytes", "sha256"], at);
+    if (unexpected) return unexpected;
+    const name = requiredAt(record.value, "name", at, jobInputNameAt);
+    if (!name.ok) return name;
+    if (names.has(name.value.toLowerCase())) return fail(child(at, "name"), "invalid-value", "Input names must be unique ignoring case.");
+    names.add(name.value.toLowerCase());
+    const bytes = requiredAt(record.value, "bytes", at, (item, where) => numberAt(item, where, { integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
+    if (!bytes.ok) return bytes;
+    const sha256 = requiredAt(record.value, "sha256", at, sha256At);
+    if (!sha256.ok) return sha256;
+    parsed.push({ name: name.value, bytes: bytes.value, sha256: sha256.value });
+  }
+  return ok(parsed);
+}
+
+export function parseJobInputs(value: unknown): ParseResult<JobInput[]> {
+  const data = checkJsonData(value);
+  return data.ok ? jobInputsListAt(data.value, "$") : data;
 }
 
 function filesystemAt(value: unknown, path: string): ParseResult<GuestFilesystemPayload> {
@@ -532,7 +572,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
   const commonFields = ["kind", "job", "provider", "backend", "timings", "decided", "transfers", "undelivered"] as const;
   const unexpected = onlyFields(
     record.value,
-    kind.value === "guest" ? [...commonFields, "commandNotFound", "network", "placement", "fallback", "root", "mounts", "filesystem"] : [...commonFields, "cwd"],
+    kind.value === "guest" ? [...commonFields, "commandNotFound", "network", "placement", "fallback", "root", "mounts", "inputs", "filesystem"] : [...commonFields, "cwd"],
     path,
   );
   if (unexpected) return unexpected;
@@ -621,6 +661,8 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
     }
     const mounts = Object.hasOwn(record.value, "mounts") ? mountsAt(record.value.mounts, child(path, "mounts")) : ok(undefined);
     if (!mounts.ok) return mounts;
+    const inputs = Object.hasOwn(record.value, "inputs") ? jobInputsListAt(record.value.inputs, child(path, "inputs")) : ok(undefined);
+    if (!inputs.ok) return inputs;
     const filesystem = Object.hasOwn(record.value, "filesystem")
       ? filesystemAt(record.value.filesystem, child(path, "filesystem")) : ok(undefined);
     if (!filesystem.ok) return filesystem;
@@ -635,6 +677,7 @@ function parseReceiptData(value: unknown, path: string): ParseResult<Receipt> {
       ...(fallback && { fallback }),
       ...(root && { root }),
       ...(mounts.value && { mounts: mounts.value }),
+      ...(inputs.value && { inputs: inputs.value }),
       ...(filesystem.value && { filesystem: filesystem.value }),
     };
     return ok(receipt);
