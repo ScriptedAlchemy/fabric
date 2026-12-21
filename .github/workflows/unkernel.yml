@@ -21,9 +21,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Runner selection stays on Linux so that no Linux job waits for a Mac.
+  # A same-repository PR reaches Fabric's runners without first waiting for a hosted one.
   route:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'ubuntu-26.04' }}
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -32,7 +32,6 @@ jobs:
       checks: ${{ steps.route.outputs.checks }}
       helpers: ${{ steps.route.outputs.helpers }}
       fleet: ${{ steps.route.outputs.fleet }}
-      mac: ${{ steps.route.outputs.mac }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -79,7 +78,6 @@ jobs:
           ARM_READY: ${{ steps.arm.outputs.hit }}
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
-          FABRIC_MAC_RUNNER: ${{ vars.FABRIC_MAC_RUNNER }}
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
@@ -285,9 +283,7 @@ jobs:
         run: npm run test:demos
 
   mac-helper:
-    needs: route
-    if: ${{ !cancelled() }}
-    runs-on: ${{ needs.route.outputs.mac || 'macos-26' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'macos-26' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

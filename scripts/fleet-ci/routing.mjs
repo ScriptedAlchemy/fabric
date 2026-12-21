@@ -34,12 +34,6 @@ export function chooseRunners(snapshot, { internal, main, smoke = false }, now) 
   };
 }
 
-/** The Mac publishes the time it last saw its runner online. Main keeps hosted builds for signed previews. */
-export function macRunner(seen, internal, now) {
-  const at = /^\d+$/.test(seen ?? "") ? Number(seen) : NaN;
-  return internal && at <= now && now - at < 180_000 ? "fabric-macos-arm64" : "macos-26";
-}
-
 export function kernelRunner(routes, { wasm, arm, largePages, x64 }) {
   if (!wasm || !arm || !largePages) return "ubuntu-26.04-arm";
   if (!x64) return "ubuntu-26.04";
@@ -52,13 +46,10 @@ if (import.meta.main) {
   const { warmKernel, ...outputs } = chooseRunners(env.FABRIC_RUNNERS, {
     internal: env.INTERNAL_PR === "true", main: env.MAIN_FLEET === "true", smoke,
   }, Date.now());
-  if (!smoke) {
-    outputs.mac = macRunner(env.FABRIC_MAC_RUNNER, env.INTERNAL_PR === "true", Date.now());
-    outputs.kernel = kernelRunner({ warmKernel }, {
-      wasm: env.WASM_READY === "true", arm: env.ARM_READY === "true",
-      largePages: env.LARGE_PAGES_READY === "true", x64: env.X64_READY === "true",
-    });
-  }
+  if (!smoke) outputs.kernel = kernelRunner({ warmKernel }, {
+    wasm: env.WASM_READY === "true", arm: env.ARM_READY === "true",
+    largePages: env.LARGE_PAGES_READY === "true", x64: env.X64_READY === "true",
+  });
   for (const [name, runner] of Object.entries(outputs)) {
     console.log(name, runner);
     appendFileSync(env.GITHUB_OUTPUT, name + "=" + runner + "\n");

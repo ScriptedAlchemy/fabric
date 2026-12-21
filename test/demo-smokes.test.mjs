@@ -37,7 +37,7 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
     assert.ok(types.includes(type), `pull_request subscribes to ${type}`);
   }
   // A base edit needs fresh validation; title/body edits also run it. Skipping those jobs could replace a failed check.
-  for (const name of ["checks", "kernel", "smoke", "mac-helper", "linux-helpers"]) {
+  for (const name of ["checks", "kernel", "smoke", "linux-helpers"]) {
     const job = workflow.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1];
     assert.ok(job, `the ${name} job exists`);
     const guard = name === "smoke" ? "!cancelled() && needs.kernel.outputs.wasm == 'success'" : "!cancelled()";
