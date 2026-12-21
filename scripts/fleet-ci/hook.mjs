@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 
 function fleetJobRefusal(env, event, policy) {
   const repository = env.GITHUB_REPOSITORY;
-  if (policy !== "fabric") {
+  const mac = policy === "fabric-mac";
+  if (policy !== "fabric" && !mac) {
     const ref = env.GITHUB_REF;
     const workflow = env.GITHUB_WORKFLOW_REF;
     if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !repository || event?.repository?.full_name !== repository ||
@@ -14,6 +15,9 @@ function fleetJobRefusal(env, event, policy) {
   }
   if (!repository || !env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/unkernel.yml@`)) {
     return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's unkernel.yml`;
+  }
+  if (mac && (env.GITHUB_JOB !== "mac-helper" || env.GITHUB_EVENT_NAME !== "pull_request")) {
+    return "the Mac runner accepts only the mac-helper job of a pull request";
   }
   switch (env.GITHUB_EVENT_NAME) {
     case "push":

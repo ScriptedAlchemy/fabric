@@ -1,0 +1,137 @@
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { constants, cpSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
+
+// Serve Fabric's macOS CI job from a trusted Apple silicon Mac, one sandboxed runner per job.
+//   node scripts/fleet-ci/mac-runner.mjs install   copy the runner and these files, then start the LaunchAgent
+//   node scripts/fleet-ci/mac-runner.mjs serve     what the LaunchAgent runs
+const repository = "ScriptedAlchemy/fabric";
+const label = "fabric-macos-arm64";
+const service = "com.fabric.ci-mac";
+const runnerVersion = "2.339.1";
+const runnerDigest = "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962";
+const home = join(homedir(), ".local/share/fabric-ci-mac");
+const template = join(home, "runner");
+// Outside the home directory, which the sandbox closes to the job.
+const jobs = "/Users/Shared/fabric-ci-mac";
+const files = ["mac-runner.mjs", "mac-runner.sb", "mac-job-started.sh", "hook.mjs"];
+const run = promisify(execFile);
+
+async function github(path, ...args) {
+  const { stdout } = await run("gh", ["api", `repos/${repository}/${path}`, ...args], { timeout: 30_000 });
+  return stdout ? JSON.parse(stdout) : undefined;
+}
+
+async function install() {
+  const archive = `https://github.com/actions/runner/releases/download/v${runnerVersion}/actions-runner-osx-arm64-${runnerVersion}.tar.gz`;
+  const response = await fetch(archive);
+  if (!response.ok) throw new Error(`${archive}: HTTP ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (createHash("sha256").update(bytes).digest("hex") !== runnerDigest) throw new Error("The runner archive does not match its pinned digest.");
+  const domain = `gui/${process.getuid()}`;
+  try { execFileSync("launchctl", ["bootout", `${domain}/${service}`], { stdio: "ignore" }); } catch { /* Not installed yet. */ }
+  rmSync(template, { recursive: true, force: true });
+  mkdirSync(template, { recursive: true, mode: 0o700 });
+  execFileSync("tar", ["-xzf", "-", "-C", template], { input: bytes });
+  for (const file of files) copyFileSync(join(import.meta.dirname, file), join(home, file));
+  const plist = join(homedir(), "Library/LaunchAgents", `${service}.plist`);
+  const log = join(homedir(), "Library/Logs/fabric-ci-mac.log");
+  writeFileSync(plist, JSON.stringify({
+    Label: service, RunAtLoad: true, KeepAlive: true, ThrottleInterval: 30, ExitTimeOut: 30,
+    ProgramArguments: [process.execPath, join(home, "mac-runner.mjs"), "serve"],
+    EnvironmentVariables: { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }, StandardOutPath: log, StandardErrorPath: log,
+  }));
+  execFileSync("plutil", ["-convert", "xml1", plist]);
+  // launchd can still be retiring the old instance just after bootout.
+  for (let attempt = 0; ; attempt++) {
+    try { execFileSync("launchctl", ["bootstrap", domain, plist], { stdio: "pipe" }); break; }
+    catch (error) { if (attempt === 10) throw error; await setTimeout(1_000); }
+  }
+  console.log(`Started ${service}. Log: ${log}`);
+}
+
+/** The job's whole environment. Nothing from the service's own environment passes through. */
+function jobEnvironment(root, jitConfig) {
+  const xcode = (...args) => execFileSync(args[0], args.slice(1), { encoding: "utf8" }).trim();
+  // Name the tools directly. xcrun's shims keep a cache in the owner's temporary directory, which the job cannot write.
+  const tools = [dirname(xcode("xcrun", "--find", "clang")), join(xcode("xcode-select", "-p"), "usr/bin")];
+  return {
+    HOME: join(root, "home"), TMPDIR: join(root, "tmp"), USER: "fabric-ci", LANG: "en_US.UTF-8",
+    PATH: [...tools, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"), SDKROOT: xcode("xcrun", "--show-sdk-path"),
+    CLANG_MODULE_CACHE_PATH: join(root, "tmp/clang"),
+    ACTIONS_RUNNER_INPUT_JITCONFIG: jitConfig, FABRIC_CI_NODE: process.execPath,
+    ACTIONS_RUNNER_HOOK_JOB_STARTED: join(root, "mac-job-started.sh"),
+  };
+}
+
+/** Remove a job's directory, including the read-only module cache Go leaves in it. */
+function removeJob(root) {
+  if (!existsSync(root)) return;
+  spawnSync("chflags", ["-R", "nouchg", root], { stdio: "ignore" });
+  spawnSync("chmod", ["-R", "u+rwX", root], { stdio: "ignore" });
+  rmSync(root, { recursive: true, force: true });
+}
+
+async function serveJob(stop) {
+  mkdirSync(jobs, { recursive: true, mode: 0o700 });
+  const root = join(jobs, "job");
+  removeJob(root);
+  cpSync(template, root, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
+  for (const directory of ["home", "tmp"]) mkdirSync(join(root, directory));
+  for (const file of ["mac-job-started.sh", "hook.mjs"]) copyFileSync(join(home, file), join(root, file));
+  writeFileSync(join(root, "policy"), "fabric-mac\n");
+  const { runner, encoded_jit_config: jitConfig } = await github("actions/runners/generate-jitconfig", "-X", "POST",
+    "-f", `name=${label}-${randomUUID().slice(0, 8)}`, "-F", "runner_group_id=1", "-f", `labels[]=${label}`, "-f", "work_folder=_work");
+  console.log(new Date().toISOString(), "listening as", runner.name);
+  const child = spawn("sandbox-exec", ["-D", `HOME=${homedir()}`, "-D", `ROOT=${root}`, "-f", join(home, "mac-runner.sb"), "./run.sh"],
+    { cwd: root, env: jobEnvironment(root, jitConfig), stdio: ["ignore", "inherit", "inherit"], detached: true });
+  const signalJob = signal => { try { process.kill(-child.pid, signal); } catch { /* Already gone. */ } };
+  const cancel = () => signalJob("SIGINT");
+  stop.addEventListener("abort", cancel, { once: true });
+  if (stop.aborted) cancel();
+  const done = new AbortController();
+  const exited = once(child, "exit").finally(() => done.abort());
+  // Advertise this Mac only while GitHub sees its runner. The router ignores a stale time.
+  const heartbeat = (async () => {
+    while (!done.signal.aborted) {
+      try {
+        if ((await github(`actions/runners/${runner.id}`)).status === "online") {
+          await run("gh", ["variable", "set", "FABRIC_MAC_RUNNER", "--repo", repository, "--env", "fabric-ci-routing", "--body", String(Date.now())],
+            { timeout: 30_000 });
+        }
+      } catch (error) { if (!done.signal.aborted) console.error("heartbeat:", error.message); }
+      await setTimeout(60_000, undefined, { signal: done.signal }).catch(() => {});
+    }
+  })();
+  try {
+    const [code, signal] = await exited;
+    console.log(new Date().toISOString(), runner.name, "ended:", signal ?? code);
+  } finally {
+    stop.removeEventListener("abort", cancel);
+    signalJob("SIGKILL");
+    await heartbeat;
+    // GitHub removes a used runner itself.
+    await github(`actions/runners/${runner.id}`, "-X", "DELETE").catch(() => {});
+    removeJob(root);
+  }
+}
+
+async function serve() {
+  const stop = new AbortController();
+  for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => stop.abort());
+  while (!stop.signal.aborted) {
+    try { await serveJob(stop.signal); }
+    catch (error) { console.error(new Date().toISOString(), error.message); }
+    await setTimeout(5_000, undefined, { signal: stop.signal }).catch(() => {});
+  }
+}
+
+const commands = { install, serve };
+const command = commands[process.argv[2]];
+if (!command) throw new Error("Usage: mac-runner.mjs install|serve");
+await command();

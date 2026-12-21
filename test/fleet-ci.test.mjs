@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
-import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
+import { chooseRunners, kernelRunner, macRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
 const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
@@ -88,14 +88,52 @@ test("a dedicated listener admits only its baked manual workflow, repository, br
   runnerHook(t, "")("workflow_dispatch", event, env, refused);
 });
 
+test("the Mac runner hook admits only the helper job of a same-repository pull request", t => {
+  const run = runnerHook(t, "fabric-mac");
+  const helper = { GITHUB_JOB: "mac-helper" };
+  run("pull_request", pullRequest(repository), helper);
+  run("pull_request", pullRequest("fork/fabric"), helper, /never reach the fleet/);
+  run("pull_request", pullRequest(repository), { GITHUB_JOB: "checks" }, /only the mac-helper job/);
+  for (const name of ["push", "workflow_dispatch"]) run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" }, /only the mac-helper job/);
+  run("pull_request", pullRequest(repository), { ...helper, GITHUB_WORKFLOW_REF: repository + "/.github/workflows/other.yml@refs/heads/main" },
+    /not this repository's unkernel.yml/);
+});
+
+test("only a same-repository pull request uses a Mac seen in the last three minutes", () => {
+  const now = 1_000_000;
+  assert.equal(macRunner(String(now), true, now), "fabric-macos-arm64");
+  for (const seen of [undefined, "", "soon", "-1", String(now + 1), String(now - 180_000)]) assert.equal(macRunner(seen, true, now), "macos-26");
+  assert.equal(macRunner(String(now), false, now), "macos-26");
+});
+
+test("a Mac CI job cannot read its owner's files, signal other processes or write outside its directory", {
+  skip: process.platform !== "darwin" && "needs macOS",
+}, t => {
+  const root = mkdtempSync("/Users/Shared/fabric-mac-job-");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "fabric-mac-home-")));
+  t.after(() => { for (const path of [root, home]) rmSync(path, { recursive: true, force: true }); });
+  writeFileSync(join(home, "secret"), "private");
+  const profile = fileURLToPath(new URL("../scripts/fleet-ci/mac-runner.sb", import.meta.url));
+  const run = script => spawnSync("sandbox-exec", ["-D", `HOME=${home}`, "-D", `ROOT=${root}`, "-f", profile, "/bin/sh", "-c", script],
+    { cwd: root, encoding: "utf8" });
+  const allowed = run("echo built > result && cat result");
+  assert.equal(allowed.stdout, "built\n", allowed.stderr);
+  for (const script of [`cat '${home}/secret'`, `ls '${home}'`, `echo x > '${home}/new'`, "ls /private/tmp", "ls /Volumes",
+    `kill -0 ${process.pid}`]) {
+    const refused = run(script);
+    assert.notEqual(refused.status, 0, script);
+    assert.equal(refused.stdout, "", script);
+  }
+});
+
 test("the fleet job applies the same admission before GitHub assigns it a runner", () => {
-  assert.match(fleet, /needs\.mac-helper\.outputs\.fleet/);
+  assert.match(fleet, /needs\.route\.outputs\.fleet/);
   const condition = fleet.match(/^    if: >-\n((?:      .*\n)+)/m)?.[1].replace(/\s+/g, " ").trim();
   assert.equal(condition, "${{ !cancelled() && ( (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || " +
     "((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}");
 });
 
-test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
+test("Linux CI runs in a fresh guest and no Linux job waits for a Mac", () => {
   assert.match(fleet, /test -x \/opt\/fabric-ci\/listen\.sh/);
   const listener = readFileSync(new URL("../scripts/fleet-ci/listen.sh", import.meta.url), "utf8");
   const hook = readFileSync(new URL("../scripts/fleet-ci/job-started.sh", import.meta.url), "utf8");
@@ -109,7 +147,9 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(fleet, /persist-credentials: false/);
   assert.match(fleet, /run: npm test/);
   assert.doesNotMatch(fleet, /--workspace|fabric on|--live|sudo|ssh /);
-  assert.match(workflow, /^  mac-helper:\n    runs-on: macos-\d+$/m);
+  assert.match(workflow, /^  route:\n    runs-on: ubuntu-[\d.]+$/m);
+  assert.deepEqual([...workflow.matchAll(/^    needs: .*mac-helper.*$/gm)].map(match => match[0].trim()),
+    ["needs: [kernel, mac-helper, linux-helpers, image]"]);
 });
 
 test("self-hosted Linux checks report the architecture and verify runner isolation before checkout", () => {
@@ -188,11 +228,11 @@ test("only a Docker build or an unavailable guest needs a hosted kernel job", ()
 test("a job that can run on a Fabric runner stops within the 35-minute job limit there", () => {
   const jobs = workflow.split("\njobs:\n")[1].split(/\n  (?=[a-z-]+:\n)/).map(job => job.replace(/^ +/, ""));
   const routed = jobs.filter(job => /\n    runs-on: .*needs\.[a-z-]+\.outputs/.test(job));
-  assert.deepEqual(routed.map(job => job.split(":")[0]), ["checks", "fleet", "kernel", "smoke", "linux-helpers"]);
+  assert.deepEqual(routed.map(job => job.split(":")[0]), ["checks", "fleet", "kernel", "smoke", "mac-helper", "linux-helpers"]);
   for (const job of routed) {
     const timeout = job.match(/\n    timeout-minutes: (.+)/)?.[1];
     if (job.startsWith("kernel:")) {
-      assert.equal(timeout, "${{ startsWith(needs.mac-helper.outputs.kernel, 'fabric-jit-') && 35 || 360 }}");
+      assert.equal(timeout, "${{ startsWith(needs.route.outputs.kernel, 'fabric-jit-') && 35 || 360 }}");
       assert.equal(chooseRunners(snapshot(1, 4, 2), { internal: true }, 1).warmKernel.startsWith("fabric-jit-"), true);
     } else assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
   }
@@ -232,7 +272,8 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
   assert.deepEqual(run(internal, snapshot(0, 4, 2), "--smoke"), smoke);
   assert.deepEqual(run(internal, snapshot(Date.now(), 1, 3), "--smoke"), smoke);
   assert.deepEqual(run(internal, snapshot(Date.now(), 5, 1), "--smoke"), smoke);
-  assert.deepEqual(run(internal, fresh), { fleet: hosted.fleet, helpers: hosted.helpers, checks: x64Label, kernel: hosted.warmKernel });
+  assert.deepEqual(run(internal, fresh), { fleet: hosted.fleet, helpers: hosted.helpers, checks: x64Label, kernel: hosted.warmKernel, mac: "macos-26" });
+  assert.equal(run({ ...internal, FABRIC_MAC_RUNNER: String(Date.now()) }, fresh).mac, "fabric-macos-arm64");
 });
 
 test("PR checks keep independent failure results and recheck the smoke labels after the image builds", () => {
@@ -245,12 +286,12 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.deepEqual(images.map(match => match[1]), ["arm64", "arm64-64k", "x86_64"]);
   assert.ok(kernel.indexOf("node scripts/fleet-ci/routing.mjs --smoke") > images.at(-1).index);
   assert.match(workflow, /smoke:\n    needs: kernel\n[^]*?runs-on: .*needs\.kernel\.outputs\[matrix\.arch\]/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.kernel \|\| 'ubuntu-26\.04-arm'/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.checks \|\| 'ubuntu-26\.04'/);
-  assert.match(workflow, /needs\.mac-helper\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
+  assert.match(workflow, /needs\.route\.outputs\.kernel \|\| 'ubuntu-26\.04-arm'/);
+  assert.match(workflow, /needs\.route\.outputs\.checks \|\| 'ubuntu-26\.04'/);
+  assert.match(workflow, /needs\.route\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
   assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
-  assert.match(fleet, /needs\.mac-helper\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
+  assert.match(fleet, /needs\.route\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 
 const submitScript = fileURLToPath(new URL("../scripts/fleet-ci/submit.sh", import.meta.url));
