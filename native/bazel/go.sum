@@ -38,6 +38,8 @@ google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb h1:
 google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb/go.mod h1:4jR+drEJF/cB1dZIGPOH2FZYGDq8frPkyxK5GS0+l00=
 google.golang.org/genproto/googleapis/bytestream v0.0.0-20261214173527-5f09e1c32006 h1:IjckdOjgSaKNQSaKRV4JfI6GW5lrmJ8iyYtmGo2C6Js=
 google.golang.org/genproto/googleapis/bytestream v0.0.0-20261214173527-5f09e1c32006/go.mod h1:zsm93elX6OkZVAV8sw4N7j6qSMbMJ7fTjBmngBFoxUc=
+google.golang.org/genproto/googleapis/bytestream v0.0.0-20261221170044-6871568f69e5 h1:1KMneg5kcCxQIXNN8SfRGOxxxGw8KyhashrrId1N6UA=
+google.golang.org/genproto/googleapis/bytestream v0.0.0-20261221170044-6871568f69e5/go.mod h1:zsm93elX6OkZVAV8sw4N7j6qSMbMJ7fTjBmngBFoxUc=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800 h1:qEHAMpSaUhtD0p3NbEEI83HwNGFxEwaSJ1G9PLnCBZE=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800/go.mod h1:4Hqkh8ycfw05ld/3BWL7rJOSfebL2Q+DVDeRgYgxUU8=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459 h1:b0xCahf3FK2m2Cv0p4vTozGPWncCvLfwV86UNg8xWU8=
