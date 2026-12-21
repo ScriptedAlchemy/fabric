@@ -76,7 +76,7 @@ Job receipts include `transfers`. Each entry names the protocol and the IP endpo
 
 ### Install Fabric
 
-Install the verified signed preview in a Node project with Node.js 24.20 or newer.
+Install the preview in a Node project with Node.js 24.20 or newer.
 
 ```sh
 npm install --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"

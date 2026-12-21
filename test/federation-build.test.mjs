@@ -218,13 +218,14 @@ test("native builds use the configured directory while explicit paths remain cwd
 
 function rstestCheckout(t, files) {
   const fixture = checkout(t, files);
-  for (const name of ["@fabric", "@module-federation", "@rstest", "playwright", "playwright-core"]) {
+  for (const name of ["@fabric", "@module-federation", "@rstest"]) {
     symlinkSync(fileURLToPath(new URL(`../node_modules/${name}`, import.meta.url)), join(fixture.root, "node_modules", name), "dir");
   }
-  for (const file of ["rstest.config.mjs", "test/rstest/setup-federation.mjs", "demos/consumer/chromium.mjs"]) {
+  for (const file of ["rstest.config.mjs", "test/rstest/setup-federation.mjs"]) {
     fixture.write(file);
     copyFileSync(new URL(`../${file}`, import.meta.url), join(fixture.root, file));
   }
+  fixture.write("demos/consumer/chromium.mjs", "export const launchChromium = async () => undefined;\n");
   fixture.write("packages/client/src/node-remotes.ts");
   fixture.write("elsewhere/kernel.wasm");
   const configured = (env, body) => fixture.run(["--input-type=module", "--eval", `

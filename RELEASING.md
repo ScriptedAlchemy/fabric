@@ -2,8 +2,9 @@
 
 Fabric publishes commit canaries through [pkg.pr.new](https://pkg.pr.new).
 Use the [installation instructions](docs/setup.md#install-a-pkgprnew-canary)
-with a verified SHA from the workflow summary. The twelve-package format
-described here is unpublished. The portable example uses an earlier canary.
+with a verified SHA from the workflow summary. The pinned preview ships eight
+JavaScript packages and four platform packages. Each release includes
+[signed checksums](#commit-previews) for all twelve tarballs.
 
 ## Temporary install URL
 

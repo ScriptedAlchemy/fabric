@@ -6,7 +6,7 @@
 
 ## First run
 
-On macOS or Linux with Node.js 24.20 or newer, install the verified signed preview in one command.
+On macOS or Linux with Node.js 24.20 or newer, install this preview in one command.
 
 ```sh
 npm install -g --ignore-scripts "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12"

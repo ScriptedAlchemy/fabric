@@ -7,7 +7,7 @@ import { publishedNames } from "../scripts/package-scope.mjs";
 const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
 const repository = "ScriptedAlchemy/fabric";
 
-test("global and project installs use the same full portable preview URL with scripts disabled", () => {
+test("global and project installs pin the same preview with scripts disabled", () => {
   const url = `https://pkg.pr.new/${repository}/@fabric/cli@024d7ca1399262998a3900819956ab72f3788d12`;
   const global = `npm install -g --ignore-scripts "${url}"`;
   const local = `npm install --ignore-scripts "${url}"`;
@@ -22,16 +22,13 @@ test("global and project installs use the same full portable preview URL with sc
 });
 
 test("the install guides describe the pinned preview as full and do not put receipts on stderr", () => {
-  const pin = /@fabric\/cli@([0-9a-f]{40})\b/;
-  const pins = new Set(["README.md", "docs/setup.md", "docs/reference.md"].map(file => read(file).match(pin)?.[1]));
-  assert.equal(pins.size, 1, [...pins].join(" "));
-  for (const file of ["README.md", "docs/setup.md", "docs/reference.md"]) {
-    assert.doesNotMatch(read(file), /pinned (commit|preview) predates|pinned portable|portable example/i, file);
+  for (const file of ["README.md", "docs/setup.md", "docs/reference.md", "RELEASING.md"]) {
+    assert.doesNotMatch(read(file), /pinned (commit|preview) predates|pinned portable|twelve-package format\s+described here is unpublished/i, file);
   }
   for (const file of ["README.md", "docs/setup.md", "docs/reference.md", "docs/operators/providers.md"]) {
     assert.doesNotMatch(read(file), /receipts? (is |are )?(printed |written |sent )?(on|to) stderr/i, file);
   }
-  assert.match(read("docs/operators/providers.md"), /receipt from `fabric inspect JOB --json`/);
+  assert.match(read("docs/operators/providers.md"), /`fabric inspect JOB --json`.*`receipt\.provider\.name`/);
 });
 
 test("managed setup selects the platform without a build flag or a wildcard install", () => {

@@ -56,7 +56,7 @@ Run a job that fits beta's RAM budget and not alpha's:
 fabric run --no-project --preset fleet --cpus 1 --memory-mib 384 -- uname -sm
 ```
 
-The guest printed `Linux aarch64`, and the receipt from `fabric inspect JOB --json` named `beta` in `provider.name`. Without `--report-fd`, stderr carries only the report lines and the exit line. A 512 MiB request fits neither budget, and Fabric names each cap when the queue deadline expires:
+The guest printed `Linux aarch64`. Run `fabric inspect JOB --json` with the job ID from the exit line to see `beta` in `receipt.provider.name`. Use `--report-fd 3` with `3>report.log` to save the report and JSON receipt during the run. A 512 MiB request fits neither budget, and Fabric names each cap when the queue deadline expires.
 
 ```sh
 fabric run --no-project --preset fleet --cpus 1 --memory-mib 512 --deadline 1s -- uname -sm
