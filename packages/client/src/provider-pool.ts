@@ -50,6 +50,9 @@ export interface ScheduledJob {
   readonly elapsedMs?: number;
 }
 
+/** Initial sizing waits for the roster. A resize samples just the member that was refused. */
+export type MaxSpanResources = (resize?: "member") => Promise<{ cpus: number; memoryMiB: number }>;
+
 interface ScheduleOptions {
   /** Queue budget in milliseconds. It bounds placement and pre-dispatch. Once the guest is submitted, the provider controls the run deadline. */
   deadlineMs?: number;
@@ -57,7 +60,7 @@ interface ScheduleOptions {
   providers?: ReadonlySet<ProviderId>;
   span?: import("@fabric/contract/span").SpanJob;
   /** After every member finishes preparation, return this native member's live size. The job sets its ceiling. */
-  maxSpanResources?: () => Promise<{ cpus: number; memoryMiB: number }>;
+  maxSpanResources?: MaxSpanResources;
   rootArchive?: (root: GuestRoot) => Readable;
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
@@ -526,7 +529,7 @@ export class EnrolledProviderPool {
       if (remaining() <= 0) return park();
       let submission = { ...work.job, cpus: reservation.cpus, ...(!root && { memoryMiB: reservation.memoryMiB }) };
       if (maxSpanResources && work.ceiling) {
-        const size = yield* Effect.result(beforeDeadline(request(maxSpanResources)));
+        const size = yield* Effect.result(beforeDeadline(request(() => maxSpanResources())));
         if (Result.isFailure(size) || self.registry.target(provider.id)?.url !== target.url) {
           const why = Result.isFailure(size) ? errorMessage(size.failure.cause) : "Provider address changed before dispatch";
           return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
@@ -537,7 +540,7 @@ export class EnrolledProviderPool {
       }
       // The queue deadline ends here. Only the caller's abort, which interrupts this fiber, stops a submitted guest.
       // Measure through the admission reply, before input and event observers can delay delivery.
-      let queuedMs = 0;
+      let queuedMs = 0, busy = false;
       const runGuest = (stop: AbortSignal) => self.#jobs.runGuest(target, token, submission, stop, event => {
         if (stop.aborted) return;
         if (event.type === "accepted") {
@@ -546,10 +549,28 @@ export class EnrolledProviderPool {
         }
         return onEvent?.(work.index, event);
       }, { id: id.value, grants, onAdmitted: () => { queuedMs = performance.now() - queuedAt; },
+        onRefused: refusal => { busy = refusal.status === 429 && refusal.name === "Busy"; },
         ...(span && { span }), ...(onStdin && { onStdin: (writer: PeerJobWriter) => onStdin(work.index, writer) }) });
-      const outcome = yield* (span
+      const submit = () => span
         ? Effect.uninterruptible(Effect.promise(() => runGuest(signal ?? new AbortController().signal)))
-        : Effect.promise(runGuest));
+        : Effect.promise(runGuest);
+      let outcome = yield* submit();
+      if (maxSpanResources && span && span.jobs.length > 1 && outcome.status === "refused" && busy) {
+        // Other members may already be running. Retry here only when a fresh offer fits a
+        // smaller guest on the same provider, with the same root and mount grants.
+        const size = yield* Effect.result(beforeDeadline(request(() => maxSpanResources("member"))));
+        const { cpus: sentCpus, memoryMiB: sentMemory } = submission;
+        if (Result.isSuccess(size) && Option.isSome(size.success) && remaining() > 0 &&
+            sentCpus !== undefined && sentMemory !== undefined &&
+            self.registry.target(provider.id)?.url === target.url) {
+          const cpus = Math.min(sentCpus, size.success.value.cpus);
+          const memoryMiB = Math.min(sentMemory, size.success.value.memoryMiB);
+          if (cpus < sentCpus || memoryMiB < sentMemory) {
+            submission = { ...submission, cpus, memoryMiB };
+            outcome = yield* submit();
+          }
+        }
+      }
       if (outcome.status === "refused") {
         // Another Span may have won one provider while we hold another. Fail startup and
         // let the hub cancel its peers instead of requeuing this member in isolation.

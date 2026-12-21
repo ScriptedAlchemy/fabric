@@ -152,9 +152,9 @@ async function contention(t) {
   fixture.stage = async () => ({ status: "ready" });
   fixture.submit = async () => assert.fail("unexpected submission");
   const jobs = [];
-  t.mock.method(PeerJobClient.prototype, "runGuest", async (target, _grant, job, signal, event, { span }) => {
+  t.mock.method(PeerJobClient.prototype, "runGuest", async (target, _grant, job, signal, event, { span, onRefused }) => {
     jobs.push(job);
-    return fixture.submit(target.id, signal, event, span);
+    return fixture.submit(target.id, signal, event, span, onRefused);
   });
   const launch = async (name, flags, members = selected) => {
     const path = join(home, name);
@@ -198,13 +198,47 @@ test("--max-resources waits for every root and sizes from the final offers withi
     [[small.capabilities.id, 3, 3072], [large.capabilities.id, 22, 11_468]]);
 });
 
+test("--max-resources resizes a refused member after another member has been admitted", { skip: unixSocketUnavailable }, async t => {
+  const { jobs, launch, views, root } = await contention(t);
+  const admitted = Promise.withResolvers();
+  const rootStages = new Set();
+  fixture.stage = async id => {
+    assert.ok(!rootStages.has(id), "resizing reuses the prepared root");
+    rootStages.add(id);
+    return { status: "ready" };
+  };
+  let smallAttempts = 0;
+  fixture.submit = async (id, signal, event, _span, onRefused) => {
+    if (id === large.capabilities.id) {
+      await event({ type: "accepted" });
+      views[1].offer.freeSlots = 0;
+      admitted.resolve();
+      if (!signal.aborted) await once(signal, "abort");
+      return { status: "lost", provider: id, reason: "cancelled" };
+    }
+    await admitted.promise;
+    if (++smallAttempts === 1) {
+      views[0].offer.freeMemoryMiB = 7800;
+      const why = "This guest needs 8192 MiB of live headroom";
+      onRefused({ status: 429, name: "Busy", message: why, host: "small" });
+      return { status: "refused", reason: { kind: "no-fit", providers: [{ name: "small", why }] } };
+    }
+    return { status: "lost", provider: id, reason: "stop after resized dispatch" };
+  };
+  assert.match(await launch("report", ["--root", root]), /stop after resized dispatch/);
+  assert.equal(rootStages.size, 2);
+  assert.deepEqual(jobs.filter(job => job.where.id === small.capabilities.id).map(job => [job.cpus, job.memoryMiB]),
+    [[8, 8192], [8, 7800]]);
+  assert.equal(jobs.filter(job => job.where.id === large.capabilities.id).length, 1);
+});
+
 test("competing Spans using --max-resources release their accepted guests after a partial refusal", { skip: unixSocketUnavailable }, async t => {
   const { jobs, launch } = await contention(t);
   const held = new Map();
   const released = [];
   const both = Promise.withResolvers();
   const admitted = new Set();
-  fixture.submit = async (id, signal, event, span) => {
+  fixture.submit = async (id, signal, event, span, onRefused) => {
     const run = span.jobs[0].job;
     if (!held.has(run)) held.set(run, held.size ? large.capabilities.id : small.capabilities.id);
     if (held.get(run) === id) {
@@ -217,6 +251,7 @@ test("competing Spans using --max-resources release their accepted guests after 
     }
     await both.promise;
     if (jobs.length > 4) return { status: "unknown", provider: id, reason: "unexpected retry" };
+    onRefused({ status: 429, name: "Busy", message: "busy with competing Span", host: id });
     return { status: "refused", reason: { kind: "no-fit", providers: [{ name: id, why: "busy with competing Span" }] } };
   };
   const reports = await Promise.all(["first", "second"].map(name => launch(name, ["--backend", "native-vm"])));

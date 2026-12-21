@@ -161,15 +161,15 @@ export function selectSpanAdmission(initial: readonly ReadyProviderView[], names
 function maxSpanAdmission({ pool }: Fleet, providers: SpanProvider[], network: GuestNetwork | undefined) {
   const staged = Promise.withResolvers<MemberSizes>();
   const pending = new Set(providers.map(provider => provider.id));
-  async function refresh() {
+  async function refresh(ids: readonly ProviderId[]) {
     await pool.registry.refresh({ waitForUnreachable: false });
     const views = pool.registry.list();
-    return maxSpanMemberSizes(providers.map(({ id }) => namedReadyProvider(views, id)), network);
+    return maxSpanMemberSizes(ids.map(id => namedReadyProvider(views, id)), network);
   }
-  return async (id: ProviderId) => {
-    if (providers.length === 1) return (await refresh()).get(id)!;
+  return async (id: ProviderId, resize?: "member") => {
+    if (resize || providers.length === 1) return (await refresh([id])).get(id)!;
     pending.delete(id);
-    if (!pending.size) staged.resolve(refresh());
+    if (!pending.size) staged.resolve(refresh(providers.map(({ id }) => id)));
     return (await staged.promise).get(id)!;
   };
 }
@@ -305,9 +305,9 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
         command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineAt,
         mounts: memberMounts, localExports,
-        ...(admission && { maxSpanResources: () => {
-          member.prepared?.();
-          return admission(provider.id);
+        ...(admission && { maxSpanResources: resize => {
+          if (!resize) member.prepared?.();
+          return admission(provider.id, resize);
         } }),
         onStdin: member.onStdin, span: member.span, onRootStaging: () => member.stagingRoot?.(),
         onEvent: event => {
