@@ -20,6 +20,7 @@ import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as Cont
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import { imageFilePath } from "./image-layer-store.ts";
 import { ImageFetchError } from "./image-registry.ts";
 import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { GuestMemory } from "@fabric/guest/native-job";
@@ -805,6 +806,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const { pathname } = new URL(String(request.url), "http://provider");
     if (files && await files.route(request, response, pathname)) return;
+    if (roots && request.method === "GET" && pathname.startsWith(imageFilePath)) {
+      // The same grant that lets a member send this provider a job, from the member it was issued to.
+      const peer = requestPeer(request), member = await membership.authorize(peer, bearer(request), "guest-jobs");
+      if (member !== peer) throw failure(403, "Forbidden", "The grant belongs to another member");
+      return roots.serveLayer(request, response, pathname, member);
+    }
     if (await membership.route(request, response, pathname)) return;
     const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;

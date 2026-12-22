@@ -3,26 +3,34 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import fsp, { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import { stageGuestImage } from "@fabric/client/guest-root-upload";
 import { imageByDigest, parseJob } from "@fabric/contract";
+import { pinnedRequest } from "@fabric/contract/membership-tls";
+import { abortable } from "@fabric/guest/abort";
 import { runNativeJob } from "@fabric/guest/native-job";
 import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
+import { imagePeers, openImageLayers } from "@fabric/provider/image-layer-store";
+import { MembershipError } from "@fabric/provider/membership-store";
+import { providerIdentity } from "@fabric/provider/provider-identity";
 import { ImageFetchError, openRegistryImage } from "@fabric/provider/image-registry";
 import { isPublicAddress, publicFetch, publicLookup } from "@fabric/provider/public-fetch";
 import { nativeOptions } from "../packages/cli/src/build-dir.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
 import { cpioFile } from "./root-tar.mjs";
-import { standInRegistry } from "./stand-in-registry.mjs";
+import { sha256, standInRegistry } from "./stand-in-registry.mjs";
 
 const native = await checkNative();
 const member = "m".repeat(32);
@@ -37,7 +45,7 @@ async function machine(t) {
     await rm(directory, { recursive: true, force: true });
   });
   const shared = join(directory, "shared");
-  return { directory, shared, stored: name => readdir(join(directory, name)).then(names => names.filter(name => !name.endsWith(".lock"))),
+  return { directory, shared, stored: name => readdir(join(directory, name)).then(names => names.filter(name => !name.endsWith(".lock") && name !== "layers")),
     async open(name, options = {}) {
       const roots = await openGuestRoots(join(directory, name), nativeOptions, { floor: 0, shared, ...options });
       opened.push(roots);
@@ -94,7 +102,7 @@ test("a registry image is read through its digests, and its token stays with the
 });
 
 test("a wrong layer and an interrupted fetch leave nothing, and few layers download at once", async t => {
-  const { open, stored, shared } = await machine(t);
+  const { open, stored, shared, directory } = await machine(t);
   const layers = Array.from({ length: 12 }, (_, index) => [{ path: `file-${index}`, data: `layer ${index}` }]);
   let fault;
   const registry = standInRegistry(layers, { tamper: (path, bytes) => fault?.(path, bytes) ?? bytes });
@@ -109,6 +117,10 @@ test("a wrong layer and an interrupted fetch leave nothing, and few layers downl
   fault = (path, bytes) => path === last ? bytes.subarray(0, 10) : undefined;
   await assert.rejects(roots.stageImage(registry.image, randomUUID(), member, t.signal), ImageFetchError);
 
+  const kept = await readdir(join(shared, "layers"));
+  assert.deepEqual(kept.filter(name => name.includes("partial") || `blobs/sha256:${name}` === last), [], "no part of a layer stays, and no wrong one");
+  assert.equal(kept.length, 14, "the layers that did match are not downloaded again");
+
   const left = new AbortController(), reason = new Error("the submitter left");
   fault = path => { if (path === last) left.abort(reason); };
   await assert.rejects(roots.stageImage(registry.image, randomUUID(), member, left.signal), reason);
@@ -119,8 +131,8 @@ test("a wrong layer and an interrupted fetch leave nothing, and few layers downl
     using lock = await tryRootBuildLock(join(shared, `${registry.image.sha256}.lock`));
     assert.ok(lock);
   }
-  const full = await open("full", { registryFetch: registry.fetch, freeBytes: () => 8 });
-  assert.match(await full.stageImage(registry.image, randomUUID(), member, t.signal), /needs \d+ bytes of disk space/);
+  const full = await open("full", { shared: join(directory, "elsewhere"), registryFetch: registry.fetch, freeBytes: () => 8 });
+  assert.match(await full.stageImage(registry.image, randomUUID(), member, t.signal), /need \d+ bytes of disk space/);
   assert.deepEqual(await stored("full"), []);
 });
 
@@ -271,10 +283,276 @@ test("a registry's token comes from its own domain, and a slow registry is given
   await assert.rejects(read(body(async stream => { await delay(10); stream.enqueue(new Uint8Array(1)); }), { patience: { silenceMs: 60_000, graceMs: 100, bytesPerSecond: 1000 } }), /too slowly/);
 });
 
+const architecture = process.arch === "x64" ? "amd64" : "arm64";
+const layerSize = registry => registry.layers.reduce((sum, layer) => sum + layer.size, 0);
+const files = (count, repeat = 1000) => Array.from({ length: count }, (_, index) => [{ path: `file-${index}`, data: `layer ${index}`.repeat(repeat) }]);
+/** Timing for tests: long enough for a loopback reply, short enough to wait for. */
+const quick = { searchMs: 2_000, holdMs: 200, silenceMs: 2_000, peerMs: 400, peerBytesPerSecond: 2 ** 30, abandonedMs: 50 };
+
+/** Collects an image as a provider's store does, without the native guest that builds its root. */
+async function collect(directory, store, image, signal) {
+  const source = await store.source(image, signal), described = await source.read(architecture);
+  await mkdir(directory, { recursive: true });
+  using reserved = source.reserve(described.layers);
+  await Promise.all(described.layers.map(async layer => {
+    const path = join(directory, randomUUID());
+    await source.layer({ ...layer, kind: "blobs" }, path, reserved);
+    assert.equal(sha256(await readFile(path)), layer.sha256);
+  }));
+  return source.traffic;
+}
+
+/** Providers that serve each other over TLS, with one grant each. `peers(name, from)` is how `from` reaches one. */
+async function neighbours(t, names, registry, options = {}) {
+  const { open, directory } = await machine(t), started = {};
+  for (const name of names) {
+    const home = join(directory, `home-${name}`);
+    await mkdir(home);
+    const roots = await open(name, { shared: join(directory, `machine-${name}`), registryFetch: registry, ...options });
+    const key = await providerIdentity(join(home, "identity"));
+    started[name] = { roots, key, layers: join(directory, `machine-${name}`, "layers") };
+  }
+  for (const name of names) {
+    const { roots, key } = started[name];
+    // Each member's token is its ID here. The fixture checks it as the seed would.
+    started[name].provider = await providerFixture(t, { directory: join(directory, `home-${name}`), roots, verify: token => {
+      const owner = Object.values(started).find(member => sha256(member.key.id).slice(0, 43) === token);
+      if (!owner) throw new MembershipError(401, "A current member grant is required");
+      return owner.key.id;
+    } });
+    assert.equal(started[name].provider.key.id, key.id);
+  }
+  const token = key => sha256(key.id).slice(0, 43);
+  const ask = (name, key, path, { grant = token(key), signal = t.signal } = {}) =>
+    pinnedRequest(started[name].provider.address, path, { signal, headers: grant ? { authorization: `Bearer ${grant}` } : {} }, key);
+  return { directory, started, ask, peer: (name, from) => ({ id: started[name].key.id, request: (path, signal) => ask(name, started[from].key, path, { signal }) }) };
+}
+
+test("one provider of a network fetches from the registry and the others copy from it", async t => {
+  const registry = standInRegistry(files(5));
+  let gate = Promise.resolve();
+  const fetch = async (...args) => { await gate; return registry.fetch(...args); };
+  const { directory, started, peer } = await neighbours(t, ["first", "second", "third"], fetch);
+  const network = { second: { before: [peer("first", "second")], after: [peer("third", "second")] },
+    third: { before: [peer("first", "third"), peer("second", "third")], after: [] } };
+  const run = async name => collect(join(directory, `out-${name}`), await openImageLayers(started[name].layers, { room: () => 2 ** 30, fetch, network: async () => network[name] }), registry.image, t.signal);
+  const forget = async name => { await rm(started[name].layers, { recursive: true }); await rm(join(directory, `out-${name}`), { recursive: true }); };
+
+  const held = Promise.withResolvers();
+  gate = held.promise;
+  const both = Promise.all([run("second"), run("third")]);
+  setTimeout(held.resolve, 100);
+  for (const traffic of await both) assert.deepEqual([traffic.registry, traffic.peer > layerSize(registry)], [0, true]);
+  const blobs = registry.requests.filter(request => request.host === "cdn.test").map(request => request.path);
+  assert.equal(new Set(blobs).size, blobs.length, "two providers that want an image together cause one download of each file");
+  assert.equal(registry.requests.filter(request => request.host === "auth.registry.test").length, 1);
+
+  const before = registry.requests.length;
+  await forget("second");
+  network.second = { before: [], after: [peer("third", "second")] };
+  assert.equal((await run("second")).registry, 0, "any provider that has the image serves it");
+  assert.equal(registry.requests.length, before);
+});
+
+test("a member reads and fetches only what an image names, and only with its grant", async t => {
+  const registry = standInRegistry(files(3)), other = standInRegistry(files(1, 50)), asked = [];
+  const fetch = async (url, options) => { asked.push(String(url)); return registry.fetch(url, options); };
+  const { started, ask } = await neighbours(t, ["holder", "member"], fetch);
+  const { key } = started.member, { image } = registry;
+  const path = (digest, { named = image, manifest = registry.manifest, fetching = true } = {}) =>
+    `/v1/guest-images/${digest}?image=${named.image}&root=${named.sha256}&manifest=${manifest}${fetching ? "&fetch=1" : ""}`;
+  const status = async (wanted, options) => {
+    const response = await ask("holder", key, wanted, options);
+    response.resume();
+    await once(response, "close");
+    return response.statusCode;
+  };
+  const layer = registry.layers[0].digest.slice(7);
+  assert.equal(await status(path(image.sha256), { grant: "" }), 401);
+  assert.equal(await status(path(image.sha256), { grant: "x".repeat(43) }), 401);
+  assert.equal(await status(path(image.sha256), { grant: sha256(started.holder.key.id).slice(0, 43) }), 403, "another member's grant");
+  assert.equal(await status(path(layer, { fetching: false })), 404);
+  assert.deepEqual(asked, [], "nothing was fetched for them");
+
+  assert.equal(await status(path(layer)), 200);
+  assert.equal(await status(path(layer, { fetching: false })), 200);
+  const requests = asked.length;
+  assert.equal(await status(path("1".repeat(64))), 404, "a digest the image does not name");
+  assert.equal(await status(path(other.layers[0].digest.slice(7), { manifest: other.manifest })), 404, "a manifest the image does not name");
+  assert.equal(await status(path(layer, { named: { ...image, sha256: "2".repeat(64) } })), 502, "an image that does not exist");
+  assert.equal(await status(path(layer, { named: { ...image, image: "192.168.0.1/a" } })), 400);
+  assert.equal(await status("/v1/guest-images/..%2f..%2fidentity?" + path(layer).split("?")[1]), 400);
+  assert.equal(asked.slice(requests).filter(url => url.includes("/blobs/")).length, 0);
+});
+
+test("a peer that stalls, trickles, forges or is off is given up, and the registry is used", async t => {
+  const registry = standInRegistry(files(2)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const reply = (statusCode, body) => Object.assign(Readable.from(body), { statusCode });
+  async function* trickle() { for (;;) { await delay(20); yield Buffer.from("x"); } }
+  const peers = { busy: () => reply(202, []), trickles: () => reply(200, trickle()), silent: () => new Promise(() => {}),
+    quiet: () => Object.assign(new Readable({ read() {} }), { statusCode: 200 }),
+    forges: () => reply(200, [Buffer.from("forged")]), off: () => { throw new Error("the provider is off"); } };
+  await Promise.all(Object.entries(peers).map(async ([name, request]) => {
+    let asked = 0;
+    const peer = { id: name, request: async (_path, signal) => {
+      asked++;
+      return abortable(async () => request(), signal);
+    } };
+    const store = await openImageLayers(join(directory, name), { room: () => 2 ** 30, fetch: registry.fetch, network: async () => ({ before: [peer], after: [] }), 
+      // Silence alone ends the wait for one that says nothing, long before its time for the file is up.
+      timing: { ...quick, searchMs: 300, ...(name === "silent" || name === "quiet" ? { silenceMs: 100, peerMs: 60_000 } : {}) } });
+    const traffic = await collect(join(directory, `out-${name}`), store, registry.image, t.signal);
+    assert.deepEqual([traffic.peer, traffic.registry > layerSize(registry)], [0, true], name);
+    assert.ok(asked <= 3, `${name} was asked ${asked} times`);
+  }));
+});
+
+test("a download that waits can be cancelled, and one slow registry holds up neither other images nor uploads", async t => {
+  const registry = standInRegistry(files(2)), { open, directory } = await machine(t);
+  const slow = { image: "slow.test/team/tool", sha256: "5".repeat(64) }, stop = new AbortController(), started = [];
+  const fetch = async (url, options) => {
+    if (new URL(url).host !== "slow.test") return registry.fetch(url, options);
+    started.push(url);
+    return abortable(() => new Promise(() => {}), options.signal);
+  };
+  const store = await openImageLayers(join(directory, "store"), { room: () => 2 ** 30, fetch });
+  const reading = Array.from({ length: 4 }, async (_, index) => (await store.source({ ...slow, sha256: String(index).repeat(64) }, stop.signal)).read(architecture));
+  const waiting = new AbortController(), reason = new Error("the job was cancelled");
+  while (started.length < 3) await delay(1);
+  const queued = (await store.source({ ...slow, sha256: "9".repeat(64) }, waiting.signal)).read(architecture);
+  await delay(20);
+  waiting.abort(reason);
+  await assert.rejects(queued, reason);
+  assert.equal(started.length, 3, "one registry gets three places, and the fourth download waits");
+  assert.ok((await collect(join(directory, "out"), store, registry.image, t.signal)).registry > 0, "another registry has its own");
+
+  const roots = await open("one", { registryFetch: fetch, workDisks: { allocate: receives } });
+  const staging = roots.stageImage(slow, randomUUID(), member, stop.signal);
+  while (started.length < 4) await delay(1);
+  await assert.rejects(roots.stage(request, upload, randomUUID(), member, t.signal, () => {}), reached, "an upload does not wait for it");
+  stop.abort(reason);
+  await Promise.all([...reading, staging].map(ended => assert.rejects(ended, reason)));
+});
+
+test("a download for others ends when nobody asks for it any more", async t => {
+  const registry = standInRegistry(files(1)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const ended = Promise.withResolvers();
+  const store = await openImageLayers(directory, { room: () => 2 ** 30, timing: quick, fetch: async (_url, { signal }) => {
+    signal.addEventListener("abort", () => ended.resolve(signal.reason.message), { once: true });
+    return abortable(() => new Promise(() => {}), signal);
+  } });
+  const server = createHttpServer((request, response) => { void store.serve(request, response, new URL(request.url, "http://x").pathname, member); }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const { image } = registry;
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/v1/guest-images/${image.sha256}?image=${image.image}&root=${image.sha256}&manifest=${image.sha256}&fetch=1`);
+  assert.equal(response.status, 202);
+  assert.match(await ended.promise, /Nobody waits for it any more/);
+});
+
+test("a kept layer that changed on disk is fetched again, once", async t => {
+  const registry = standInRegistry(files(2)), { open, shared } = await machine(t);
+  // Reaching the builder's disk means that every layer unpacked.
+  const roots = await open("one", { registryFetch: registry.fetch, workDisks: { allocate: receives } });
+  const stage = () => roots.stageImage(registry.image, randomUUID(), member, t.signal);
+  await assert.rejects(stage(), reached);
+  const [first] = registry.layers, path = join(shared, "layers", first.digest.slice(7));
+  const downloads = () => registry.requests.filter(request => request.host === "cdn.test" && request.path.endsWith(first.digest)).length;
+  assert.equal(downloads(), 1);
+  await rm(path);
+  await writeFile(path, Buffer.alloc(first.size));
+  await assert.rejects(stage(), reached);
+  assert.equal(downloads(), 2);
+  assert.equal(sha256(await readFile(path)), first.digest.slice(7));
+  const manifest = join(shared, "layers", registry.manifest);
+  await writeFile(manifest, "damaged");
+  await assert.rejects(stage(), reached, "a manifest too");
+  assert.equal(sha256(await readFile(manifest)), registry.manifest);
+
+  // An image that is wrong in itself is not downloaded over and over.
+  const wrong = standInRegistry([[{ path: "../escape", data: "x" }]]), other = await open("two", { shared: `${shared}-two`, registryFetch: wrong.fetch });
+  await assert.rejects(other.stageImage(wrong.image, randomUUID(), member, t.signal), /unsafe entry name/);
+  assert.equal(wrong.requests.filter(request => request.path.endsWith(wrong.layers[0].digest)).length, 2, "one request and its redirect");
+});
+
+test("a layer is on disk before it gets its name", async t => {
+  const registry = standInRegistry(files(1)), { directory } = await machine(t), events = [];
+  const probe = await fsp.open(join(directory, "probe"), "w"), { sync } = Object.getPrototypeOf(probe), prototype = Object.getPrototypeOf(probe);
+  await probe.close();
+  const { rename } = fsp;
+  t.mock.method(prototype, "sync", function () { events.push("sync"); return sync.call(this); });
+  t.mock.method(fsp, "rename", (from, to) => { events.push("rename"); return rename(from, to); });
+  syncBuiltinESMExports();
+  try {
+    await collect(join(directory, "out"), await openImageLayers(join(directory, "store"), { room: () => 2 ** 30, fetch: registry.fetch }), registry.image, t.signal);
+  } finally {
+    fsp.rename.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(events, Array(4).fill(["sync", "rename"]).flat());
+});
+
+test("layers reserve their space together, and a declared size evicts nothing for another provider", async t => {
+  const registry = standInRegistry(Array.from({ length: 3 }, (_, index) => [{ path: `f${index}`, data: "x".repeat(2 ** 20) + index }]), { compression: () => "none" });
+  const { directory } = await machine(t), store = join(directory, "store");
+  const used = path => existsSync(path) ? readdirSync(path).reduce((sum, name) => sum + (lstatSync(join(path, name), { throwIfNoEntry: false })?.blocks ?? 0) * 512, 0) : 0;
+  const total = 2 * registry.layers[0].size + 2 ** 16;
+  const tight = await openImageLayers(store, { room: () => total - used(store), fetch: registry.fetch });
+  await assert.rejects(collect(join(directory, "out"), tight, registry.image, t.signal), /layers need \d+ bytes of disk space/);
+  assert.ok(!registry.requests.some(request => registry.layers.some(layer => request.path.endsWith(layer.digest))), "three layers that fit one by one but not together are not started");
+
+  const provider = await openGuestRoots(join(directory, "provider"), nativeOptions, { floor: 0, registryFetch: registry.fetch,
+    freeBytes: () => total - used(join(directory, "provider", "layers")) });
+  assert.match(await provider.stageImage(registry.image, randomUUID(), member, t.signal), /layers need \d+ bytes of disk space/);
+  assert.ok(!registry.requests.some(request => registry.layers.some(layer => request.path.endsWith(layer.digest))), "nor by a provider that stages a job");
+
+  // The space is promised while the layers arrive, so a work disk or an upload cannot take it.
+  const roomy = await openImageLayers(join(directory, "roomy"), { room: () => 2 ** 30, fetch: registry.fetch });
+  const source = await roomy.source(registry.image, t.signal), { layers } = await source.read(architecture);
+  const reserved = source.reserve(layers);
+  assert.equal(roomy.pendingBytes(), layerSize(registry));
+  await source.layer({ ...layers[0], kind: "blobs" }, join(directory, "layer"), reserved);
+  assert.equal(roomy.pendingBytes(), layerSize(registry) - layers[0].bytes);
+  reserved[Symbol.dispose]();
+  assert.equal(roomy.pendingBytes(), 0);
+
+  // An image whose layer would fit if the kept ones went, asked for by another provider.
+  const kept = readdirSync(join(directory, "roomy")).sort(), wide = standInRegistry(files(1));
+  const huge = Buffer.from(JSON.stringify({ schemaVersion: 2, config: { digest: `sha256:${"a".repeat(64)}`, size: 10 }, layers: [
+    { digest: `sha256:${"b".repeat(64)}`, size: 2 ** 30 + 4096 }, { digest: `sha256:${"c".repeat(64)}`, size: 17 * 2 ** 30 }] }));
+  const image = { image: wide.image.image, sha256: sha256(huge) };
+  const serving = await openImageLayers(join(directory, "roomy"), { room: () => 2 ** 30, timing: quick, fetch: async () => new Response(huge) });
+  const server = createHttpServer((request, response) => { void serving.serve(request, response, new URL(request.url, "http://x").pathname, member); }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const ask = digest => fetch(`http://127.0.0.1:${server.address().port}/v1/guest-images/${digest}?image=${image.image}&root=${image.sha256}&manifest=${image.sha256}&fetch=1`);
+  assert.equal((await ask("b".repeat(64))).status, 502);
+  assert.equal((await ask("c".repeat(64))).status, 404);
+  assert.deepEqual(readdirSync(join(directory, "roomy")).sort(), [...kept, image.sha256].sort());
+});
+
+test("every provider finds the same order of its network, without the tailnet", () => {
+  const id = letter => `SHA256:${letter.repeat(64)}`;
+  const provider = (letter, ...links) => ({ id: id(letter), url: `https://${links[0].address}:1`,
+    links: links.map(({ address, ...link }) => ({ ...link, url: `https://${address}:1` })) });
+  const lan = (host, mbps = 10_000) => ({ address: `192.168.0.${host}`, prefix: 24, mbps });
+  const tail = host => ({ address: `100.90.0.${host}`, prefix: 10, mbps: null });
+  const members = { a: [lan(1, null), tail(1)], b: [lan(2), tail(2)], c: [lan(3), tail(3)], d: [{ address: "10.10.10.10", prefix: 24, mbps: 25_000 }, tail(4)] };
+  const all = Object.entries(members).map(([letter, links]) => provider(letter, ...links));
+  const order = letter => {
+    const { before, after } = imagePeers({ id: id(letter), links: members[letter] }, all, () => {});
+    return [before, after].map(peers => peers.map(peer => peer.id.at(-1)).join(""));
+  };
+  assert.deepEqual(["a", "b", "c", "d"].map(order), [["bc", ""], ["", "ca"], ["b", "a"], ["", ""]]);
+});
+
 test("a job runs an image its provider fetched, and a second provider on the machine runs it without a download", {
   skip: native.available ? false : native.reason, timeout: 120_000,
 }, async t => {
   const { directory, open, stored } = await machine(t);
+  const size = registry => registry.layers.reduce((sum, layer) => sum + layer.size, 0);
   const initramfs = gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz")));
   const busybox = cpioFile(initramfs, "bin/busybox");
   const registry = standInRegistry([
@@ -306,7 +584,7 @@ test("a job runs an image its provider fetched, and a second provider on the mac
   const first = await start("one", registry.fetch);
   const { staged, receipt } = await run(first);
   assert.equal(staged.fetched.from, "registry");
-  assert.equal(staged.fetched.bytes, registry.layers.reduce((sum, layer) => sum + layer.size, 0));
+  assert.ok(staged.fetched.bytes > size(registry), "the layers and the documents that name them");
   assert.equal(receipt.sha256, registry.image.sha256);
   assert.equal(receipt.cache, "miss");
   assert.deepEqual((await run(first)).staged, { status: "ready" }, "a repeat prepares nothing");
