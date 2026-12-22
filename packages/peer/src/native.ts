@@ -46,7 +46,7 @@ export interface PeerEngine {
   onCommand(handler: NativePeerCommand): void;
   replyCommand(id: bigint, slot: number, body: Buffer, error: number): void;
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean, reserved?: true): number;
-  bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint): void;
+  bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint, owners: bigint): void;
   renewMount(stream: number, deadline: bigint): void;
   retireMount(stream: number): Promise<void>;
   renew(handle: number, deadline: bigint): boolean;
@@ -63,6 +63,13 @@ export interface NativeFileLocks {
   fileLock(owner: bigint, device: bigint, inode: bigint, writable: boolean, command: Uint8Array):
     { status: 0 | 1 } | { type: 0 | 1 | 2; start: number; length: number; procId: number; clientId: string };
   releaseFileLocks(owner: bigint, handle: number): void;
+  /** A table of the guest owners an export's files show. bindMount takes it, or 0n for an export without one. */
+  newFileOwners(): bigint;
+  setDefaultFileOwner(table: bigint, uid: number, gid: number): void;
+  /** `birth` is the inode's creation time in nanoseconds, or 0n. The record does not apply to a file born later. */
+  setFileOwner(table: bigint, device: bigint, inode: bigint, birth: bigint, uid: number, gid: number): void;
+  removeFileOwner(table: bigint, device: bigint, inode: bigint): void;
+  releaseFileOwners(table: bigint): void;
 }
 
 export interface NativePeer extends NativeFileLocks {

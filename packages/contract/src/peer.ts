@@ -21,6 +21,12 @@ export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5
   filesystemPageRelease: 26, spanLink: 27, update: 28 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
+/** Who creates a file, as the guest's kernel numbers them. A create, mkdir or symlink command carries it. */
+export interface FileCreator {
+  uid?: number;
+  gid?: number;
+}
+
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6, lockFile: 7, getLock: 8, claimMapping: 9 } as const;
 const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const pathBytes = new TextEncoder();

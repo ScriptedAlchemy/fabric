@@ -1,6 +1,7 @@
 #pragma once
 #include "protocol.h"
 #include "locks.h"
+#include "owners.h"
 #include <sys/stat.h>
 
 enum {
@@ -29,6 +30,9 @@ struct path_result {
     bool claimed;
     /* What fstat said of the descriptor opened, after any truncation. */
     struct stat attributes;
+    uint64_t birth;
+    /* The mount's table of guest owners, or 0. */
+    uint64_t owners;
 };
 
 int path_command(const void *body, size_t size, struct path_command *command);
