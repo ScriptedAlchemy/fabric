@@ -24,10 +24,6 @@ jobs:
   # A same-repository PR reaches Fabric's runners without first waiting for a hosted one.
   route:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'ubuntu-26.04' }}
-    permissions:
-      contents: read
-      # Routing counts the jobs that already wait for a Fabric runner.
-      actions: read
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -36,6 +32,8 @@ jobs:
       checks: ${{ steps.route.outputs.checks }}
       helpers: ${{ steps.route.outputs.helpers }}
       fleet: ${{ steps.route.outputs.fleet }}
+      smokeArm: ${{ steps.route.outputs.smokeArm }}
+      smokeX64: ${{ steps.route.outputs.smokeX64 }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -82,9 +80,7 @@ jobs:
           ARM_READY: ${{ steps.arm.outputs.hit }}
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
-          FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
-          FABRIC_PLACES: ${{ vars.FABRIC_RUNNER_PLACES }}
-          GITHUB_TOKEN: ${{ github.token }}
+          FABRIC_LIVE_SPAN: ${{ vars.FABRIC_LIVE_SPAN }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         run: node scripts/fleet-ci/routing.mjs
@@ -188,18 +184,9 @@ jobs:
     needs: route
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.route.outputs.kernel || 'ubuntu-26.04-arm' }}
-    timeout-minutes: ${{ startsWith(needs.route.outputs.kernel, 'fabric-jit-') && 35 || 360 }}
-    permissions:
-      contents: read
-      # Routing counts the jobs that already wait for a Fabric runner.
-      actions: read
-    environment:
-      name: fabric-ci-routing
-      deployment: false
+    timeout-minutes: ${{ startsWith(needs.route.outputs.kernel, 'fabric-live-') && 35 || 360 }}
     outputs:
       wasm: ${{ steps.upload.outcome }}
-      arm: ${{ steps.route.outputs.arm }}
-      x64: ${{ steps.route.outputs.x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -264,24 +251,15 @@ jobs:
         uses: ./.github/actions/pr-image
         with:
           variant: x86_64
-      - name: Recheck Fabric capacity before smoke tests
-        id: route
-        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
-        env:
-          FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
-          FABRIC_PLACES: ${{ vars.FABRIC_RUNNER_PLACES }}
-          GITHUB_TOKEN: ${{ github.token }}
-          INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-        run: node scripts/fleet-ci/routing.mjs --smoke
 
   smoke:
-    needs: kernel
+    needs: [route, kernel]
     if: ${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, arm]
-    runs-on: ${{ needs.kernel.outputs[matrix.arch] || (matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm') }}
+    runs-on: ${{ matrix.arch == 'x64' && (needs.route.outputs.smokeX64 || 'ubuntu-24.04') || needs.route.outputs.smokeArm || 'ubuntu-24.04-arm' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

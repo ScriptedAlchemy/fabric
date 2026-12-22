@@ -643,27 +643,48 @@ func TestABadRunnerFileStopsNothing(t *testing.T) {
 	}
 }
 
-func TestLivePoolsHaveTheirOwnScaleSets(t *testing.T) {
-	slots := (config{}).pools()
-	for i, p := range livePools() {
-		if p.label != "fabric-live-"+p.arch || p.platform != slots[i].platform || p.label == slots[i].label {
-			t.Fatalf("live pool %+v beside slot pool %+v", p, slots[i])
-		}
-		p.setID = 17
-		if verifySet(testSet(p), p) != nil || verifySet(testSet(p), slots[i]) == nil {
-			t.Fatal("a scale set passes for the wrong pool")
-		}
-	}
+func TestPrivateConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "live.json")
 	span := spanConfig{Fabric: "/bin/fabric", Home: "/home", Image: "sha256:" + strings.Repeat("a", 64), Origin: "origin", Members: []string{"one"}, CPUs: 4, MemoryMiB: 8192}
-	if err := writePrivate(path, liveConfig{Repository: "owner/repo", X64: &span}); err != nil {
-		t.Fatal(err)
+	valid := liveConfig{Repository: "owner/repo", X64: &span}
+	load := func(c liveConfig, provision bool) error {
+		t.Helper()
+		if err := writePrivate(path, c); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadLiveConfig(path, provision)
+		return err
 	}
-	if _, err := loadLiveConfig(path, true); err != nil {
+	if err := load(valid, true); err != nil {
 		t.Fatalf("before provisioning: %v", err)
 	}
-	if _, err := loadLiveConfig(path, false); err == nil {
+	if load(valid, false) == nil {
 		t.Fatal("ran without a scale set ID")
+	}
+	for _, change := range []func(*liveConfig, *spanConfig){
+		func(c *liveConfig, _ *spanConfig) { c.Repository = "../repo" },
+		func(c *liveConfig, _ *spanConfig) { c.Repository = "owner/.." },
+		func(c *liveConfig, _ *spanConfig) { c.X64 = nil },
+		func(_ *liveConfig, s *spanConfig) { s.Image = "latest" },
+		func(_ *liveConfig, s *spanConfig) { s.SetID = -1 },
+		func(_ *liveConfig, s *spanConfig) { s.Fabric = "fabric" },
+		func(_ *liveConfig, s *spanConfig) { s.Members = []string{"origin"} },
+	} {
+		broken, changed := valid, span
+		broken.X64 = &changed
+		change(&broken, &changed)
+		if load(broken, true) == nil {
+			t.Fatalf("accepted %+v with %+v", broken, changed)
+		}
+	}
+	if err := load(valid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLiveConfig(path, true); err == nil {
+		t.Fatal("accepted a configuration others can read")
 	}
 }
 
@@ -680,7 +701,7 @@ case "$2" in
   *status=in_progress*) echo '{"workflow_runs":[{"id":3},{"id":4}]}';;
   */runs/1/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
   */runs/2/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", fresh) + `]}';;
-  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-jit-x64", old) + `]}';;
+  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-arm64", old) + `]}';;
   */runs/4/*) echo '{"jobs":[` + job("completed", "ubuntu-26.04", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
 esac
 `

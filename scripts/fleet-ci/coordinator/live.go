@@ -53,13 +53,11 @@ type liveConfig struct {
 
 func (c liveConfig) spans() [2]*spanConfig { return [2]*spanConfig{c.ARM64, c.X64} }
 
-// livePools have scale sets of their own, so they can run beside the slot coordinator in one repository.
 func livePools() [2]pool {
-	pools := (config{}).pools()
-	for i := range pools {
-		pools[i].label = "fabric-live-" + pools[i].arch
+	return [2]pool{
+		{arch: "arm64", label: "fabric-live-arm64", platform: "linux/arm64"},
+		{arch: "x64", label: "fabric-live-x64", platform: "linux/amd64"},
 	}
-	return pools
 }
 
 func loadLiveConfig(path string, provision bool) (liveConfig, error) {
@@ -78,8 +76,8 @@ func loadLiveConfig(path string, provision bool) (liveConfig, error) {
 	return c, nil
 }
 
-// provisionLive finds or creates the scale set of each configured Span and saves its ID.
-func provisionLive(ctx context.Context, path string) error {
+// provision finds or creates the scale set of each configured Span and saves its ID.
+func provision(ctx context.Context, path string) error {
 	c, err := loadLiveConfig(path, true)
 	if err != nil {
 		return err
@@ -186,7 +184,7 @@ func (d *dispatcher) failed(key string) {
 		return // Several runners sent at once fail for one reason.
 	}
 	f.count++
-	f.until = d.now().Add(min(longestRetry, retrySlotAfter<<min(f.count-1, 8)))
+	f.until = d.now().Add(min(longestRetry, retryAfter<<min(f.count-1, 8)))
 	d.failing[key] = f
 }
 
@@ -310,7 +308,7 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 			kept = keptRunner{busy: errors.Is(err, errJobRunning)}
 			if err != nil {
 				log.Printf("runner %s: %s", r.Name, err)
-				kept.retryAt = d.now().Add(retrySlotAfter)
+				kept.retryAt = d.now().Add(retryAfter)
 			}
 			d.kept[r.Name] = kept
 		}
@@ -613,7 +611,7 @@ func live(ctx context.Context, configPath, dir string) error {
 			continue
 		}
 		p := livePools()[i]
-		p.setID, p.image = span.SetID, span.Image
+		p.setID = span.SetID
 		stateDir := filepath.Join(dir, p.arch)
 		if err := privateDirectory(stateDir); err != nil {
 			return errors.New("open private live state directory")
