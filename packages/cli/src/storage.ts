@@ -246,6 +246,7 @@ export async function storageOverview(home = fabricHome()) {
       name === "staging" ? "staging" :
       name === "builds" ? "running builds" :
       name === "root-digests" ? "archive digests" :
+      name === "image-documents" ? "image manifests" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.

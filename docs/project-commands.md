@@ -214,7 +214,7 @@ Cleanup checks file identities, build locks and leases before removal. It can re
 
 Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache has no size limit of its own yet.
 
-Small records that only save reading an archive or a workspace again, in `root-digests` and `group-archives`, go seven days after they were written.
+Small records that only save reading an archive, a workspace or a registry again, in `root-digests`, `group-archives` and `image-documents`, go seven days after they were written.
 
 If a distributed command's submitting process dies, `fabric clean --dry-run` also lists its recorded temporary directories. Run `fabric clean` with the local provider available. Fabric verifies the original directory and checks that its publication has ended before deleting it. If it cannot confirm withdrawal, restore the provider and retry. For an interrupted named environment, use `fabric env stop NAME`.
 

@@ -25,7 +25,7 @@ const identity = "identity.pem";
 const homeNames = new Set([...Object.values(savedState).map(({ file }) => file), identity,
   "actors.sqlite", "artifacts", "builds", "coherent.json", "compilers", "control-recovery.sqlite", "control.sock", "environments",
   "export-snapshots", "fleet-admission.sqlite", "fleet-roots", "fleets.json", "gpu-memory-peak.json", "group-archives",
-  "image-archives", "jobs.sqlite", "port", "quiet-until", "release-cache", "releases", "root-digests", "roots", "service",
+  "image-archives", "image-documents", "jobs.sqlite", "port", "quiet-until", "release-cache", "releases", "root-digests", "roots", "service",
   "span-scratch", "staging", "update.log", "work-disks"]);
 const homeForms = /^(?:[a-z-]+\.sqlite-(?:journal|shm|wal)|old-\d+\.sock|\.fabric-[0-9a-f-]{36}\.tmp)$/;
 export const isHomeEntry = (name: string) => homeNames.has(name) || homeForms.test(name) || setup.test(name);
