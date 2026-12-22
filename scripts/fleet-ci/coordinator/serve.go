@@ -80,13 +80,15 @@ type slotState struct {
 }
 
 type placement struct {
-	start     []string
-	max, free int
+	start            []string
+	max, free, queue int
 }
 
-func planSlots(slots []slotState, free, assigned int, now time.Time) placement {
+// planSlots also counts the jobs that may still queue for this pool: at most one behind each running
+// CI job, because a slot taken by other work on the fleet can stay busy for hours.
+func planSlots(slots []slotState, free, assigned, demand int, now time.Time) placement {
 	var available []string
-	covered, stillInOffer := 0, 0
+	covered, running, stillInOffer := 0, 0, 0
 	for _, slot := range slots {
 		if now.Before(slot.retryAt) {
 			free = 0
@@ -94,6 +96,9 @@ func planSlots(slots []slotState, free, assigned int, now time.Time) placement {
 		if slot.occupied {
 			if slot.heldDispatch == nil || !slot.heldDispatch.assignmentCleared {
 				covered++
+			}
+			if slot.heldDispatch == nil {
+				running++
 			}
 			if slot.stillInOffer {
 				stillInOffer++
@@ -104,9 +109,12 @@ func planSlots(slots []slotState, free, assigned int, now time.Time) placement {
 	}
 	free = min(len(available), max(0, free-stillInOffer))
 	pending := max(0, assigned-covered)
+	start := available[:min(free, pending)]
+	running += len(start)
+	waiting := max(0, demand-covered-len(start))
 	return placement{
-		start: available[:min(free, pending)], max: covered + free,
-		free: max(0, free-pending),
+		start: start, max: covered + free,
+		free: max(0, free-pending), queue: max(0, running-waiting),
 	}
 }
 
@@ -130,8 +138,8 @@ type poolRuntime struct {
 }
 
 type readiness struct {
-	free int
-	at   time.Time
+	free, queue int
+	at          time.Time
 }
 
 type scaler struct {
@@ -217,9 +225,9 @@ func (s *scaler) readReady() readiness {
 	return readiness{}
 }
 
-func (s *scaler) updateReady(free int, at time.Time) {
-	old := s.ready.Swap(&readiness{free, at})
-	if old == nil || old.free != free || old.at.IsZero() != at.IsZero() {
+func (s *scaler) updateReady(free, queue int, at time.Time) {
+	old := s.ready.Swap(&readiness{free, queue, at})
+	if old == nil || old.free != free || old.queue != queue || old.at.IsZero() != at.IsZero() {
 		s.wake()
 	}
 }
@@ -229,7 +237,7 @@ func (s *scaler) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage)
 	defer s.mu.Unlock()
 	if err := s.reconcile(ctx, msg); err != nil {
 		s.max(0)
-		s.updateReady(0, time.Time{})
+		s.updateReady(0, 0, time.Time{})
 		return err
 	}
 	return nil
@@ -261,7 +269,8 @@ func (s *scaler) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMess
 				}
 			}
 		}
-		return planSlots(slots, free, assigned, s.rt.now()), nil
+		demand := set.Statistics.TotalAssignedJobs + max(0, set.Statistics.TotalAvailableJobs)
+		return planSlots(slots, free, assigned, demand, s.rt.now()), nil
 	}
 	plan, err := planAssigned()
 	if err != nil {
@@ -299,7 +308,7 @@ func (s *scaler) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMess
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	s.updateReady(plan.free, s.rt.now())
+	s.updateReady(plan.free, plan.queue, s.rt.now())
 	return nil
 }
 
@@ -368,7 +377,7 @@ func (s *scaler) runSession(ctx context.Context, run func(context.Context, liste
 	go func() {
 		err := run(sessionCtx, s)
 		stop()
-		s.updateReady(0, time.Time{})
+		s.updateReady(0, 0, time.Time{})
 		result <- err
 	}()
 	ticker := time.NewTicker(heartbeat)
@@ -390,7 +399,7 @@ wait:
 	}
 	stop()
 	s.mu.Lock()
-	s.updateReady(0, time.Time{})
+	s.updateReady(0, 0, time.Time{})
 	s.mu.Unlock()
 	if result != nil {
 		<-result
@@ -429,30 +438,37 @@ type capacitySnapshot struct {
 	Free map[string]int `json:"free"`
 }
 
-func snapshotAt(pools []*scaler, now time.Time, stopping bool) capacitySnapshot {
+// The two repository variables runner routing reads. Both hold a capacitySnapshot.
+const (
+	freeVariable  = "FABRIC_RUNNER_CAPACITY"
+	queueVariable = "FABRIC_RUNNER_QUEUE"
+)
+
+func snapshotAt(pools []*scaler, now time.Time, stopping bool, count func(readiness) int) capacitySnapshot {
 	value := capacitySnapshot{At: now.UnixMilli(), Free: map[string]int{}}
 	for _, s := range pools {
 		r := s.readReady()
 		age := now.Sub(r.at)
+		places := count(r)
 		if stopping || age < 0 || age >= 2*heartbeat {
-			r.free = 0
+			places = 0
 		}
-		if r.free > 0 {
+		if places > 0 {
 			value.At = min(value.At, r.at.UnixMilli())
 		}
-		value.Free[s.pool.label] = r.free
+		value.Free[s.pool.label] = places
 	}
 	return value
 }
 
-func publish(ctx context.Context, repo string, snapshot capacitySnapshot) error {
+func publish(ctx context.Context, repo, variable string, snapshot capacitySnapshot) error {
 	body, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	_, err = output(ctx, "gh", "variable", "set", "FABRIC_RUNNER_CAPACITY", "--env", "fabric-ci-routing", "--repo", repo, "--body", string(body))
+	_, err = output(ctx, "gh", "variable", "set", variable, "--env", "fabric-ci-routing", "--repo", repo, "--body", string(body))
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -509,21 +525,26 @@ func serve(ctx context.Context, c config, owner, dir string) {
 		pools = append(pools, s)
 		workers.Go(func() { s.follow(ctx, c.Repository, owner) })
 	}
-	var last map[string]int
+	last := map[string]map[string]int{}
 	publishLoop(ctx, wake, func(force, stopping bool) error {
-		value := snapshotAt(pools, time.Now(), stopping)
-		if !force && maps.Equal(value.Free, last) {
-			return nil
-		}
 		publishCtx := ctx
 		if stopping {
 			publishCtx = context.WithoutCancel(ctx)
 		}
-		if err := publish(publishCtx, c.Repository, value); err != nil {
-			return err
+		one := func(variable string, count func(readiness) int) error {
+			value := snapshotAt(pools, time.Now(), stopping, count)
+			if !force && maps.Equal(value.Free, last[variable]) {
+				return nil
+			}
+			if err := publish(publishCtx, c.Repository, variable, value); err != nil {
+				return err
+			}
+			last[variable] = value.Free
+			return nil
 		}
-		last = value.Free
-		return nil
+		return errors.Join(
+			one(freeVariable, func(r readiness) int { return r.free }),
+			one(queueVariable, func(r readiness) int { return r.queue }))
 	})
 	workers.Wait()
 }

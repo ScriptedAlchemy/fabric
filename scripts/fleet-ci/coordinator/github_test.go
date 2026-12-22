@@ -126,7 +126,7 @@ func TestPublisherWritesOneRepositoryEnvironmentVariable(t *testing.T) {
 	}
 	for _, arm := range []int{4, 0} {
 		snapshot := capacitySnapshot{At: 317, Free: map[string]int{"fabric-jit-arm64": arm, "fabric-jit-x64": 0}}
-		if err := publish(t.Context(), "owner/repo", snapshot); err != nil {
+		if err := publish(t.Context(), "owner/repo", queueVariable, snapshot); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, "published"))
@@ -134,7 +134,7 @@ func TestPublisherWritesOneRepositoryEnvironmentVariable(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := strings.Split(strings.TrimSpace(string(data)), "\n")
-		prefix := []string{"variable", "set", "FABRIC_RUNNER_CAPACITY", "--env", "fabric-ci-routing", "--repo", "owner/repo", "--body"}
+		prefix := []string{"variable", "set", "FABRIC_RUNNER_QUEUE", "--env", "fabric-ci-routing", "--repo", "owner/repo", "--body"}
 		if len(args) != len(prefix)+1 || !reflect.DeepEqual(args[:len(args)-1], prefix) {
 			t.Fatalf("published with unexpected arguments %v", args)
 		}
@@ -151,12 +151,12 @@ func TestFailedPublishReportsTheReasonFromGitHubCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho 'failed to set variable: HTTP 502' >&2\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := publish(t.Context(), "owner/repo", capacitySnapshot{}); err == nil || err.Error() != "failed to set variable: HTTP 502" {
+	if err := publish(t.Context(), "owner/repo", freeVariable, capacitySnapshot{}); err == nil || err.Error() != "failed to set variable: HTTP 502" {
 		t.Fatalf("publish reported %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := publish(ctx, "owner/repo", capacitySnapshot{}); !errors.Is(err, context.Canceled) {
+	if err := publish(ctx, "owner/repo", freeVariable, capacitySnapshot{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled publish reported %v", err)
 	}
 }
