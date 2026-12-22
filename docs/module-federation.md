@@ -126,7 +126,6 @@ The CLI and SDK load Fabric's own runtime as a Module Federation remote in these
 - A Wasm guest from `fabric run`, and a Wasm job on a provider, load the `./machine` expose.
 - `fabric dashboard` loads `./control` in its Node process. [Dashboard and control](federated-control.md)
 - `fabric.session()` in the SDK loads `./span`. `fabric.run()` and `fabric.submit()` start the installed CLI instead.
-- `fabric open` serves the web remote, and its page boots a Wasm guest in the tab. [Browser page](operators/browser.md)
 
 Enrollment, placement and job admission use Fabric's peer and scheduler code. A provider can run a guest without publishing a Module Federation release of its own. `manifestUrl()` from `@fabric/cli` finds the Node remote in the installed package or the built checkout.
 

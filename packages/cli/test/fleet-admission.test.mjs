@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fleetAdmission } from "../src/fleet-admission.ts";
 
@@ -125,4 +126,28 @@ test("a killed process leaves no admission claim and expiry leaves no submission
   await other.crash();
   assert.equal(select(live, 64, free, () => 0), undefined);
   await select(live, 64, free).release(true);
+});
+
+test("a job that renews late keeps its place, holds nobody back meanwhile, and leaves with its process", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { home, a } = await projects(t);
+  const dead = await childQueue(t, home, a);
+  await using early = await fleetAdmission(home, a);
+  await using later = await fleetAdmission(home, a);
+  const [free, full] = [{ host: 64 }, { host: 0 }];
+  assert.equal(await dead.ask({ offers: full }), false);
+  assert.equal(select(early, 64, full), undefined);
+  assert.equal(select(later, 64, full), undefined);
+  await dead.crash();
+
+  t.mock.timers.tick(60_000);
+  // Nobody renewed for a minute. The later job may go first now, but gives the turn back.
+  await select(later, 64, free).release(false);
+  using db = new DatabaseSync(join(home, "fleet-admission.sqlite"), { readOnly: true });
+  assert.equal(db.prepare("SELECT count(*) AS rows FROM waiting").get().rows, 1, "only the live late job stays");
+  assert.equal(select(later, 64, full), undefined);
+  assert.equal(select(early, 64, full), undefined);
+  assert.equal(select(later, 64, free), undefined, "the earlier job is still ahead");
+  await select(early, 64, free).release(true);
+  await select(later, 64, free).release(true);
 });

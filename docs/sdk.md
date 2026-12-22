@@ -208,22 +208,6 @@ Pass `inputs: { NAME: path }` to hand the command files of any size. The guest r
 
 Pass `stdin` as a string or byte array. The SDK copies the bytes at submission. Output callbacks receive bytes as the CLI delivers them, including bytes beyond the capture limit, and can return promises to apply backpressure. If a peer job stops at its deadline while output is still waiting for the submitter, the provider can discard that output and report the undelivered bytes in the job receipt or loss reason. The result captures the first 1 MiB of each output stream and diagnostics separately. Check `clipped` before parsing captured output. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same retained history as the CLI without creating a database. Logs contain combined raw output, capped at 1 MiB per retained job.
 
-## Build a root image
-
-```ts
-import { createFabric } from "@fabric/cli/sdk";
-
-await using fabric = createFabric();
-const built = await fabric.buildImage(
-  { from: "ghcr.io/actions/actions-runner:2.321.0", setup: image => image.install("git", "curl") },
-  { out: "tools.tar" },
-);
-const result = await fabric.run("git", ["--version"], { root: built.archive, project: false, ...(built.user && { user: built.user }) });
-console.log(result.stdout.toString());
-```
-
-`buildImage` runs a JS setup recipe against a Docker base image and saves the result as a root tar. The recipe runs as trusted code on this machine, outside any guest. [Build a root image with a script](image-build.md) covers recipes, inputs and what the saved tar does and does not carry.
-
 ## Reusable sessions
 
 For repeated commands in already booted guests, open one session and reuse it. Eligible child processes can execute on a second member. The command’s threads run in the member that starts it.

@@ -18,8 +18,6 @@ import { fleetSources } from "./fleet-config.ts";
 import type { FleetSource } from "./fleet-config.ts";
 import type { selectSubmission } from "./fleet-selection.ts";
 import type { Job, JobContext } from "./jobs.ts";
-import { vitestCommand } from "./vitest-guest.ts";
-import type { Timing } from "./vitest-plan.ts";
 import type { Command, GuestRequest } from "./local.ts";
 import type { ProjectCopy } from "./project-copy.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
@@ -49,7 +47,7 @@ export const guestOptions = {
 
 const runOptions = {
   ...guestOptions,
-  preset: { type: "string" }, local: { type: "boolean" }, distributed: { type: "boolean" }, span: { type: "boolean" }, on: { type: "string" },
+  preset: { type: "string" }, local: { type: "boolean" }, distributed: { type: "boolean" }, on: { type: "string" },
   placement: { type: "string" }, "no-profile": { type: "boolean" },
   requires: { type: "string", multiple: true },
   "dry-run": { type: "boolean" }, json: { type: "boolean" }, network: { type: "string" }, project: { type: "string" }, "no-project": { type: "boolean" },
@@ -73,8 +71,7 @@ function splitRunArgs(args: string[]) {
 }
 
 type RunArguments = string[] | { flags: string[]; command: string[] };
-const oneGuestInputs = "--input reaches one guest. Remove --distributed or --span, or mount an export on the members with --mount.";
-const spanControl = /^(FABRIC_|VITEST|NODE_OPTIONS$|CI$|TMPDIR$)/;
+const oneGuestInputs = "--input reaches one guest. Remove --distributed, or mount an export on the members with --mount.";
 
 export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   const { flags: options, command, separator } = Array.isArray(args) ? splitRunArgs(args) : { ...args, separator: true };
@@ -87,7 +84,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   if (flags.help) return { help: true } as const;
   if (flags["check-providers"] && !flags["dry-run"]) throw new UsageError("--check-providers requires --dry-run.");
   const placementRequirement = flags.preset === "fleet" || flags.distributed ? undefined : flags.requires;
-  const selected = [flags.preset, flags.local, flags.distributed, flags.span, flags.on, flags.placement, placementRequirement]
+  const selected = [flags.preset, flags.local, flags.distributed, flags.on, flags.placement, placementRequirement]
     .filter(value => value !== undefined);
   if (selected.length > 1) {
     throw new UsageError("Choose one of --local, --distributed, --span, --on NAME, --preset, --requires or --placement project.");
@@ -95,26 +92,15 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
   if (flags.placement !== undefined && flags.placement !== "project") throw new UsageError("Use --placement project to select providers from fabric.ts.");
   const useProjectPlacement = flags.placement === "project";
   if (flags.on === "") throw new UsageError("--on needs a provider name or ID.");
-  if (flags.span) {
-    if (!vitestCommand(command)) {
-      throw new UsageError("--span runs pnpm test or corepack pnpm test without arguments.");
-    }
-    if (flags.stdin || flags.mount) throw new UsageError("--span takes no --stdin or --mount.");
-    if (flags.input) throw new UsageError(oneGuestInputs);
-    if (flags.env?.some(entry => spanControl.test(entry.split("=", 1)[0]!))) throw new UsageError("--span sets FABRIC_*, VITEST*, NODE_OPTIONS, CI and TMPDIR itself.");
-    if (flags["no-project"] && flags.root === undefined && flags.image === undefined) {
-      throw new UsageError("--span --no-project needs a prepared --root or --image holding the project.");
-    }
-  }
   const network = parseNetworkOption(flags.network);
   const needs = flags.requires && requirements(flags.requires);
   const standalone = automaticFleet && !selected.length && flags["no-project"] && !flags.mount && network !== "direct";
-  const preset = flags.preset ?? (standalone || flags.on || flags.distributed || flags.span || useProjectPlacement || needs ? "fleet" : "local");
+  const preset = flags.preset ?? (standalone || flags.on || flags.distributed || useProjectPlacement || needs ? "fleet" : "local");
   if (preset !== "local" && preset !== "portable" && preset !== "fleet") throw new UsageError(`Unknown preset "${preset}". Use local, portable, or fleet.`);
   if (flags.project === "" || flags.project && flags["no-project"]) throw new UsageError("Choose --project DIR or --no-project.");
   if (flags.json && !flags["dry-run"]) throw new UsageError("Use --json with --dry-run. Run output goes to stdout, reports to stderr and the receipt to --report-fd.");
   const implicitProject = Array.isArray(args) && !flags.project && command.length > 0 && !flags["no-project"] && !flags.mount && preset !== "portable";
-  const needsAccess = implicitProject && separator && !flags.span;
+  const needsAccess = implicitProject && separator;
   const project = flags.project ?? (implicitProject && !needsAccess ? "." : undefined);
   const profile = !!project && preset !== "portable" && !flags["no-profile"];
   if (flags.live && !project) throw new UsageError("--live needs a project directory.");
@@ -144,7 +130,7 @@ export function parseRunArgs(args: RunArguments, automaticFleet = false) {
     parsed.request.cwd ??= "/workspace";
     if (preset === "local") parsed.localMounts.push({ host: resolve(project), guest: "/workspace", readOnly: false });
   }
-  return { help: false, dryRun: !!flags["dry-run"], checkProviders: !!flags["check-providers"], json: !!flags.json, preset, project, network, distributed: !!(flags.distributed || flags.span), span: !!flags.span, target: flags.on,
+  return { help: false, dryRun: !!flags["dry-run"], checkProviders: !!flags["check-providers"], json: !!flags.json, preset, project, network, distributed: !!flags.distributed, target: flags.on,
     implicitPlacement: selected.length === 0, useProjectPlacement, profile, needs,
     defaultDeadline: flags.deadline === undefined, live: !!flags.live, outputs, inputs,
     stdin: flags.stdin, reportFd, recordFd, ...parsed } as const;
@@ -349,10 +335,10 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   const { network: _network, ...work } = options.request;
   const primaryOnly = !!options.project || options.mounts.length > 0 || options.inputs.length > 0 || options.network === "direct";
   const isolatedFleet = options.preset === "fleet" && !options.distributed && !primaryOnly;
-  const invocation = { ...work, ...(options.live && { live: true }), ...(options.outputs.length && { outputs: options.outputs }), ...(options.inputs.length && { inputs: options.inputs.map(input => input.name) }), ...(projectCache && { projectCache }), ...((isolatedFleet || options.stdin) && { stdin: !!options.stdin }), ...(options.span && { span: true }) };
+  const invocation = { ...work, ...(options.live && { live: true }), ...(options.outputs.length && { outputs: options.outputs }), ...(options.inputs.length && { inputs: options.inputs.map(input => input.name) }), ...(projectCache && { projectCache }), ...((isolatedFleet || options.stdin) && { stdin: !!options.stdin }) };
   const workload = createHash("sha256").update(JSON.stringify([options.project, invocation,
     options.image, options.architecture, options.network])).digest("hex");
-  let reason = options.target ? "Pinned to the requested provider." : options.span ? "Vitest files and cases split across ready native members."
+  let reason = options.target ? "Pinned to the requested provider."
     : options.distributed ? "Distributed execution requested for eligible child processes."
     : options.preset === "fleet" ? "The scheduler selects a ready provider with capacity." : "Running on this machine in a Linux guest.";
   if (options.useProjectPlacement) reason += " Using placement from fabric.ts.";
@@ -365,7 +351,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
     checkProjectGitPlacement(options.project, gitMounts,
       [...options.localMounts.map(mount => mount.guest), ...options.mounts.map(mount => mount.at)], options.distributed);
   }
-  const access = !options.project ? undefined : options.span ? "ro"
+  const access = !options.project ? undefined
     : mode === "fleet" && !options.live && action === "run" ? "copy" : "rw";
   if (options.outputs.length && access !== "copy") throw new UsageError("--output needs a project copy, which only a single fleet guest uses.");
   if (access === "copy") reason += " The guest runs on a copy of the project on its own disk and its writes are discarded.";
@@ -403,7 +389,7 @@ async function previewRun({ options, spec, members, gitMounts, access, primaryOn
   for (const { host, guest } of gitMounts) files.push({ source: host, at: guest, mode: "ro" });
   for (const { name, path } of options.inputs) files.push({ source: resolve(path), at: jobInputPath(name), mode: "ro" });
   const platform = options.architecture ? guestPlatform(options.architecture)
-    : mode === "portable" || options.span ? "linux/arm64"
+    : mode === "portable" ? "linux/arm64"
     : mode === "local" && (image || request.root || hostArchitecture === "arm64") ? guestPlatform(hostArchitecture) : undefined;
   const plan: RunPlan = { program, mode, placement, ...(members && { members }), reason, filesystem, files, access: access ?? "none", network,
     ...(platform && { platform }), ...(request.timeoutMs !== undefined && { timeoutMs: request.timeoutMs }),
@@ -453,7 +439,6 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const { workload, mode } = spec;
   const { history } = await import("./jobs.ts");
   using store = await history();
-  const previous = options.span ? vitestHistory(store.earlier() ?? [], workload) : undefined;
   let selected: Submission;
   if (sources.length > 1 && mode === "fleet") {
     const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
@@ -478,7 +463,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   try {
     const jobSpec = selected ? { ...spec, reason: spec.reason + " " + selected.reason } : spec;
     return await reports.finish(cancelled, store.track(jobSpec, cancelled, job =>
-      execute(plan, reports.started(job), reports, { selected, cacheEnv, previous }), options.recordFd));
+      execute(plan, reports.started(job), reports, { selected, cacheEnv }), options.recordFd));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => reports.report(`fabric: cache cleanup failed ${error.message}`));
@@ -536,12 +521,6 @@ async function checkProviderNames(names: readonly string[], sources: readonly Fl
   for (const name of names) namedReadyProvider(views, name);
 }
 
-export function vitestHistory(jobs: readonly Job[], workload: string): readonly Timing[] {
-  const latest = jobs.filter(job => job.workload === workload && job.finished !== undefined)
-    .sort((a, b) => b.finished! - a.finished!)[0];
-  return latest?.state === "succeeded" ? latest.vitest?.timings ?? [] : [];
-}
-
 export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt, usage?: { cpuMs: number; maxRssKiB?: number }) {
   if (receipt.kind === "guest") {
     const { provider, backend, placement, timings } = receipt;
@@ -553,10 +532,9 @@ export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt,
 }
 
 async function execute({ options, access, members, gitMounts, rootDeadline }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
-  { selected, cacheEnv, previous }: {
+  { selected, cacheEnv }: {
     selected: Submission;
     cacheEnv: CacheEnvironment | undefined;
-    previous: readonly Timing[] | undefined;
   }) {
   const { request: requested, image: reference, architecture, preset, localMounts, reportFd, mounts, deadlineMs } = options;
   const stdioError = new AbortController();
@@ -595,11 +573,11 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
   const { report, receipt: reportReceipt } = reports;
   const imageHint = () => {
     if (requested.root && reportFd === 2) {
-      report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
+      report("fabric: Check PATH. If the tool is missing, add it to the root archive.");
     }
   };
   const project = access === "copy" ? `${options.project} copied to /workspace on the guest's disk; writes stay in the guest`
-    : access ? `${options.project} mounted ${access === "ro" ? "read-only" : "read-write"} at /workspace` : "no automatic project mount";
+    : access ? `${options.project} mounted read-write at /workspace` : "no automatic project mount";
   report(`fabric: job ${job.id} · guest · ${project}`);
   for (const { host, guest } of gitMounts) report(`fabric: Git directory ${host} mounted read-only at ${guest}`);
   if (options.network === "direct") report("fabric: direct networking requested. Guests can initiate outbound connections through their hosts.");
@@ -639,7 +617,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
       const fleet = (staging?: Promise<ProjectCopy>) => runFleet(requested, reference, architecture, io, {
         ...(selected && { home: selected.home }), mounts, deadlineMs, ...(rootDeadline !== undefined && { rootDeadline }), target: selected?.id ?? options.target, distributed: options.distributed,
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, projectGit: gitMounts, stdin: !!options.stdin, job,
-        ...(previous && { vitest: { previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }),
+        ...(staging && { copy: staging }),
         ...(staged && { inputs: staged }) });
       if (access !== "copy") return await fleet();
       const { runOnCopy } = await import("./project-copy.ts");

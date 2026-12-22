@@ -31,7 +31,7 @@ import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesI
 import type { LinkInterface, MeasuredTransport } from "@fabric/contract/transports";
 import { announceProvider } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
-import { ProviderRegistry, providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
+import { providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFilesystemPayloadAccumulator, filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
@@ -848,11 +848,6 @@ async function launch({ command, args, home }: Launch) {
     process.removeListener("SIGTERM", shutdown);
     await close();
   }
-}
-
-/** The rows fabric ls prints. */
-export function providerRows(registry: ProviderRegistry) {
-  return registry.list().map(providerRow);
 }
 
 function providerRow(view: ProviderView) {

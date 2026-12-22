@@ -31,8 +31,10 @@ const (
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup
 	// A member that came back or found room joins with a new Span, at most this often.
-	rejoinAfter  = 10 * time.Minute
-	reopenAfter  = 10 * time.Second
+	rejoinAfter = 10 * time.Minute
+	reopenAfter = 10 * time.Second
+	// A Span of an older recipe stops taking work when its replacement has waited this long to open beside it.
+	yieldAfter   = 5 * time.Minute
 	liveVariable = "FABRIC_LIVE_SPAN"
 	// GitHub ends a queued job after this, so an older offer is void.
 	offerLifetime = 24 * time.Hour
@@ -162,6 +164,8 @@ type dispatcher struct {
 	upAt       atomic.Int64 // When jobs were last seen able to start, or zero while they are not.
 	opened     time.Time
 	openFailed int
+	// noRoom is since when no machine has had room for the Span that replaces one of another recipe.
+	noRoom     time.Time
 	kept       map[string]time.Time // When to ask again about ended runners that GitHub would not remove.
 	failing    map[string]failure
 	proven     map[string]bool // Runners that have started, so their end says nothing about the launcher.
@@ -367,6 +371,12 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 		}
 	}
 	if opening {
+		// The guests of a replaced build end within the hour. Where theirs is the room the next Span waits for, they
+		// have to finish now.
+		if current != nil && current.Recipe != d.next.Recipe && now.Sub(d.opened) >= yieldAfter {
+			d.retire(*current)
+			return nil
+		}
 		return current
 	}
 	due := current == nil
@@ -383,10 +393,21 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) {
 		return current
 	}
-	members := d.hosts().members(d.next.Config, now)
+	hosts := d.hosts()
+	members := hosts.members(d.next.Config, now)
 	if len(members) == 0 {
+		// The old Span may hold the very room that is missing. A failed reading of the machines says nothing about it.
+		if current == nil || current.Recipe == d.next.Recipe || now.Sub(hosts.at) >= hostMaxAge {
+			d.noRoom = time.Time{}
+		} else if d.noRoom.IsZero() {
+			d.noRoom = now
+		} else if now.Sub(d.noRoom) >= yieldAfter {
+			d.retire(*current)
+			return nil
+		}
 		return current
 	}
+	d.noRoom = time.Time{}
 	if !due && len(members) <= len(d.freshLoads(*current)) {
 		return current
 	}

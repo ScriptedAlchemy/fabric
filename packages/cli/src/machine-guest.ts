@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
-import { text } from "node:stream/consumers";
 import { encodeThrown, replyEnd, replyLimit, replyStart, requireJson } from "./machine-wire.ts";
 import type { Reply } from "./machine-wire.ts";
 
 interface Call { nonce: string; name: string; args: unknown[]; files: boolean }
+/** The start command read the call from stdin, ahead of the bundle. */
+declare global { var fabricCall: string }
 type Load = () => Promise<Record<string, unknown>>;
 
 function encode(reply: Reply) {
@@ -58,7 +59,7 @@ async function callFunction(load: Load) {
 }
 
 async function serveCall(bundle: string) {
-  const call = JSON.parse(await text(process.stdin)) as Call;
+  const call = JSON.parse(globalThis.fabricCall) as Call;
   const child = spawn(process.execPath, [bundle, "function"], { stdio: ["ignore", "pipe", "pipe", "ipc"], detached: true });
   child.stdout!.pipe(process.stdout, { end: false });
   child.stderr!.pipe(process.stderr, { end: false });

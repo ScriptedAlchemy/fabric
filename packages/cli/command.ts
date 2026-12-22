@@ -90,11 +90,6 @@ async function bench(args: string[]) {
       const [{ runBenchCommand }, { benchLocations }] = await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/cli"), import("./src/build-dir.ts")]);
       return await runBenchCommand(mode, rest, benchLocations);
     }
-    if (mode === "browser") {
-      const [{ browserBenchmarkCommand }, { startBrowserUi }, { buildDir, resultsDir }] =
-        await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/browser"), import("./src/open.ts"), import("./src/build-dir.ts")]);
-      return await browserBenchmarkCommand(rest, startBrowserUi, { buildDir, resultsDir });
-    }
     if (mode === "mount") {
       const { mountBenchCommand } = await import("./src/bench-mount.ts");
       return await withJobSignals(signal => mountBenchCommand(rest, signal));
@@ -177,9 +172,7 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "wait": return job(async signal => (await import("./src/jobs.ts")).jobCommand(command, args, signal));
     case "run":
     case "prepare": return withJobSignals(async signal => (await import("./src/run.ts")).run(args, signal, help, command));
-    case "image": return job(async signal => (await import("./src/image-command.ts")).imageCommand(args, signal, help));
     case "batch": return job(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal));
-    case "groups": return job(async signal => (await import("./src/groups.ts")).groupsCommand(args, signal));
     case "fleet": return job(async signal => (await import("./src/fleet-update.ts")).fleetCommand(args, signal));
     case "update": return job(async signal => (await import("./src/update.ts")).updateCommand(args, signal));
     case "bazel": return withJobSignals(async signal => (await import("./src/bazel.ts")).serveBazel(args, signal));
@@ -193,9 +186,6 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "doctor":
       if (args.length) throw new UsageError("fabric doctor takes no arguments.");
       return doctor();
-    case "open":
-      await (await import("./src/open.ts")).openCommand(args);
-      return 0;
     case "share": return job(async signal => (await import("./src/share.ts")).shareCommand(args, signal));
     case "unshare": return job(async signal => (await import("./src/share.ts")).unshareCommand(args, signal));
     case "shell": return (await import("./src/shell.ts")).shellCommand(args);

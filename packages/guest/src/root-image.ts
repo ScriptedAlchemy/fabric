@@ -3,7 +3,7 @@ import { constants, createReadStream, lstatSync, rmdirSync, unlinkSync } from "n
 import { link, lstat, mkdir, open, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { decodeJsonText, guestRootBuilder, parseGuestRoot, parseSha256 } from "@fabric/contract";
 import type { GuestRoot } from "@fabric/contract";
@@ -50,7 +50,6 @@ export interface PrepareRootOptions extends Pick<RunNativeJobOptions, "imageDir"
 interface ArchiveScan {
   sha256: string;
   entries: number;
-  lastEntryEnd: number;
   /** Each symbolic link's path, as bytes in a latin1 string, with the owner the archive gives it. */
   symlinks: Map<string, string>;
 }
@@ -180,69 +179,7 @@ async function scanArchive(archive: string, signal?: AbortSignal, onHeader?: (da
   }
   if (entries === 0) throw notTar(pending);
   if (!ended && (skip > 0 || pending.length > 0)) throw refuse("is truncated: it ends inside an entry.");
-  return { sha256: hash.digest("hex"), entries, lastEntryEnd: offset - zeroBlocks * block, symlinks };
-}
-
-function exportedPath(archive: string, path: string) {
-  if (path.includes("\0") || path.split("/").includes("..")) {
-    throw new RootArchiveError(`${archive} has an unsafe entry name ${JSON.stringify(path)}.`);
-  }
-  return posix.normalize(`/${path}`).replace(/\/$/, "");
-}
-
-/** Append a prepared /workspace tar to a leased container archive, replacing its end blocks. */
-export async function composeWorkspaceArchive(base: string, workspace: string, output: string | FileHandle, signal: AbortSignal) {
-  const { lastEntryEnd } = await scanArchive(base, signal, (_header, path) => {
-    const name = exportedPath(base, path);
-    if (name === "/workspace" || name.startsWith("/workspace/")) {
-      throw new RootArchiveError("The container image already contains /workspace, which fabric groups reserves for its workspace.");
-    }
-  });
-  async function* entries() {
-    yield* createReadStream(base, { end: lastEntryEnd - 1, signal });
-    yield* createReadStream(workspace, { signal });
-  }
-  // Write the stream through the reservation itself. A second stream owning the
-  // same handle can keep disposal waiting on its own close event.
-  if (typeof output === "string") await writeFile(output, entries(), { flag: "wx", mode: 0o600, signal });
-  else await output.writeFile(entries(), { signal });
-}
-
-/** Resolve a bare image user as the native agent does, for a regular /etc/passwd in the archive. */
-export async function archiveUser(archive: string, user: string, signal: AbortSignal) {
-  const parseId = (value: string | undefined) => value !== undefined && /^\d+$/.test(value) && Number(value) <= 0xffffffff ? Number(value) : undefined;
-  const numeric = parseId(user);
-  let passwd: { offset: number; size: number } | undefined;
-  let etcIsDirectory = true;
-  await scanArchive(archive, signal, (header, path, offset) => {
-    switch (exportedPath(archive, path)) {
-      case "/etc": etcIsDirectory = header[156] === 0x35; break;
-      case "/etc/passwd": {
-        const size = number(header, 124, 12);
-        if (header[156] !== 0 && header[156] !== 0x30 || size > 1 << 20) {
-          throw new RootArchiveError(`Cannot resolve image user ${JSON.stringify(user)} from this /etc/passwd. Use a numeric UID:GID.`);
-        }
-        passwd = { offset: offset + block, size };
-        break;
-      }
-    }
-  });
-  if (!etcIsDirectory) throw new RootArchiveError(`Cannot resolve image user ${JSON.stringify(user)} through this /etc. Use a numeric UID:GID.`);
-  if (passwd?.size) {
-    const chunks = [];
-    for await (const chunk of createReadStream(archive, { start: passwd.offset, end: passwd.offset + passwd.size - 1, signal })) {
-      chunks.push(chunk);
-    }
-    for (const line of Buffer.concat(chunks).toString("utf8").split("\n")) {
-      const [name, , uidText, gidText, , home] = line.split(":");
-      const uid = parseId(uidText), gid = parseId(gidText);
-      if (home !== undefined && uid !== undefined && gid !== undefined && (numeric === undefined ? name === user : uid === numeric)) {
-        return { uid, gid };
-      }
-    }
-  }
-  if (numeric !== undefined) return { uid: numeric, gid: numeric };
-  throw new RootArchiveError(`The container image has no user ${JSON.stringify(user)}.`);
+  return { sha256: hash.digest("hex"), entries, symlinks };
 }
 
 // Docker's empty container layer adds these paths or changes their directory mtimes.
@@ -924,7 +861,7 @@ async function cacheLockFile(cache: string, key: string) {
 }
 
 /** The directories of a Fabric home that hold cache entries. */
-const cacheKinds = ["roots", "image-archives", "group-archives"] as const;
+const cacheKinds = ["roots", "image-archives"] as const;
 
 export interface CachedImage {
   kind: typeof cacheKinds[number];

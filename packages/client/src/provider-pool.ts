@@ -243,13 +243,24 @@ export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs:
   };
 }
 
+/**
+ * Providers that a larger one on the same machine stands in for. A small second enrollment holds a machine's room for
+ * a special purpose. It looks idle beside the busy main one, but a job there takes that room and uses the same hardware.
+ */
+function smallerOnTheirMachine(job: FleetFit, providers: readonly ReadyProviderView[]) {
+  const takes = providers.filter(view => fit(job, view, view.offer).verdict !== "incompatible");
+  return new Set(takes.filter(({ capabilities: small }) => small.host !== undefined && takes.some(({ capabilities: large }) =>
+    large.host === small.host && large.limits.maxGuestMemoryMiB > small.limits.maxGuestMemoryMiB)).map(view => view.capabilities.id));
+}
+
 /** Planning needs only the placement fields. Execution can pass the complete job. */
 export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where">), providers: readonly ReadyProviderView[],
   reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
+  const smaller = job.where.kind === "provider" ? undefined : smallerOnTheirMachine(job, providers);
   const ranked = providers.flatMap(view => {
     const { id } = view.capabilities;
-    if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
+    if (excluded.has(id) || smaller?.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
     const reservations = reserved.filter(reservation => reservation.provider === id);
     if (job.root && !holdsRoot(job, view.offer) && reservations.some(reservation => reservation.preparingRoot)) return [];
     const offer = reservations.reduce((offer, job) => {

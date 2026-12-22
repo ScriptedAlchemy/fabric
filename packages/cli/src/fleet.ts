@@ -32,7 +32,6 @@ import { matchesRequirements } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
 import { assertMembersBoot, eligibleMembers, memberBootRefusal, spanMemberSize } from "./placement.ts";
 import { providerName } from "./provider-names.ts";
-import type { VitestRun } from "./vitest-run.ts";
 
 const fleetGuest = (command: string, args: readonly string[]): GuestJob => ({ isolation: "guest", where: { kind: "any" }, command, args });
 
@@ -341,10 +340,10 @@ export type Fleet = Awaited<ReturnType<typeof openFleet>>;
 
 /** Choose the platform before pulling the image or exporting files. The fleet retains the archive. */
 export async function attachImage(fleet: Fleet, requested: RequestedGuest, reference: string, explicit: GuestArchitecture | undefined,
-  signal: AbortSignal, among?: readonly ReadyProviderView[], workspace?: string, incremental = false) {
+  signal: AbortSignal, among?: readonly ReadyProviderView[]) {
   const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
   const architecture = rootArchitecture(eligible, explicit, `image ${reference}`);
-  const named = workspace === undefined ? imageByDigest(reference) : undefined;
+  const named = imageByDigest(reference);
   if (named) {
     const { describeRegistryImage } = await import("./container-image.ts");
     const described = await describeRegistryImage(named, reference, architecture, signal, fleet.home);
@@ -355,12 +354,10 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
     request.env = { ...request.env, FABRIC_IMAGE: described.identity };
     if (user !== undefined) request.user = user;
     fleet.attachNamed(named, architecture);
-    return { request, image: { reference, identity: described.identity, platform: described.platform }, snapshot: undefined };
+    return { request, image: { reference, identity: described.identity, platform: described.platform } };
   }
   const { request, image, container } = await resolveGuestRequest(requested, { reference, platform: guestPlatform(architecture) }, signal);
-  const snapshot = workspace === undefined ? undefined :
-    await (await import("./group-root.ts")).prepareGroupRoot({ ...image!, user: request.user }, workspace, signal, fleet.home, incremental);
-  const prepared = snapshot?.prepared ?? await container!.prepareImageArchive(image!, signal, fleet.home);
+  const prepared = await container!.prepareImageArchive(image!, signal, fleet.home);
   try {
     await fleet.attach({ archive: prepared.archive, root: prepared.root, architecture, lease: prepared });
   } catch (error) {
@@ -369,7 +366,7 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
   }
   const { reference: name, identity, platform } = image!;
   const receipt: ContainerImageReceipt = { reference: name, identity, platform };
-  return { request, image: receipt, snapshot };
+  return { request, image: receipt };
 }
 
 export async function prepareFleetGuest(fleet: Fleet, requested: RequestedGuest, reference: string | undefined,
@@ -413,13 +410,13 @@ export function recordSpanResult(tracking: Pick<JobContext, "update" | "exited">
 }
 
 export function distributedMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"],
-  backend: GuestJob["backend"], root?: JobRoot, flag = "--distributed", needsRoot = !!root, network?: GuestNetwork) {
+  backend: GuestJob["backend"], root?: JobRoot, needsRoot = !!root, network?: GuestNetwork) {
   const eligible = eligibleMembers(ready, size, backend, root, needsRoot, network);
   if (eligible.length >= 2) return eligible;
   const excluded = ready.filter(view => !eligible.includes(view));
   // A member that can never boot the guest also says why, so the caller does not wait for capacity.
   const never = excluded.flatMap(view => memberBootRefusal(view, size, backend, network) ?? []);
-  throw new UsageError(`${flag} needs two ready${flag === "--span" ? " native" : ""} providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
+  throw new UsageError(`--distributed needs two ready providers with room for this guest. ${eligible.length} of ${ready.length} qualify` +
     `${excluded.length ? `; ${excluded.map(view => view.capabilities.name).join(", ")} cannot admit it now` : ""}.${never.map(why => " " + why).join("")} Check fabric status.`);
 }
 
@@ -436,10 +433,10 @@ export function spanMissingCommand(program: string) {
 }
 
 export async function runFleet(requested: RequestedGuest, reference: string | undefined, architecture: GuestArchitecture | undefined,
-  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, rootDeadline, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, vitest, copy, inputs }: {
+  { signal, stdout, stderr, report, receipt: reportReceipt, onStdin, onDispatch, onMissingCommand }: GuestIo, { home, mounts, deadlineMs, rootDeadline, project, projectGit = [], target, distributed, members, workspaceOverlay, publicationId, needs, cacheEnv, stdin, job: tracking, copy, inputs }: {
     home?: string; mounts: readonly Mount[]; deadlineMs: number; rootDeadline?: number; project: string | undefined; projectGit?: readonly ProjectGitDirectory[]; target: string | undefined;
     distributed: boolean; members?: readonly string[]; workspaceOverlay?: true; publicationId?: string; needs?: Requirements; cacheEnv?: CacheEnvironment;
-    stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">; vitest?: VitestRun;
+    stdin: boolean; job: Pick<JobContext, "id" | "update" | "exited">;
     /** The project copy being staged. The guest unpacks it onto its own disk instead of mounting the project. */
     copy?: Promise<ProjectCopy>;
     /** Named inputs already staged. The guest reads them from a read-only export of the staging directory. */
@@ -457,8 +454,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     if (!selected.length) throw new UsageError(`No ready guest provider matches ${needs.terms.join(", ")}. Check fabric status.`);
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
-  const spanBackend = roots || vitest ? "native-vm" : needs?.backend;
-  const spanFlag = vitest ? "--span" : "--distributed";
+  const spanBackend = roots ? "native-vm" : needs?.backend;
   if (network === "direct") {
     const explicit = !!(target || members);
     selected = selectDirectNetworkingProviders(selected ?? [], network, explicit,
@@ -466,14 +462,14 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     allowedProviders = new Set(selected.map(view => view.capabilities.id));
   }
   if (distributed && !members) {
-    selected = distributedMembers(selected!, requested.size, spanBackend, undefined, spanFlag, roots, network);
+    selected = distributedMembers(selected!, requested.size, spanBackend, undefined, roots, network);
   } else if (distributed && selected!.length < 2) {
     throw new UsageError("--distributed needs two ready providers. Check fabric status.");
   } else if (distributed) {
     assertMembersBoot(selected!, requested.size, spanBackend, network, roots);
   }
-  if (copy && (distributed || vitest || workspaceOverlay || !project)) throw new Error("A project copy runs in one guest.");
-  if (inputs && (distributed || vitest)) throw new Error("Named inputs reach one guest.");
+  if (copy && (distributed || workspaceOverlay || !project)) throw new Error("A project copy runs in one guest.");
+  if (inputs && distributed) throw new Error("Named inputs reach one guest.");
   if (workspaceOverlay) {
     if (distributed || !project || mounts.length) throw new UsageError("A private check needs one project and one native guest.");
     selected = selected!.filter(runsNative);
@@ -486,7 +482,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const { request, image } = await prepareFleetGuest(fleet, requested, reference, architecture, signal, selected);
   remainingAdmissionMs(deadlineAt);
   if (distributed && !members && fleet.root) {
-    selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, spanFlag, undefined, network);
+    selected = distributedMembers(selected!, request.size, spanBackend, fleet.root, undefined, network);
   }
   if (cacheEnv) {
     const arch = architecture ?? needs?.architecture;
@@ -507,7 +503,7 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
   const share = async (directory: string, name: string, id: string | undefined, mode: Mount["mode"], at: Mount["at"]) =>
     publications.use(await projectExport(fleet.home, { directory, providers: recipients, name, publicationId: id, mode, at, signal })).mount;
   const publication = project ? await share(staged?.archiveDirectory ?? project, exportName, staged?.publications.archive ?? publicationId,
-    staged || workspaceOverlay || vitest ? "ro" : "rw", staged ? copyArchiveAt : "/workspace") : undefined;
+    staged || workspaceOverlay ? "ro" : "rw", staged ? copyArchiveAt : "/workspace") : undefined;
   const published = publication ? [publication] : [];
   if (staged?.gitDirectory) published.push(await share(staged.gitDirectory, exportName + "-git", staged.publications.git, "ro", "/workspace/.git"));
   if (staged?.outputs.length) published.push(await share(staged.outputsDirectory, exportName + "-out", staged.publications.outputs, "rw", copyOutputsAt));
@@ -528,9 +524,9 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const guest = spanGuest(request, selected, !!fleet.root);
     tracking.update({ placement: providers.map(provider => provider.name).join(", ") });
     let started = false;
-    const missing = requested.root && !vitest && onMissingCommand ? spanMissingCommand(request.command[0]) : undefined;
+    const missing = requested.root && onMissingCommand ? spanMissingCommand(request.command[0]) : undefined;
     const result = await span.runFleetSpan(fleet, binaries, providers, providers[0]!.id, guest,
-      { home: fleet.home, mounts, deadlineAt, backend, ...(vitest && { vitest }) }, {
+      { home: fleet.home, mounts, deadlineAt, backend }, {
         signal, ...(stdin && { input: stop => addAbortSignal(stop, process.stdin) }),
         onDispatch: () => {
           if (started) return;
