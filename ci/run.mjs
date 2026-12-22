@@ -57,17 +57,22 @@ async function github(path, body) {
   return JSON.parse(stdout);
 }
 
-/** Check out the pull request merged into its base, as GitHub would test it. */
-async function checkout(pull, state) {
-  const mirror = join(state, "repository.git"), directory = join(state, `pr-${pull.number}-${process.pid}`);
+/** The commit a branch points at now. The pulls API can answer with the head from before a recent push. */
+async function tip(branch) {
+  const { stdout } = await exec("git", ["ls-remote", "--exit-code", `https://github.com/${repository}`, `refs/heads/${branch}`]);
+  return stdout.split("\t")[0];
+}
+
+/** Check out HEAD merged into BASE, as GitHub would test it. */
+async function checkout({ number, base, head }, state) {
+  const mirror = join(state, "repository.git"), directory = join(state, `pr-${number}-${process.pid}`);
   const git = async (...args) => (await exec("git", ["-C", mirror, ...args])).stdout.trim();
   await mkdir(state, { recursive: true, mode: 0o700 });
   await exec("git", ["init", "-q", "--bare", mirror]);
-  await git("fetch", "-q", "--no-tags", `https://github.com/${repository}`, pull.base.ref, pull.head.sha);
-  const base = await git("ls-remote", `https://github.com/${repository}`, `refs/heads/${pull.base.ref}`).then(line => line.split("\t")[0]);
-  const tree = await git("merge-tree", "--write-tree", base, pull.head.sha);
-  const commit = await git("-c", "user.name=Fabric CI", "-c", "user.email=ci@localhost", "commit-tree", tree, "-p", base, "-p", pull.head.sha, "-m", `Test #${pull.number}`);
-  const ref = `refs/ci/${pull.number}-${process.pid}`;
+  await git("fetch", "-q", "--no-tags", `https://github.com/${repository}`, base, head);
+  const tree = await git("merge-tree", "--write-tree", base, head);
+  const commit = await git("-c", "user.name=Fabric CI", "-c", "user.email=ci@localhost", "commit-tree", tree, "-p", base, "-p", head, "-m", `Test #${number}`);
+  const ref = `refs/ci/${number}-${process.pid}`;
   await git("update-ref", ref, commit);
   // A shallow clone of its own, so the job sees a plain checkout and nothing of the mirror.
   await exec("git", ["init", "-q", directory]);
@@ -82,8 +87,10 @@ async function checkout(pull, state) {
 export async function runPullRequest(number, { only = Object.keys(jobs), report = false, state = join(homedir(), ".local/share/fabric-ci/pipeline"), signal } = {}) {
   const pull = await github(`pulls/${number}`);
   if (pull.head.repo?.full_name !== repository) throw new Error(`#${number} comes from another repository. Its code never reaches the fleet.`);
-  const status = (name, body) => report && github(`statuses/${pull.head.sha}`, { context: `fabric/${name}`, ...body });
-  await using source = await checkout(pull, resolve(state));
+  const [base, head] = await Promise.all([tip(pull.base.ref), tip(pull.head.ref)]);
+  console.log(`#${number} at ${head} merged into ${pull.base.ref} at ${base}`);
+  const status = (name, body) => report && github(`statuses/${head}`, { context: `fabric/${name}`, ...body });
+  await using source = await checkout({ number, base, head }, resolve(state));
   await using fabric = createFabric({ project: source.directory });
   const results = await Promise.all(only.map(async name => {
     const { commands, ...resources } = jobs[name];
