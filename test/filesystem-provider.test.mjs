@@ -47,7 +47,7 @@ async function filesystem(t) {
 test("filesystem HTTP server shares binary files, stable inodes and open handles", async t => {
   const { root, call, post } = await filesystem(t);
   const binary = Buffer.from(Uint8Array.from({ length: 128 * 1024 }, (_, byte) => byte & 0xff));
-  await call("mkdir", "/src", 0o755);
+  await call("mkdir", "/src", 0o755, {});
   const { handle, writable } = await call("create", "/src/code", 0o644);
   assert.equal(writable, true);
   assert.equal(await call("write", handle, 0, binary), binary.length);
@@ -88,7 +88,7 @@ test("filesystem HTTP server checks authorization, origin and workspace paths", 
   assert.equal((await post("getattr", ["/../outside"])).error.code, "EINVAL");
   await mkdir(join(temp, "outside"));
   await writeFile(join(temp, "outside", "message"), "outside");
-  await call("symlink", "/link", "../outside");
+  await call("symlink", "/link", "../outside", {});
   assert.equal((await call("getattr", "/link")).type, "symlink");
   assert.equal(await call("readlink", "/link"), "../outside");
   assert.equal((await post("readdir", ["/link"])).error.code, "ELOOP");
