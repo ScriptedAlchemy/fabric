@@ -181,6 +181,9 @@ test("legacy agents and image manifests are refused before a job is dispatched",
   }
   await manifest(11);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
+  // A kernel from another build, beside an intact initramfs and manifest.
+  await writeFile(join(directory, kernel), "K".repeat(kernel.length));
+  await assert.rejects(checkNativeImage(directory), new RegExp(`${kernel} does not match its manifest; a native image's kernel and initramfs must come from one build`));
 });
 
 // The host's one frame reader used to wait for each output callback, so an acknowledgement already in the pipe
@@ -439,12 +442,10 @@ vm("native output holds at most one 32 KiB frame while its reader pauses", async
   t.diagnostic(`${received} output bytes, ${peak} peak callback bytes`);
 });
 
-// The agent's source declares its protocol. The image recipe reads it from there; the host states what it expects.
-test("the host expects the protocol the agent source declares, and the image recipe copies it from there", async () => {
+// The agent's source declares its protocol. The image build copies it from there, which test/native-vm-image.test.mjs checks; the host states what it expects.
+test("the host expects the protocol the agent source declares", async () => {
   const source = await readFile(new URL("../native/vm-image/agent/main.go", import.meta.url), "utf8");
   assert.equal(Number(/^\s*protocol\s*=\s*(\d+)$/m.exec(source)?.[1]), nativeJobProtocol);
-  const recipe = await readFile(new URL("../native/vm-image/Dockerfile", import.meta.url), "utf8");
-  assert.match(recipe, /\\"agentProtocol\\": \$agent_protocol,/);
 });
 
 test("the native payload keeps workspace selections separate from the guest argv and environment", () => {

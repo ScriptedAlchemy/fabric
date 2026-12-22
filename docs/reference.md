@@ -558,6 +558,8 @@ In a source checkout, `npm run build` builds and signs the Virtualization.framew
 scripts/build-native-vm-image.sh arm64
 ```
 
+The first build compiles the kernel. Later builds reuse it from Docker's build cache unless the kernel version, configuration, patches or pinned Debian inputs change. `NATIVE_VM_KERNEL_DIR=DIRECTORY` keeps the kernel part outside that cache.
+
 On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64k` when it is available. Build it with `scripts/build-native-vm-image.sh arm64-64k`. `FABRIC_NATIVE_IMAGE_DIR` overrides automatic selection. On one host, a 699-test suite took 1.32–1.35 times Docker's time with 4 KiB guest pages. Matching page sizes brought that ratio to 1.005. [Suite measurements](../demos/cluster/results/large-guest-cpu-gap-2026-12-08.json) · [Boot and idle measurements](../demos/cluster/results/native-image-64k-pages-2026-12-08.json)
 
 `runNativeJob()` boots a fresh VM for one command and returns its exit status, stdout and stderr as separate byte streams, and a receipt. [Run a native VM job from Node](operators/node-and-federation.md#run-a-native-vm-job) has a program you can run.

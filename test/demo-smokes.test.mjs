@@ -67,7 +67,7 @@ test("the canary builds, boots and verifies the same packages it publishes", () 
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
   assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
     [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
-  assert.match(image, /NATIVE_VM_IMAGE_DIR="\$PWD\/native-assets\/images\/\$VARIANT" scripts\/build-native-vm-image\.sh "\$VARIANT"/);
+  assert.match(image, /uses: \.\/\.github\/actions\/pr-image\n\s+with:\n\s+variant: \$\{\{ matrix\.variant \}\}\n/);
   assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
   assert.match(preview, /needs: \[kernel, mac-helper, linux-helpers, image\]/);
   assert.match(preview, /FABRIC_NATIVE_ASSETS: native-assets[\s\S]*pattern: native-\*\n\s+path: native-assets\n\s+merge-multiple: true[\s\S]*npm run test:preview/);
