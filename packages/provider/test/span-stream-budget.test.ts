@@ -2,7 +2,7 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import type { JobId, ProviderId } from "@fabric/contract";
+import { parseJobId, parseProviderId } from "@fabric/contract";
 import { peerOperation } from "@fabric/contract/peer";
 import { encodeSpanPeerOpen, SpanFrameReader, spanDataBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
 import type { SpanFrame } from "@fabric/contract/span";
@@ -13,15 +13,17 @@ import { spanStreams } from "../src/span-streams.ts";
 const routes = 40;
 const wire = (...frames: SpanFrame[]) => Buffer.concat(frames.flatMap(frame => spanFrameParts(frame)));
 const never = new Promise<never>(() => {});
-const provider = (digit: string) => `SHA256:${digit.repeat(64)}` as ProviderId;
+function memberJob(digit: string) {
+  const provider = parseProviderId(`SHA256:${digit.repeat(64)}`), job = parseJobId(randomUUID());
+  assert(provider.ok && job.ok);
+  return { provider: provider.value, job: job.value };
+}
 const command = { path: "sh", argv: ["sh"], env: [], cwd: "/" };
 const chunk = Buffer.alloc(spanDataBytes);
 
 for (const side of ["origin", "target"] as const) {
   test(`every window of every socket route fits the ${side} provider's queue while its writers are held`, async t => {
-    const [alpha, beta] = [provider("a"), provider("b")];
-    const jobs = [alpha, beta].map(id => ({ provider: id, job: randomUUID() as JobId }));
-    const [origin, target] = jobs as [typeof jobs[0], typeof jobs[0]];
+    const origin = memberJob("a"), target = memberJob("b"), jobs = [origin, target];
     const [own, other] = side === "origin" ? [origin, target] : [target, origin];
     const lost = new AbortController();
     let held = 0;
@@ -38,7 +40,7 @@ for (const side of ["origin", "target"] as const) {
     const controller = new AbortController();
     const streams = spanStreams(own.provider, async () => session, routes);
     const ready = Promise.withResolvers<void>();
-    const member = streams.add({ jobs, agentBytes: 1 }, own.job, alpha, controller, () => ready.resolve());
+    const member = streams.add({ jobs, agentBytes: 1 }, own.job, origin.provider, controller, () => ready.resolve());
     t.after(() => { controller.abort(); member.dispose(); });
     member.admitted();
     let sequence = 0n;
@@ -49,7 +51,7 @@ for (const side of ["origin", "target"] as const) {
     };
     if (side === "origin") {
       await streams.handle(session, { operation: peerOperation.spanLink, stream: 9, handle: spanPeerControl.open, offset: 0n, requested: 0 } as never,
-        Buffer.from(encodeSpanPeerOpen({ origin: origin.job, target: target.job, owner: alpha })), t.signal);
+        Buffer.from(encodeSpanPeerOpen({ origin: origin.job, target: target.job, owner: origin.provider })), t.signal);
     }
     await ready.promise;
     let guestWrites = 0;
@@ -93,9 +95,7 @@ const tinyWrites = 40_000;
 
 for (const side of ["origin", "target"] as const) {
   test(`tiny writes and credits held at the ${side} provider keep their bytes, order and counts`, async t => {
-    const [alpha, beta] = [provider("a"), provider("b")];
-    const [origin, target] = [alpha, beta].map(id => ({ provider: id, job: randomUUID() as JobId })) as [
-      { provider: ProviderId; job: JobId }, { provider: ProviderId; job: JobId }];
+    const origin = memberJob("a"), target = memberJob("b");
     const [own, other] = side === "origin" ? [origin, target] : [target, origin];
     const acknowledge = Promise.withResolvers<void>();
     const toPeer: SpanFrame[] = [], toGuest: SpanFrame[] = [];
@@ -113,7 +113,7 @@ for (const side of ["origin", "target"] as const) {
     const controller = new AbortController();
     const streams = spanStreams(own.provider, async () => session);
     const ready = Promise.withResolvers<void>();
-    const member = streams.add({ jobs: [origin, target], agentBytes: 1 }, own.job, alpha, controller, () => ready.resolve());
+    const member = streams.add({ jobs: [origin, target], agentBytes: 1 }, own.job, origin.provider, controller, () => ready.resolve());
     t.after(() => { controller.abort(); member.dispose(); });
     member.admitted();
     let sequence = 0n;
@@ -124,7 +124,7 @@ for (const side of ["origin", "target"] as const) {
     };
     if (side === "origin") {
       await streams.handle(session, { operation: peerOperation.spanLink, stream: 9, handle: spanPeerControl.open, offset: 0n, requested: 0 } as never,
-        Buffer.from(encodeSpanPeerOpen({ origin: origin.job, target: target.job, owner: alpha })), t.signal);
+        Buffer.from(encodeSpanPeerOpen({ origin: origin.job, target: target.job, owner: origin.provider })), t.signal);
     }
     await ready.promise;
     let bootstrap = 1;
