@@ -42,7 +42,7 @@ async function growingHost(t) {
       };
       createInterface({ input: vm }).on("line", line => {
         const { execute } = JSON.parse(line);
-        if (!answers) return;
+        if (!answers || vm.writableEnded) return;
         if (execute === "qmp_capabilities") ready = true;
         else if (ready && execute === "stop") guest.turn(false);
         else if (ready && execute === "cont") guest.turn(true);
