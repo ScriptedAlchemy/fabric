@@ -717,18 +717,18 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
 
 static napi_value bind_mount(napi_env env, napi_callback_info info)
 {
-    napi_value args[5], result;
-    struct session *s = session(env, info, 5, args);
+    napi_value args[6], result;
+    struct session *s = session(env, info, 6, args);
     if (!s) return NULL;
     uint32_t scope, fd;
     bool writable;
-    uint64_t deadline;
+    uint64_t deadline, lapse;
     char path[peer_path_max + 1];
     size_t length;
     if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 0, INT32_MAX, &fd) ||
         napi_get_value_string_utf8(env, args[2], path, sizeof(path), &length) != napi_ok || path[0] != '/' ||
         !length || length >= peer_path_max || napi_get_value_bool(env, args[3], &writable) != napi_ok ||
-        !uint64(env, args[4], &deadline)) return throw_error(env, EINVAL);
+        !uint64(env, args[4], &deadline) || !uint64(env, args[5], &lapse)) return throw_error(env, EINVAL);
     int root = path_openat(fd, ".", O_PATH | O_DIRECTORY | O_NOFOLLOW);
     if (root < 0) return throw_error(env, errno);
     struct stat stat;
@@ -744,7 +744,7 @@ static napi_value bind_mount(napi_env env, napi_callback_info info)
             struct native_mount *mount = &e->mounts[i];
             if (mount->scope && mount->root >= 0) continue;
             *mount = (struct native_mount){ .scope = scope, .root = root, .path = copy, .device = stat.st_dev,
-                .inode = stat.st_ino, .deadline = deadline, .writable = writable, .lock_owner = peer_locks_new_owner() };
+                .inode = stat.st_ino, .deadline = deadline, .lapse = lapse, .writable = writable, .lock_owner = peer_locks_new_owner() };
             if (e->ready) link_wake(e);
             error = 0;
             break;
@@ -767,9 +767,9 @@ static napi_value renew_mount(napi_env env, napi_callback_info info)
     struct engine *e = &s->engine;
     pthread_mutex_lock(&e->lock);
     struct native_mount *mount = link_mount(e, scope);
-    const uint64_t time = now();
-    if (mount && mount->root >= 0 && time < mount->deadline && !mount->retiring) {
-        link_mount_deadline(e, mount, deadline ? deadline : time);
+    if (mount && mount->root >= 0) {
+        if (deadline) link_mount_renew(e, mount, deadline);
+        else link_mount_close(e, mount);
     }
     pthread_mutex_unlock(&e->lock);
     napi_get_undefined(env, &result);
@@ -852,10 +852,10 @@ static napi_value retire_scope(napi_env env, napi_callback_info info, bool whole
         const uint64_t time = now();
         if (mount) {
             mount->retiring = true;
-            if (time < mount->deadline) link_mount_deadline(e, mount, time);
+            link_mount_close(e, mount);
         } else {
             handle->notify_retirement = true;
-            if (time < link_handle_deadline(handle)) link_handle_expire(e, handle, time);
+            if (time < link_handle_end(handle)) link_handle_expire(e, handle, time);
         }
         link_wake(e);
     } else {

@@ -370,6 +370,17 @@ static void file_result(struct frame *result, ssize_t bytes)
     }
 }
 
+static uint64_t mount_end(const struct native_mount *mount)
+{
+    return mount->lapse > UINT64_MAX - mount->deadline ? UINT64_MAX : mount->deadline + mount->lapse;
+}
+
+/* The mount's membership view is overdue. Nothing is admitted on it, and a fresh view can still arrive. */
+static bool mount_lapsed(const struct native_mount *mount, uint64_t time)
+{
+    return mount && time >= mount->deadline && time < mount_end(mount);
+}
+
 static bool valid_lease(const struct handle *handle)
 {
     return handle && now() < link_handle_deadline(handle);
@@ -447,6 +458,12 @@ struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id)
 uint64_t link_handle_deadline(const struct handle *handle)
 {
     return handle->mount && handle->mount->deadline < handle->expires ? handle->mount->deadline : handle->expires;
+}
+
+uint64_t link_handle_end(const struct handle *handle)
+{
+    const uint64_t end = handle->mount ? mount_end(handle->mount) : UINT64_MAX;
+    return end < handle->expires ? end : handle->expires;
 }
 
 static void place_expiry(struct engine *e, size_t slot, struct handle *handle)
@@ -536,10 +553,26 @@ int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool w
     return 0;
 }
 
-void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline)
+static void mount_changed(struct engine *e)
 {
-    mount->deadline = deadline;
+    pthread_cond_broadcast(&e->disk_ready);
     if (e->ready) link_wake(e);
+}
+
+bool link_mount_renew(struct engine *e, struct native_mount *mount, uint64_t deadline)
+{
+    if (mount->retiring || now() >= mount_end(mount)) return false;
+    mount->deadline = deadline;
+    mount_changed(e);
+    return true;
+}
+
+void link_mount_close(struct engine *e, struct native_mount *mount)
+{
+    const uint64_t time = now();
+    if (time < mount->deadline) mount->deadline = time;
+    mount->lapse = 0;
+    mount_changed(e);
 }
 
 static bool disk_owns(struct engine *e, struct handle *handle)
@@ -757,15 +790,18 @@ static void *disk_work(void *opaque)
             link_wake(e);
             continue;
         }
-        while (work.handle && work.handle->gate_read && valid_lease(work.handle) && !atomic_load(&e->stopping)) {
+        const struct native_mount *mount = work.handle ? work.handle->mount : work.mount;
+        struct lease_observation check = { .time = now() };
+        while (!atomic_load(&e->stopping) && (mount_lapsed(mount, check.time) ||
+            (work.handle && work.handle->gate_read && valid_lease(work.handle)))) {
             pthread_cond_wait(&e->disk_ready, &e->lock);
+            check.time = now();
         }
         if (atomic_load(&e->stopping)) break;
         struct lane *lane = &e->lanes[work.lane];
         struct frame *result = lane->send[work.send_slot].message;
         const struct frame *request = lane->receive[work.receive_slot].message;
-        uint64_t deadline = work.handle ? link_handle_deadline(work.handle) : work.mount->deadline;
-        const struct lease_observation check = { now(), deadline };
+        check.deadline = work.handle ? link_handle_deadline(work.handle) : work.mount->deadline;
         const bool admitted = check.time < check.deadline;
         record_admission(e, check, admitted);
         if (admitted && work.handle) work.handle->last_used = check.time;
@@ -840,6 +876,7 @@ static enum outcome queue_path(struct engine *e, struct read_work *job, unsigned
     int error = mount ? 0 : EACCES;
     if (mount) {
         const struct lease_observation check = { now(), mount->deadline };
+        if (mount_lapsed(mount, check.time)) return request_deferred;
         struct directory_page *page = find_directory_page(e, request->scope, request->handle);
         if (check.time >= check.deadline) {
             record_admission(e, check, false);
@@ -934,6 +971,7 @@ static enum outcome service(struct engine *e, struct read_work *job, unsigned in
     } else {
         struct handle *handle = link_handle(e, scope, handle_id);
         const struct lease_observation check = { now(), handle ? link_handle_deadline(handle) : 0 };
+        if (handle && mount_lapsed(handle->mount, check.time)) return request_deferred;
         bool worker = false;
         if (!handle) {
             result->error = EBADF;
@@ -985,13 +1023,16 @@ static bool reads(const struct frame *frame)
     return frame->op == op_path && !frame->handle && frame->length == 6 && *(const uint8_t *)(frame + 1) == path_file_getattr;
 }
 
-/* A request waits while its descriptor is borrowed or with a disk worker. It also waits behind an earlier request on
+/* A request waits while its mount has lapsed, except the release of a reply page, which grants no access.
+ * It waits while its descriptor is borrowed or with a disk worker. It also waits behind an earlier request on
  * the same descriptor in either lane unless both only read, so writes, truncates and closes keep their order. */
 static bool blocked(struct engine *e, unsigned index, unsigned rx)
 {
     const struct frame *queued = e->lanes[index].receive[rx].message;
     const uint32_t id = request_handle(queued);
     struct handle *handle = link_handle(e, queued->scope, id);
+    if (queued->op != op_filesystem_page_release &&
+        mount_lapsed(handle ? handle->mount : link_mount(e, queued->scope), now())) return true;
     if (!handle) return false;
     if (handle->borrowed) return true;
     // Any later operation waits for an outstanding worker operation on the same descriptor. Independent reads are
@@ -1226,12 +1267,14 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
     for (unsigned i = 0; i < max_mounts; i++) {
         struct native_mount *mount = &e->mounts[i];
         if (!mount->scope || mount->root < 0) continue;
-        if (mount->deadline > time) {
-            if (mount->deadline < next) next = mount->deadline;
+        const uint64_t end = mount_end(mount);
+        if (end > time) {
+            if (end < next) next = end;
             continue;
         }
         if (!mount->expired) {
             mount->expired = true;
+            pthread_cond_broadcast(&e->disk_ready);
             for (struct handle *handle = mount->handles; handle; handle = handle->next) schedule_expiry(e, handle);
         }
         if (mount->handles) continue;
@@ -1258,7 +1301,7 @@ static uint64_t reap_handles(struct engine *e, uint64_t time)
             if (handle->reap_at < next) next = handle->reap_at;
             break;
         }
-        if (time < idle_handle_deadline(handle) && time < link_handle_deadline(handle)) {
+        if (time < idle_handle_deadline(handle) && time < link_handle_end(handle)) {
             schedule_expiry(e, handle);
         } else if (handle->borrowed || disk_owns(e, handle)) {
             unschedule_expiry(e, handle);

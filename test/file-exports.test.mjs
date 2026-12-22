@@ -291,6 +291,42 @@ test("a native peer mount outlives its bind grant on the engine's own clock", as
   }
 });
 
+test("a native peer mount keeps its files after the exporting provider stalls past the lease deadline", async t => {
+  const rdma = await localRdma(t);
+  if (!rdma) return;
+  let gate;
+  const fabric = await openFabric(t, () => gate?.promise, rdma);
+  const member = await fabric.enroll("writer");
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
+  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  const fs = await fabric.mount(member, grant.body);
+  try {
+    const held = await fs.open("/hello", { read: true, write: true, truncate: false, append: false });
+    assert.equal(fs.transfer("/work")?.protocol, "rdma");
+    // Without a fresh view the engine's own clock passes the deadline, one second after the last request began.
+    const stall = async () => {
+      gate = Promise.withResolvers();
+      const stalled = process.hrtime.bigint();
+      while (process.hrtime.bigint() <= stalled + 2_000_000_000n) await delay(20);
+    };
+    await stall();
+    const waiting = [fs.getattr("/hello"), held.write(0, Buffer.from("world"))];
+    assert.equal(await Promise.race([...waiting, delay(100, "held")]), "held");
+    gate.resolve();
+    await Promise.all(waiting);
+    assert.equal(Buffer.from(await held.read(0, 5)).toString(), "world");
+    await stall();
+    const refused = assert.rejects(held.read(0, 5));
+    assert.equal(await fabric.authority.revoke(member.id), true);
+    gate.resolve();
+    await refused;
+  } finally {
+    gate?.resolve();
+    await fs.close();
+  }
+});
+
 test("an expired file grant names its deadline in the job failure and the exporter log", async t => {
   const fabric = await openFabric(t);
   const { seedKey, authority, address } = fabric;
