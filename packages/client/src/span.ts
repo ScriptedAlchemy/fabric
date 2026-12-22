@@ -289,6 +289,9 @@ export function startSpan(options: SpanOptions): Span {
     startupStderr.clear();
   }, { once: true });
 
+  /** The members other than the origin that the span still has. */
+  const peers = () => [...members.values()].filter(member => member !== origin && !member.lost);
+
   function observeRouting() {
     options.routingObserver?.({ activeProcesses: processes.size, rootOwners: rootOwners.size });
   }
@@ -466,7 +469,7 @@ export function startSpan(options: SpanOptions): Span {
     });
     draining = (async () => {
       await end(origin);
-      if (!failure) await Promise.all([...members.values()].filter(peer => peer !== origin && !peer.lost).map(end));
+      if (!failure) await Promise.all(peers().map(end));
     })();
   }
 
@@ -533,8 +536,7 @@ export function startSpan(options: SpanOptions): Span {
   function capacity(): SpanFrame {
     let remote = 0, running = 0;
     const names: string[] = [];
-    for (const peer of members.values()) {
-      if (peer === origin || peer.lost) continue;
+    for (const peer of peers()) {
       remote += peer.hello!.cpus;
       running += peer.running + peer.unreported.size;
       names.push(peer.hello!.member);
@@ -595,12 +597,11 @@ export function startSpan(options: SpanOptions): Span {
         relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
       }
-      const peers = [...members.values()].filter(peer => peer !== origin && !peer.lost);
       let target: Member | undefined;
       if (frame.target !== undefined) {
         // A pinned process runs on the one other member that advertised the name, or nowhere. The origin checked the name
         // against the same list, so a mismatch here is never answered by another member.
-        const named = peers.filter(peer => peer.hello!.member === frame.target);
+        const named = peers().filter(peer => peer.hello!.member === frame.target);
         if (named.length !== 1) {
           relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
           return;
@@ -610,7 +611,7 @@ export function startSpan(options: SpanOptions): Span {
         // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent
         // it since. A burst may take a member past its vCPUs; its kernel shares them.
         const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
-        for (const peer of peers) if (!target || free(peer) > free(target)) target = peer;
+        for (const peer of peers()) if (!target || free(peer) > free(target)) target = peer;
       }
       if (!target) {
         if (members.size === 1) throw new Error("spawn without another member");
