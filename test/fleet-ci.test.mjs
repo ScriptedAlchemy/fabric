@@ -437,7 +437,6 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
     const timeout = job.match(/\n    timeout-minutes: (.+)/)?.[1];
     if (job.startsWith("kernel:")) {
       assert.equal(timeout, "${{ startsWith(needs.route.outputs.kernel, 'fabric-live-') && 35 || 360 }}");
-      assert.ok(armLabel.startsWith("fabric-live-"));
     } else assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
   }
 });

@@ -49,7 +49,7 @@ async function directory(t) {
 }
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
-  readAvailableMemoryMiB = () => 8192, hostCpuPercent, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
+  readAvailableMemoryMiB = () => 8192, hostCpuPercent, hostAvailableMiB, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
   host = createHash("sha256").update(key.id).digest("hex"),
 } = {}) {
   const { id } = key;
@@ -65,7 +65,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: guestArchitecture(process.arch), architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, hostCpuPercent, freeCores: cpus, freeSlots: cpus,
+    offer: () => ({ provider: id, hostCpuPercent, ...(hostAvailableMiB !== undefined && { hostAvailableMiB }), freeCores: cpus, freeSlots: cpus,
       freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
@@ -1190,6 +1190,16 @@ test("fleet scheduleMany notifies refusals and queue expiry while an accepted gu
   const results = await batch;
   assert.deepEqual(results.map(job => [job.index, job.outcome.status]), [[0, "done"], [1, "refused"], [2, "queued"]]);
   assert.deepEqual(notifications, [results[1], results[2], results[0]]);
+});
+
+test("a view states free host memory beside an offer that older readers accept", async t => {
+  const { reader, seed, member } = await enrollment(t);
+  const measured = await member("measured", ["guest-jobs"], {}, { hostAvailableMiB: 4321 });
+  const { registry } = pool(reader);
+  await registry.refresh();
+  const memory = id => registry.list().find(view => view.capabilities?.id === id).offer.hostAvailableMiB;
+  assert.equal(memory(measured.key.id), 4321);
+  assert.equal(memory(seed.address.id), undefined, "a provider from before the header stays readable");
 });
 
 test("a contested admission turn waits for an idle host before spilling onto a saturated one", async t => {

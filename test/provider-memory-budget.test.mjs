@@ -1,5 +1,6 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os, { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { parseOffer } from "@fabric/contract";
-import { wasmCpuStateLimit, wasmCpuStateRefusal } from "@fabric/contract/membership";
+import { hostMemoryHeader, wasmCpuStateLimit, wasmCpuStateRefusal } from "@fabric/contract/membership";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
@@ -185,6 +186,35 @@ test("measured idle cores admit guests past the reservations, up to twice the co
   for (const stream of await Promise.all(streams)) assert.equal(stream.at(-1).status, "done");
 });
 
+test("a Span member may use every core left up to twice the cores, whatever is idle", { timeout: 10000 }, async t => {
+  const stop = Promise.withResolvers(), jobs = [];
+  const provider = await providerFixture(t, {
+    limits: { maxCpus: 4, cpuBudget: 4, concurrency: 8, memoryBudgetMiB: 1024 }, idleCores: () => 0,
+    connectSpanPeer: async () => assert.fail("one member needs no peer"),
+    cleanup: () => stop.resolve(),
+    startGuest: async () => { await stop.promise; return {}; },
+  });
+  const client = provider.client();
+  const member = cpus => {
+    const id = randomUUID(), admitted = Promise.withResolvers();
+    const ended = client.submit(provider.address, { kind: "guest", id, grant: provider.token, mountGrants: [], stdin: true,
+      job: { isolation: "guest", where: { kind: "any" }, command: "agent", cpus, memoryMiB: 128 },
+      span: { jobs: [{ provider: provider.key.id, job: id }], agentBytes: 1 },
+    }, { signal: t.signal, settle: true, onEvent() {}, onAdmitted: () => admitted.resolve("admitted") });
+    jobs.push(ended);
+    return Promise.race([admitted.promise, ended.then(result => result.refused.message)]);
+  };
+  assert.equal(await member(3), "admitted");
+  assert.equal(await member(4), "admitted", "its replacement fits beside it");
+  assert.equal(provider.server.freeCores(), 0);
+  assert.match((await provider.submit({ cpus: 1, memoryMiB: 128 })).refusal.message, /0 free cores/, "other guests still need idle cores");
+  assert.match(await member(2), /1 free cores/);
+  assert.equal(await member(1), "admitted");
+  stop.resolve();
+  await Promise.all(jobs);
+  assert.equal(provider.server.freeCores(), 4);
+});
+
 test("live headroom allows 24 lightweight guests to fill all 24 cores", { timeout: 10_000 }, async t => {
   const stop = Promise.withResolvers();
   const provider = await providerFixture(t, {
@@ -198,6 +228,8 @@ test("live headroom allows 24 lightweight guests to fill all 24 cores", { timeou
   assert.equal(provider.server.reservedMemoryMiB(), 6144);
   const { offer } = await provider.view();
   assert.deepEqual([offer.freeCores, offer.freeSlots, offer.freeMemoryMiB], [0, 0, 0]);
+  assert.ok(parseOffer(offer).ok, "the body keeps the shape that older readers accept");
+  assert.equal((await provider.request("/v1/membership/view")).headers.get(hostMemoryHeader), "7168");
   stop.resolve();
   const receipts = await Promise.all(jobs.map(events));
   assert.ok(receipts.every(stream => stream.at(-1).status === "done"));

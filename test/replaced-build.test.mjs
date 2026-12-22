@@ -2,6 +2,7 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -41,6 +42,43 @@ test("jobs of a replaced build count against the new build until they end", asyn
   assert.equal(offer().memory, 0, "what the guests of both builds declare stays within twice the budget");
   held = none;
   assert.deepEqual(offer(), { slots: 3, cores: 4, memory: 1024 });
+});
+
+test("an update during a Span's replacement on a full machine admits one more Span member, and only once one has ended", async t => {
+  const span = generations => ({ jobs: generations, cpus: 4 * generations, memoryMiB: 256 * generations, declaredMiB: 256 * generations,
+    growthMiB: 0, declaredGrowthMiB: 0 });
+  // The old build holds a Span member as wide as the machine and the replacement it admitted beside it.
+  let held = span(2);
+  const stop = Promise.withResolvers(), jobs = [];
+  const provider = await providerFixture(t, { heldElsewhere: () => held, idleCores: () => 0, readAvailableMemoryMiB: () => 100_000,
+    limits: { maxCpus: 4, cpuBudget: 4, maxMemoryMiB: 1024, memoryBudgetMiB: 1024, memoryFloorMiB: 0, concurrency: 8 },
+    connectSpanPeer: async () => assert.fail("one member needs no peer"),
+    cleanup: () => stop.resolve(),
+    startGuest: async () => { await stop.promise; return {}; },
+  });
+  const client = provider.client();
+  const member = () => {
+    const job = randomUUID(), admitted = Promise.withResolvers();
+    const ended = client.submit(provider.address, { kind: "guest", id: job, grant: provider.token, mountGrants: [], stdin: true,
+      job: { isolation: "guest", where: { kind: "any" }, command: "agent", cpus: 4, memoryMiB: 256 },
+      span: { jobs: [{ provider: provider.key.id, job }], agentBytes: 1 },
+    }, { signal: t.signal, settle: true, onEvent() {}, onAdmitted: () => admitted.resolve("admitted") });
+    jobs.push(ended);
+    return Promise.race([admitted.promise, ended.then(result => result.refused.message)]);
+  };
+  assert.match(await member(), /0 free cores/, "the guests of both builds stay within twice the cores");
+  // Either generation ends: the old Span with its last job, or the replacement because its origin was replaced as it opened.
+  held = span(1);
+  assert.equal(provider.server.freeCores(), 0);
+  assert.match((await provider.submit({ cpus: 1, memoryMiB: 128 })).refusal.message, /0 free cores/, "other guests still need idle cores");
+  assert.equal(await member(), "admitted");
+  assert.match(await member(), /0 free cores/);
+  // The old build has ended, so the new one can replace the Span that is now its own.
+  held = span(0);
+  assert.equal(await member(), "admitted");
+  stop.resolve();
+  await Promise.all(jobs);
+  assert.equal(provider.server.freeCores(), 4);
 });
 
 test("only one build writes membership, and the other reads what it wrote", async t => {

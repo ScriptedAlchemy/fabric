@@ -25,13 +25,10 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-func availableJobs(msg *scaleset.RunnerScaleSetMessage, budget int) []int64 {
+func availableJobs(msg *scaleset.RunnerScaleSetMessage) []int64 {
 	var ids []int64
 	seen := map[int64]bool{}
 	for _, job := range msg.JobAvailableMessages {
-		if len(ids) == budget {
-			break
-		}
 		if job != nil && job.RunnerRequestID > 0 && !seen[job.RunnerRequestID] {
 			ids = append(ids, job.RunnerRequestID)
 			seen[job.RunnerRequestID] = true
@@ -44,8 +41,6 @@ func availableJobs(msg *scaleset.RunnerScaleSetMessage, budget int) []int64 {
 type follower struct {
 	pool        pool
 	repo, owner string
-	every       time.Duration
-	now         func() time.Time
 	scaler      listener.Scaler
 	attach      func(*scaleset.Client, listener.Client, func(int))
 }
@@ -89,7 +84,7 @@ func (s follower) runSession(ctx context.Context, run func(context.Context, list
 		stop()
 		result <- err
 	}()
-	ticker := time.NewTicker(s.every)
+	ticker := time.NewTicker(liveTick)
 	defer ticker.Stop()
 	var healthy error
 wait:
@@ -119,13 +114,13 @@ wait:
 func (s follower) follow(ctx context.Context) {
 	backoff := 5 * time.Second
 	for ctx.Err() == nil {
-		started := s.now()
+		started := time.Now()
 		err := s.listen(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		log.Printf("%s: %s", s.pool.label, err)
-		if s.now().Sub(started) >= heartbeat {
+		if time.Since(started) >= heartbeat {
 			backoff = 5 * time.Second
 		}
 		timer := time.NewTimer(backoff)
@@ -139,14 +134,14 @@ func (s follower) follow(ctx context.Context) {
 	}
 }
 
-func publish(ctx context.Context, repo, variable string, snapshot any) error {
-	body, err := json.Marshal(snapshot)
+func publish(ctx context.Context, repo string, signal liveSignal) error {
+	body, err := json.Marshal(signal)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	_, err = output(ctx, "gh", "variable", "set", variable, "--env", "fabric-ci-routing", "--repo", repo, "--body", string(body))
+	_, err = output(ctx, "gh", "variable", "set", liveVariable, "--env", "fabric-ci-routing", "--repo", repo, "--body", string(body))
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
