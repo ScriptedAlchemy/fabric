@@ -21,7 +21,9 @@ for file in unkernel.wasm unkernel-memory64.wasm; do gzip -dc ".github/kernel/$f
 sha256sum -c .github/kernel/SHA256SUMS`,
 };
 
-const chromium = ["npm", "exec", "--", "playwright", "install", "chromium"];
+// Go never retries a download, and both the build and the suite compile the Bazel helper.
+const goModules = (...more) => ["node", "scripts/go-download.mjs", "native/bazel", ...more];
+const chromium = ["npm", "exec", "--", "playwright", "install", "--only-shell", "chromium"];
 const build = ["npm", "run", "build"];
 
 /** The suite in parts that run at once, each in its own guest. Together they select every test file once. */
@@ -33,19 +35,20 @@ export const suiteParts = {
 };
 
 export const jobs = {
-  checks: { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [install, ["npm", "run", "typecheck"], ["npm", "test"]] },
+  checks: { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [install, ["npm", "run", "typecheck"], goModules(), ["npm", "test"]] },
   go: { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [
+    goModules("native/vz/network", "scripts/fleet-ci/coordinator"),
     ["go", "-C", "native/vz/network", "test", "-race", "./..."],
     ["go", "-C", "scripts/fleet-ci/coordinator", "test", "-mod=readonly", "-race", "./..."],
     ["go", "-C", "native/span", "test", "-race", "./..."],
     ["go", "-C", "native/bazel", "test", "-race", "./..."],
   ] },
   // Test providers refuse guests while the CPU is saturated, so the suite gets twice the CPUs its concurrency uses.
-  "smoke-x64": { ...x64, cpus: 8, memoryMiB: 8192, timeout: "35m", steps: [install, kernel, chromium, build, ["env", "FABRIC_TEST_CONCURRENCY=4", "npm", "test"]] },
+  "smoke-x64": { ...x64, cpus: 8, memoryMiB: 8192, timeout: "35m", steps: [install, kernel, chromium, goModules(), build, ["env", "FABRIC_TEST_CONCURRENCY=4", "npm", "test"]] },
   // /tmp is on the work disk, as runner.temp is in the workflow.
-  "smoke-x64-demos": { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [install, kernel, chromium, build, ["env", "FABRIC_HOME=/tmp/fabric-home", "npm", "run", "test:demos"]] },
+  "smoke-x64-demos": { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [install, kernel, chromium, goModules(), build, ["env", "FABRIC_HOME=/tmp/fabric-home", "npm", "run", "test:demos"]] },
   ...Object.fromEntries(Object.entries(suiteParts).map(([part, selectors]) => [`smoke-arm64-${part}`,
-    { ...arm64, cpus: 4, memoryMiB: 6144, timeout: "35m", steps: [install, kernel, build, ["env", "FABRIC_TEST_CONCURRENCY=2", "npm", "test", "--", ...selectors]] }])),
+    { ...arm64, cpus: 4, memoryMiB: 6144, timeout: "35m", steps: [install, kernel, goModules(), build, ["env", "FABRIC_TEST_CONCURRENCY=2", "npm", "test", "--", ...selectors]] }])),
   "linux-helpers": { ...arm64, cpus: 2, memoryMiB: 2048, timeout: "15m", steps: [
     ["node", "scripts/build-native.mjs", "--helpers-only", "native-assets/linux-arm64"],
   ] },

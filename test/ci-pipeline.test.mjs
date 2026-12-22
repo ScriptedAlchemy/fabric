@@ -140,6 +140,17 @@ test("a pull request from a fork is refused, and its commits come from the branc
   assert.throws(() => pullRequestCommits(pull("owner/fabric"), "owner/fabric", { main: tips.main }), /no longer reports/);
 });
 
+test("every job that compiles or tests Go first downloads the modules with retries", () => {
+  const line = step => Array.isArray(step) ? step.join(" ") : "";
+  const usesGo = step => /^go |npm (run build|test)/.test(line(step));
+  const users = Object.entries(jobs).filter(([, { steps }]) => steps.some(usesGo));
+  assert.equal(users.length, Object.keys(jobs).length - 1);
+  for (const [name, { steps }] of users) {
+    const download = steps.findIndex(step => line(step).startsWith("node scripts/go-download.mjs native/bazel"));
+    assert.ok(download >= 0 && download < steps.findIndex(usesGo), name);
+  }
+});
+
 test("every job pins its image by ID and requires its architecture", () => {
   for (const [name, job] of Object.entries(jobs)) {
     assert.match(job.image, /^sha256:[0-9a-f]{64}$/, name);

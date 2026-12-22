@@ -133,7 +133,7 @@ Without `--job` it runs every job at once. Each job gets its own guest, and jobs
 | --- | --- | --- |
 | `checks` | x64, 4 vCPUs, 8 GiB | `npm ci`, `npm run typecheck`, `npm test` |
 | `go` | x64, 4 vCPUs, 8 GiB | The Go race tests of the workflow |
-| `smoke-x64` | x64, 8 vCPUs, 8 GiB | `npm ci`, kernel pair, Chromium, `npm run build`, `npm test` |
+| `smoke-x64` | x64, 8 vCPUs, 8 GiB | `npm ci`, kernel pair, headless Chromium, `npm run build`, `npm test` |
 | `smoke-x64-demos` | x64, 4 vCPUs, 8 GiB | The same setup, then `npm run test:demos` |
 | `smoke-arm64-packages`, `-a-l`, `-m-z`, `-remotes` | ARM64, 4 vCPUs, 6 GiB each | `npm ci`, kernel pair, `npm run build`, one part of `npm test` |
 | `linux-helpers` | ARM64, 2 vCPUs, 2 GiB | The Linux ARM64 helper build |
