@@ -88,7 +88,7 @@ If the sample fails, the provider reports zero headroom and refuses new guest jo
 
 ### Memory of running guests
 
-A new guest counts for all the RAM it declares. On Linux with KVM, once the provider has measured it for five minutes, it counts for its highest use in the last five minutes plus a quarter of its declared RAM, with at least 2 GiB of that headroom. A guest that declares 96 GiB and peaks at 20 GiB then counts for 44 GiB. File cache that a guest keeps is part of its use. Guests on macOS and Wasm guests always count in full, and so does a guest whose memory the provider cannot read.
+A new guest counts for all the RAM it declares. On Linux with KVM, once the provider has measured it for five minutes, it counts for its highest use in the last five minutes plus a quarter of its declared RAM, with at least 2 GiB of that headroom. A guest that declares 96 GiB and peaks at 20 GiB then counts for 44 GiB. File cache is part of its use. A guest gives cold cache back a little at a time, half of it in about two minutes, and stops while running work still reads it. Guests on macOS and Wasm guests always count in full, and so does a guest whose memory the provider cannot read.
 
 Together, guests can declare up to twice the memory budget. If they all grow and the host's available memory falls below half the memory floor, the provider ends guests until it recovers, starting with the newest one it admitted on memory that others had declared but not used. That job ends as `lost` and its reason names the memory left. A guest whose declared RAM fitted when it started is never ended this way. `--memory-budget-mib` also limits the largest single guest, so raise it for one nearly as large as the machine.
 
