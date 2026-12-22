@@ -437,6 +437,7 @@ type hostLoad struct {
 	Cores            int
 	HostCPUPercent   *int
 	HostAvailableMiB *int
+	FreeMemoryMiB    *int // For another guest.
 }
 
 // open is false for a machine that is unreachable, paused or under pressure. Its provider then offers no backend.
@@ -447,12 +448,16 @@ type hostSnapshot struct {
 	machines map[string]hostLoad
 }
 
-// members names the configured members that can hold a guest now. There are none while the origin cannot.
+// members names the configured members that have room for a guest now, because a Span opens only once all of its members
+// have started. There are none while the origin cannot hold its own.
 func (s hostSnapshot) members(c spanConfig, now time.Time) []string {
 	if now.Sub(s.at) >= hostMaxAge || !s.machines[c.Origin].open() {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(c.Members), func(name string) bool { return !s.machines[name].open() })
+	return slices.DeleteFunc(slices.Clone(c.Members), func(name string) bool {
+		host := s.machines[name]
+		return !host.open() || host.FreeMemoryMiB != nil && *host.FreeMemoryMiB < c.MemoryMiB
+	})
 }
 
 func readHosts(ctx context.Context, c spanConfig) (hostSnapshot, error) {
