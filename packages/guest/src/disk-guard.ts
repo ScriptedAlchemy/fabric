@@ -6,7 +6,7 @@ import { isRecord } from "@fabric/contract/wire";
 const intervalMs = 500;
 const longestPauseMs = 5 * 60_000;
 
-interface Watcher {
+export interface Watcher {
   /** QEMU paused the guest, or lets it run again. */
   readonly paused: (paused: boolean) => void;
   readonly end: (reason: Error) => void;
