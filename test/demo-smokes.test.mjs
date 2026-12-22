@@ -48,15 +48,15 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
 test("Linux checks run the VZ network tests with the race detector", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
-  assert.match(checks, /needs\.mac-helper\.outputs\.checks/);
+  assert.match(checks, /needs\.route\.outputs\.checks/);
   assert.match(checks, /working-directory: native\/vz\/network\n        run: go test -race \.\/\.\.\.$/m);
 });
 
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];
-  assert.match(workflow, /mac-helper:\n    runs-on: macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
-  assert.match(workflow, /linux-helpers:\n[\s\S]*?needs\.mac-helper\.outputs\.helpers[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
+  assert.match(workflow, /mac-helper:\n[\s\S]*?macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
+  assert.match(workflow, /linux-helpers:\n[\s\S]*?needs\.route\.outputs\.helpers[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
   assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
     [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
