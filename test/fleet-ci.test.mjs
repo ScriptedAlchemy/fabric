@@ -130,10 +130,13 @@ test("Mac CI jobs that run at once cannot read, signal or inspect each other or 
   // A second job under the same profile, and a process of the owner's.
   const marker = `waiting-${randomUUID()}`, registration = `private-${randomUUID()}`;
   const wait = [process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)", marker];
-  const env = { ...process.env, REGISTRATION: registration };
+  // As in a real job, nothing of the caller's environment passes through. NODE_OPTIONS can name a preload the sandbox closes.
+  const env = { PATH: "/usr/bin:/bin", REGISTRATION: registration };
   const running = [spawn("sandbox-exec", [...sandbox(other), ...wait], { cwd: other, env }), spawn(wait[0], wait.slice(1), { env })];
   t.after(() => { for (const child of running) child.kill("SIGKILL"); });
-  for (const child of running) await once(child.stdout, "data");
+  for (const child of running) {
+    await Promise.race([once(child.stdout, "data"), once(child, "exit").then(([code]) => assert.fail(`the waiting process exited with ${code}`))]);
+  }
   // The probe itself works on a process the caller may inspect.
   for (const child of running) {
     assert.equal(execFileSync(probe, [String(child.pid), registration], { encoding: "utf8" }), "KERN_PROCARGS environment\nKERN_PROCARGS2 environment\nKERN_PROC\n");
