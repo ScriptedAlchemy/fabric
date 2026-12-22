@@ -791,6 +791,8 @@ async function launch({ command, args, home }: Launch) {
           await closeListening(retiredExports);
           await retiredControl?.[Symbol.asyncDispose]();
           await announce(advertise);
+          // The failed build registered its own probes.
+          await client?.register(address.url, address.links).catch(() => {});
         },
         remaining() {
           const busy = files.busy() || serving.active.size > 0 ||

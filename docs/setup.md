@@ -166,7 +166,9 @@ The command prints one line per provider, such as `beta  updated 0.0.0-preview.1
 
 The service's own process holds the provider's port and control socket, and runs each build as a child. In a handover the new build does its slow startup first. The old build then stops taking work, and the new one listens on the same sockets. Connections made in between wait in the socket's queue. The old build keeps its guests, their mounts and the exports it published. It exits when they end, and at the deadline the service stops it. Until then its guests count against the machine's cores, memory and job slots.
 
-A crash or a failed start of the new build gives the sockets back to the old one.
+A new build that fails to start gives the sockets back to the old one. So does one that dies later, as long as an old build still runs. An old build without jobs stays ready for 15 seconds, and `fabric fleet update` reports `updated` only after the new build has lasted that long.
+
+Each build limits new internet connections for its own guests. While two run, the machine can open up to twice `--guest-connection-rate`.
 
 Some things still end or fail.
 
@@ -176,6 +178,22 @@ Some things still end or fail.
 - A Span that is still opening on the machine fails at once and can be opened again.
 
 An open Span continues on the old builds of all its members, whatever the new ones run. When a release changes how Span members talk to each other, a new Span opens once every member has the new build, from a client with the same version. Until then it is refused before anything boots.
+
+### Go back to an earlier version
+
+An earlier version that supports handovers installs like any other update, and running jobs continue.
+
+A version from before handovers cannot take over from a running provider. `fabric fleet update` to it fails and leaves the current version serving, with the result `rolled-back` and `The new build did not start`. To go back that far, use the service manager, which stops every guest on the machine. Run these on that machine when it is idle.
+
+```sh
+fabric update --preview "$OLD_COMMIT"
+# Linux
+systemctl --user restart fabric.service
+# macOS
+launchctl kickstart -k "gui/$UID/fabric"
+```
+
+The enrollment stays. `fabric status` shows the version that runs.
 
 ## Find a machine on the LAN
 

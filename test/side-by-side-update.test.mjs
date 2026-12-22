@@ -160,6 +160,32 @@ test("a new build that crashes at start leaves the old one serving with its gues
   assert.deepEqual([result.code, result.stdout], [7, "started\nread through both crashes\n"], result.stderr);
 });
 
+for (const held of [true, false]) {
+  test(`a new build that dies soon after it took over gives the provider back to ${held ? "an old one with a guest" : "an idle old one"}`, options, async t => {
+    await using cleanup = new AsyncDisposableStack();
+    const fleet = await managedProviderFixture(t);
+    const { installDir } = await fleet.installMember(shaA);
+    const before = await running(fleet.memberHome);
+    const kept = held ? await guest(fleet, cleanup) : undefined;
+    await fleet.release(shaB, { crashes: "after serving" });
+    const failed = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"]).done;
+    assert.equal(failed.code, 1, failed.stderr);
+    assert.match(failed.stdout, /^member {2}rolled-back .* {2}The new build stopped soon after it took over\./);
+    assert.deepEqual(await running(fleet.memberHome), before);
+    assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaA));
+    assert.equal((await quick(fleet, "old build")).stdout, "old build\n");
+    const log = await readFile(join(fleet.state, "provider.log"), "utf8");
+    assert.equal(log.match(/The provider exited with 5/g)?.length, 1, log);
+    if (kept) assert.equal((await kept.finish("through it")).stdout, "started\nread through it\n");
+    if (kept) return;
+    // The build that took back the provider can still be updated.
+    await fleet.release(shaC);
+    const next = await fleet.fabric(["fleet", "update", shaC, "--providers", "member"]).done;
+    assert.equal(next.code, 0, `${next.stdout}\n${next.stderr}`);
+    await until(t, () => !alive(before.pid));
+  });
+}
+
 test("a service stopped while its first build prepares ends that build", { skip: options.skip, timeout: 60_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-service-stop-"));
   t.after(() => rm(root, { recursive: true, force: true }));

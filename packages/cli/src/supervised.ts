@@ -8,6 +8,9 @@ export const supervisedEnv = "FABRIC_SUPERVISED";
 /** How long a replaced build may finish its jobs. */
 export const defaultRetireMs = 60 * 60_000;
 
+/** How long a replaced build without work stays ready to serve again. A new build that fails sooner is rolled back. */
+export const standbyMs = 15_000;
+
 /** What a replaced build still holds. The current build counts it against the machine. */
 export interface RetiredBuild extends HeldResources {
   readonly pid: number;
@@ -22,7 +25,7 @@ export interface RetiredBuild extends HeldResources {
  * gain fields. `sockets` carries the control socket and the message after it the TCP one: a message holds one handle.
  */
 export type ToBuild =
-  /** Listen on both sockets. Sent to a prepared build, and to a retired one when its replacement failed. */
+  /** Listen on both sockets, then report `serving`. Sent to a prepared build, and to a retired one when its replacement failed. */
   | { readonly type: "control" }
   | { readonly type: "tcp"; readonly port: number; readonly retired: readonly RetiredBuild[] }
   /** Stop listening and take no new work, but stay able to listen again. */
@@ -66,7 +69,8 @@ export function supervisedBuild() {
   let retired: readonly RetiredBuild[] = [];
   let control: object | undefined;
   let hooks: BuildHooks | undefined;
-  let finishing: NodeJS.Timeout | undefined;
+  let reporting: NodeJS.Timeout | undefined;
+  let serves = "", mayExit = false;
   let handingOver: PromiseWithResolvers<HandoverResult> | undefined;
   let quit = () => {};
   const turn = Promise.withResolvers<Turn>();
@@ -75,16 +79,18 @@ export function supervisedBuild() {
   const report = (held: RetiredBuild) => send({ type: "held", held });
   const nothing = () => ({ pid: process.pid, at: Date.now(), ...nothingHeld, roots: [] });
 
-  function finish(build: BuildHooks) {
+  /** Reports what the remaining work holds, and ends the process once there is none and the service allows it. */
+  function wind(build: BuildHooks) {
     let reported = 0;
-    finishing ??= setInterval(() => {
+    clearInterval(reporting);
+    reporting = setInterval(() => {
       const held = build.remaining();
-      if (!held && !handingOver) {
-        clearInterval(finishing);
+      if (!held && mayExit && !handingOver) {
+        clearInterval(reporting);
         build.exit();
-      } else if (held && held.at - reported >= reportMs) {
-        reported = held.at;
-        report(held);
+      } else if (Date.now() - reported >= reportMs) {
+        reported = Date.now();
+        report(held ?? nothing());
       }
     }, pollMs);
   }
@@ -96,15 +102,20 @@ export function supervisedBuild() {
         retired = message.retired;
         if (!handle || !control) throw new Error("The Fabric service sent no socket");
         const next = { port: message.port, control, tcp: handle };
-        if (hooks) await hooks.resume(next);
-        else turn.resolve(next);
+        if (hooks) {
+          clearInterval(reporting);
+          mayExit = false;
+          await hooks.resume(next);
+          send({ type: "serving", version: serves });
+        } else turn.resolve(next);
         return;
       }
       case "retire":
         await hooks?.retire();
         report(hooks?.remaining() ?? nothing());
+        if (hooks) wind(hooks);
         return;
-      case "finish": if (hooks) finish(hooks); return;
+      case "finish": mayExit = true; return;
       case "retired-builds": retired = message.retired; return;
       case "handover-result":
         if (message.result) handingOver?.resolve(message.result);
@@ -137,6 +148,7 @@ export function supervisedBuild() {
     },
     serving(version: string, build: BuildHooks) {
       hooks = build;
+      serves = version;
       quit = build.exit;
       if (!process.connected) quit();
       send({ type: "serving", version });
@@ -149,7 +161,7 @@ export function supervisedBuild() {
       return handingOver.promise;
     },
     [Symbol.dispose]() {
-      clearInterval(finishing);
+      clearInterval(reporting);
       quit = () => {};
       process.off("message", onMessage);
       if (process.connected) process.disconnect();

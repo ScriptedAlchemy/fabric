@@ -85,7 +85,8 @@ async function updateProvider(sessions: PeerSessions, target: ProviderAddress, n
   signal: AbortSignal): Promise<Result> {
   if (signal.aborted) return { name, phase: "skipped", why: "The update was cancelled before it started." };
   const id = randomUUID();
-  const until = Date.now() + settleMs;
+  // A provider from before handovers waits for its jobs, up to the deadline, before it swaps.
+  const until = Date.now() + drainMs + settleMs;
   let state: ProviderUpdateState | undefined;
   let lastError = "";
   const report = (next: ProviderUpdateState) => {

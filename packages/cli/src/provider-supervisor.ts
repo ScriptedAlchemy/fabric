@@ -14,7 +14,7 @@ import { bindControl, bindShared } from "./control-socket.ts";
 import type { SharedSocket } from "./control-socket.ts";
 import { managedInstall } from "./managed-install.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
-import { supervisedEnv } from "./supervised.ts";
+import { standbyMs, supervisedEnv } from "./supervised.ts";
 import type { HandoverResult, RetiredBuild, ToBuild, ToService } from "./supervised.ts";
 
 /**
@@ -95,6 +95,7 @@ class Build {
   held: RetiredBuild | undefined;
   readonly #child: ChildProcess;
   #gone = false;
+  #stopping = false;
 
   constructor(child: ChildProcess, onMessage: (message: ToService) => void) {
     this.#child = child;
@@ -107,6 +108,7 @@ class Build {
   }
 
   get gone() { return this.#gone; }
+  get stopping() { return this.#stopping; }
 
   send(message: ToBuild, handle?: SharedSocket) {
     // A build that is exiting is handled by its exit.
@@ -132,6 +134,7 @@ class Build {
 
   /** SIGTERM cancels the build's jobs and tells their submitters; a build that ignores it is killed. */
   async stop() {
+    this.#stopping = true;
     this.kill("SIGTERM");
     const timer = setTimeout(() => this.kill("SIGKILL"), stopMs);
     try { return await this.exited; }
@@ -153,12 +156,18 @@ export async function superviseProvider(home: string, read: () => Promise<BuildC
   for (const name of await readdir(home)) if (/^old-\d+\.sock$/.test(name)) await rm(join(home, name), { force: true });
 
   let current: Build | undefined;
-  let count = 0, switching = false;
+  let count = 0, switching = false, recovering = false;
   const retiring = new Set<Build>();
   const running = new Set<Build>();
   const stopping = new AbortController();
   const finished = Promise.withResolvers<number>();
   const log = (text: string) => process.stderr.write(`fabric: ${text}\n`);
+
+  const timers = new Map<Build, NodeJS.Timeout[]>();
+  const clearTimers = (build: Build) => {
+    for (const timer of timers.get(build) ?? []) clearTimeout(timer);
+    timers.delete(build);
+  };
 
   const retired = () => [...retiring].flatMap(build => build.held ?? []);
   const tellCurrent = () => current?.send({ type: "retired-builds", retired: retired() });
@@ -186,27 +195,65 @@ export async function superviseProvider(home: string, read: () => Promise<BuildC
     running.add(build);
     void build.exited.then(async code => {
       running.delete(build);
+      clearTimers(build);
       if (files.directory) await rm(files.directory, { recursive: true, force: true });
       if (retiring.delete(build)) {
         log(`Replaced build ${build.pid} ended.`);
         tellCurrent();
       }
-      if (build === current && !switching) await currentExited(code);
+      if (build === current && !switching && !recovering) await currentExited(code);
     }).catch(error => log(errorMessage(error)));
     return build;
   }
 
-  /** The service manager restarts a provider that failed. While replaced builds still have guests, that would end them. */
-  async function currentExited(code: number) {
-    current = undefined;
-    while (retiring.size && !stopping.signal.aborted) {
-      log(`The provider exited with ${code}. Starting it again beside ${retiring.size} replaced build(s).`);
-      await delay(respawnMs, undefined, { signal: stopping.signal }).catch(() => {});
-      if (stopping.signal.aborted) return;
-      try { await replace(0); return; }
-      catch (error) { log(errorMessage(error)); }
+  /** Makes a replaced build the provider again. One that does not answer is stopped, because only one build may serve. */
+  async function giveBack(build: Build) {
+    retiring.delete(build);
+    clearTimers(build);
+    const serving = build.expect("serving", switchMs);
+    give(build);
+    try {
+      await serving;
+      current = build;
+      tellCurrent();
+      return true;
+    } catch (error) {
+      log(`Build ${build.pid} did not take the provider back: ${errorMessage(error)}.`);
+      await build.stop();
+      return false;
     }
-    finished.resolve(code);
+  }
+
+  /**
+   * The current build ended by itself. The newest replaced build that still runs takes the provider back: its files and
+   * state are here, and starting the failed build again could fail forever. With none left, the service ends and its
+   * manager restarts it, which would stop the guests of any build that still ran.
+   */
+  async function currentExited(code: number) {
+    recovering = true;
+    try { await recover(code); }
+    finally { recovering = false; }
+  }
+
+  async function recover(code: number) {
+    for (;;) {
+      current = undefined;
+      const older = [...retiring].findLast(build => !build.gone && !build.stopping);
+      if (older && !stopping.signal.aborted) {
+        log(`The provider exited with ${code}. Build ${older.pid}, which it replaced, serves again.`);
+        switching = true;
+        try { await giveBack(older); }
+        finally { switching = false; }
+      } else if (retiring.size && !stopping.signal.aborted) {
+        log(`The provider exited with ${code}. Starting it again beside ${retiring.size} replaced build(s).`);
+        await delay(respawnMs, undefined, { signal: stopping.signal }).catch(() => {});
+        // A failed start leaves no current build, and this loop decides again.
+        await replace(0).catch(error => log(errorMessage(error)));
+      } else return finished.resolve(code);
+      const serving = current as Build | undefined;
+      if (serving && !serving.gone) return;
+      if (serving) code = await serving.exited;
+    }
   }
 
   async function replace(retireMs: number): Promise<HandoverResult> {
@@ -215,10 +262,11 @@ export async function superviseProvider(home: string, read: () => Promise<BuildC
     switching = true;
     let next: Build | undefined;
     const previous = current;
+    const limited = previous !== undefined || retiring.size > 0;
     let paused = false;
     try {
       next = await start(await read());
-      await next.expect("prepared", previous && prepareMs);
+      await next.expect("prepared", limited ? prepareMs : undefined);
       if (previous && !previous.gone) {
         paused = true;
         const held = previous.expect("held", switchMs);
@@ -226,18 +274,17 @@ export async function superviseProvider(home: string, read: () => Promise<BuildC
         await held.catch(error => { if (!previous.gone) throw error; });
         if (!previous.gone) retiring.add(previous);
       }
-      const serving = next.expect("serving", previous && switchMs);
+      const serving = next.expect("serving", limited ? switchMs : undefined);
       give(next);
       const { version } = await serving;
       await control.started();
       current = next;
       if (previous && retiring.has(previous)) {
-        previous.send({ type: "finish" });
-        const limit = setTimeout(() => {
+        // Even without work, it stays able to serve again until the new build has lasted a while.
+        timers.set(previous, [setTimeout(() => previous.send({ type: "finish" }), standbyMs), setTimeout(() => {
           log(`Replaced build ${previous.pid} still had work after ${retireMs / 60_000} minutes. Stopping it.`);
           void previous.stop();
-        }, retireMs);
-        void previous.exited.then(() => clearTimeout(limit));
+        }, Math.max(standbyMs, retireMs))]);
         log(`${version} serves as ${next.pid}. The build it replaced, ${previous.pid}, finishes ${previous.held?.jobs ?? 0} job(s).`);
       }
       tellCurrent();
@@ -247,16 +294,12 @@ export async function superviseProvider(home: string, read: () => Promise<BuildC
       // Only one process may listen and write membership, so the failed build is gone before the previous one resumes.
       next?.kill("SIGKILL");
       await next?.exited;
-      if (previous) {
-        retiring.delete(previous);
-        if (paused && !previous.gone) give(previous);
-        log(`${why} Build ${previous.pid} keeps serving.`);
-      }
+      if (previous && !previous.gone && (!paused || await giveBack(previous))) log(`${why} Build ${previous.pid} keeps serving.`);
       throw new Error(why, { cause: error });
     } finally {
       switching = false;
       // An exit during the switch was left to this function.
-      if (current?.gone && !stopping.signal.aborted) void currentExited(await current.exited);
+      if (current?.gone && !recovering && !stopping.signal.aborted) void currentExited(await current.exited);
     }
   }
 

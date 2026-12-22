@@ -21,6 +21,7 @@ import { managedInstall, managedInstallAt } from "./managed-install.ts";
 import type { ManagedInstall } from "./managed-install.ts";
 import { adoptManagedInstall, existingService, managedProgram, restartService, restoreService, serviceLayout } from "./service.ts";
 import type { ServiceRecord } from "./service.ts";
+import { standbyMs } from "./supervised.ts";
 import { claimStaging, stagePreview, swapInstall } from "./update.ts";
 
 /** A helper phase that has not moved for this long belongs to a helper that is gone. */
@@ -257,7 +258,12 @@ export async function applyProviderUpdate(home: string) {
     await handover();
     state = await writeState(home, state, "verifying");
     running = await awaitProvider(home, state.to, running);
+    const served = Date.now();
     await smoke(install, home, state.id, nativeWorkedBeforeSwap);
+    // The old build takes over again from one that fails early, so a later look tells which of them won.
+    await delay(Math.max(0, served + standbyMs - Date.now()));
+    const now = await runningProvider(home);
+    if (now.pid !== running) throw new Error(`The new build stopped soon after it took over. ${now.version} serves as ${now.pid}.`);
     return await finish(home, state, "updated");
   } catch (error) {
     const why = errorMessage(error);
